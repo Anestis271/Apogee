@@ -1,7 +1,8 @@
 use apogee_cdp::{
     ActivePortEndpoint, CdpError, CdpSession, CdpTarget, HostFsmState, TargetRole,
-    build_bootstrap_script, build_bootstrap_script_for_role, classify_target, is_eligible_target,
-    is_method_allowed, read_active_port_endpoint,
+    build_bootstrap_script, build_bootstrap_script_for_role, classify_target,
+    classify_target_with_dev_origin, is_eligible_target, is_method_allowed,
+    read_active_port_endpoint,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
@@ -198,18 +199,6 @@ fn classify_target_accepts_legitimate_primary_workbench_urls() {
         "APP://antigravity/index.html",
         "file:///C:/Users/demo/workbench.html",
         "file:///opt/antigravity/workbench.html",
-        "http://127.0.0.1",
-        "http://127.0.0.1/",
-        "http://127.0.0.1:5173/workbench",
-        "https://127.0.0.1:8443/app?mode=dev#main",
-        "http://localhost",
-        "http://localhost/",
-        "http://localhost:3000/app",
-        "https://LOCALHOST:9443/workbench",
-        "http://[::1]",
-        "http://[::1]/",
-        "http://[::1]:5173/index.html",
-        "https://[::1]:8443/app?x=1",
         "  vscode-file://vscode-app/trimmed.html  ",
     ];
 
@@ -234,9 +223,6 @@ fn classify_target_accepts_legitimate_subpanel_targets() {
         "vscode-file://vscode-app/out/subpanel.html",
         "app://antigravity/swarm.html",
         "file:///tmp/panel.html",
-        "http://127.0.0.1:5173/panel",
-        "https://localhost:8443/panel",
-        "http://[::1]:3000/panel",
     ];
 
     for target_type in ["webview", "iframe"] {
@@ -262,6 +248,255 @@ fn classify_target_accepts_legitimate_subpanel_targets() {
             Some(TargetRole::SubPanel),
             "expected SubPanel for page with subpanel scheme '{url}'"
         );
+    }
+}
+
+#[test]
+fn classify_target_rejects_arbitrary_loopback_http_by_default() {
+    // Security invariant (§3.2): arbitrary http(s)://localhost:*, 127.0.0.1:*, [::1]:* targets
+    // MUST be rejected by default so built-in browser previews of local dev servers never steal
+    // the 256-bit loopback sessionToken.
+    let loopback_http_urls = [
+        "http://127.0.0.1",
+        "http://127.0.0.1/",
+        "http://127.0.0.1:5173/workbench",
+        "https://127.0.0.1:8443/app?mode=dev#main",
+        "http://localhost",
+        "http://localhost/",
+        "http://localhost:3000/app",
+        "https://LOCALHOST:9443/workbench",
+        "http://[::1]",
+        "http://[::1]/",
+        "http://[::1]:5173/index.html",
+        "https://[::1]:8443/app?x=1",
+    ];
+
+    for target_type in ["page", "webview", "iframe"] {
+        for url in loopback_http_urls {
+            let target = make_target(target_type, url, true);
+            assert_eq!(
+                classify_target(&target, None),
+                None,
+                "classify_target MUST reject arbitrary loopback {target_type} '{url}' (gateway=None)"
+            );
+            assert_eq!(
+                classify_target(&target, Some("http://127.0.0.1:45678")),
+                None,
+                "classify_target MUST reject arbitrary loopback {target_type} '{url}' (gateway=Some)"
+            );
+            assert!(
+                !is_eligible_target(&target),
+                "is_eligible_target MUST reject arbitrary loopback {target_type} '{url}'"
+            );
+        }
+    }
+}
+
+#[test]
+fn classify_target_with_dev_origin_allows_only_exact_normalized_loopback_origin() {
+    let gateway = Some("http://127.0.0.1:45678");
+
+    // 1. Case-insensitive & trailing-slash normalized exact origin matches
+    let valid_pairs = [
+        (
+            "http://127.0.0.1:4567",
+            vec![
+                "http://127.0.0.1:4567",
+                "http://127.0.0.1:4567/",
+                "http://127.0.0.1:4567/workbench/index.html",
+                "http://127.0.0.1:4567?mode=dev",
+                "http://127.0.0.1:4567#main",
+                "HTTP://127.0.0.1:4567/WORKBENCH",
+            ],
+        ),
+        (
+            "  HTTP://LOCALHOST:5173///  ",
+            vec![
+                "http://localhost:5173",
+                "http://localhost:5173/",
+                "http://LOCALHOST:5173/app?x=1#top",
+            ],
+        ),
+        (
+            "https://[::1]:8443/",
+            vec![
+                "https://[::1]:8443",
+                "https://[::1]:8443/",
+                "https://[::1]:8443/index.html",
+            ],
+        ),
+        (
+            "http://127.0.0.1",
+            vec!["http://127.0.0.1", "http://127.0.0.1/", "http://127.0.0.1/app"],
+        ),
+    ];
+
+    for (dev_origin, matching_urls) in valid_pairs {
+        for url in matching_urls {
+            let page = make_target("page", url, true);
+            assert_eq!(
+                classify_target_with_dev_origin(&page, gateway, Some(dev_origin)),
+                Some(TargetRole::Primary),
+                "expected Primary for page '{url}' with dev_host_origin '{dev_origin}'"
+            );
+
+            for sub_type in ["webview", "iframe"] {
+                let sub = make_target(sub_type, url, false);
+                assert_eq!(
+                    classify_target_with_dev_origin(&sub, gateway, Some(dev_origin)),
+                    Some(TargetRole::SubPanel),
+                    "expected SubPanel for {sub_type} '{url}' with dev_host_origin '{dev_origin}'"
+                );
+            }
+
+            let worker = make_target("service_worker", url, true);
+            assert_eq!(
+                classify_target_with_dev_origin(&worker, gateway, Some(dev_origin)),
+                None,
+                "service_worker must remain rejected even when matching dev_host_origin"
+            );
+        }
+    }
+
+    // 2. Origin-boundary safety: port 4567 MUST NOT match port 45678, different scheme/host, or spoofed suffix
+    let dev_4567 = Some("http://127.0.0.1:4567");
+    let non_matching_4567 = [
+        "http://127.0.0.1:45678",
+        "http://127.0.0.1:45678/workbench",
+        "http://127.0.0.1:45670/",
+        "http://127.0.0.1:4566/",
+        "https://127.0.0.1:4567/workbench",
+        "http://localhost:4567/workbench",
+        "http://[::1]:4567/workbench",
+        "http://127.0.0.1:4567@evil.com/",
+        "http://127.0.0.1:4567.evil.com/",
+        "http://127.0.0.1:4567\\evil.com",
+    ];
+    for target_type in ["page", "webview", "iframe"] {
+        for url in non_matching_4567 {
+            let t = make_target(target_type, url, true);
+            assert_eq!(
+                classify_target_with_dev_origin(&t, gateway, dev_4567),
+                None,
+                "dev_host_origin {dev_4567:?} MUST NOT match {target_type} '{url}'"
+            );
+        }
+    }
+
+    // Portless dev_host_origin MUST NOT match explicit ports or domain suffixes
+    let dev_portless = Some("http://localhost");
+    for url in [
+        "http://localhost:3000/",
+        "http://localhost:80/",
+        "http://localhost.evil.com/",
+        "http://localhost@evil.com/",
+    ] {
+        let t = make_target("page", url, true);
+        assert_eq!(
+            classify_target_with_dev_origin(&t, gateway, dev_portless),
+            None,
+            "portless dev_host_origin MUST NOT match '{url}'"
+        );
+    }
+
+    // IPv6 port-prefix boundary check
+    let dev_v6 = Some("http://[::1]:5173");
+    for url in ["http://[::1]:51730/", "http://[::1]:5174/", "https://[::1]:5173/"] {
+        let t = make_target("page", url, true);
+        assert_eq!(
+            classify_target_with_dev_origin(&t, gateway, dev_v6),
+            None,
+            "IPv6 dev_host_origin MUST NOT match '{url}'"
+        );
+    }
+
+    // Trusted Electron/subpanel schemes remain unaffected when dev_host_origin is set
+    assert_eq!(
+        classify_target_with_dev_origin(
+            &make_target("page", "vscode-file://vscode-app/index.html", true),
+            gateway,
+            dev_4567
+        ),
+        Some(TargetRole::Primary)
+    );
+    assert_eq!(
+        classify_target_with_dev_origin(
+            &make_target("iframe", "vscode-webview://swarm/index.html", false),
+            gateway,
+            dev_4567
+        ),
+        Some(TargetRole::SubPanel)
+    );
+}
+
+#[test]
+fn classify_target_with_dev_origin_rejects_malicious_dev_origins() {
+    let malicious_dev_origins = [
+        // Non-loopback hosts & subdomain spoofing
+        "https://evil.com",
+        "http://evil.com:3000",
+        "http://localhost.evil.com",
+        "https://localhost.evil.com:3000",
+        "http://127.0.0.1.attacker.io:5173",
+        "http://sub.localhost:3000",
+        "http://evil-localhost:3000",
+        "http://192.168.1.1:3000",
+        "http://10.0.0.1:3000",
+        "http://0.0.0.0:3000",
+        "http://127.0.0.2:3000",
+        "http://[::2]:3000",
+        "http://[::]:3000",
+        // Malformed, zero, out-of-range, and plus-signed ports
+        "http://127.0.0.1:+3000",
+        "http://localhost:+5173",
+        "http://[::1]:+8080",
+        "http://127.0.0.1:0",
+        "http://localhost:0",
+        "http://[::1]:0",
+        "http://127.0.0.1:65536",
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1:-1",
+        "http://127.0.0.1:",
+        "http://127.0.0.1:abc",
+        "http://127.0.0.1:80:80",
+        "http://[::1",
+        "http://[::1]evil:8080",
+        "http://:3000",
+        // Userinfo spoofing
+        "http://localhost@evil.com",
+        "https://localhost@evil.com",
+        "http://127.0.0.1@evil.com",
+        "http://127.0.0.1:80@evil.com",
+        "http://user:pass@127.0.0.1:3000",
+        "http://[::1]@evil.com",
+        // Blocked / non-HTTP / empty origins
+        "",
+        "   ",
+        "http://",
+        "https://",
+        "devtools://devtools",
+        "chrome://settings",
+        "chrome-extension://abcdefghijklmnop",
+        "about:blank",
+        "javascript:alert(1)",
+        "ftp://127.0.0.1:21",
+        "ws://127.0.0.1:9222",
+    ];
+
+    for bad_origin in malicious_dev_origins {
+        // Even when the target URL matches the malicious dev_host_origin verbatim (or with /app),
+        // it MUST be rejected across all target types.
+        let candidate_urls = [bad_origin.to_string(), format!("{bad_origin}/app")];
+        for target_type in ["page", "webview", "iframe"] {
+            for url in &candidate_urls {
+                let target = make_target(target_type, url, true);
+                assert_eq!(
+                    classify_target_with_dev_origin(&target, None, Some(bad_origin)),
+                    None,
+                    "malicious dev_host_origin '{bad_origin}' MUST be rejected for {target_type} '{url}'"
+                );
+            }
+        }
     }
 }
 
@@ -344,16 +579,21 @@ fn classify_target_rejects_external_origins_spoofing_and_blocked_schemes() {
 #[test]
 fn classify_target_rejects_plus_signed_ports() {
     // RFC 3986 section 3.2.3: port = *DIGIT; leading '+' is NOT a valid port syntax.
-    for url in [
-        "http://127.0.0.1:+8080/app",
-        "http://localhost:+3000/app",
-        "http://[::1]:+5173/app",
+    for (origin, url) in [
+        ("http://127.0.0.1:+8080", "http://127.0.0.1:+8080/app"),
+        ("http://localhost:+3000", "http://localhost:+3000/app"),
+        ("http://[::1]:+5173", "http://[::1]:+5173/app"),
     ] {
         let target = make_target("page", url, true);
         assert_eq!(
             classify_target(&target, None),
             None,
             "RFC 3986 forbids '+' sign in port for '{url}'"
+        );
+        assert_eq!(
+            classify_target_with_dev_origin(&target, None, Some(origin)),
+            None,
+            "RFC 3986 forbids '+' sign in dev_host_origin '{origin}'"
         );
     }
 }
@@ -415,26 +655,47 @@ fn classify_target_blocks_gateway_self_injection_without_port_prefix_false_posit
                 None,
                 "must block self-injection (trailing slash gateway) on {target_type} '{self_url}'"
             );
+            // Even when dev_host_origin == gateway_origin (with casing/trailing-slash variance),
+            // self-injection MUST ALWAYS be blocked!
+            for same_dev in [
+                "http://127.0.0.1:4567",
+                "http://127.0.0.1:4567/",
+                "HTTP://127.0.0.1:4567/",
+            ] {
+                assert_eq!(
+                    classify_target_with_dev_origin(&t, gateway, Some(same_dev)),
+                    None,
+                    "must block self-injection even when dev_host_origin=='{same_dev}' matches gateway on {target_type} '{self_url}'"
+                );
+                assert_eq!(
+                    classify_target_with_dev_origin(&t, gateway_trailing, Some(same_dev)),
+                    None,
+                    "must block self-injection even when dev_host_origin=='{same_dev}' matches trailing-slash gateway on {target_type} '{self_url}'"
+                );
+            }
         }
     }
 
-    // Distinct port sharing prefix `4567` MUST NOT be falsely excluded!
+    // Distinct port sharing prefix `4567` MUST NOT be falsely excluded by gateway_origin
+    // when explicitly allowlisted as dev_host_origin!
+    let dev_45678 = Some("http://127.0.0.1:45678");
     let other_port_page = make_target("page", "http://127.0.0.1:45678/workbench", true);
     assert_eq!(
-        classify_target(&other_port_page, gateway),
+        classify_target_with_dev_origin(&other_port_page, gateway, dev_45678),
         Some(TargetRole::Primary)
     );
 
     let other_port_iframe = make_target("iframe", "http://127.0.0.1:45678/panel", false);
     assert_eq!(
-        classify_target(&other_port_iframe, gateway),
+        classify_target_with_dev_origin(&other_port_iframe, gateway, dev_45678),
         Some(TargetRole::SubPanel)
     );
 
-    // Different scheme on same port is a different origin.
+    // Different scheme on same port is a different origin when explicitly allowlisted as dev_host_origin.
+    let dev_https_4567 = Some("https://127.0.0.1:4567");
     let https_same_port = make_target("page", "https://127.0.0.1:4567/workbench", true);
     assert_eq!(
-        classify_target(&https_same_port, gateway),
+        classify_target_with_dev_origin(&https_same_port, gateway, dev_https_4567),
         Some(TargetRole::Primary)
     );
 }

@@ -11,8 +11,8 @@
   --ap-hairline: rgba(255, 255, 255, 0.085);
   --ap-hairline-strong: rgba(255, 255, 255, 0.15);
   --ap-radius-ctrl: 3px;
-  --ap-font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --ap-font-mono: ui-monospace, 'JetBrains Mono', 'Cascadia Code', monospace;
+  --ap-font-sans: 'Google Sans', 'Google Sans Text', 'Noto Sans SC', 'Noto Sans CJK SC', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --ap-font-mono: 'Maple Mono', 'Maple Mono NF CN', 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, monospace;
 
   color: var(--ap-ink-primary);
   font-family: var(--ap-font-sans);

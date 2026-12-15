@@ -203,10 +203,15 @@ fn is_strict_loopback_http(url: &str) -> bool {
 }
 
 fn is_local_workbench_url(url: &str) -> bool {
-    url.starts_with("vscode-file://")
-        || url.starts_with("app://")
-        || url.starts_with("file://")
-        || is_strict_loopback_http(url)
+    url.starts_with("vscode-file://") || url.starts_with("app://") || url.starts_with("file://")
+}
+
+fn is_allowed_dev_origin(url: &str, dev_host_origin: Option<&str>) -> bool {
+    let Some(dev) = dev_host_origin else {
+        return false;
+    };
+    let norm = dev.trim().trim_end_matches('/').to_ascii_lowercase();
+    is_strict_loopback_http(&norm) && matches_origin(url, &norm)
 }
 
 fn matches_origin(url: &str, origin: &str) -> bool {
@@ -235,8 +240,14 @@ fn is_local_subpanel_scheme(url: &str) -> bool {
 /// Classify a CDP target into `Primary` workbench, `SubPanel` local webview/OOPIF, or ineligible.
 ///
 /// Security invariant: NEVER inject the Apogee loopback session token into external internet
-/// origins (`https://...` / non-loopback `http://...`) or DevTools/extension internals.
-pub fn classify_target(t: &CdpTarget, gateway_origin: Option<&str>) -> Option<TargetRole> {
+/// origins, arbitrary `http(s)://localhost:*` pages (e.g., Antigravity's built-in Browser previewing
+/// third-party local dev servers), or DevTools/extension internals. Loopback HTTP origins are only
+/// accepted when explicitly allowlisted via `dev_host_origin` (`APOGEE_DEV_HOST_ORIGIN`).
+pub fn classify_target_with_dev_origin(
+    t: &CdpTarget,
+    gateway_origin: Option<&str>,
+    dev_host_origin: Option<&str>,
+) -> Option<TargetRole> {
     let url = t.url.trim().to_ascii_lowercase();
     if is_blocked_scheme(&url) {
         return None;
@@ -247,18 +258,20 @@ pub fn classify_target(t: &CdpTarget, gateway_origin: Option<&str>) -> Option<Ta
         return None;
     }
 
+    let trusted_workbench = is_local_workbench_url(&url) || is_allowed_dev_origin(&url, dev_host_origin);
+
     match t.target_type.as_str() {
         "page" => {
             if is_local_subpanel_scheme(&url) {
                 Some(TargetRole::SubPanel)
-            } else if is_local_workbench_url(&url) {
+            } else if trusted_workbench {
                 Some(TargetRole::Primary)
             } else {
                 None
             }
         }
         "webview" | "iframe" => {
-            if is_local_subpanel_scheme(&url) || is_local_workbench_url(&url) {
+            if is_local_subpanel_scheme(&url) || trusted_workbench {
                 Some(TargetRole::SubPanel)
             } else {
                 None
@@ -266,6 +279,10 @@ pub fn classify_target(t: &CdpTarget, gateway_origin: Option<&str>) -> Option<Ta
         }
         _ => None,
     }
+}
+
+pub fn classify_target(t: &CdpTarget, gateway_origin: Option<&str>) -> Option<TargetRole> {
+    classify_target_with_dev_origin(t, gateway_origin, None)
 }
 
 /// Filter attachable Antigravity pages and local sub-panels exposed with direct WS debugger URLs.
@@ -348,15 +365,16 @@ pub async fn list_eligible_targets(port: u16) -> Result<Vec<CdpTarget>, CdpError
     Ok(all.into_iter().filter(is_eligible_target).collect())
 }
 
-pub async fn list_discovered_targets(
+pub async fn list_discovered_targets_with_dev_origin(
     port: u16,
     gateway_origin: Option<&str>,
+    dev_host_origin: Option<&str>,
 ) -> Result<Vec<DiscoveredTarget>, CdpError> {
     let all = fetch_json_list(port).await?;
     Ok(all
         .into_iter()
         .filter_map(|t| {
-            let role = classify_target(&t, gateway_origin)?;
+            let role = classify_target_with_dev_origin(&t, gateway_origin, dev_host_origin)?;
             Some(DiscoveredTarget {
                 id: t.id,
                 target_type: t.target_type,
@@ -367,6 +385,13 @@ pub async fn list_discovered_targets(
             })
         })
         .collect())
+}
+
+pub async fn list_discovered_targets(
+    port: u16,
+    gateway_origin: Option<&str>,
+) -> Result<Vec<DiscoveredTarget>, CdpError> {
+    list_discovered_targets_with_dev_origin(port, gateway_origin, None).await
 }
 
 /// Generate the `< 1.5 KB` CDP bootstrap script that mounts `@apogee/kernel` from the local gateway.

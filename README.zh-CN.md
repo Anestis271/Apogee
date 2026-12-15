@@ -9,8 +9,8 @@
 ## 核心理念
 
 1. **100% 纯本地、离线优先**：零第三方 AI API 功能，零外发 LLM 代理，零 API Key 存储库。
-2. **原生几何继承，光学与材质升维**：完整尊重 Antigravity 的原生几何规范（圆角、控件尺寸、间距与布局节奏），专注提升 **配色（Palette）**、**全窗背景舞台（Stage：静态图 / 视频 / Wallpaper Engine / 原生引导页光效 / 字符海波纹）**、**双区独立材质（内容深池区 vs 壳体框架区独立调节不透明度与模糊）**、**OKLCH/HCT 自适应取色** 以及 **Variable Font 中英文字体体系**（`Google Sans` + `Noto Sans SC` VF）。
-3. **单一原生二进制内核（零 Node.js 运行时依赖）**：单个 Rust 守护进程（`apogee-daemon`，常驻内存约 8–15 MiB）统一负责多目标 CDP 挂载（主工作台 + Swarm UI 等独立子面板）、回环认证 HTTP/WS 网关、本地遥测、纯 Rust Git 内联 Diff（`similar` + `gix`），并通过 Antigravity 原生 `sidecar.json` 托管生命周期。
+2. **原生几何继承，光学与材质升维**：完整尊重 Antigravity 的原生几何规范（圆角、控件尺寸、间距与布局节奏），专注提升 **配色（Palette）**、**全窗背景舞台（Stage：静态图 / 视频 / Wallpaper Engine / 原生引导页光效 / 字符海波纹）**、**双区独立材质（内容深池区 vs 壳体框架区独立调节不透明度与模糊）**、**OKLCH 自适应取色** 以及 **Variable Font 字体体系**（`Maple Mono` 等宽 + Win/Linux `Noto Sans SC` VF + macOS 原生 `PingFang SC`）。
+3. **单一原生二进制内核（零 Node.js 运行时依赖）**：单个 Rust 守护进程（`apogee-daemon`，常驻内存约 8–15 MiB）统一负责多目标 CDP 挂载（主工作台 + Swarm UI 等独立子面板）、回环认证 HTTP/WS 网关、本地遥测、纯 Rust Git 内联 Diff（`similar`，M3 接入 `gix` HEAD 读取），并通过 Antigravity 原生 `sidecar.json` 托管生命周期。
 4. **真正的物理进程与运行时隔离（`0 FPS` 硬停帧）**：重负载视觉与媒体任务（`apogee-wallpaper`）运行在**独立 OS 子进程**中——关闭时 `0 B` 内存、`0%` CPU；流式输出、滚动、窗口失焦或隐藏时由 `PerfGovernor` 瞬间强制降至 **`0 FPS`**。
 5. **90% 静默克制 + 10% 交互微惊喜**：日常界面克制耐看、专注阅读；在主动交互触点（如推理 Effort 阻尼滑块、Smooth Caret、Streaming Ink Fade、可选像素伴侣）提供克制而精巧的反馈。明确排除 Context Vial 液柱与 3D 键盘模型选择器。
 

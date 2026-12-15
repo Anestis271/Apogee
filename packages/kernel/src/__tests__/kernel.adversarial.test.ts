@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DomEventHub } from '../dom-hub';
+import { type BoxRect, DomEventHub } from '../dom-hub';
 import { HostAdapter, type HostSlotId } from '../host-adapter';
 import { GatewayModuleLoader } from '../module-loader';
 
@@ -28,6 +28,7 @@ describe('HostAdapter (adversarial)', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('ignores Apogee-owned elements even when they contain matching data-testid or roles', () => {
@@ -276,6 +277,7 @@ describe('DomEventHub (adversarial)', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('merges observer options across subscribers on the same Node and handles independent abort/disconnect', async () => {
@@ -478,6 +480,312 @@ describe('DomEventHub (adversarial)', () => {
     expect(cancelledIds).toContain(pendingId);
     expect(rafCallbacks.size).toBe(0);
     expect(postDisposeCalls).toEqual([]);
+  });
+
+  function setupManualRafAndResizeObserver() {
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const cancelledIds: number[] = [];
+
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback): number => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number): void => {
+      cancelledIds.push(id);
+      rafCallbacks.delete(id);
+    });
+
+    let roCallback: ResizeObserverCallback | null = null;
+    const observed: Element[] = [];
+    const unobserved: Element[] = [];
+    let disconnectCalls = 0;
+
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        roCallback = cb;
+      }
+      observe(target: Element): void {
+        observed.push(target);
+      }
+      unobserve(target: Element): void {
+        unobserved.push(target);
+      }
+      disconnect(): void {
+        disconnectCalls += 1;
+      }
+    }
+
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    const flushRaf = (): number => {
+      const batch = Array.from(rafCallbacks.values());
+      rafCallbacks.clear();
+      for (const fn of batch) fn(16);
+      return batch.length;
+    };
+
+    const triggerResizeObserver = (
+      entries: Array<{ target: Element; contentRect: { top: number; left: number; width: number; height: number } }>
+    ): void => {
+      expect(roCallback).not.toBeNull();
+      roCallback!(entries as unknown as ResizeObserverEntry[], {} as ResizeObserver);
+    };
+
+    return {
+      rafCallbacks,
+      cancelledIds,
+      observed,
+      unobserved,
+      getDisconnectCalls: () => disconnectCalls,
+      flushRaf,
+      triggerResizeObserver,
+    };
+  }
+
+  function mockElementRect(node: Element, rect: BoxRect): void {
+    vi.spyOn(node, 'getBoundingClientRect').mockImplementation(
+      () =>
+        ({
+          top: rect.top,
+          left: rect.left,
+          width: rect.width,
+          height: rect.height,
+          right: rect.left + rect.width,
+          bottom: rect.top + rect.height,
+          x: rect.left,
+          y: rect.top,
+          toJSON: () => ({}),
+        }) as DOMRect
+    );
+  }
+
+  it('observeResize delivers true getBoundingClientRect() viewport coords (not contentRect 0,0) batched in rAF read phase', () => {
+    const env = setupManualRafAndResizeObserver();
+    const hub = new DomEventHub();
+    const target = el('div');
+    document.body.appendChild(target);
+
+    let currentRect: BoxRect = { top: 140, left: 280, width: 300, height: 200 };
+    vi.spyOn(target, 'getBoundingClientRect').mockImplementation(
+      () =>
+        ({
+          ...currentRect,
+          right: currentRect.left + currentRect.width,
+          bottom: currentRect.top + currentRect.height,
+          x: currentRect.left,
+          y: currentRect.top,
+          toJSON: () => ({}),
+        }) as DOMRect
+    );
+
+    const ac = new AbortController();
+    const delivered: BoxRect[] = [];
+    const order: string[] = [];
+
+    hub.observeResize(
+      target,
+      (rect) => {
+        order.push('resize-read');
+        delivered.push(rect);
+      },
+      ac.signal
+    );
+
+    // Initial measurement is batched into rAF, NOT synchronous
+    expect(delivered).toHaveLength(0);
+    expect(env.flushRaf()).toBe(1);
+    expect(delivered).toEqual([{ top: 140, left: 280, width: 300, height: 200 }]);
+
+    // Now simulate ResizeObserver firing with local contentRect { top: 0, left: 0, width: 300, height: 200 }
+    // while true viewport getBoundingClientRect() has real non-zero offsets.
+    order.length = 0;
+    delivered.length = 0;
+    currentRect = { top: 140, left: 280, width: 300, height: 200 };
+
+    // Queue a write BEFORE ResizeObserver fires to verify observeResize executes in the rAF READ phase!
+    hub.scheduleWrite(() => order.push('write'));
+    env.triggerResizeObserver([
+      {
+        target,
+        contentRect: { top: 0, left: 0, width: 300, height: 200 },
+      },
+    ]);
+
+    // Must NOT invoke callback synchronously inside ResizeObserver callback
+    expect(delivered).toHaveLength(0);
+
+    env.flushRaf();
+    expect(order).toEqual(['resize-read', 'write']);
+    expect(delivered).toEqual([{ top: 140, left: 280, width: 300, height: 200 }]);
+    expect(delivered[0].top).not.toBe(0);
+    expect(delivered[0].left).not.toBe(0);
+
+    ac.abort();
+    hub.dispose();
+  });
+
+  it('observeResize refreshes viewport coordinates on window resize even when element dimensions stay constant', () => {
+    const env = setupManualRafAndResizeObserver();
+    const hub = new DomEventHub();
+    const target = el('div');
+    document.body.appendChild(target);
+
+    let currentRect: BoxRect = { top: 140, left: 280, width: 300, height: 200 };
+    vi.spyOn(target, 'getBoundingClientRect').mockImplementation(
+      () =>
+        ({
+          ...currentRect,
+          right: currentRect.left + currentRect.width,
+          bottom: currentRect.top + currentRect.height,
+          x: currentRect.left,
+          y: currentRect.top,
+          toJSON: () => ({}),
+        }) as DOMRect
+    );
+
+    const ac = new AbortController();
+    const delivered: BoxRect[] = [];
+    hub.observeResize(target, (rect) => delivered.push(rect), ac.signal);
+
+    env.flushRaf();
+    expect(delivered).toEqual([{ top: 140, left: 280, width: 300, height: 200 }]);
+
+    // Viewport shift WITHOUT changing element width/height (ResizeObserver does not fire)
+    currentRect = { top: 225, left: 415, width: 300, height: 200 };
+    window.dispatchEvent(new Event('resize'));
+
+    // Refresh must be batched via rAF, not synchronous
+    expect(delivered).toHaveLength(1);
+    expect(env.flushRaf()).toBe(1);
+    expect(delivered).toEqual([
+      { top: 140, left: 280, width: 300, height: 200 },
+      { top: 225, left: 415, width: 300, height: 200 },
+    ]);
+
+    ac.abort();
+    hub.dispose();
+  });
+
+  it('observeResize aborts subscribers cleanly, unobserves on last listener, and removes window resize + disconnects RO on dispose()', () => {
+    const env = setupManualRafAndResizeObserver();
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+
+    const hub = new DomEventHub();
+    const target = el('div');
+    document.body.appendChild(target);
+    mockElementRect(target, { top: 80, left: 120, width: 400, height: 250 });
+
+    const resizeAddCall = addSpy.mock.calls.find(([type]) => type === 'resize');
+    expect(resizeAddCall).toBeDefined();
+    const registeredWindowListener = resizeAddCall![1];
+
+    // Pre-aborted signal MUST NOT observe or schedule callbacks
+    const abortedCalls: BoxRect[] = [];
+    hub.observeResize(target, (r) => abortedCalls.push(r), AbortSignal.abort());
+    expect(env.observed).toHaveLength(0);
+    expect(abortedCalls).toHaveLength(0);
+
+    const acA = new AbortController();
+    const acB = new AbortController();
+    const callsA: BoxRect[] = [];
+    const callsB: BoxRect[] = [];
+
+    hub.observeResize(target, (r) => callsA.push(r), acA.signal);
+    hub.observeResize(target, (r) => callsB.push(r), acB.signal);
+
+    // Single ResizeObserver.observe() call per element even with multiple subscribers
+    expect(env.observed).toEqual([target]);
+
+    env.flushRaf();
+    expect(callsA).toEqual([{ top: 80, left: 120, width: 400, height: 250 }]);
+    expect(callsB).toEqual([{ top: 80, left: 120, width: 400, height: 250 }]);
+
+    // Aborting first subscriber stops its notifications WITHOUT calling unobserve()
+    acA.abort();
+    expect(env.unobserved).toHaveLength(0);
+
+    mockElementRect(target, { top: 96, left: 144, width: 400, height: 250 });
+    env.triggerResizeObserver([
+      { target, contentRect: { top: 0, left: 0, width: 400, height: 250 } },
+    ]);
+    env.flushRaf();
+
+    expect(callsA).toHaveLength(1);
+    expect(callsB).toHaveLength(2);
+    expect(callsB[1]).toEqual({ top: 96, left: 144, width: 400, height: 250 });
+
+    // Aborting last subscriber on target MUST call unobserve(target) and stop all notifications
+    acB.abort();
+    expect(env.unobserved).toEqual([target]);
+
+    window.dispatchEvent(new Event('resize'));
+    expect(env.rafCallbacks.size).toBe(0);
+    expect(callsA).toHaveLength(1);
+    expect(callsB).toHaveLength(2);
+
+    // Subscribe to a second element and then dispose() before frame fires
+    const target2 = el('div');
+    document.body.appendChild(target2);
+    mockElementRect(target2, { top: 10, left: 20, width: 50, height: 60 });
+    const ac2 = new AbortController();
+    const calls2: BoxRect[] = [];
+    hub.observeResize(target2, (r) => calls2.push(r), ac2.signal);
+    expect(env.rafCallbacks.size).toBe(1);
+    const pendingRafId = Array.from(env.rafCallbacks.keys())[0];
+
+    hub.dispose();
+
+    expect(env.getDisconnectCalls()).toBe(1);
+    expect(env.cancelledIds).toContain(pendingRafId);
+    expect(env.rafCallbacks.size).toBe(0);
+    expect(
+      removeSpy.mock.calls.some(
+        ([type, listener]) => type === 'resize' && listener === registeredWindowListener
+      )
+    ).toBe(true);
+
+    // Post-dispose window resize MUST NOT schedule rAF or invoke callbacks
+    window.dispatchEvent(new Event('resize'));
+    expect(env.rafCallbacks.size).toBe(0);
+    expect(calls2).toHaveLength(0);
+
+    // Idempotent second dispose()
+    expect(() => hub.dispose()).not.toThrow();
+  });
+
+  it('observeResize invalidates cached rect after last subscriber aborts so re-subscribing after layout shift does not deliver stale coords', () => {
+    const env = setupManualRafAndResizeObserver();
+    const hub = new DomEventHub();
+    const target = el('div');
+    document.body.appendChild(target);
+
+    mockElementRect(target, { top: 100, left: 50, width: 300, height: 200 });
+    const ac1 = new AbortController();
+    const calls1: BoxRect[] = [];
+    hub.observeResize(target, (r) => calls1.push(r), ac1.signal);
+    env.flushRaf();
+    expect(calls1).toEqual([{ top: 100, left: 50, width: 300, height: 200 }]);
+
+    // Last subscriber leaves -> target is unobserved and no longer tracked
+    ac1.abort();
+    expect(env.unobserved).toEqual([target]);
+
+    // Target moves while unobserved
+    mockElementRect(target, { top: 320, left: 480, width: 300, height: 200 });
+
+    // New subscriber attaches later -> MUST receive fresh viewport coordinates, never stale cached ones
+    const ac2 = new AbortController();
+    const calls2: BoxRect[] = [];
+    hub.observeResize(target, (r) => calls2.push(r), ac2.signal);
+    env.flushRaf();
+
+    expect(calls2).toEqual([{ top: 320, left: 480, width: 300, height: 200 }]);
+
+    ac2.abort();
+    hub.dispose();
   });
 });
 

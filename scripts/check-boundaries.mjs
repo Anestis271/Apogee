@@ -72,13 +72,26 @@ for (const file of walk(PACKAGES_DIR)) {
   }
 
   if (isPlugin) {
+    const pluginsRoot = path.join(PACKAGES_DIR, 'plugins');
     const pluginName = rel.split(path.sep)[2];
     for (const m of src.matchAll(IMPORT_SPEC_RE)) {
       const spec = m[2];
-      if (
+      let isCrossPlugin =
         spec.includes('/plugins/') ||
-        (spec.startsWith('@apogee/plugin-') && !spec.endsWith(pluginName))
-      ) {
+        (spec.startsWith('@apogee/plugin-') && !spec.endsWith(pluginName));
+
+      if (!isCrossPlugin && spec.startsWith('.')) {
+        const resolved = path.resolve(path.dirname(file), spec);
+        const relFromPlugins = path.relative(pluginsRoot, resolved);
+        if (relFromPlugins && !relFromPlugins.startsWith('..') && !path.isAbsolute(relFromPlugins)) {
+          const targetPlugin = relFromPlugins.split(path.sep)[0];
+          if (targetPlugin && targetPlugin !== pluginName) {
+            isCrossPlugin = true;
+          }
+        }
+      }
+
+      if (isCrossPlugin) {
         violations.push(`[Decoupling] Cross-plugin import '${spec}' forbidden in ${rel}`);
       }
     }

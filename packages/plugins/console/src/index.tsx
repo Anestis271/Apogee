@@ -336,10 +336,30 @@ const consolePlugin: ApogeePlugin = {
       signal
     );
 
+    const resolveEffectivePalette = (nextCfg: ApogeeConfig): PaletteId => {
+      const chosen = nextCfg.theme.palette;
+      if (!nextCfg.theme.followHostScheme) return chosen;
+      const scheme = ctx.host.detectHostColorScheme();
+      const isLight = chosen === 'alabaster-light' || chosen === 'porcelain-cool';
+      if (scheme === 'light' && !isLight) {
+        return chosen === 'graphite-warm' ? 'alabaster-light' : 'porcelain-cool';
+      }
+      if (scheme === 'dark' && isLight) {
+        return chosen === 'alabaster-light' ? 'graphite-warm' : 'zenith-dark';
+      }
+      return chosen;
+    };
+
     const syncPaletteAttr = (nextCfg: ApogeeConfig) => {
-      hostEl.setAttribute('data-palette', nextCfg.theme.palette);
+      hostEl.setAttribute('data-palette', resolveEffectivePalette(nextCfg));
     };
     syncPaletteAttr(ctx.getConfig());
+    ctx.domHub.observeMutations(
+      document.documentElement,
+      { attributes: true },
+      () => syncPaletteAttr(ctx.getConfig()),
+      signal
+    );
     this.onConfig = (nextCfg) => {
       syncPaletteAttr(nextCfg);
       setCfg(nextCfg);

@@ -85,29 +85,48 @@ export class DomEventHub {
   private readonly readQueue: Array<() => void> = [];
   private readonly writeQueue: Array<() => void> = [];
   private readonly resizeObserver: ResizeObserver | null;
+  private readonly onWindowResize: () => void;
   private rafId = 0;
 
   constructor() {
     this.resizeObserver =
       typeof ResizeObserver === 'function'
         ? new ResizeObserver((entries) => {
+            const targets = new Set<Element>();
             for (const entry of entries) {
-              const target = entry.target;
-              const cr = entry.contentRect;
-              const rect: BoxRect = {
-                width: cr.width,
-                height: cr.height,
-                top: cr.top,
-                left: cr.left,
-              };
-              this.rectCache.set(target, rect);
-              const subs = this.resizeListeners.get(target);
-              if (subs) {
-                for (const fn of subs) fn(rect);
+              if (this.resizeListeners.has(entry.target)) {
+                targets.add(entry.target);
               }
+            }
+            if (targets.size > 0) {
+              this.scheduleRectRefresh(targets);
             }
           })
         : null;
+
+    this.onWindowResize = () => {
+      if (this.resizeListeners.size > 0) {
+        this.scheduleRectRefresh(Array.from(this.resizeListeners.keys()));
+      }
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', this.onWindowResize, { passive: true });
+    }
+  }
+
+  private scheduleRectRefresh(targets: Iterable<Element>): void {
+    const batch = Array.from(targets);
+    this.scheduleRead(() => {
+      for (const el of batch) {
+        if (!el.isConnected) continue;
+        const subs = this.resizeListeners.get(el);
+        if (!subs || subs.size === 0) continue;
+        const r = el.getBoundingClientRect();
+        const box: BoxRect = { width: r.width, height: r.height, top: r.top, left: r.left };
+        this.rectCache.set(el, box);
+        for (const fn of subs) fn(box);
+      }
+    });
   }
 
   /** Subscribe to an element's dimensions without calling `getBoundingClientRect()` in hot loops. */
@@ -142,6 +161,7 @@ export class DomEventHub {
         s.delete(cb);
         if (s.size === 0) {
           this.resizeListeners.delete(el);
+          this.rectCache.delete(el);
           this.resizeObserver?.unobserve(el);
         }
       },
@@ -234,11 +254,17 @@ export class DomEventHub {
   }
 
   dispose(): void {
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('resize', this.onWindowResize);
+    }
     if (this.rafId !== 0) {
       cancelAnimationFrame(this.rafId);
       this.rafId = 0;
     }
     this.resizeObserver?.disconnect();
+    for (const el of this.resizeListeners.keys()) {
+      this.rectCache.delete(el);
+    }
     this.resizeListeners.clear();
     for (const slot of this.mutationSlots.values()) {
       slot.observer.disconnect();

@@ -1,9 +1,10 @@
 mod worker;
 
 use apogee_cdp::{
-    CdpSession, DiscoveredTarget, HostFsmState, TargetRole, classify_target,
-    discover_active_endpoint, discover_active_port, list_discovered_targets,
+    CdpSession, DiscoveredTarget, HostFsmState, TargetRole, classify_target_with_dev_origin,
+    discover_active_endpoint, discover_active_port, list_discovered_targets_with_dev_origin,
 };
+use apogee_daemon::media::build_media_response;
 use apogee_daemon::security::{AuthQuery, verify_loopback_request};
 use apogee_git::compute_repo_file_diff;
 use apogee_platform::{config_dir, current_rss_kb, is_safe_media_path, platform_id, write_file_atomic};
@@ -25,8 +26,6 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::fs::File;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, RwLock, broadcast, watch};
 use tracing::{info, warn};
@@ -151,64 +150,8 @@ async fn handle_media_file(
     if !is_safe_media_path(&candidate) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Ok(mut file) = File::open(&candidate).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let Ok(meta) = file.metadata().await else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let total_len = meta.len();
-    let mime = mime_guess::from_path(&candidate).first_or_octet_stream();
-
-    // Parse single HTTP Range header (`bytes=start-end`) capped at 4 MiB per chunk.
-    let (start, end, is_partial) = if let Some(range_hdr) = headers.get(header::RANGE).and_then(|v| v.to_str().ok())
-        && let Some(spec) = range_hdr.strip_prefix("bytes=")
-    {
-        let mut parts = spec.splitn(2, '-');
-        let s = parts.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-        let max_chunk_end = s.saturating_add(4 * 1024 * 1024 - 1).min(total_len.saturating_sub(1));
-        let e = parts
-            .next()
-            .filter(|v| !v.is_empty())
-            .and_then(|v| v.parse::<u64>().ok())
-            .map(|v| v.min(total_len.saturating_sub(1)))
-            .unwrap_or(max_chunk_end);
-        if s >= total_len || s > e {
-            return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
-        }
-        (s, e, true)
-    } else {
-        let e = total_len.saturating_sub(1).min(8 * 1024 * 1024 - 1);
-        (0, e, false)
-    };
-
-    let read_len = (end.saturating_sub(start) + 1) as usize;
-    if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
-    let mut buf = vec![0u8; read_len];
-    if file.read_exact(&mut buf).await.is_err() {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
-
-    let mut resp = Response::new(axum::body::Body::from(buf));
-    *resp.status_mut() = if is_partial {
-        StatusCode::PARTIAL_CONTENT
-    } else {
-        StatusCode::OK
-    };
-    resp.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_str(mime.as_ref()).unwrap_or(HeaderValue::from_static("application/octet-stream")),
-    );
-    resp.headers_mut()
-        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    if is_partial
-        && let Ok(cr) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total_len}"))
-    {
-        resp.headers_mut().insert(header::CONTENT_RANGE, cr);
-    }
-    resp
+    let range_hdr = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    build_media_response(&candidate, range_hdr).await
 }
 
 async fn handle_ws_upgrade(
@@ -406,6 +349,7 @@ async fn run_cdp_supervisor(
 ) {
     let mut fsm = HostFsmState::Idle;
     let mut browser_conn: Option<(String, Arc<CdpSession>)> = None;
+    let dev_host_origin = std::env::var("APOGEE_DEV_HOST_ORIGIN").ok();
 
     loop {
         if *shutdown_rx.borrow() {
@@ -416,8 +360,12 @@ async fn run_cdp_supervisor(
             let mut merged: HashMap<String, DiscoveredTarget> = HashMap::new();
             let mut discovery_ok = false;
 
-            if let Ok(direct_targets) =
-                list_discovered_targets(endpoint.port, Some(&gateway_origin)).await
+            if let Ok(direct_targets) = list_discovered_targets_with_dev_origin(
+                endpoint.port,
+                Some(&gateway_origin),
+                dev_host_origin.as_deref(),
+            )
+            .await
             {
                 discovery_ok = true;
                 for t in direct_targets {
@@ -455,7 +403,11 @@ async fn run_cdp_supervisor(
                             discovery_ok = true;
                             active_browser_session = Some(Arc::clone(&bs));
                             for raw in raw_targets {
-                                if let Some(role) = classify_target(&raw, Some(&gateway_origin)) {
+                                if let Some(role) = classify_target_with_dev_origin(
+                                    &raw,
+                                    Some(&gateway_origin),
+                                    dev_host_origin.as_deref(),
+                                ) {
                                     merged.entry(raw.id.clone()).or_insert(DiscoveredTarget {
                                         id: raw.id,
                                         target_type: raw.target_type,

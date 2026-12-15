@@ -3,26 +3,28 @@
 > **English** | [简体中文](./ARCHITECTURE.zh-CN.md)
 >
 > **Clean-Room Specification · MIT License · Cross-Platform (Windows / macOS / Linux)**
+>
+> **Implementation Status**: Sections and topology items are explicitly tagged `[Implemented]`, `[Stub]`, or `[Planned M1/M2/M3/M4]` to distinguish current code from the Milestone 1–4 target architecture.
 
 ---
 
 ## 1. Non-Negotiable Architectural Principles & Invariants
 
-1. **100% Clean-Room MIT & Offline-First**: Zero third-party AI APIs (no Thought Translator, Prompt Suggester, Prompt Enhancer, outbound LLM proxies, or API key vaults). Never copy GPL-3.0/GPLv2 code or assets from other Antigravity/desktop themes.
+1. **100% Clean-Room MIT & Offline-First**: Zero third-party AI APIs (no Thought Translator, Prompt Suggester, Prompt Enhancer, outbound LLM proxies, or API key vaults). Never copy GPL-3.0/GPLv2 code or assets (nor bundle GPL-compiled binaries like `ffmpeg`).
 2. **Zero Runtime Compilers**: All TypeScript, SolidJS, and CSS assets are pre-compiled at build time (Vite + Lightning CSS) and embedded into `apogee-daemon` via `rust-embed` with `ETag` caching.
 3. **Two-Boundary Decoupling**:
    - **Out-of-process isolation (OS level)**: Heavy/platform-specific workers (`apogee-wallpaper`) run as independent child processes supervised by `apogee-daemon`. Disabled = process not spawned (`0 B` RAM, `0%` CPU).
-   - **In-renderer isolation (Plugin Contract level)**: Every frontend capability is an independent module under `packages/plugins/*` with zero cross-plugin imports, interacting strictly through the thin `@apogee/kernel` (`HostAdapter`, `DomEventHub`, `PerfGovernor`, `GatewayModuleLoader`, `PluginRegistry`, `RpcClient`).
+   - **In-renderer isolation (Plugin Contract level)**: Every frontend capability is an independent module under `packages/plugins/*` with zero cross-plugin imports, interacting strictly through `@apogee/kernel` (`HostAdapter`, `DomEventHub`, `PerfGovernor`, `GatewayModuleLoader`, `PluginRegistry`, `RpcClient`).
 4. **Zero Host Binary Patching**: Never modifies `app.asar`, host binaries, or opens host SQLite DBs for write. Connects solely via local loopback CDP (`127.0.0.1` + `--remote-debugging-port=0`).
-5. **Static Boundary Fitness Gate (`node scripts/check-boundaries.mjs`)**:
-   - **Zero** cross-plugin imports (`packages/plugins/A` must NEVER import `packages/plugins/B`).
-   - **Zero** raw Antigravity selectors (`data-testid=`) outside `packages/kernel/src/host-adapter.ts`.
+5. **Static Boundary Fitness Gate (`node scripts/check-boundaries.mjs`) `[Implemented]`**:
+   - **Zero** cross-plugin imports (static, dynamic `import()`, or relative path traversal like `../../other-plugin`).
+   - **Zero** raw Antigravity selectors (`data-testid=` / `.agy-`) outside `packages/kernel/src/host-adapter.ts` across all production `.ts`, `.tsx`, and `.css` files under `packages/`.
    - **Zero** `new MutationObserver` outside `packages/kernel/src/dom-hub.ts`.
-   - **Zero** `innerHTML` / `outerHTML` / `insertAdjacentHTML` writes (Trusted Types & XSS safety).
+   - **Zero** unsafe HTML write sinks (`innerHTML` / `outerHTML` / `insertAdjacentHTML`) in production `packages/` (Trusted Types & XSS safety).
 6. **Zero Visual Performance Contamination**:
    - Never apply live `backdrop-filter` directly onto scrolling conversation lists or chat bubbles.
-   - Never read video pixels on the renderer main thread or mutate `:root` CSS vars on a high-frequency timer.
-   - Dynamic stages (video, WE, ambient glow, character sea ripple) and mascot MUST drop to `0 FPS` whenever `PerfGovernor` enters `streaming`, `scrolling`, `blurred`, or `hidden`.
+   - Never read video/canvas pixels on the renderer main thread (`getImageData` strictly forbidden) or animate `:root` CSS vars on a high-frequency timer.
+   - Dynamic stages (video, WE, ambient glow, character sea ripple) and mascot drop to `0 FPS` whenever `PerfGovernor` enters `streaming`, `scrolling`, `blurred`, or `hidden` (enabled by default; see §4 for override semantics).
 
 ---
 
@@ -31,39 +33,41 @@
 ```text
 ┌───────────────────────────────────────────────────────────────────────────┐
 │  apogee-daemon (Single Rust Binary · ~8–15 MB RSS · <10 ms Cold Start)    │
-│  ├─ apogee-cdp        : Multi-target discovery (Primary + SubPanel),      │
-│  │                      flat Browser-WS attach, <1.5 KB bootstrap,        │
+│  ├─ apogee-cdp        [Implemented]: Multi-target discovery (Primary +    │
+│  │                      SubPanel), flat Browser-WS attach, <1.5 KB boot,  │
 │  │                      zero-residue shutdown teardown                    │
-│  ├─ axum Gateway      : 127.0.0.1 ephemeral port, per-boot CSPRNG token   │
-│  │    ├─ GET  /assets/*   (ETag cached ESM/CSS/VF fonts)                  │
-│  │    ├─ GET  /ws         (Authenticated JSON RPC + Shutdown broadcast)   │
-│  │    └─ GET  /media/*    (Zero-copy HTTP 206 Range for Omni/Stage)       │
-│  ├─ apogee-protocol   : SSOT Config + RPC types (ts-rs -> generated-types)│
-│  ├─ apogee-platform   : Win (windows-rs) / macOS (objc2) / Linux (xdg)    │
-│  ├─ apogee-telemetry  : Passive local quota & token readout (numeric HUD) │
-│  ├─ apogee-git        : Pure Rust inline diff (gix + similar, 0 git fork) │
-│  └─ WorkerSupervisor  : On-demand spawns/kills `apogee-wallpaper`         │
+│  ├─ axum Gateway      [Implemented]: 127.0.0.1:0, 256-bit CSPRNG token    │
+│  │    ├─ GET /assets/*    (ETag cached embedded ESM/CSS)                  │
+│  │    ├─ GET /fonts/*     [Planned M1] (Streaming external VF fonts)      │
+│  │    ├─ GET /ws          (Authenticated JSON RPC + Shutdown broadcast)   │
+│  │    └─ GET /media/file  (Constant-64KiB streaming 200 OK & 206 Range)   │
+│  ├─ apogee-protocol   [Implemented]: SSOT Config + RPC (ts-rs -> TS)      │
+│  ├─ apogee-platform   [Implemented; OS hooks M2/M4]: Paths, atomic write, │
+│  │                      RSS probe, media path guard; future Win/Mac/Linux │
+│  ├─ apogee-telemetry  [Stub -> M3]: Passive read-only local quota/tokens  │
+│  ├─ apogee-git        [Implemented; gix HEAD M3]: Pure Rust Myers diff    │
+│  └─ WorkerSupervisor  [Implemented]: On-demand spawns/kills worker        │
 └───────────────┬───────────────────────────────────────────┬───────────────┘
                 │ Local Loopback WS + HTTP                  │ Stdio JSON-RPC / Pipe
                 ▼                                           ▼
 ┌───────────────────────────────────────────┐ ┌─────────────────────────────┐
-│  Antigravity Electron Renderers           │ │  apogee-wallpaper (Worker)  │
+│  Antigravity Electron Renderers           │ │  apogee-wallpaper [Stub->M2]│
 │  [Primary Workbench + Isolated SubPanels] │ │  ├─ Static / Video resolver │
-│  ├─ <1.5 KB Bootstrap (role-tagged)       │ │  ├─ OKLCH/HCT Palette Gen   │
-│  └─ @apogee/kernel                        │ │  ├─ Dual-zone Pre-blur map  │
-│       ├─ GatewayModuleLoader (CSP Blob)   │ │  ├─ WE Scene Baker (MP4/AV1)│
-│       ├─ HostAdapter (DOM + Geom SSOT)    │ │  └─ Live Capture:           │
-│       ├─ DomEventHub (1 RO + merged MO)   │ │       Win: WGC (windows-rs) │
-│       ├─ PerfGovernor (Activity FSM)      │ │       Linux: WE / PipeWire  │
-│       └─ PluginRegistry (AbortController) │ │       macOS: SCKit / Video  │
+│  ├─ <1.5 KB Bootstrap (role-tagged)       │ │  ├─ Pure-Rust OKLCH Palette │
+│  └─ @apogee/kernel [Implemented]          │ │  ├─ Static Pre-blur baker   │
+│       ├─ GatewayModuleLoader (CSP Blob)   │ │  ├─ WE Video / Scene Capture│
+│       ├─ HostAdapter (DOM + Geom SSOT)    │ │  │   + Cross-fade Loop Bake │
+│       ├─ DomEventHub (RO+gBCR, merged MO) │ │  └─ Live Capture:           │
+│       ├─ PerfGovernor (7-state FSM)       │ │       Win: WGC (windows-rs) │
+│       └─ PluginRegistry (AbortController) │ │       Linux: linux-we/PW    │
 │            ├─ theme-optics   (Tier 0)     │ └─────────────────────────────┘
 │            ├─ console        (Tier 1*)    │
 │            ├─ host-i18n      (Tier 1)     │  * Primary surface only;
-│            ├─ telemetry-hud  (Tier 1*)    │    SubPanel targets (Swarm UI,
-│            ├─ effort-slider  (Tier 1*)    │    artifact webviews, OOPIFs)
-│            ├─ workbench      (Tier 1*)    │    mount satellite `theme-optics`
-│            ├─ omni-viewer    (Tier 1*)    │    + optional `host-i18n` only.
-│            ├─ chat-mode      (Tier 1*)    │
+│            ├─ telemetry-hud  (Tier 1* M3) │    SubPanel targets (Swarm UI,
+│            ├─ effort-slider  (Tier 1* M3) │    artifact webviews, OOPIFs)
+│            ├─ workbench      (Tier 1* M3) │    mount satellite `theme-optics`
+│            ├─ omni-viewer    (Tier 1* M3) │    + optional `host-i18n` only.
+│            ├─ chat-mode      (Tier 1* M3) │
 │            ├─ wallpaper      (Tier 2*)    │
 │            └─ mascot         (Tier 2*)    │
 └───────────────────────────────────────────┘
@@ -73,128 +77,139 @@
 
 ## 3. Bootstrap, Multi-Target CDP, Security & Shutdown Lifecycle
 
-### 3.1 Strict CDP Allowlist (`crates/apogee-cdp/src/lib.rs`)
-CDP is permanently restricted to:
-- `Target.*` (`Target.getTargets`, `Target.setDiscoverTargets`, `Target.attachToTarget`, `Target.detachFromTarget`; `Target.setAutoAttach` if needed for nested dual-layer OOPIFs)
-- `Page.addScriptToEvaluateOnNewDocument` & `Page.removeScriptToEvaluateOnNewDocument`
+### 3.1 Strict CDP Allowlist (`crates/apogee-cdp/src/lib.rs`) `[Implemented]`
+CDP is permanently restricted to the **exact 8 methods** below:
+- `Target.getTargets`, `Target.setDiscoverTargets`, `Target.attachToTarget`, `Target.detachFromTarget`
+- `Page.addScriptToEvaluateOnNewDocument`, `Page.removeScriptToEvaluateOnNewDocument`
 - `Runtime.evaluate`
 - `Browser.getVersion`
 
-Never touch `Network.*`, `Debugger.*`, `Fetch.*`, `Input.*`, `app.asar`, or host SQLite write locks.
+Never touch `Network.*`, `Debugger.*`, `Fetch.*`, `Input.*`, `app.asar`, host binaries, or host SQLite write locks.
 
-### 3.2 Multi-Target Attachment (Primary Workbench + Isolated Sub-Panels)
-Antigravity renders auxiliary panels (such as Swarm UI, MCP Apps, or artifact webviews) either inside same-origin `<iframe>`s or inside process-isolated `<webview>` / OOPIF `iframe` targets (`vscode-webview://`, `webview://`, `app://`, `plugin:`, loopback URLs).
-- **Discovery**: `apogee-cdp` parses both port and Browser WebSocket path (`/devtools/browser/...`) from `DevToolsActivePort`, merging `/json/list` with browser-level `Target.getTargets`.
-- **Classification & Token Safety**:
-  - `TargetRole::Primary`: Main workbench `page` targets.
-  - `TargetRole::SubPanel`: Local trusted `webview` / OOPIF `iframe` targets.
-  - **Hard Security Exclusion**: External internet origins (`https://...` / non-loopback `http://...`), `devtools://`, `chrome://`, `chrome-extension://`, and Apogee's own gateway origin are NEVER attached so the per-boot 256-bit `sessionToken` can never leak to third-party web pages.
-- **Satellite Mode on `SubPanel`**: Receives the same `< 1.5 KB` bootstrap tagged with `role: "sub-panel"`. Only `theme-optics` and (when `localizeSwarm` is enabled) `host-i18n` mount.
-- **Strict-CSP Sub-Panel Contingency**:
-  - Standard CSP fallback: `GatewayModuleLoader` transparently falls back from native ESM `import()` to authenticated `fetch()` + recursive relative-chunk `blob:` URL rewriting.
-  - Zero-network CSP fallback (if a sandboxed webview blocks all `127.0.0.1` `connect-src`/`ws:`): `apogee-daemon` can push compiled CSS + token attributes directly over the existing flat CDP session via `Runtime.evaluate` without adding any new CDP domain.
+> **Nested Dual-Layer OOPIF Review Gate (Milestone 1)**: If live Antigravity inspection confirms that Swarm UI or extension webviews use nested dual-layer OOPIFs invisible to `Target.getTargets`, expanding the allowlist to 9 methods (`Target.setAutoAttach`) requires an explicit security review enforcing: (1) `waitForDebuggerOnStart: false`, (2) adding a non-RPC event dispatch channel to `CdpSession`, (3) running `classify_target` on every `Target.attachedToTarget` event and immediately calling `Target.detachFromTarget` for every non-allowlisted target without injecting scripts.
 
-### 3.3 Loopback Security Contract (`axum` Middleware)
+### 3.2 Multi-Target Attachment & Token Isolation `[Implemented]`
+- **Discovery**: `apogee-cdp` parses both port and optional Browser WebSocket path (line 2: `/devtools/browser/...`) from `DevToolsActivePort`, merging `/json/list` with browser-level `Target.getTargets`.
+- **Classification & Strict `localhost` Exclusion**:
+  - `TargetRole::Primary`: Main workbench `page` targets using explicit Electron/host schemes (`vscode-file://`, `app://`, `file://`).
+  - `TargetRole::SubPanel`: Local trusted `webview` / OOPIF `iframe` targets (`vscode-webview://`, `webview://`, `plugin://`, `plugin:`, or trusted host schemes).
+  - **Hard Security Exclusion**: External internet origins AND **arbitrary `http(s)://localhost:*` / `127.0.0.1:*` / `[::1]:*` pages** are REJECTED by default so opening a local dev server inside Antigravity's built-in `Browser` pane can NEVER steal the 256-bit `sessionToken` or read local files via `/media/file`. Local HTTP workbench testing requires explicit opt-in via `APOGEE_DEV_HOST_ORIGIN` (strictly validated loopback origin). `devtools://`, `chrome://`, `chrome-extension://`, `about:`, `data:`, `blob:`, and Apogee's own gateway origin are always blocked.
+- **Satellite Mode on `SubPanel`**: Receives the `< 1.5 KB` bootstrap tagged with `role: "sub-panel"`. Only `theme-optics` and (when `localizeSwarm` is enabled) `host-i18n` mount.
+- **CSP Fallback Tiers**:
+  - *Tier 1 (Implemented)*: `GatewayModuleLoader` falls back from native ESM `import()` to authenticated `fetch()` (`X-Apogee-Token`) + recursive relative-chunk (`./`, `../`) `blob:` URL rewriting with concurrent cycle-deadlock prevention and `dispose()` cleanup. *(Bootstrap's own `kernel.js` fallback relies on `kernel.js` staying a single self-contained chunk with zero shared-chunk imports.)*
+  - *Tier 2 — Zero-Network Strict-CSP Sub-Panel Contingency `[Planned M1]`*: If a sandboxed webview blocks `127.0.0.1` in `connect-src`/`ws:`, daemon detects missing `/ws` `Hello` after timeout (or explicit error from `Runtime.evaluate`), switches that target to **Direct CSS Push Mode** over its flat CDP session: injects styles via `document.adoptedStyleSheets` (`new CSSStyleSheet()`, bypassing `style-src 'nonce-...'` without `<style>` tags), tracks the target in daemon state to push updated CSS tokens on `config_updated`, registers a cleanup hook for zero-residue teardown, and disables live `host-i18n` on disconnected sub-panels unless a static mini-dictionary is pushed.
+
+### 3.3 Loopback Security Contract (`crates/apogee-daemon/src/security.rs`) `[Implemented]`
 Every HTTP and WebSocket request to `127.0.0.1:<port>` passes fail-closed checks:
 1. **Loopback bind only**: Strictly binds `127.0.0.1:0` (OS-assigned ephemeral port).
-2. **`Host` header validation**: Must match `127.0.0.1:<port>` or `localhost:<port>`.
-3. **Cross-site rejection**: Rejects requests carrying `Sec-Fetch-Site: cross-site`.
-4. **Constant-time Token Check**: XOR-fold verification against the per-boot 256-bit CSPRNG token (`X-Apogee-Token` or query param).
-5. **Path canonicalization**: `/media/file` resolves `canonicalize()`, blocks credential/secret directories, and enforces bounded HTTP `206 Range` byte serving.
+2. **Strict single `Host` header**: Requires exactly ONE `Host` header matching `127.0.0.1:<port>`, `localhost:<port>`, or `[::1]:<port>` (RFC-strict digits-only port, rejecting duplicates, wrong ports, and `+port`).
+3. **Cross-site & Origin defense**: Rejects any `Sec-Fetch-Site: cross-site` header (including duplicates/comma lists) and rejects external, multi-origin, malformed, or duplicate `http(s)://` `Origin` headers while allowing Electron renderer origins (`vscode-file://`, `vscode-webview://`, `app://`, `file://`, `null`, strict loopback).
+4. **Constant-time Token Check**: Rejects duplicate `X-Apogee-Token` headers; compares header (taking strict precedence over query `token`) using XOR-fold constant-time equality against the per-boot 256-bit CSPRNG token.
+5. **Media Streaming & Path Canonicalization (`media.rs`)**: `/media/file` resolves `canonicalize()`, blocks credential/secret trees (`is_safe_media_path`), streams full `200 OK` responses in constant 64 KiB chunks (never truncating large static wallpapers), and serves single-range `206 Partial Content` chunks capped at 4 MiB (`416` on invalid/multi-range).
 
-### 3.4 Zero-Residue Teardown Lifecycle
-Every attached target stores its `CdpSession`, optional flat `sessionId`, and `Page.addScriptToEvaluateOnNewDocument` script `identifier`. On graceful daemon shutdown (`Ctrl+C` / exit):
+### 3.4 Zero-Residue Teardown Lifecycle `[Implemented]`
+Every attached target tracks its `CdpSession`, optional flat `sessionId`, and `Page.addScriptToEvaluateOnNewDocument` script `identifier`. On graceful daemon shutdown (`Ctrl+C`):
 1. CDP supervisor stops accepting new targets.
-2. Daemon broadcasts `ServerMessage::Shutdown` over `/ws` so connected kernels immediately abort reconnect timers and run `__apogeeTeardown()`.
-3. Daemon invokes `Page.removeScriptToEvaluateOnNewDocument`, `Runtime.evaluate(__apogeeTeardown)`, and `Target.detachFromTarget` in parallel across all attached targets (1.5s bounded timeout).
+2. Daemon broadcasts `ServerMessage::Shutdown` over `/ws` so connected kernels immediately cancel reconnect timers and invoke `__apogeeTeardown()`.
+3. Daemon runs `Page.removeScriptToEvaluateOnNewDocument`, `Runtime.evaluate(__apogeeTeardown)`, and `Target.detachFromTarget` in parallel across all attached targets (1.5s bounded timeout).
 4. `WallpaperSupervisor` stops `apogee-wallpaper` (`0 B` residual).
 
-### 3.5 RPC & Event Envelope (`apogee-protocol`)
-All Rust structs derive `Serialize`, `Deserialize`, and `ts_rs::TS` (`cargo test -p apogee-protocol export_bindings` -> `packages/generated-types`):
-- **Client → Daemon (`ClientMessage`)**: `hello { window_id, kernel_version, surface_role? }`, `get_config`, `patch_config { patch }`, `activity_changed { state }`, `wallpaper_command { command }`, `request_diff { request_id, repo_root, file_path, base_text }`, `ping { seq }`.
-- **Daemon → Client (`ServerMessage`)**: `welcome`, `config_updated`, `wallpaper_state`, `telemetry_snapshot`, `diff_result`, `pong`, `error`, `shutdown { reason }`.
+### 3.5 RPC, Protocol & Config Migration (`apogee-protocol`)
+All Rust structs derive `Serialize`, `Deserialize`, and `ts_rs::TS` (`cargo test -p apogee-protocol export_bindings` → `packages/generated-types`):
+- **Client → Daemon (`ClientMessage`) `[Implemented]`**: `hello { window_id, kernel_version, surface_role? }`, `get_config`, `patch_config { patch }`, `activity_changed { state }`, `wallpaper_command { command }`, `request_diff { request_id, repo_root, file_path, base_text }`, `ping { seq }`.
+- **Daemon → Client (`ServerMessage`) `[Implemented]`**: `welcome`, `config_updated`, `wallpaper_state`, `telemetry_snapshot`, `diff_result`, `pong`, `error`, `shutdown { reason }`.
+- **Planned Protocol Extensions `[Planned M1/M2]`**: `DualZoneMaterialConfig` (`wellOpacity`, `wellBlurPx`, `shellOpacity`, `shellBlurPx`, `blurStrategy`), extended `StageSource` (`OnboardingAmbientGlow`, `CharacterSeaRipple`), `PaletteId::Auto`, `AdaptivePalette { dark, light }` pushed via `ServerMessage::AdaptivePaletteUpdated`, and typography preferences.
+- **Schema Evolution Contract `[Planned M1]`**: Config structs MUST use `#[serde(default)]` at every level and explicit `schema_version` migration hooks in `load_or_default_config()` so upgrading `schema_version` (e.g., `1 → 2`) migrates valid user settings instead of silently resetting `config.json`.
 
 ---
 
-## 4. `PerfGovernor` State Machine & Tiered Arbitration
+## 4. `PerfGovernor` 7-State FSM & Multi-Window Arbitration
 
 ```text
-                 ┌───────────┐
-                 │  Hidden   │ (document.hidden === true)
-                 └─────▲─────┘
-                       │ visibilitychange
-                 ┌─────┴─────┐
-                 │  Blurred  │ (window blur)
-                 └─────▲─────┘
-                       │ focus / blur
-  ┌──────────┐   ┌─────┴─────┐   ┌───────────┐
-  │ Scrolling├───►   Active  ◄───┤ Streaming │
-  └────▲─────┘   └──▲─────┬──┘   └─────▲─────┘
-       │ wheel/     │     │ hysteresis │ host stream
-       │ scroll     │     │ 260–350ms  │ selector
-       └────────────┴──┬──┴────────────┘
-                       ▼
-                 ┌───────────┐
-                 │   Idle    │ (no input > 5s)
-                 └───────────┘
+                       ┌───────────┐
+                       │  Hidden   │ (document.hidden === true)
+                       └─────▲─────┘
+                             │ visibilitychange
+                       ┌─────┴─────┐
+                       │  Blurred  │ (window blur)
+                       └─────▲─────┘
+                             │ focus / blur
+  ┌──────────┐         ┌─────┴─────┐         ┌───────────┐
+  │ Scrolling├────────►│  Active   │◄────────┤ Streaming │
+  └────▲─────┘         └──▲──▲──┬──┘         └─────▲─────┘
+       │ wheel/     ┌─────┘  │  │ 5s no input      │ host stream
+       │ scroll     │        │  ▼                  │ selector
+       │      ┌─────┴─────┐  │ ┌───────────┐       │
+       │      │  Typing   │  │ │   Idle    │       │
+       │      └─────▲─────┘  │ └───────────┘       │
+       └────────────┴──keydown─────────────────────┘
 ```
 
 | Plugin Tier | Examples | `Active` | `Typing` | `Scrolling` / `Streaming` | `Idle` | `Blurred` / `Hidden` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Tier 0 (`core`)** | `theme-optics`, `HostAdapter`, `DomEventHub` | Full | Full | Full | Full | Minimal |
 | **Tier 1 (`workbench`)** | `console`, `host-i18n`, `telemetry-hud`, `effort-slider`, `workbench`, `omni-viewer`, `chat-mode` | Full | Full | Throttled non-critical reads (`i18n` skips chat body) | Full | Paused timers |
-| **Tier 2 (`ambient`)** | `wallpaper` (all Stage sources), `mascot`, `horizon-aura` | Normal FPS cap | Normal | **HARD PAUSE (`0 FPS`)** — worker & canvas suspend | Low FPS / Sleep | **HARD PAUSE (`0 FPS`)** |
+| **Tier 2 (`ambient`)** | `wallpaper` (all Stage sources), `mascot`, `horizon-aura` | Normal FPS cap | Normal | **HARD PAUSE (`0 FPS`)*** | Optional low-FPS cap / sleep hint | **HARD PAUSE (`0 FPS`)*** |
+
+*\*Default policy strictly suspends Tier-2 ambient rendering to `0 FPS` on `scrolling`/`streaming`/`blurred`/`hidden`. Explicit user override flags (`pauseOnStreaming`, `pauseOnBlur`) exist in `WallpaperConfig` / `MascotConfig` for opt-out benchmarking only and default to `true`.*
+
+- **Multi-Window Aggregation `[Planned M1]`**: Antigravity supports multiple concurrent primary windows. `apogee-daemon` MUST track `ActivityState` per connected primary `window_id` and suspend the shared `apogee-wallpaper` worker ONLY when **every** connected primary window requests suspension (never letting an unfocused secondary window freeze an active foreground window).
 
 ---
 
-## 5. Full-Bleed Stage, Dual-Zone Decoupled Materiality & Adaptive Color
+## 5. Full-Bleed Stage, Dual-Zone Decoupled Materiality & Adaptive Color `[Planned M1/M2]`
 
-To support **independent opacity and blur on BOTH Zone A (Canvas Well) and Zone B (Chrome Shell)** over a full-bleed animated Stage without scroll or streaming lag, Apogee uses **Decoupled Static Backdrop Planes**:
+To support **independent opacity and blur on BOTH Zone A (Canvas Well) and Zone B (Chrome Shell)** over a full-bleed animated Stage without scroll or streaming lag, Apogee uses **Geometrically Mutually Exclusive Decoupled Backdrops**:
 
 1. **Plane 0 — Full-Bleed Stage (`#apogee-bg-stage`)**:
-   - `position: fixed; inset: 0; z-index: 0; pointer-events: none; contain: strict; isolation: isolate; transform: translateZ(0)`.
-   - Hosts one active Stage source: `StaticImage`, `VideoLoop` (`<video>` hardware decode), `WallpaperEngineBaked` / `WallpaperEngineLive`, clean-room **Onboarding Ambient Glow**, or clean-room **Character Sea Ripple** (`OffscreenCanvas` worker).
-2. **Plane 1 — Decoupled Dual-Zone Material Backdrops (`z-index: 1; pointer-events: none; contain: strict`)**:
-   - **Zone B Backdrop (`#apogee-plane-shell`)**: Spans the outer chrome frame (sidebar, titlebar, composer tray) with independent `shellOpacity` and `shellBlurPx`.
-   - **Zone A Backdrop (`#apogee-plane-well`)**: Positioned behind the recessed content well (conversation viewport + right auxiliary pane), matching its live bounding rect & native inset radius via `DomEventHub`'s single `ResizeObserver`, with independent `wellOpacity` and `wellBlurPx`.
-   - **Two Blur Strategies**:
-     - `prebaked` *(Default for dynamic video/WE)*: `apogee-wallpaper` pre-blurs a low-resolution backing texture (`<= 4 Hz` only while `Active`, `0 Hz` during `Scrolling`/`Streaming`/`Blurred`) — ~0.1 ms GPU cost, zero live Chromium `backdrop-filter` over video.
-     - `decoupled-backdrop` *(Opt-in / high-precision)*: Applies `backdrop-filter` strictly to the two **static non-scrolling backdrop siblings** behind the UI, NEVER to scrolling chat containers. Because Plane 0 pauses at `0 FPS` on scroll/stream and text DOM changes never invalidate the sibling behind it, GPU blur stays cached and scrolling composites at native 120–360 Hz.
+   - `position: fixed; inset: 0; pointer-events: none; contain: strict; isolation: isolate; transform: translateZ(0)`.
+   - Hosts one active Stage source: `StaticImage`, `VideoLoop` (`<video>` hardware decode), `WallpaperEngine` (Video/Baked/Live), clean-room **Onboarding Ambient Glow**, or clean-room **Character Sea Ripple** (`OffscreenCanvas` worker).
+2. **Plane 1 — Mutually Exclusive Dual-Zone Backdrops (`pointer-events: none`)**:
+   - Direct siblings of `#apogee-bg-stage` (NO shared `contain: paint`/`isolation: isolate` wrapper that would sever `backdrop-filter` from Plane 0).
+   - **Zone B Backdrop (`#apogee-plane-shell`)**: Covers the outer chrome frame with a precise geometric cutout (`clip-path: path(evenodd, ...)` or inverse SVG mask) excluding Zone A's live rect(s) and native inset corner radii; independently applies `shellOpacity` and `shellBlurPx`.
+   - **Zone A Backdrop (`#apogee-plane-well`)**: Covers only the recessed content well (single rect or L-shaped multi-rect union), matching live viewport coordinates via `DomEventHub` (`ResizeObserver` + rAF `getBoundingClientRect()` + `window.resize`); independently applies `wellOpacity` and `wellBlurPx`. If Zone A slots fail to match, cleanly falls back to a full-window Zone B plane.
+   - **Three Material Blur Strategies**:
+     - `gpu-downsampled-blur` *(Default for dynamic stages)*: For static images, one-shot Rust pre-blur; for dynamic Video / WE / Glow / Ripple stages, a lightweight renderer-side GPU-to-GPU downsampled `<canvas>` (`~160×90`, `drawImage()` with zero CPU `getImageData` readbacks) blurred via cheap CSS `filter: blur()` and clipped per zone — completely avoiding cross-process frame-timestamp desync and live 4K `backdrop-filter` readback overhead.
+     - `decoupled-backdrop` *(Opt-in on dGPU / Apple Silicon)*: Applies `backdrop-filter` strictly to the two **static non-scrolling backdrop siblings** behind the UI (never onto scrolling chat containers). Must be benchmarked on live Antigravity via Chromium Perfetto / Layer Borders.
      - `flat`: Pure tinted translucent/opaque surfaces (`blur = 0px`).
 3. **Plane 2 — Interactive Host UI**:
-   - Preserves Antigravity's native geometry (radii, sizes, spacing) verbatim, setting container backgrounds transparent/tinted so Planes 0 & 1 shine through cleanly while text contrast stays WCAG AA/AAA.
+   - Preserves Antigravity's native geometry verbatim while transparentizing target zone fills. Stacking order between Planes 0/1 and Plane 2 is anchored to Antigravity's real root container during Milestone 1 without trapping host modals/tooltips in conflicting stacking contexts.
+   - **Floating Prompt Composer**: If floating over scrolling chat content inside Plane 2, renders its own bounded Plane-2 translucent/frosted surface inheriting Zone B tokens rather than relying on Plane 1 behind chat text.
 
-### 5.1 Out-of-Process Stage & Adaptive Palette Worker (`apogee-wallpaper`)
+### 5.1 Out-of-Process Media & OKLCH Worker (`apogee-wallpaper`) `[Stub -> M2]`
 Implemented behind a unified Rust `WallpaperProvider` trait:
-- **Static & Local Video (Win / macOS / Linux)**: Zero-copy HTTP `206 Range` playback + one-shot Rust blur & OKLCH/HCT palette baking.
-- **WE Scene → Baked Loop (Default)**: Steam Workshop scanning (`workshop/content/431960`) + one-shot `ffmpeg` hardware loop baking (NVENC/VideoToolbox/VAAPI -> seamless WebM/MP4/HEVC/AV1 loop cached locally, `< 1%` runtime CPU).
-- **WE Live Capture (Opt-in)**: Win (`windows-rs` WGC + D3D11 + MediaFoundation), Linux (`linux-wallpaperengine` / PipeWire), macOS (`ScreenCaptureKit`), with immediate IPC `Pause` on `PerfGovernor` suspension.
-- **Adaptive Theme Extractor**: Samples `64×64` frames in Rust (`quantette` / `okolors` / `palette` / `material-colors`, MIT/Apache-2.0), maps dominant hues into restrained OKLCH/HCT Zone A/B corridors + short-arc gradients, and emits palette updates over IPC/WS with ΔE hysteresis (zero main-thread pixel reads).
+- **Static & Local Video (Win / macOS / Linux)**: Constant-memory streaming `/media/file` (`200 OK` / `206 Range`) + one-shot Rust static pre-blur & OKLCH palette extraction.
+- **Wallpaper Engine Pipeline**:
+  - *WE Video*: Steam Workshop scanning (`workshop/content/431960`) → direct stream or lossless container remux.
+  - *WE Scene (`.pkg`)*: Cannot be parsed directly by `ffmpeg`. Requires capturing live frames via OS capture backend (Win `windows-rs` WGC / Linux `linux-wallpaperengine` offscreen) and piping into user-installed `ffmpeg` (`PATH`) or OS native hardware encoders (MediaFoundation / VAAPI) to produce a cached cross-faded loop (never bundling GPL `ffmpeg`). Native WE is unsupported on macOS.
+  - *WE Live Capture (Opt-in)*: Windows (`windows-rs` WGC + D3D11 + MediaFoundation) and Linux (`linux-wallpaperengine` / PipeWire), obeying multi-window `PerfGovernor` pause signals.
+- **Pure-Rust OKLCH Adaptive Palette Extractor**: Samples `64×64` thumbnails in Rust (`< 0.3 ms`, zero heavy external crate stack), performs sRGB gamut clamping + WCAG `>= 4.5:1` contrast verification (`--apogee-on-accent`), and emits dual `dark` + `light` `AdaptivePalette` sets over IPC/WS with ΔE hysteresis (zero renderer pixel reads).
 
 ---
 
 ## 6. Decoupling Contracts for Major Subsystems
 
-1. **`HostAdapter` (`packages/kernel/src/host-adapter.ts`)**: Single Source of Truth for all Antigravity DOM selectors, semantic slots (workbench + Swarm UI), same-origin `<iframe>` discovery, host geometry/font token mirroring (so `@apogee/ui-kit` matches AGY's exact native radii & typography), and live diagnostics (`inspectDiagnostics()`).
-2. **`DomEventHub` (`packages/kernel/src/dom-hub.ts`)**: Single `ResizeObserver` caching rects, merged-option scoped `MutationObserver` slots per container, and two-phase `read()` → `write()` rAF batching.
-3. **Typography (`theme-optics` + `/assets/fonts/*`)**: Supplements `Google Sans` with **Noto Sans SC / CJK (VF preferred)** to eliminate Windows Microsoft YaHei fallback; reserves **Noto Serif SC (VF)**, **Instrument Serif**, and **Crimson Pro (VF)** for upcoming editorial/display surfaces; enforces `tabular-nums` on all numeric telemetry.
-4. **Mascot (`packages/plugins/mascot`)**: Isolated `OffscreenCanvas` worker / `<canvas>` anchored above the composer via `ResizeObserver` bounds; `0 FPS` pause when busy.
-5. **Host Localization (`packages/plugins/host-i18n`)**: Compact active-locale dictionary, `O(1)` V8 `Map` exact lookups + prefix-bucketed template matcher, container pruning skipping chat bodies/code/Monaco/inputs (`0 ms` on streaming), `WeakMap` lossless restore, works on both `Primary` and `SubPanel` (Swarm UI) targets.
+1. **`HostAdapter` (`packages/kernel/src/host-adapter.ts`) `[Implemented; Geom Mirror M1]`**: Single Source of Truth for all Antigravity DOM selectors (16 workbench + Swarm UI slots), Apogee-owned element exclusion (`[data-apogee-owned="1"]`), same-origin `<iframe>` discovery, live diagnostics (`inspectDiagnostics()`), and `[Planned M1]` native geometry/font token mirroring (sampling computed radii/font sizes from matched host slots and publishing `--ap-host-*` custom properties onto Shadow DOM hosts).
+2. **`DomEventHub` (`packages/kernel/src/dom-hub.ts`) `[Implemented]`**: Single `ResizeObserver` backed by rAF-batched `getBoundingClientRect()` (returning true viewport `top`/`left`/`width`/`height`, refreshed on `window.resize`), merged-option scoped `MutationObserver` slots per container (preserving `attributeOldValue`/`characterDataOldValue`/`attributeFilter` and cleanly re-attaching on option widening), and two-phase `read()` → `write()` rAF batching.
+3. **Typography & External Local Fonts (`theme-optics` + `/fonts/*`) `[Planned M1/M2]`**: Prefers **`Maple Mono`** for monospace/telemetry (`tabular-nums`), pairs **`Noto Sans SC` (VF preferred)** after `Google Sans` on Windows/Linux while preserving native **`PingFang SC`** on macOS, reserves `Noto Serif SC` (VF), `Instrument Serif`, and `Crimson Pro` (VF), and serves optional local font bundles from `~/.config/apogee/fonts/` via streaming `/fonts/*` + JS `FontFace` API (never embedding 10–30 MB CJK fonts in `rust-embed`).
+4. **Mascot (`packages/plugins/mascot`) `[Stub -> M3]`**: Isolated `OffscreenCanvas` worker / `<canvas>` anchored above the composer via `DomEventHub` viewport rects; `0 FPS` pause when busy.
+5. **Host Localization (`packages/plugins/host-i18n`) `[Stub -> M3]`**: Active-locale dictionary, `O(1)` V8 `Map` exact lookups + prefix-bucketed template matcher, container pruning skipping chat bodies/code/Monaco/all editable inputs (`[contenteditable]:not([contenteditable="false"])`), `WeakMap` lossless restore, runs on both `Primary` and `SubPanel` (Swarm UI) targets.
+6. **Passive Local Telemetry (`crates/apogee-telemetry`) `[Stub -> M3]`**: Strictly read-only local data collection (read-only snapshot of local host state/logs or passive DOM readout via `HostAdapter` — never opening host SQLite for write and never using `Network.*` CDP).
 
 ---
 
 ## 7. Feature Scope Matrix
 
-| Category | Status in Apogee | Architecture Owner |
+| Category | Implementation Status | Architecture Owner |
 | :--- | :--- | :--- |
-| Native-Geometry Themes, Dual-Zone Materiality & VF Typography | **Included** | `plugins/theme-optics` + `ui-kit` |
-| Full-Bleed Stage (Static / Video / WE / Onboarding Glow / Char Sea Ripple) + OKLCH Adaptive Colors | **Included (Process-Isolated)** | `apogee-wallpaper` + `plugins/wallpaper` |
-| Pixel Companions / Mascot Stacking | **Included (Worker-Isolated)** | `plugins/mascot` |
-| Host & Swarm Localization (汉化 / i18n) | **Included (Pruned O(1)+Templates)** | `plugins/host-i18n` |
-| Apogee Control Center (`Alt+Shift+A`) | **Included (Native-Geometry Shadow DOM)** | `plugins/console` |
-| Quota & Context Telemetry HUD + Home Dashboard | **Included (Numeric/Bar — NO Vial)** | `apogee-telemetry` + `plugins/telemetry-hud` |
-| Reasoning Effort Detent Slider (Tactile Micro-Surprise) | **Included** | `plugins/effort-slider` |
-| Workbench Suite (Rust `gix` Diff, Omni Viewer, Chat Mode, Code Fold, `/btw`, Drafts, Partitions) | **Included** | `apogee-git` + `plugins/{workbench,omni-viewer,chat-mode}` |
+| Native-Geometry Themes, Dual-Zone Materiality & VF Typography | **Scaffolded (M1 Migration)** | `plugins/theme-optics` + `ui-kit` |
+| Full-Bleed Stage (Static/Video/WE/Onboarding Glow/Char Sea Ripple) + OKLCH Adaptive Colors | **Stub (M2 Implementation)** | `apogee-wallpaper` + `plugins/wallpaper` |
+| Pixel Companions / Mascot Stacking | **Stub (M3 Sprite/Worker)** | `plugins/mascot` |
+| Host & Swarm Localization (汉化 / i18n) | **Stub (M3 Full Dict)** | `plugins/host-i18n` |
+| Apogee Control Center (`Alt+Shift+A`) | **Implemented (M1 Geom Polish)** | `plugins/console` |
+| Quota & Context Telemetry HUD + Home Dashboard | **Stub Backend (M3 Frontend)** | `apogee-telemetry` + `plugins/telemetry-hud` |
+| Reasoning Effort Detent Slider (Tactile Micro-Surprise) | **Planned (M3)** | `plugins/effort-slider` |
+| Workbench Suite (Rust `similar`+`gix` Diff, Omni Viewer, Chat Mode, Code Fold, `/btw`, Drafts, Partitions) | **Diff Core Ready (M3)** | `apogee-git` + `plugins/{workbench,omni-viewer,chat-mode}` |
 | Third-Party AI API Features (Thought Translator / Suggester / Enhancer / LLM Proxies) | **Explicitly Excluded** | — |
 | Context Vial (Liquid Flask) | **Explicitly Excluded** | — |
 | 3D Keyboard Periodic Model Picker | **Explicitly Excluded** | — |
@@ -204,11 +219,12 @@ Implemented behind a unified Rust `WallpaperProvider` trait:
 ## 8. Implementation Milestones
 
 1. **Milestone 1 — Live Antigravity Attach, Native Geometry & Dual-Zone Materiality**:
-   - Align `apogee-protocol` & `theme-optics` to the Dual-Zone Materiality model (Zone A Canvas Well + Zone B Chrome Shell independent opacity/blur), remove host geometry overrides, and wire VF font stack (`Noto Sans SC` + reserved serif tokens).
-   - Live-attach `apogee-daemon` against Antigravity (`APOGEE_ASSETS_DIR` hot-reload), inspect real DOM slots, Swarm UI target topology (`Target.setAutoAttach` / strict-CSP CSS push fallback if required), calibrate `HostAdapter` + host CSS tokens, and align `@apogee/ui-kit` geometry to AGY.
-2. **Milestone 2 — Stage Engine, Wallpaper Engine & OKLCH Adaptive Palette**:
-   - Implement Steam Workshop scanning (`431960`), one-shot `ffmpeg` hardware loop baking (NVENC/VideoToolbox/VAAPI), Rust-side pre-blurred dual-zone backing textures, OKLCH/HCT adaptive palette & gradient extractor (`quantette`/`palette`/`material-colors`), Windows `windows-rs` WGC live capture, plus clean-room **Onboarding Ambient Glow** and **Character Sea Ripple** Stage renderers.
+   - Upgrade `apogee-protocol` (`schema_version: 2` with backwards-compatible field defaults, `DualZoneMaterialConfig`, `StageSource`, `PaletteId::Auto`, `AdaptivePalette`) and migrate `theme-optics` + `ui-kit` to Native Geometry Inheritance, mutually exclusive Dual-Zone Backdrops (`clip-path` cutout), and `Maple Mono` + `Noto Sans SC` / macOS `PingFang SC` typography.
+   - Add multi-window `PerfGovernor` aggregation in `apogee-daemon` and external `/fonts/*` streaming route.
+   - Live-attach `apogee-daemon` against Antigravity (`APOGEE_ASSETS_DIR` hot-reload), inspect real DOM slots, stacking contexts, and Swarm UI target topology (reviewing `Target.setAutoAttach` + direct CSS push contingency only if live inspection demands it), calibrate `HostAdapter` + geometry token mirroring, and benchmark `gpu-downsampled-blur` vs `decoupled-backdrop`.
+2. **Milestone 2 — Stage Engine, Wallpaper Engine & Pure-Rust OKLCH Adaptive Palette**:
+   - Implement Steam Workshop scanning (`431960`), WE Video streaming & WE Scene WGC/`linux-wallpaperengine` capture + cross-fade loop baking via user `PATH` `ffmpeg` / OS native encoder, one-shot static pre-blur + GPU-downsampled dynamic blur, pure-Rust OKLCH gamut-mapped `AdaptivePalette`, plus clean-room **Onboarding Ambient Glow** and **Character Sea Ripple** Stage renderers.
 3. **Milestone 3 — High-Value Workbench, Micro-Moments & Localization**:
-   - Complete `host-i18n` full dictionary + prefix-bucketed template engine, passive local telemetry + `plugins/telemetry-hud` + Home Dashboard, tactile `plugins/effort-slider`, `plugins/workbench` (wired to `apogee-git` + `gix`), `plugins/omni-viewer`, `plugins/chat-mode`, and sprite-based `plugins/mascot`.
+   - Complete `host-i18n` full dictionary + prefix-bucketed template engine, passive local telemetry + `plugins/telemetry-hud` + Home Dashboard, tactile `plugins/effort-slider`, `plugins/workbench` (add `gix` HEAD blob reading to `apogee-git`), `plugins/omni-viewer`, `plugins/chat-mode`, and sprite-based `plugins/mascot`.
 4. **Milestone 4 — Cross-Platform Installer & Release CI**:
-   - Implement `apogee-daemon install / uninstall` across Windows (`.lnk` shortcut `--remote-debugging-port=0`), macOS (`LaunchAgent`), and Linux (`.desktop` / `systemd --user`), plus GitHub Actions cross-platform release matrix.
+   - Implement `apogee-daemon install / uninstall` across Windows (`.lnk` shortcut `--remote-debugging-port=0`), macOS (`LaunchAgent`, plus real macOS RSS probe), and Linux (`.desktop` / `systemd --user`), plus GitHub Actions cross-platform release matrix.
