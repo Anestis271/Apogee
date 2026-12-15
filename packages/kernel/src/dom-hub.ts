@@ -23,7 +23,7 @@ export class DomEventHub {
   private readonly resizeListeners = new Map<Element, Set<ResizeCallbackFn>>();
   private readonly mutationSlots = new Map<
     Node,
-    { observer: MutationObserver; listeners: Set<MutationCallbackFn> }
+    { observer: MutationObserver; options: MutationObserverInit; listeners: Set<MutationCallbackFn> }
   >();
   private readonly readQueue: Array<() => void> = [];
   private readonly writeQueue: Array<() => void> = [];
@@ -106,9 +106,28 @@ export class DomEventHub {
       const observer = new MutationObserver((records) => {
         for (const fn of listeners) fn(records);
       });
-      observer.observe(target, options);
-      slot = { observer, listeners };
+      const initialOptions: MutationObserverInit = { ...options };
+      observer.observe(target, initialOptions);
+      slot = { observer, options: initialOptions, listeners };
       this.mutationSlots.set(target, slot);
+    } else {
+      // Union observer flags on the shared MutationObserver so a broader subscriber
+      // (e.g., subtree: true) is never silently dropped by an earlier narrower one.
+      const merged: MutationObserverInit = {
+        childList: Boolean(slot.options.childList || options.childList),
+        subtree: Boolean(slot.options.subtree || options.subtree),
+        attributes: Boolean(slot.options.attributes || options.attributes),
+        characterData: Boolean(slot.options.characterData || options.characterData),
+      };
+      if (
+        merged.childList !== slot.options.childList ||
+        merged.subtree !== slot.options.subtree ||
+        merged.attributes !== slot.options.attributes ||
+        merged.characterData !== slot.options.characterData
+      ) {
+        slot.options = merged;
+        slot.observer.observe(target, merged);
+      }
     }
     slot.listeners.add(cb);
 

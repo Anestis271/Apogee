@@ -34,12 +34,14 @@ const consolePlugin: ApogeePlugin = {
     const [activity, setActivity] = createSignal(ctx.perf.state);
     const [wpStatus, setWpStatus] = createSignal(ctx.getWallpaperStatus());
     const [telemetry, setTelemetry] = createSignal(ctx.getTelemetry());
+    const [diag, setDiag] = createSignal(ctx.getDiagnostics());
 
     const syncAll = () => {
       setCfg(ctx.getConfig());
       setActivity(ctx.perf.state);
       setWpStatus(ctx.getWallpaperStatus());
       setTelemetry(ctx.getTelemetry());
+      setDiag(ctx.getDiagnostics());
     };
 
     ctx.onStateChange(syncAll, signal);
@@ -286,6 +288,36 @@ const consolePlugin: ApogeePlugin = {
                         <div class="ap-kv">
                           <span class="ap-kv-k">Mounted Plugins</span>
                           <span class="ap-kv-v ap-mono">{ctx.getActivePlugins().length}</span>
+                        </div>
+                      </HairlineSection>
+                      <HairlineSection title="Host Surface Diagnostics">
+                        <div class="ap-kv">
+                          <span class="ap-kv-k">Surface Role</span>
+                          <span class="ap-kv-v ap-mono">{diag().surfaceRole}</span>
+                        </div>
+                        <div class="ap-kv">
+                          <span class="ap-kv-k">Matched Slots</span>
+                          <span class="ap-kv-v ap-mono">
+                            {diag().foundSlots.length}/{diag().foundSlots.length + diag().missingSlots.length}
+                          </span>
+                        </div>
+                        <div class="ap-kv">
+                          <span class="ap-kv-k">Frames (Same / X-Origin)</span>
+                          <span class="ap-kv-v ap-mono">
+                            {diag().sameOriginFrames} / {diag().crossOriginFrames}
+                          </span>
+                        </div>
+                        <div class="ap-kv">
+                          <span class="ap-kv-k">Sub-Panel Attach</span>
+                          <span class="ap-kv-v ap-mono">
+                            {ctx.getCapabilities()?.subpanelAttachSupported ? 'enabled' : 'off'}
+                          </span>
+                        </div>
+                        <div class="ap-kv">
+                          <span class="ap-kv-k">Host Token Prefixes</span>
+                          <span class="ap-kv-v ap-mono">
+                            {diag().detectedTokenPrefixes.slice(0, 3).join(', ') || 'none'}
+                          </span>
                         </div>
                       </HairlineSection>
                     </Match>

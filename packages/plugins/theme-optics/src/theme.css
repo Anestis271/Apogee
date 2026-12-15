@@ -1,35 +1,120 @@
-/* Apogee Theme & Three-Plane Compositing Layer (Plane 0 BG / Plane 1 Sidebar Glass / Plane 2 Clear Scrim) */
+/*
+ * Apogee Theme & Three-Plane Optical Compositing Layer
+ * Aesthetic: Orbital Precision — 1px architectural hairlines, 0px structural rails,
+ * 2px-4px control chamfers, zero nested rounded-card glowing double borders.
+ *
+ * Architectural boundary: ZERO raw Antigravity selectors here. All target elements
+ * are stamped with `data-apogee-*` attributes exclusively via `HostAdapter`.
+ */
+
 :root[data-apogee-active='1'] {
   --apogee-bg-rail: #090a0d;
   --apogee-bg-canvas: #0e1015;
+  --apogee-bg-elevated: #151821;
   --apogee-ink: #eceef2;
+  --apogee-ink-muted: #8c95a6;
   --apogee-accent: #5b8cff;
+  --apogee-accent-soft: rgba(91, 140, 255, 0.14);
   --apogee-hairline: rgba(255, 255, 255, 0.08);
+  --apogee-hairline-strong: rgba(255, 255, 255, 0.14);
+  --apogee-top-sheen: rgba(255, 255, 255, 0.06);
+  --apogee-radius-structural: 0px;
+  --apogee-radius-control: 3px;
+  --apogee-radius-composer: 4px;
+  --apogee-radius-popover: 6px;
   --apogee-canvas-scrim-alpha: 0.84;
   --apogee-sidebar-glass-alpha: 0.62;
   --apogee-sidebar-blur: 18px;
+
+  /* Host workbench & webview token mapping (VS Code / Electron / Tailwind semantic vars) */
+  --vscode-foreground: var(--apogee-ink);
+  --vscode-descriptionForeground: var(--apogee-ink-muted);
+  --vscode-editor-background: var(--apogee-bg-canvas);
+  --vscode-editor-foreground: var(--apogee-ink);
+  --vscode-sideBar-background: var(--apogee-bg-rail);
+  --vscode-sideBar-foreground: var(--apogee-ink);
+  --vscode-sideBar-border: var(--apogee-hairline);
+  --vscode-sideBarSectionHeader-background: var(--apogee-bg-rail);
+  --vscode-sideBarSectionHeader-border: var(--apogee-hairline);
+  --vscode-activityBar-background: var(--apogee-bg-rail);
+  --vscode-activityBar-border: var(--apogee-hairline);
+  --vscode-titleBar-activeBackground: var(--apogee-bg-rail);
+  --vscode-titleBar-inactiveBackground: var(--apogee-bg-rail);
+  --vscode-titleBar-border: var(--apogee-hairline);
+  --vscode-panel-background: var(--apogee-bg-rail);
+  --vscode-panel-border: var(--apogee-hairline);
+  --vscode-statusBar-background: var(--apogee-bg-rail);
+  --vscode-statusBar-foreground: var(--apogee-ink-muted);
+  --vscode-statusBar-border: var(--apogee-hairline);
+  --vscode-editorGroup-border: var(--apogee-hairline);
+  --vscode-editorGroupHeader-tabsBackground: var(--apogee-bg-rail);
+  --vscode-editorGroupHeader-tabsBorder: var(--apogee-hairline);
+  --vscode-tab-activeBackground: var(--apogee-bg-canvas);
+  --vscode-tab-inactiveBackground: var(--apogee-bg-rail);
+  --vscode-tab-border: var(--apogee-hairline);
+  --vscode-input-background: var(--apogee-bg-elevated);
+  --vscode-input-foreground: var(--apogee-ink);
+  --vscode-input-border: var(--apogee-hairline-strong);
+  --vscode-widget-border: var(--apogee-hairline);
+  --vscode-focusBorder: var(--apogee-accent);
+  --vscode-button-background: var(--apogee-accent);
+
+  --background: var(--apogee-bg-canvas);
+  --foreground: var(--apogee-ink);
+  --card: var(--apogee-bg-rail);
+  --card-foreground: var(--apogee-ink);
+  --popover: var(--apogee-bg-elevated);
+  --popover-foreground: var(--apogee-ink);
+  --muted: var(--apogee-bg-elevated);
+  --muted-foreground: var(--apogee-ink-muted);
+  --border: var(--apogee-hairline);
+  --input: var(--apogee-hairline-strong);
+  --ring: var(--apogee-accent);
+  --primary: var(--apogee-accent);
 }
 
-:root[data-apogee-palette='graphite-warm'] {
+:root[data-apogee-active='1'][data-apogee-palette='graphite-warm'] {
   --apogee-bg-rail: #111110;
   --apogee-bg-canvas: #161614;
+  --apogee-bg-elevated: #1e1d1a;
+  --apogee-ink: #f0eee9;
+  --apogee-ink-muted: #9b968d;
   --apogee-accent: #d99b52;
+  --apogee-accent-soft: rgba(217, 155, 82, 0.15);
+  --apogee-hairline: rgba(255, 255, 255, 0.085);
+  --apogee-hairline-strong: rgba(255, 255, 255, 0.15);
 }
 
-:root[data-apogee-palette='alabaster-light'] {
+:root[data-apogee-active='1'][data-apogee-palette='alabaster-light'] {
   --apogee-bg-rail: #edebe6;
   --apogee-bg-canvas: #f6f5f0;
+  --apogee-bg-elevated: #ffffff;
   --apogee-ink: #17191d;
+  --apogee-ink-muted: #5d6470;
   --apogee-accent: #2d5bff;
+  --apogee-accent-soft: rgba(45, 91, 255, 0.1);
   --apogee-hairline: rgba(18, 20, 24, 0.09);
+  --apogee-hairline-strong: rgba(18, 20, 24, 0.16);
+  --apogee-top-sheen: rgba(255, 255, 255, 0.5);
 }
 
-:root[data-apogee-palette='porcelain-cool'] {
+:root[data-apogee-active='1'][data-apogee-palette='porcelain-cool'] {
   --apogee-bg-rail: #e9eef5;
   --apogee-bg-canvas: #f5f8fc;
+  --apogee-bg-elevated: #ffffff;
   --apogee-ink: #111827;
+  --apogee-ink-muted: #556277;
   --apogee-accent: #2463eb;
+  --apogee-accent-soft: rgba(36, 99, 235, 0.1);
   --apogee-hairline: rgba(15, 23, 42, 0.09);
+  --apogee-hairline-strong: rgba(15, 23, 42, 0.16);
+  --apogee-top-sheen: rgba(255, 255, 255, 0.55);
+}
+
+/* Sub-panel satellite mode (Swarm UI / artifact webviews / same-origin frames) */
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'] body {
+  background-color: var(--apogee-bg-canvas);
+  color: var(--apogee-ink);
 }
 
 /* Plane 0: Full-bleed background stage — completely isolated compositor layer */
@@ -42,6 +127,84 @@
   isolation: isolate;
   transform: translateZ(0);
   overflow: hidden;
+}
+
+/* Structural Geometry: 0px rails, hairlines, and flat tonal elevation */
+:root[data-apogee-active='1'] [data-apogee-surface='titlebar'] {
+  border-radius: var(--apogee-radius-structural);
+  border-bottom: 1px solid var(--apogee-hairline);
+  background-color: var(--apogee-bg-rail);
+}
+
+:root[data-apogee-active='1'] [data-apogee-surface='activitybar'] {
+  border-radius: var(--apogee-radius-structural);
+  border-right: 1px solid var(--apogee-hairline);
+  background-color: var(--apogee-bg-rail);
+}
+
+:root[data-apogee-active='1'] [data-apogee-surface='sidebar'] {
+  border-radius: var(--apogee-radius-structural);
+  border-right: 1px solid var(--apogee-hairline);
+  box-shadow: inset 0 1px 0 var(--apogee-top-sheen);
+}
+
+:root[data-apogee-active='1'] [data-apogee-surface='auxiliarybar'] {
+  border-radius: var(--apogee-radius-structural);
+  border-left: 1px solid var(--apogee-hairline);
+  background-color: var(--apogee-bg-rail);
+}
+
+:root[data-apogee-active='1'] [data-apogee-surface='panel'] {
+  border-radius: var(--apogee-radius-structural);
+  border-top: 1px solid var(--apogee-hairline);
+  background-color: var(--apogee-bg-rail);
+}
+
+:root[data-apogee-active='1'] [data-apogee-surface='statusbar'] {
+  border-radius: var(--apogee-radius-structural);
+  border-top: 1px solid var(--apogee-hairline);
+  background-color: var(--apogee-bg-rail);
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-apogee-active='1'] [data-apogee-surface='tabbar'] {
+  border-radius: var(--apogee-radius-structural);
+  border-bottom: 1px solid var(--apogee-hairline);
+}
+
+:root[data-apogee-active='1'] [data-apogee-surface='composer'] {
+  border-radius: var(--apogee-radius-composer);
+  border: 1px solid var(--apogee-hairline-strong);
+  box-shadow: none;
+}
+
+:root[data-apogee-active='1'] [data-apogee-surface='composer']:focus-within {
+  border-color: var(--apogee-accent);
+  box-shadow: none;
+}
+
+:root[data-apogee-active='1'] [data-apogee-surface='modal'] {
+  border-radius: var(--apogee-radius-popover);
+  border: 1px solid var(--apogee-hairline-strong);
+}
+
+:root[data-apogee-active='1'] [data-apogee-surface='swarm-root'],
+:root[data-apogee-active='1'] [data-apogee-surface='swarm-board'],
+:root[data-apogee-active='1'] [data-apogee-surface='swarm-sidebar'] {
+  border-radius: var(--apogee-radius-structural);
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-apogee-active='1'] [data-apogee-surface='swarm-sidebar'] {
+  border-right: 1px solid var(--apogee-hairline);
+  background-color: var(--apogee-bg-rail);
+}
+
+/* Reject nested rounded-cards-inside-rounded-cards & glowing double borders */
+:root[data-apogee-active='1'] [data-apogee-card='1'] {
+  border-radius: var(--apogee-radius-control);
+  border: 1px solid var(--apogee-hairline);
+  box-shadow: none;
 }
 
 /* Plane 1: Bounded Sidebar Frosted Glass (ONLY the sidebar shell — never chat bubbles or scrolling viewport) */
@@ -74,4 +237,24 @@
 [data-apogee-canvas-scrim='1'] {
   background-color: color-mix(in srgb, var(--apogee-bg-canvas) calc(var(--apogee-canvas-scrim-alpha) * 100%), transparent) !important;
   backdrop-filter: none !important;
+}
+
+/* Motion discipline */
+:root[data-apogee-active='1'][data-apogee-motion='off'] * {
+  transition-duration: 0.001ms !important;
+  animation-duration: 0.001ms !important;
+}
+
+/* Horizon Aura: subtle single-hairline bottom accent on primary shell; disabled when ambient paused */
+:root[data-apogee-active='1'][data-apogee-horizon-aura='1']:not([data-apogee-ambient-paused='1']) [data-apogee-surface='shell']::after {
+  content: '';
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  pointer-events: none;
+  z-index: 2;
+  background: linear-gradient(90deg, transparent 0%, var(--apogee-accent) 50%, transparent 100%);
+  opacity: 0.35;
 }

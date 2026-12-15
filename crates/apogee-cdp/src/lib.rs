@@ -16,6 +16,8 @@ use tokio_tungstenite::tungstenite::Message;
 const ALLOWED_METHODS: &[&str] = &[
     "Target.getTargets",
     "Target.setDiscoverTargets",
+    "Target.attachToTarget",
+    "Target.detachFromTarget",
     "Page.addScriptToEvaluateOnNewDocument",
     "Page.removeScriptToEvaluateOnNewDocument",
     "Runtime.evaluate",
@@ -36,15 +38,67 @@ pub enum CdpError {
     Closed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetRole {
+    /// Main workbench window receiving full `@apogee/kernel` + enabled plugins.
+    Primary,
+    /// Isolated local sub-panel (`webview` / OOPIF `iframe`, e.g., Swarm UI or artifact pane)
+    /// receiving lightweight theme/i18n satellite injection only.
+    SubPanel,
+}
+
+impl TargetRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::SubPanel => "sub-panel",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CdpTarget {
+    #[serde(alias = "targetId")]
     pub id: String,
     #[serde(rename = "type")]
     pub target_type: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub web_socket_debugger_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredTarget {
+    pub id: String,
+    pub target_type: String,
     pub title: String,
     pub url: String,
+    pub role: TargetRole,
     pub web_socket_debugger_url: Option<String>,
+}
+
+/// Parsed Chromium/Electron `DevToolsActivePort` endpoint (port + optional browser WS path).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivePortEndpoint {
+    pub port: u16,
+    pub browser_ws_path: Option<String>,
+}
+
+impl ActivePortEndpoint {
+    pub fn browser_ws_url(&self) -> Option<String> {
+        self.browser_ws_path.as_deref().map(|path| {
+            let normalized = if path.starts_with('/') {
+                path.to_string()
+            } else {
+                format!("/{path}")
+            };
+            format!("ws://127.0.0.1:{}{normalized}", self.port)
+        })
+    }
 }
 
 /// Explicit finite state machine for CDP host attachment.
@@ -86,56 +140,119 @@ pub fn is_method_allowed(method: &str) -> bool {
     ALLOWED_METHODS.contains(&method)
 }
 
-/// Filter Antigravity main workbench pages while skipping DevTools, data URLs, and plugin iframes.
-pub fn is_eligible_target(t: &CdpTarget) -> bool {
-    if t.target_type != "page" || t.web_socket_debugger_url.is_none() {
-        return false;
-    }
-    let url = t.url.trim().to_ascii_lowercase();
-    if url.is_empty()
+fn is_blocked_scheme(url: &str) -> bool {
+    url.is_empty()
         || url.starts_with("devtools://")
         || url.starts_with("chrome://")
         || url.starts_with("chrome-extension://")
         || url.starts_with("about:")
         || url.starts_with("data:")
         || url.starts_with("blob:")
-        || url.starts_with("plugin:")
-    {
-        return false;
-    }
+}
+
+fn is_local_workbench_url(url: &str) -> bool {
     url.starts_with("vscode-file://")
         || url.starts_with("app://")
         || url.starts_with("file://")
         || url.starts_with("http://127.0.0.1")
         || url.starts_with("https://127.0.0.1")
         || url.starts_with("http://localhost")
+        || url.starts_with("https://localhost")
+}
+
+fn is_local_subpanel_scheme(url: &str) -> bool {
+    url.starts_with("vscode-webview://")
+        || url.starts_with("webview://")
+        || url.starts_with("plugin://")
+        || url.starts_with("plugin:")
+}
+
+/// Classify a CDP target into `Primary` workbench, `SubPanel` local webview/OOPIF, or ineligible.
+///
+/// Security invariant: NEVER inject the Apogee loopback session token into external internet
+/// origins (`https://...` / non-loopback `http://...`) or DevTools/extension internals.
+pub fn classify_target(t: &CdpTarget, gateway_origin: Option<&str>) -> Option<TargetRole> {
+    let url = t.url.trim().to_ascii_lowercase();
+    if is_blocked_scheme(&url) {
+        return None;
+    }
+    if let Some(origin) = gateway_origin {
+        let normalized_origin = origin.trim().to_ascii_lowercase();
+        if !normalized_origin.is_empty() && url.starts_with(&normalized_origin) {
+            return None;
+        }
+    }
+
+    match t.target_type.as_str() {
+        "page" => {
+            if is_local_subpanel_scheme(&url) {
+                Some(TargetRole::SubPanel)
+            } else if is_local_workbench_url(&url) {
+                Some(TargetRole::Primary)
+            } else {
+                None
+            }
+        }
+        "webview" | "iframe" => {
+            if is_local_subpanel_scheme(&url) || is_local_workbench_url(&url) {
+                Some(TargetRole::SubPanel)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Filter attachable Antigravity pages and local sub-panels exposed with direct WS debugger URLs.
+pub fn is_eligible_target(t: &CdpTarget) -> bool {
+    t.web_socket_debugger_url.is_some() && classify_target(t, None).is_some()
+}
+
+/// Read port + optional browser WebSocket path from Antigravity's `DevToolsActivePort` file.
+pub fn read_active_port_endpoint(path: &Path) -> Option<ActivePortEndpoint> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let mut lines = raw.lines().map(str::trim).filter(|l| !l.is_empty());
+    let port: u16 = lines.next()?.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    let browser_ws_path = lines.next().map(ToString::to_string);
+    Some(ActivePortEndpoint {
+        port,
+        browser_ws_path,
+    })
 }
 
 /// Read ephemeral port from Antigravity's `DevToolsActivePort` file if present.
 pub fn read_port_file(path: &Path) -> Option<u16> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    let first = raw.lines().next()?.trim();
-    let port: u16 = first.parse().ok()?;
-    (port > 0).then_some(port)
+    read_active_port_endpoint(path).map(|ep| ep.port)
 }
 
-pub fn discover_active_port() -> Option<u16> {
+pub fn discover_active_endpoint() -> Option<ActivePortEndpoint> {
     if let Ok(env_port) = std::env::var("APOGEE_CDP_PORT")
         && let Ok(port) = env_port.trim().parse::<u16>()
         && port > 0
     {
-        return Some(port);
+        return Some(ActivePortEndpoint {
+            port,
+            browser_ws_path: std::env::var("APOGEE_CDP_BROWSER_PATH").ok(),
+        });
     }
     for candidate in apogee_platform::devtools_port_file_candidates() {
-        if let Some(port) = read_port_file(&candidate) {
-            return Some(port);
+        if let Some(ep) = read_active_port_endpoint(&candidate) {
+            return Some(ep);
         }
     }
     None
 }
 
+pub fn discover_active_port() -> Option<u16> {
+    discover_active_endpoint().map(|ep| ep.port)
+}
+
 /// Minimal zero-TLS HTTP/1.1 loopback GET to `http://127.0.0.1:<port>/json/list`.
-pub async fn list_eligible_targets(port: u16) -> Result<Vec<CdpTarget>, CdpError> {
+async fn fetch_json_list(port: u16) -> Result<Vec<CdpTarget>, CdpError> {
     let mut stream = tokio::time::timeout(
         Duration::from_secs(2),
         TcpStream::connect(("127.0.0.1", port)),
@@ -163,20 +280,50 @@ pub async fn list_eligible_targets(port: u16) -> Result<Vec<CdpTarget>, CdpError
         .position(|w| w == b"\r\n\r\n")
         .ok_or_else(|| CdpError::Transport("malformed HTTP response from CDP".into()))?;
     let body = &buf[split + 4..];
-    let all: Vec<CdpTarget> =
-        serde_json::from_slice(body).map_err(|e| CdpError::Transport(e.to_string()))?;
+    serde_json::from_slice(body).map_err(|e| CdpError::Transport(e.to_string()))
+}
+
+pub async fn list_eligible_targets(port: u16) -> Result<Vec<CdpTarget>, CdpError> {
+    let all = fetch_json_list(port).await?;
     Ok(all.into_iter().filter(is_eligible_target).collect())
 }
 
-/// Generate the `< 2 KB` CDP bootstrap script that mounts `@apogee/kernel` from the local gateway.
-/// Zero runtime compiler, zero 450 KB string payloads over CDP.
-pub fn build_bootstrap_script(gateway_origin: &str, token: &str, boot_epoch: u64) -> String {
+pub async fn list_discovered_targets(
+    port: u16,
+    gateway_origin: Option<&str>,
+) -> Result<Vec<DiscoveredTarget>, CdpError> {
+    let all = fetch_json_list(port).await?;
+    Ok(all
+        .into_iter()
+        .filter_map(|t| {
+            let role = classify_target(&t, gateway_origin)?;
+            Some(DiscoveredTarget {
+                id: t.id,
+                target_type: t.target_type,
+                title: t.title,
+                url: t.url,
+                role,
+                web_socket_debugger_url: t.web_socket_debugger_url,
+            })
+        })
+        .collect())
+}
+
+/// Generate the `< 1.5 KB` CDP bootstrap script that mounts `@apogee/kernel` from the local gateway.
+/// Supports both `Primary` workbench windows and `SubPanel` local webview/OOPIF surfaces.
+pub fn build_bootstrap_script_for_role(
+    gateway_origin: &str,
+    token: &str,
+    boot_epoch: u64,
+    role: TargetRole,
+) -> String {
     let origin_json = serde_json::to_string(gateway_origin).expect("serialize origin");
     let token_json = serde_json::to_string(token).expect("serialize token");
+    let role_json = serde_json::to_string(role.as_str()).expect("serialize role");
     format!(
         r#"(() => {{
   const G = globalThis;
-  const CFG = {{ origin: {origin_json}, token: {token_json}, epoch: {boot_epoch} }};
+  const CFG = {{ origin: {origin_json}, token: {token_json}, epoch: {boot_epoch}, role: {role_json} }};
   if (G.__apogeeBootEpoch === CFG.epoch) return;
   if (typeof G.__apogeeTeardown === 'function') {{ try {{ G.__apogeeTeardown(); }} catch {{}} }}
   G.__apogeeBootEpoch = CFG.epoch;
@@ -199,6 +346,10 @@ pub fn build_bootstrap_script(gateway_origin: &str, token: &str, boot_epoch: u64
   else load();
 }})();"#
     )
+}
+
+pub fn build_bootstrap_script(gateway_origin: &str, token: &str, boot_epoch: u64) -> String {
+    build_bootstrap_script_for_role(gateway_origin, token, boot_epoch, TargetRole::Primary)
 }
 
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, CdpError>>>>>;
@@ -264,7 +415,12 @@ impl CdpSession {
         })
     }
 
-    pub async fn send(&self, method: &str, params: Value) -> Result<Value, CdpError> {
+    pub async fn send_in_session(
+        &self,
+        session_id: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, CdpError> {
         if !is_method_allowed(method) {
             return Err(CdpError::DisallowedMethod(method.to_string()));
         }
@@ -272,7 +428,11 @@ impl CdpSession {
         let (otx, orx) = oneshot::channel();
         self.pending.lock().await.insert(id, otx);
 
-        let payload = json!({ "id": id, "method": method, "params": params });
+        let payload = if let Some(sid) = session_id {
+            json!({ "id": id, "sessionId": sid, "method": method, "params": params })
+        } else {
+            json!({ "id": id, "method": method, "params": params })
+        };
         self.tx
             .send(Message::Text(payload.to_string().into()))
             .await
@@ -288,25 +448,127 @@ impl CdpSession {
         }
     }
 
+    pub async fn send(&self, method: &str, params: Value) -> Result<Value, CdpError> {
+        self.send_in_session(None, method, params).await
+    }
+
+    /// Enumerate all browser targets (including OOPIF `iframe` and `<webview>` surfaces)
+    /// via a browser-level CDP session.
+    pub async fn get_targets(&self) -> Result<Vec<CdpTarget>, CdpError> {
+        let res = self.send("Target.getTargets", json!({})).await?;
+        let Some(infos) = res.get("targetInfos") else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_value(infos.clone()).map_err(|e| CdpError::Transport(e.to_string()))
+    }
+
+    /// Attach a flat multiplexed CDP session to any target (supports OOPIF `iframe` & `webview`).
+    pub async fn attach_to_target(&self, target_id: &str) -> Result<String, CdpError> {
+        let res = self
+            .send(
+                "Target.attachToTarget",
+                json!({ "targetId": target_id, "flatten": true }),
+            )
+            .await?;
+        res.get("sessionId")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string)
+            .ok_or_else(|| CdpError::Transport("missing sessionId from Target.attachToTarget".into()))
+    }
+
+    pub async fn detach_from_target(&self, session_id: &str) -> Result<(), CdpError> {
+        let _ = self
+            .send("Target.detachFromTarget", json!({ "sessionId": session_id }))
+            .await?;
+        Ok(())
+    }
+
+    /// Inject Apogee bootstrap into a direct target session or a flat browser-attached session.
+    /// Returns the registered `Page.addScriptToEvaluateOnNewDocument` identifier for clean removal.
+    pub async fn inject_bootstrap_in_session(
+        &self,
+        session_id: Option<&str>,
+        gateway_origin: &str,
+        token: &str,
+        boot_epoch: u64,
+        role: TargetRole,
+    ) -> Result<Option<String>, CdpError> {
+        let script = build_bootstrap_script_for_role(gateway_origin, token, boot_epoch, role);
+        let reg_res = self
+            .send_in_session(
+                session_id,
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({ "source": script }),
+            )
+            .await;
+
+        let script_identifier = match reg_res {
+            Ok(val) => val
+                .get("identifier")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string),
+            // Some Chromium OOPIF iframe targets reject Page.addScriptToEvaluateOnNewDocument
+            // while still permitting Runtime.evaluate on the live document.
+            Err(CdpError::Remote(_)) if role == TargetRole::SubPanel => None,
+            Err(e) => return Err(e),
+        };
+
+        let _ = self
+            .send_in_session(
+                session_id,
+                "Runtime.evaluate",
+                json!({ "expression": script, "silent": true }),
+            )
+            .await?;
+
+        Ok(script_identifier)
+    }
+
     pub async fn inject_bootstrap(
         &self,
         gateway_origin: &str,
         token: &str,
         boot_epoch: u64,
+    ) -> Result<Option<String>, CdpError> {
+        self.inject_bootstrap_in_session(
+            None,
+            gateway_origin,
+            token,
+            boot_epoch,
+            TargetRole::Primary,
+        )
+        .await
+    }
+
+    /// Zero-residue teardown: unregisters `addScriptToEvaluateOnNewDocument`, invokes renderer
+    /// `__apogeeTeardown()`, and detaches any flat session.
+    pub async fn teardown_in_session(
+        &self,
+        session_id: Option<&str>,
+        script_identifier: Option<&str>,
     ) -> Result<(), CdpError> {
-        let script = build_bootstrap_script(gateway_origin, token, boot_epoch);
+        if let Some(id) = script_identifier {
+            let _ = self
+                .send_in_session(
+                    session_id,
+                    "Page.removeScriptToEvaluateOnNewDocument",
+                    json!({ "identifier": id }),
+                )
+                .await;
+        }
         let _ = self
-            .send(
-                "Page.addScriptToEvaluateOnNewDocument",
-                json!({ "source": script }),
-            )
-            .await?;
-        let _ = self
-            .send(
+            .send_in_session(
+                session_id,
                 "Runtime.evaluate",
-                json!({ "expression": script, "silent": true }),
+                json!({
+                    "expression": "if(typeof globalThis.__apogeeTeardown==='function'){try{globalThis.__apogeeTeardown();}catch{}}delete globalThis.__apogeeBootEpoch;",
+                    "silent": true
+                }),
             )
-            .await?;
+            .await;
+        if let Some(sid) = session_id {
+            let _ = self.detach_from_target(sid).await;
+        }
         Ok(())
     }
 }
@@ -315,19 +577,126 @@ impl CdpSession {
 mod tests {
     use super::*;
 
+    fn mk_target(target_type: &str, url: &str, with_ws: bool) -> CdpTarget {
+        CdpTarget {
+            id: "t-1".to_string(),
+            target_type: target_type.to_string(),
+            title: "Test".to_string(),
+            url: url.to_string(),
+            web_socket_debugger_url: with_ws.then(|| "ws://127.0.0.1:9222/devtools/page/t-1".to_string()),
+        }
+    }
+
     #[test]
     fn allowlist_blocks_sensitive_domains() {
         assert!(is_method_allowed("Page.addScriptToEvaluateOnNewDocument"));
+        assert!(is_method_allowed("Page.removeScriptToEvaluateOnNewDocument"));
         assert!(is_method_allowed("Runtime.evaluate"));
+        assert!(is_method_allowed("Target.getTargets"));
+        assert!(is_method_allowed("Target.attachToTarget"));
+        assert!(is_method_allowed("Target.detachFromTarget"));
         assert!(!is_method_allowed("Network.enable"));
         assert!(!is_method_allowed("Debugger.enable"));
+        assert!(!is_method_allowed("Fetch.enable"));
         assert!(!is_method_allowed("Input.dispatchKeyEvent"));
     }
 
     #[test]
     fn bootstrap_payload_is_tiny() {
-        let script = build_bootstrap_script("http://127.0.0.1:41234", "deadbeef", 1);
-        assert!(script.len() < 1500, "bootstrap should stay < 1.5 KB, got {}", script.len());
+        for role in [TargetRole::Primary, TargetRole::SubPanel] {
+            let script = build_bootstrap_script_for_role("http://127.0.0.1:41234", "deadbeef", 1, role);
+            assert!(
+                script.len() < 1500,
+                "bootstrap ({role:?}) should stay < 1.5 KB, got {}",
+                script.len()
+            );
+            assert!(script.contains(role.as_str()));
+        }
+    }
+
+    #[test]
+    fn target_classification_handles_primary_subpanel_and_blocks_external() {
+        assert_eq!(
+            classify_target(
+                &mk_target("page", "vscode-file://vscode-app/out/workbench.html", true),
+                Some("http://127.0.0.1:45678")
+            ),
+            Some(TargetRole::Primary)
+        );
+        assert_eq!(
+            classify_target(
+                &mk_target("iframe", "vscode-webview://swarm-ui-123/index.html", false),
+                Some("http://127.0.0.1:45678")
+            ),
+            Some(TargetRole::SubPanel)
+        );
+        assert_eq!(
+            classify_target(
+                &mk_target("webview", "app://antigravity/swarm-panel.html", true),
+                Some("http://127.0.0.1:45678")
+            ),
+            Some(TargetRole::SubPanel)
+        );
+        assert_eq!(
+            classify_target(
+                &mk_target("webview", "https://github.com/openai", true),
+                Some("http://127.0.0.1:45678")
+            ),
+            None
+        );
+        assert_eq!(
+            classify_target(
+                &mk_target("page", "devtools://devtools/bundled/inspector.html", true),
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            classify_target(
+                &mk_target("page", "http://127.0.0.1:45678/assets/kernel.js", true),
+                Some("http://127.0.0.1:45678")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn parses_devtools_active_port_endpoint() {
+        let dir = std::env::temp_dir().join(format!("apogee-cdp-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("DevToolsActivePort");
+        std::fs::write(&p, "52024\n/devtools/browser/abc-123\n").expect("write port file");
+
+        let ep = read_active_port_endpoint(&p).expect("parse endpoint");
+        assert_eq!(ep.port, 52024);
+        assert_eq!(
+            ep.browser_ws_url().as_deref(),
+            Some("ws://127.0.0.1:52024/devtools/browser/abc-123")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deserializes_both_json_list_and_target_info_shapes() {
+        let from_list: CdpTarget = serde_json::from_value(json!({
+            "id": "page-1",
+            "type": "page",
+            "title": "Antigravity",
+            "url": "vscode-file://vscode-app/index.html",
+            "webSocketDebuggerUrl": "ws://127.0.0.1:52024/devtools/page/page-1"
+        }))
+        .expect("parse /json/list item");
+        assert_eq!(from_list.id, "page-1");
+
+        let from_get_targets: CdpTarget = serde_json::from_value(json!({
+            "targetId": "iframe-9",
+            "type": "iframe",
+            "title": "Swarm UI",
+            "url": "vscode-webview://swarm-ui/index.html"
+        }))
+        .expect("parse Target.getTargets TargetInfo");
+        assert_eq!(from_get_targets.id, "iframe-9");
+        assert_eq!(classify_target(&from_get_targets, None), Some(TargetRole::SubPanel));
     }
 
     #[test]

@@ -5,11 +5,12 @@ import type {
   DaemonCapabilities,
   PluginId,
   PluginTier,
+  SurfaceRole,
   TelemetrySnapshot,
   WallpaperStatus,
 } from '@apogee/protocol';
 import type { DomEventHub } from './dom-hub';
-import type { HostAdapter } from './host-adapter';
+import type { HostAdapter, HostDiagnostics } from './host-adapter';
 import type { PerfGovernor } from './perf-governor';
 import type { RpcClient } from './rpc-client';
 
@@ -18,12 +19,14 @@ export interface PluginContext {
   readonly domHub: DomEventHub;
   readonly perf: PerfGovernor;
   readonly rpc: RpcClient;
+  readonly surfaceRole: SurfaceRole;
   getConfig(): ApogeeConfig;
   patchConfig(patch: ApogeeConfigPatch): void;
   getCapabilities(): DaemonCapabilities | null;
   getWallpaperStatus(): WallpaperStatus;
   getTelemetry(): TelemetrySnapshot | null;
   getActivePlugins(): readonly PluginId[];
+  getDiagnostics(): HostDiagnostics;
   onStateChange(fn: () => void, signal: AbortSignal): void;
 }
 

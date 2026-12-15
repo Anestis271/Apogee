@@ -4,17 +4,19 @@ import type {
   DaemonCapabilities,
   PluginId,
   ServerMessage,
+  SurfaceRole,
   TelemetrySnapshot,
   WallpaperStatus,
 } from '@apogee/protocol';
 import { DomEventHub } from './dom-hub';
-import { HostAdapter } from './host-adapter';
+import { HostAdapter, type HostDiagnostics, type HostSlotId } from './host-adapter';
+import { GatewayModuleLoader } from './module-loader';
 import { PerfGovernor } from './perf-governor';
 import { PluginRegistry, type ApogeePlugin, type PluginContext } from './plugin-registry';
 import { RpcClient, type GatewayConfig } from './rpc-client';
 
-export type { ApogeePlugin, PluginContext, GatewayConfig };
-export { DomEventHub, HostAdapter, PerfGovernor, PluginRegistry, RpcClient };
+export type { ApogeePlugin, PluginContext, GatewayConfig, HostDiagnostics, HostSlotId };
+export { DomEventHub, GatewayModuleLoader, HostAdapter, PerfGovernor, PluginRegistry, RpcClient };
 
 const DEFAULT_WALLPAPER_STATUS: WallpaperStatus = {
   workerRunning: false,
@@ -26,7 +28,17 @@ const DEFAULT_WALLPAPER_STATUS: WallpaperStatus = {
   lastError: null,
 };
 
-function resolveEnabledPlugins(cfg: ApogeeConfig): Set<PluginId> {
+function resolveEnabledPlugins(cfg: ApogeeConfig, surfaceRole: SurfaceRole): Set<PluginId> {
+  // Isolated sub-panels (Swarm UI / artifact webviews / OOPIFs) run strictly in lightweight
+  // satellite mode: unified architectural theme + optional Swarm chrome localization only.
+  if (surfaceRole === 'sub-panel') {
+    const sub = new Set<PluginId>(['theme-optics']);
+    if (cfg.i18n.enabled && cfg.i18n.localizeSwarm) {
+      sub.add('host-i18n');
+    }
+    return sub;
+  }
+
   const enabled = new Set<PluginId>(['theme-optics', 'console']);
   if (cfg.wallpaper.enabled) enabled.add('wallpaper');
   if (cfg.mascot.enabled) enabled.add('mascot');
@@ -42,15 +54,18 @@ function resolveEnabledPlugins(cfg: ApogeeConfig): Set<PluginId> {
 }
 
 export function bootApogee(gateway: GatewayConfig): void {
+  const surfaceRole: SurfaceRole = gateway.role === 'sub-panel' ? 'sub-panel' : 'primary';
   const host = new HostAdapter(document);
   const domHub = new DomEventHub();
   const perf = new PerfGovernor(host);
-  const rpc = new RpcClient(gateway);
+  const rpc = new RpcClient({ ...gateway, role: surfaceRole });
+  const loader = new GatewayModuleLoader(gateway);
 
   let currentConfig: ApogeeConfig | null = null;
   let capabilities: DaemonCapabilities | null = null;
   let wallpaperStatus: WallpaperStatus = { ...DEFAULT_WALLPAPER_STATUS };
   let telemetry: TelemetrySnapshot | null = null;
+  let tornDown = false;
   const stateListeners = new Set<() => void>();
 
   const notifyState = () => {
@@ -62,6 +77,7 @@ export function bootApogee(gateway: GatewayConfig): void {
     domHub,
     perf,
     rpc,
+    surfaceRole,
     getConfig: () => {
       if (!currentConfig) throw new Error('Apogee config not yet hydrated');
       return currentConfig;
@@ -73,6 +89,7 @@ export function bootApogee(gateway: GatewayConfig): void {
     getWallpaperStatus: () => wallpaperStatus,
     getTelemetry: () => telemetry,
     getActivePlugins: () => registry.activeIds(),
+    getDiagnostics: () => host.inspectDiagnostics(surfaceRole),
     onStateChange: (fn, signal) => {
       stateListeners.add(fn);
       signal.addEventListener('abort', () => stateListeners.delete(fn), { once: true });
@@ -82,20 +99,36 @@ export function bootApogee(gateway: GatewayConfig): void {
   const registry = new PluginRegistry(ctx);
 
   const importPlugin = (name: string) => () =>
-    import(
-      /* @vite-ignore */ `${gateway.origin}/assets/plugins/${name}.js?token=${encodeURIComponent(gateway.token)}&v=${gateway.epoch}`
-    ) as Promise<{ default: ApogeePlugin }>;
+    loader.load<{ default: ApogeePlugin }>(`plugins/${name}.js`);
 
   registry.register('theme-optics', importPlugin('theme-optics'));
-  registry.register('console', importPlugin('console'));
-  registry.register('wallpaper', importPlugin('wallpaper'));
-  registry.register('mascot', importPlugin('mascot'));
   registry.register('host-i18n', importPlugin('host-i18n'));
+  if (surfaceRole === 'primary') {
+    registry.register('console', importPlugin('console'));
+    registry.register('wallpaper', importPlugin('wallpaper'));
+    registry.register('mascot', importPlugin('mascot'));
+  }
+
+  const teardown = () => {
+    if (tornDown) return;
+    tornDown = true;
+    registry.disposeAll();
+    perf.dispose();
+    domHub.dispose();
+    rpc.dispose();
+    loader.dispose();
+    stateListeners.clear();
+    const g = globalThis as Record<string, unknown>;
+    delete g.__apogeeBootEpoch;
+    delete g.__apogeeDiagnostics;
+  };
 
   // Relay PerfGovernor state transitions to mounted plugins + out-of-process Rust worker.
   perf.subscribe((activity) => {
     registry.broadcastActivity(activity);
-    rpc.send({ type: 'activity_changed', state: activity });
+    if (surfaceRole === 'primary') {
+      rpc.send({ type: 'activity_changed', state: activity });
+    }
     notifyState();
   });
 
@@ -105,11 +138,15 @@ export function bootApogee(gateway: GatewayConfig): void {
         currentConfig = msg.config;
         capabilities = msg.capabilities;
         wallpaperStatus = msg.wallpaper;
-        void registry.reconcile(resolveEnabledPlugins(msg.config), msg.config).then(notifyState);
+        void registry
+          .reconcile(resolveEnabledPlugins(msg.config, surfaceRole), msg.config)
+          .then(notifyState);
         break;
       case 'config_updated':
         currentConfig = msg.config;
-        void registry.reconcile(resolveEnabledPlugins(msg.config), msg.config).then(notifyState);
+        void registry
+          .reconcile(resolveEnabledPlugins(msg.config, surfaceRole), msg.config)
+          .then(notifyState);
         break;
       case 'wallpaper_state':
         wallpaperStatus = msg.status;
@@ -120,6 +157,9 @@ export function bootApogee(gateway: GatewayConfig): void {
         telemetry = msg.snapshot;
         notifyState();
         break;
+      case 'shutdown':
+        teardown();
+        break;
       default:
         break;
     }
@@ -127,12 +167,8 @@ export function bootApogee(gateway: GatewayConfig): void {
 
   rpc.connect();
 
-  // Register idempotent teardown hook invoked automatically on daemon restart / hot reload.
-  (globalThis as Record<string, unknown>).__apogeeTeardown = () => {
-    registry.disposeAll();
-    perf.dispose();
-    domHub.dispose();
-    rpc.dispose();
-    stateListeners.clear();
-  };
+  // Register idempotent teardown & diagnostics hooks on globalThis.
+  const g = globalThis as Record<string, unknown>;
+  g.__apogeeTeardown = teardown;
+  g.__apogeeDiagnostics = () => host.inspectDiagnostics(surfaceRole);
 }

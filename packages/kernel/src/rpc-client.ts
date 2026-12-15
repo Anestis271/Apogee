@@ -1,4 +1,4 @@
-import type { ClientMessage, ServerMessage } from '@apogee/protocol';
+import type { ClientMessage, ServerMessage, SurfaceRole } from '@apogee/protocol';
 
 type ServerListener = (msg: ServerMessage) => void;
 
@@ -6,6 +6,7 @@ export interface GatewayConfig {
   readonly origin: string;
   readonly token: string;
   readonly epoch: number;
+  readonly role?: SurfaceRole;
 }
 
 /**
@@ -34,10 +35,12 @@ export class RpcClient {
 
     ws.addEventListener('open', () => {
       this.reconnectAttempts = 0;
+      const role: SurfaceRole = this.cfg.role ?? 'primary';
       this.send({
         type: 'hello',
-        window_id: window.name || `win-${this.cfg.epoch}`,
+        window_id: window.name || `${role}-${this.cfg.epoch}`,
         kernel_version: '0.1.0',
+        surface_role: role,
       });
       while (this.outbox.length > 0 && ws.readyState === WebSocket.OPEN) {
         const queued = this.outbox.shift();

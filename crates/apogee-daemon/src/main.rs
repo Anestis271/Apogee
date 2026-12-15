@@ -1,6 +1,9 @@
 mod worker;
 
-use apogee_cdp::{CdpSession, HostFsmState, discover_active_port, list_eligible_targets};
+use apogee_cdp::{
+    CdpSession, DiscoveredTarget, HostFsmState, TargetRole, classify_target,
+    discover_active_endpoint, discover_active_port, list_discovered_targets,
+};
 use apogee_git::compute_repo_file_diff;
 use apogee_platform::{config_dir, current_rss_kb, is_safe_media_path, platform_id, write_file_atomic};
 use apogee_protocol::{
@@ -17,7 +20,7 @@ use futures_util::{SinkExt, StreamExt};
 use rust_embed::Embed;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,7 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::TcpListener;
-use tokio::sync::{Mutex, RwLock, broadcast};
+use tokio::sync::{Mutex, RwLock, broadcast, watch};
 use tracing::{info, warn};
 use worker::WallpaperSupervisor;
 
@@ -116,6 +119,7 @@ fn build_capabilities() -> DaemonCapabilities {
         wallpaper_worker_available: WallpaperSupervisor::worker_binary_path().is_some(),
         we_live_capture_supported: cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos")),
         pure_rust_diff: true,
+        subpanel_attach_supported: true,
     }
 }
 
@@ -318,8 +322,17 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
             continue;
         };
         match client_msg {
-            ClientMessage::Hello { window_id, kernel_version } => {
-                info!(window_id, kernel_version, "renderer kernel connected");
+            ClientMessage::Hello {
+                window_id,
+                kernel_version,
+                surface_role,
+            } => {
+                info!(
+                    window_id,
+                    kernel_version,
+                    role = ?surface_role.unwrap_or_default(),
+                    "renderer kernel connected"
+                );
                 let snap = state.telemetry.lock().await.snapshot();
                 let _ = direct_tx
                     .send(ServerMessage::TelemetrySnapshot { snapshot: snap })
@@ -387,50 +400,241 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
     send_task.abort();
 }
 
-async fn run_cdp_supervisor(gateway_origin: String, token: String, boot_epoch: u64) {
+struct AttachedTarget {
+    session: Arc<CdpSession>,
+    session_id: Option<String>,
+    script_identifier: Option<String>,
+    role: TargetRole,
+}
+
+type AttachedTargetMap = Arc<Mutex<HashMap<String, AttachedTarget>>>;
+
+async fn teardown_all_attached_targets(attached: &AttachedTargetMap) {
+    let entries: Vec<(String, AttachedTarget)> = {
+        let mut guard = attached.lock().await;
+        guard.drain().collect()
+    };
+    if entries.is_empty() {
+        return;
+    }
+    info!(count = entries.len(), "running zero-residue CDP teardown across attached targets");
+    let mut handles = Vec::with_capacity(entries.len());
+    for (target_id, entry) in entries {
+        handles.push(tokio::spawn(async move {
+            let res = tokio::time::timeout(
+                std::time::Duration::from_millis(1500),
+                entry
+                    .session
+                    .teardown_in_session(entry.session_id.as_deref(), entry.script_identifier.as_deref()),
+            )
+            .await;
+            if res.is_err() {
+                warn!(target = %target_id, role = ?entry.role, "CDP teardown timed out");
+            }
+        }));
+    }
+    for handle in handles {
+        let _ = handle.await;
+    }
+}
+
+async fn run_cdp_supervisor(
+    gateway_origin: String,
+    token: String,
+    boot_epoch: u64,
+    attached_targets: AttachedTargetMap,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
     let mut fsm = HostFsmState::Idle;
-    let mut attached_ids: HashSet<String> = HashSet::new();
+    let mut browser_conn: Option<(String, Arc<CdpSession>)> = None;
 
     loop {
-        if let Some(port) = discover_active_port() {
-            match list_eligible_targets(port).await {
-                Ok(targets) => {
-                    fsm = fsm.on_discovered();
-                    let live_ids: HashSet<String> = targets.iter().map(|t| t.id.clone()).collect();
-                    attached_ids.retain(|id| live_ids.contains(id));
+        if *shutdown_rx.borrow() {
+            break;
+        }
 
-                    for target in targets {
-                        if attached_ids.contains(&target.id) {
-                            continue;
+        if let Some(endpoint) = discover_active_endpoint() {
+            let mut merged: HashMap<String, DiscoveredTarget> = HashMap::new();
+            let mut discovery_ok = false;
+
+            if let Ok(direct_targets) =
+                list_discovered_targets(endpoint.port, Some(&gateway_origin)).await
+            {
+                discovery_ok = true;
+                for t in direct_targets {
+                    merged.insert(t.id.clone(), t);
+                }
+            }
+
+            // Also enumerate via browser-level `Target.getTargets` to discover isolated OOPIF
+            // `iframe` and `<webview>` panels (e.g., Swarm UI) omitted from `/json/list`.
+            let mut active_browser_session: Option<Arc<CdpSession>> = None;
+            if let Some(browser_url) = endpoint.browser_ws_url() {
+                let reuse = browser_conn
+                    .as_ref()
+                    .filter(|(url, _)| url == &browser_url)
+                    .map(|(_, s)| Arc::clone(s));
+                let session = match reuse {
+                    Some(s) => Some(s),
+                    None => match CdpSession::connect(&browser_url).await {
+                        Ok(s) => {
+                            let arc = Arc::new(s);
+                            browser_conn = Some((browser_url, Arc::clone(&arc)));
+                            Some(arc)
                         }
-                        if let Some(ws_url) = target.web_socket_debugger_url.as_deref() {
-                            match CdpSession::connect(ws_url).await {
-                                Ok(session) => {
-                                    if let Err(e) = session
-                                        .inject_bootstrap(&gateway_origin, &token, boot_epoch)
-                                        .await
-                                    {
+                        Err(e) => {
+                            warn!("browser-level CDP connect failed: {e}");
+                            browser_conn = None;
+                            None
+                        }
+                    },
+                };
+
+                if let Some(bs) = session {
+                    match bs.get_targets().await {
+                        Ok(raw_targets) => {
+                            discovery_ok = true;
+                            active_browser_session = Some(Arc::clone(&bs));
+                            for raw in raw_targets {
+                                if let Some(role) = classify_target(&raw, Some(&gateway_origin)) {
+                                    merged.entry(raw.id.clone()).or_insert(DiscoveredTarget {
+                                        id: raw.id,
+                                        target_type: raw.target_type,
+                                        title: raw.title,
+                                        url: raw.url,
+                                        role,
+                                        web_socket_debugger_url: raw.web_socket_debugger_url,
+                                    });
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            warn!("Target.getTargets failed; resetting browser CDP session: {e}");
+                            browser_conn = None;
+                        }
+                    }
+                }
+            }
+
+            if discovery_ok {
+                fsm = fsm.on_discovered();
+                let live_ids: HashSet<String> = merged.keys().cloned().collect();
+                {
+                    let mut guard = attached_targets.lock().await;
+                    guard.retain(|id, _| live_ids.contains(id));
+                }
+
+                for target in merged.into_values() {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                    if attached_targets.lock().await.contains_key(&target.id) {
+                        continue;
+                    }
+
+                    if let Some(ws_url) = target.web_socket_debugger_url.as_deref() {
+                        match CdpSession::connect(ws_url).await {
+                            Ok(session) => {
+                                let session = Arc::new(session);
+                                match session
+                                    .inject_bootstrap_in_session(
+                                        None,
+                                        &gateway_origin,
+                                        &token,
+                                        boot_epoch,
+                                        target.role,
+                                    )
+                                    .await
+                                {
+                                    Ok(script_identifier) => {
+                                        info!(
+                                            target = %target.id,
+                                            role = target.role.as_str(),
+                                            title = %target.title,
+                                            "attached Apogee kernel (direct WS)"
+                                        );
+                                        attached_targets.lock().await.insert(
+                                            target.id,
+                                            AttachedTarget {
+                                                session,
+                                                session_id: None,
+                                                script_identifier,
+                                                role: target.role,
+                                            },
+                                        );
+                                    }
+                                    Err(e) => {
                                         warn!(target = %target.id, "bootstrap inject failed: {e}");
-                                    } else {
-                                        info!(target = %target.id, title = %target.title, "attached Apogee kernel");
-                                        attached_ids.insert(target.id);
                                     }
                                 }
-                                Err(e) => warn!(target = %target.id, "CDP connect failed: {e}"),
+                            }
+                            Err(e) => warn!(target = %target.id, "CDP connect failed: {e}"),
+                        }
+                    } else if let Some(bs) = active_browser_session.as_ref() {
+                        match bs.attach_to_target(&target.id).await {
+                            Ok(session_id) => {
+                                match bs
+                                    .inject_bootstrap_in_session(
+                                        Some(&session_id),
+                                        &gateway_origin,
+                                        &token,
+                                        boot_epoch,
+                                        target.role,
+                                    )
+                                    .await
+                                {
+                                    Ok(script_identifier) => {
+                                        info!(
+                                            target = %target.id,
+                                            role = target.role.as_str(),
+                                            title = %target.title,
+                                            "attached Apogee kernel (flat browser session)"
+                                        );
+                                        attached_targets.lock().await.insert(
+                                            target.id,
+                                            AttachedTarget {
+                                                session: Arc::clone(bs),
+                                                session_id: Some(session_id),
+                                                script_identifier,
+                                                role: target.role,
+                                            },
+                                        );
+                                    }
+                                    Err(e) => {
+                                        warn!(
+                                            target = %target.id,
+                                            role = target.role.as_str(),
+                                            "flat-session bootstrap inject failed: {e}"
+                                        );
+                                        let _ = bs.detach_from_target(&session_id).await;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                warn!(target = %target.id, "Target.attachToTarget failed: {e}");
                             }
                         }
                     }
                 }
-                Err(_) => {
-                    attached_ids.clear();
-                    fsm = fsm.on_failure();
-                }
+            } else {
+                attached_targets.lock().await.clear();
+                browser_conn = None;
+                fsm = fsm.on_failure();
             }
         } else {
-            attached_ids.clear();
+            attached_targets.lock().await.clear();
+            browser_conn = None;
             fsm = fsm.on_failure();
         }
-        tokio::time::sleep(fsm.next_delay()).await;
+
+        tokio::select! {
+            _ = tokio::time::sleep(fsm.next_delay()) => {}
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -517,11 +721,16 @@ async fn main() {
         }
     });
 
-    // Background CDP attachment supervisor.
-    tokio::spawn(run_cdp_supervisor(
+    let attached_targets: AttachedTargetMap = Arc::new(Mutex::new(HashMap::new()));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    // Background CDP attachment supervisor (primary workbenches + isolated local sub-panels).
+    let supervisor_handle = tokio::spawn(run_cdp_supervisor(
         gateway_origin.clone(),
         token.clone(),
         boot_epoch,
+        Arc::clone(&attached_targets),
+        shutdown_rx,
     ));
 
     let router = Router::new()
@@ -536,9 +745,17 @@ async fn main() {
         "Apogee (远地点) daemon listening on loopback"
     );
 
+    let shutdown_targets = Arc::clone(&attached_targets);
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
+            info!("Apogee daemon received shutdown signal; tearing down surfaces");
+            let _ = shutdown_tx.send(true);
+            let _ = state.broadcast_tx.send(ServerMessage::Shutdown {
+                reason: "daemon_stopping".to_string(),
+            });
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), supervisor_handle).await;
+            teardown_all_attached_targets(&shutdown_targets).await;
             state.wallpaper.lock().await.stop().await;
         })
         .await

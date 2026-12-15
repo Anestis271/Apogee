@@ -1,6 +1,16 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// Identifies whether a connected renderer target is a primary workbench window
+/// or an isolated sub-panel (`webview` / OOPIF `iframe`, e.g., Swarm UI or artifact pane).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum SurfaceRole {
+    #[default]
+    Primary,
+    SubPanel,
+}
+
 /// Stable identifier for decoupled frontend plugins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
@@ -328,6 +338,7 @@ pub struct DaemonCapabilities {
     pub wallpaper_worker_available: bool,
     pub we_live_capture_supported: bool,
     pub pure_rust_diff: bool,
+    pub subpanel_attach_supported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -416,6 +427,9 @@ pub enum ClientMessage {
     Hello {
         window_id: String,
         kernel_version: String,
+        #[serde(default)]
+        #[ts(optional)]
+        surface_role: Option<SurfaceRole>,
     },
     GetConfig,
     PatchConfig {
@@ -475,6 +489,9 @@ pub enum ServerMessage {
         code: String,
         message: String,
     },
+    Shutdown {
+        reason: String,
+    },
 }
 
 #[cfg(test)]
@@ -522,6 +539,7 @@ mod tests {
             .join("../../packages/generated-types/src");
         fs::create_dir_all(&out_dir).expect("create generated-types dir");
 
+        SurfaceRole::export_all_to(&out_dir).expect("export SurfaceRole");
         PluginId::export_all_to(&out_dir).expect("export PluginId");
         PluginTier::export_all_to(&out_dir).expect("export PluginTier");
         PaletteId::export_all_to(&out_dir).expect("export PaletteId");
