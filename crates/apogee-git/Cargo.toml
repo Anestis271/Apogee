@@ -1,0 +1,10 @@
+[package]
+name = "apogee-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+apogee-protocol = { path = "../apogee-protocol" }
+similar.workspace = true
+thiserror.workspace = true

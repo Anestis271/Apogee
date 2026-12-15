@@ -1,0 +1,26 @@
+{
+  "name": "apogee-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "packages/generated-types",
+    "packages/kernel",
+    "packages/ui-kit",
+    "packages/plugins/*"
+  ],
+  "scripts": {
+    "types:gen": "cargo test -p apogee-protocol export_bindings",
+    "typecheck": "tsc --noEmit",
+    "check:boundaries": "node scripts/check-boundaries.mjs",
+    "build": "vite build && node scripts/check-boundaries.mjs"
+  },
+  "devDependencies": {
+    "lightningcss": "^1.29.2",
+    "solid-js": "^1.9.5",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vite-plugin-solid": "^2.11.2"
+  }
+}

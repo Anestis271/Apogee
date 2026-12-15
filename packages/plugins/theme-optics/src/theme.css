@@ -1,0 +1,77 @@
+/* Apogee Theme & Three-Plane Compositing Layer (Plane 0 BG / Plane 1 Sidebar Glass / Plane 2 Clear Scrim) */
+:root[data-apogee-active='1'] {
+  --apogee-bg-rail: #090a0d;
+  --apogee-bg-canvas: #0e1015;
+  --apogee-ink: #eceef2;
+  --apogee-accent: #5b8cff;
+  --apogee-hairline: rgba(255, 255, 255, 0.08);
+  --apogee-canvas-scrim-alpha: 0.84;
+  --apogee-sidebar-glass-alpha: 0.62;
+  --apogee-sidebar-blur: 18px;
+}
+
+:root[data-apogee-palette='graphite-warm'] {
+  --apogee-bg-rail: #111110;
+  --apogee-bg-canvas: #161614;
+  --apogee-accent: #d99b52;
+}
+
+:root[data-apogee-palette='alabaster-light'] {
+  --apogee-bg-rail: #edebe6;
+  --apogee-bg-canvas: #f6f5f0;
+  --apogee-ink: #17191d;
+  --apogee-accent: #2d5bff;
+  --apogee-hairline: rgba(18, 20, 24, 0.09);
+}
+
+:root[data-apogee-palette='porcelain-cool'] {
+  --apogee-bg-rail: #e9eef5;
+  --apogee-bg-canvas: #f5f8fc;
+  --apogee-ink: #111827;
+  --apogee-accent: #2463eb;
+  --apogee-hairline: rgba(15, 23, 42, 0.09);
+}
+
+/* Plane 0: Full-bleed background stage — completely isolated compositor layer */
+#apogee-bg-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  contain: strict;
+  isolation: isolate;
+  transform: translateZ(0);
+  overflow: hidden;
+}
+
+/* Plane 1: Bounded Sidebar Frosted Glass (ONLY the sidebar shell — never chat bubbles or scrolling viewport) */
+[data-apogee-sidebar-glass='native-backdrop'] {
+  position: relative;
+  contain: layout style paint;
+  isolation: isolate;
+  background-color: color-mix(in srgb, var(--apogee-bg-rail) calc(var(--apogee-sidebar-glass-alpha) * 100%), transparent) !important;
+  backdrop-filter: blur(var(--apogee-sidebar-blur)) saturate(1.15);
+  -webkit-backdrop-filter: blur(var(--apogee-sidebar-blur)) saturate(1.15);
+  border-right: 1px solid var(--apogee-hairline);
+}
+
+[data-apogee-sidebar-glass='prebaked'] {
+  position: relative;
+  contain: layout style paint;
+  isolation: isolate;
+  background-color: color-mix(in srgb, var(--apogee-bg-rail) calc(var(--apogee-sidebar-glass-alpha) * 100%), transparent) !important;
+  backdrop-filter: none !important;
+  border-right: 1px solid var(--apogee-hairline);
+}
+
+[data-apogee-sidebar-glass='flat'] {
+  background-color: var(--apogee-bg-rail) !important;
+  backdrop-filter: none !important;
+  border-right: 1px solid var(--apogee-hairline);
+}
+
+/* Plane 2: Main conversation canvas — pure single-pass alpha scrim, ZERO backdrop-filter for 300Hz scrolling */
+[data-apogee-canvas-scrim='1'] {
+  background-color: color-mix(in srgb, var(--apogee-bg-canvas) calc(var(--apogee-canvas-scrim-alpha) * 100%), transparent) !important;
+  backdrop-filter: none !important;
+}

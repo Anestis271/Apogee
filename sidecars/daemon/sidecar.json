@@ -1,0 +1,9 @@
+{
+  "command": "./apogee-daemon",
+  "args": [
+    "run"
+  ],
+  "restart_policy": "always",
+  "display_name": "Apogee Daemon",
+  "description": "Native Rust core daemon for Apogee (zero Node.js runtime dependency)."
+}

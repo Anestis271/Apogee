@@ -1,0 +1,10 @@
+[package]
+name = "apogee-telemetry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+apogee-protocol = { path = "../apogee-protocol" }
+apogee-platform = { path = "../apogee-platform" }
+serde.workspace = true

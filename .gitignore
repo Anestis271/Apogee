@@ -1,0 +1,18 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Node / Frontend
+node_modules/
+packages/**/dist/
+packages/generated-types/src/*.ts
+!packages/generated-types/src/.gitkeep
+crates/apogee-daemon/embedded-dist/*
+!crates/apogee-daemon/embedded-dist/.gitkeep
+
+# Local runtime & OS files
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.local

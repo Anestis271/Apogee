@@ -1,0 +1,1 @@
+// Placeholder keepfile so rust-embed compiles cleanly before `npm run build`.
