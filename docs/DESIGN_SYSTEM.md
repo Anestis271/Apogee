@@ -1,34 +1,103 @@
 # Apogee (远地点) Visual Design System
 
-> **Aesthetic Direction: Orbital Precision / Architectural Editorial**
-> Anti-pattern explicitly rejected: *nested rounded cards inside rounded cards with glowing double borders*.
+> **Aesthetic Direction: Native Geometry Inheritance + Elevated Optics & Materiality**
+> Preserve Antigravity's native geometry (radii, sizing, padding, layout rhythm) while elevating **Palette**, **Stage Background**, **Dual-Zone Materiality**, **Finish**, and **Typography** — restrained in everyday use (90%), quietly delightful at intentional touchpoints (10%).
 
 ---
 
-## 1. Structural Geometry Rules
+## 1. Core Design Principles
 
-1. **Hairline Architecture, Not Box Nesting**:
-   - Separate sections with crisp `1px solid var(--apogee-border-hairline)` horizontal/vertical dividers on a flat surface rather than wrapping every group in a rounded card box.
-   - Maximum **1 level** of surface elevation inside any panel (`surface-0` base rail → `surface-1` active control/hover). Never nest card-in-card.
-2. **Disciplined Radii**:
-   - Structural rails, drawers, splitters, section dividers: **`0px`**.
-   - Buttons, toggles, segmented tabs, inputs: **`2px` – `4px`** (crisp machined chamfers).
-   - Outer floating popovers / command palettes: **`6px`** maximum.
-3. **Typography & Data Precision**:
-   - All telemetry numbers (tokens, quota %, latency, RSS, FPS) MUST use `font-variant-numeric: tabular-nums` and monospace accent labels.
-   - Section eyebrows use `10px`–`11px`, uppercase, `+0.08em` tracking, muted ink — zero emoji spam in chrome headers.
+1. **Native Geometry Inheritance (Do Not Break Host Geometry)**:
+   - Apogee **never** flattens, distorts, or overrides Antigravity's structural geometry (`border-radius`, control heights, spacing scale, recessed inset corners, or layout flow).
+   - Every Apogee-injected surface (`Apogee Console`, `Effort Slider`, `Telemetry HUD`, `Omni Viewer`, etc.) MUST mirror Antigravity's native geometry tokens (panel/card/button radii, font scale, control heights, spacing cadence) so all extensions feel first-party rather than bolted-on overlays.
+2. **Restrained 90% / Signature 10% Rhythm**:
+   - **90% Quiet Architecture**: Low-chroma tonal surfaces, crisp subtle separation, WCAG AA/AAA text legibility, zero neon marquees, zero rainbow glowing borders, and zero distracting ambient noise over reading surfaces.
+   - **10% Intentional Micro-Moments**: Expressive delight is reserved for active user interactions — tactile spring detents and short-arc OKLCH gradient feedback on the **Reasoning Effort Slider** (with a brief restrained pulse at Max/Ultrathink), **Smooth Caret**, subtle **Streaming Ink Fade**, and an optional **Pixel Companion** that sleeps at `0 FPS` during generation.
+3. **Four Optical Control Dimensions**:
+   - **Palette (配色)**: Curated low-fatigue dark/light palettes plus adaptive background-derived themes.
+   - **Stage (背景)**: Full-window background media & procedural optical canvases governed by `PerfGovernor`.
+   - **Material (材质)**: Dual-zone independent opacity & blur controls separating the recessed content well from the outer shell frame.
+   - **Finish (质感)**: Subtle refractive edge sheen, controlled contrast hierarchy over translucent stages, and optional zero-cost static micro-grain.
 
-## 2. Four Curated Palettes
+---
 
-| Palette ID | Tone | Surface 0 (Rail) | Surface 1 (Canvas) | Primary Accent | Hairline |
+## 2. Dual-Zone Materiality Model (Full-Bleed Stage + Two Contrast Zones)
+
+The full-bleed **Stage (Plane 0)** spans `100vw × 100vh` across the entire window. Above it, Antigravity's workspace naturally divides into **two independently tunable material zones** so users can sculpt depth and foreground/background contrast:
+
+| Zone | Workspace Coverage | Native Dark Baseline | Independent Controls |
+| :--- | :--- | :--- | :--- |
+| **Zone A — Canvas Well (内容深池区)** | Recessed inset content area: main conversation reading viewport + right auxiliary pane (`Review`, `Open File`, `Terminal`, `Browser`, `Plugins`, `Background Tasks`) | Pure black recessed surface with native inset corner radius | `wellOpacity` (`0.0`–`1.0`) + `wellBlurPx` (`0px`–`48px`) |
+| **Zone B — Chrome Shell (壳体框架区)** | Outer structural frame: left navigation sidebar, top title bar, bottom composer tray & floating prompt input box | Charcoal grey outer frame | `shellOpacity` (`0.0`–`1.0`) + `shellBlurPx` (`0px`–`48px`) |
+
+### Translucent Layer Discipline
+- **Respect geometry, tune material**: Keep Zone A's native inset corner and Zone B's native composer/sidebar radii untouched. When the full-bleed Stage is active, suppress redundant nested opaque fills inside each zone so translucent layers never stack into muddy double-tinted boxes.
+- **Zero-jank blur rule**: Never apply live `backdrop-filter` directly onto scrolling conversation lists or individual chat messages. Both Zone A and Zone B obtain independent blur via **decoupled, non-scrolling fixed backdrop planes** synchronized to container bounds via `DomEventHub` `ResizeObserver` (or pre-blurred textures generated by `apogee-wallpaper`), keeping scrolling and AI streaming locked to native display refresh rates (120–360 Hz).
+
+---
+
+## 3. Full-Bleed Stage Sources
+
+All Stage sources live exclusively in **Plane 0 (`#apogee-bg-stage`)** and MUST obey `PerfGovernor` hard `0 FPS` suspension during `streaming`, `scrolling`, `blurred`, and `hidden`:
+
+1. **None**: Clean solid/tonal palette surfaces (zero stage overhead).
+2. **Static Image**: Local image via zero-copy `/media/file`.
+3. **Video Loop**: Local MP4/WebM/AV1 via HTTP `206 Range` hardware decode.
+4. **Wallpaper Engine (Baked Loop / Live Capture)**: Steam Workshop scanning (`431960`), one-shot hardware loop baking (default), or opt-in native live capture inside the isolated `apogee-wallpaper` worker.
+5. **Onboarding Ambient Glow (原生引导页光效)**: 100% clean-room atmospheric light & anti-banded tonal wave inspired by **Google Antigravity's native onboarding screen** (also conceptually echoed by community Antigravity visual suites; zero GPL code or assets copied). Rendered via a minimal low-frequency canvas/worker stage that freezes cleanly at `0 FPS` when busy.
+6. **Character Sea Ripple (字符海波纹)**: 100% clean-room `OffscreenCanvas` typographic/ASCII wave-ripple field inspired by MIT **`Nwflower/dsh-claude-style`**, rendered in muted low-contrast glyphs aligned to the active palette accent and immediately paused at `0 FPS` during activity.
+
+---
+
+## 4. Color System & Adaptive Palette Extraction
+
+### 4.1 Curated Built-In Presets
+All presets prioritize long-session reading comfort, clear Zone A vs Zone B tonal separation, and automatic dark/light pairing when `followHostScheme` is enabled:
+
+| Palette ID | Tone | Zone A (Canvas Well) | Zone B (Chrome Shell) | Primary Accent | Hairline |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `zenith-dark` | Cool obsidian ink | `#090A0D` | `#0E1015` | `#5B8CFF` | `rgba(255,255,255,0.08)` |
-| `graphite-warm` | Neutral carbon | `#111110` | `#161614` | `#D99B52` | `rgba(255,255,255,0.085)` |
-| `alabaster-light` | Architectural paper | `#EDEBE6` | `#F6F5F0` | `#2D5BFF` | `rgba(18,20,24,0.09)` |
-| `porcelain-cool` | Crisp daylight slate | `#E9EEF5` | `#F5F8FC` | `#2463EB` | `rgba(15,23,42,0.09)` |
+| `zenith-dark` | Cool obsidian ink | `#090A0D` | `#12141A` | `#5B8CFF` | `rgba(255,255,255,0.08)` |
+| `graphite-warm` | Restrained warm carbon | `#111110` | `#1A1917` | `#D99B52` | `rgba(255,255,255,0.085)` |
+| `alabaster-light` | Archival warm paper | `#FAF9F5` | `#EEECE6` | `#2D5BFF` | `rgba(18,20,24,0.09)` |
+| `porcelain-cool` | Crisp daylight slate | `#F7FAFE` | `#E9EEF5` | `#2463EB` | `rgba(15,23,42,0.09)` |
 
-## 3. Sidebar Frosted Glass Over Full-Bleed Wallpaper
+### 4.2 Adaptive Background Palette & Gradient Engine (`Auto from Stage`)
+To derive restrained, high-legibility themes and subtle gradients from static wallpapers, videos, or live scenes without garish neon artifacts or main-thread stalls:
 
-- **Sidebar container** is the **sole glass plane**: translucent tinted backing (`--apogee-sidebar-glass-bg`), crisp `1px` right hairline separating it from the reading canvas, subtle inner top highlight (`rgba(255,255,255,0.06)` in dark mode).
-- **Reading canvas** uses a clean, uniform alpha scrim (`--apogee-canvas-scrim`, default `82%` opacity over wallpaper) with **zero `backdrop-filter`** so text legibility remains WCAG AAA and scrolling stays locked at native display refresh rate.
-- **Apogee Console** slides flush from the right edge (`0px` outer radius on docked edge, `1px` left hairline, `340px`–`480px` resizable) inside an isolated Shadow DOM root.
+- **Zero Renderer Pixel Readbacks**: All sampling and quantization executes inside the out-of-process `apogee-wallpaper` Rust worker:
+  - *Static image*: One-shot `64×64` downsample on load (`< 1 ms`).
+  - *Video / WE Baked Loop*: Sample 5–8 evenly spaced `64×64` keyframes once during bake/load and cache the derived palette JSON (`0` runtime pixel reads during playback).
+  - *WE Live Capture (opt-in)*: Low-frequency `2–3 s` sample strictly while `PerfGovernor === 'active'`, gated by a perceptual ΔE hysteresis threshold and smoothed with a `1.5s–2.5s` CSS transition.
+- **Perceptual Quantization (OKLCH / HCT)**: Extract 1 primary seed hue ($H_1$) and 1 companion hue ($H_2$) in **Oklab / OKLCH** (or **Material HCT**) using permissive MIT/Apache-2.0 Rust crates (`quantette`, `okolors`, `palette`, `material-colors`), discarding extreme shadows, blown highlights, and near-achromatic noise.
+- **Restraint & Contrast Corridors**: Raw extracted colors are NEVER painted directly onto surfaces. Seed hue $H_1$ is clamped into strict perceptual lightness ($L$) and chroma ($C$) bands:
+  - **Dark Mode**: Zone A tinted charcoal ($L \in [0.12, 0.15],\; C \le 0.012$), Zone B lifted shell ($L \in [0.17, 0.21],\; C \le 0.016$), Accent locked to readable contrast ($L \approx 0.68,\; C \in [0.11, 0.15]$).
+  - **Light Mode**: Mirrored lightness ladder — Zone A ($L \approx 0.97,\; C \le 0.008$), Zone B ($L \approx 0.94,\; C \le 0.012$), Accent ($L \approx 0.50,\; C \in [0.12, 0.16]$).
+  - **Short-Arc OKLCH Gradients**: Gradients for intentional accents (Effort Slider track, Horizon Aura, focus highlights) interpolate in OKLCH space ($H_1 \to H_2$ or $H_1 \to H_1 + 28^\circ$) to prevent muddy grey midpoints.
+
+---
+
+## 5. Typography & Variable Font (VF) Specification
+
+On Windows, native Antigravity uses **Google Sans** for Latin UI text while CJK glyphs fall back to **Microsoft YaHei (微软雅黑)**, producing mismatched proportions and uneven weight rendering. Apogee upgrades the typographic hierarchy cleanly and offline-first (**Variable Font / VF builds preferred whenever available**):
+
+| Role | Font Family Stack (Priority Order) | Status & Usage |
+| :--- | :--- | :--- |
+| **Primary UI & Chat Sans** | `'Google Sans', 'Google Sans Text', 'Noto Sans SC', 'Noto Sans CJK SC', system-ui, -apple-system, sans-serif` | **Active default**. Supplements **Noto Sans SC / CJK (VF preferred)** right after Google Sans so Chinese and Latin share clean geometric rhythm and continuous variable weights (replacing Microsoft YaHei fallback). |
+| **CJK Serif (Reserved)** | `'Noto Serif SC', 'Noto Serif CJK SC', serif` | **Reserved for upcoming editorial / reading surfaces** (VF preferred). |
+| **Latin Display Serif (Reserved)** | `'Instrument Serif', 'Noto Serif SC', Georgia, serif` | **Reserved** for high-craft display headings (e.g., Home Dashboard headers, ceremonial section titles). Inactive in default chrome today. |
+| **Latin Editorial Body Serif (Reserved)** | `'Crimson Pro', 'Noto Serif SC', Georgia, serif` | **Reserved** for long-form reading modes, pull quotes, and editorial overlays (VF preferred). Inactive in default chrome today. |
+| **Monospace & Telemetry** | `'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, monospace` | **Active default** for code, technical badges, and all numeric telemetry (mandatory `font-variant-numeric: tabular-nums`). |
+
+### Offline Font Delivery Rules
+- Prefer locally installed OS Variable Fonts first to avoid duplicate memory.
+- Support optional local offline WOFF2 VF bundles served by `apogee-daemon` under `/assets/fonts/*` (with `ETag` caching and `unicode-range` subsetting) — **zero external Google Fonts CDN calls** at runtime.
+
+---
+
+## 6. Clean-Room MIT & Permissive Ecosystem References
+
+All references below serve strictly as conceptual/algorithmic inspiration for our 100% clean-room MIT implementation (never copy GPL-3.0/GPLv2 code or assets):
+- **Color Science & Rust Palette Extraction**: `quantette`, `okolors`, `palette`, `material-colors` (MIT / Apache-2.0), Google Material Color Utilities (Apache-2.0), `wallust` (MIT), Radix Colors 12-step semantic scale (MIT).
+- **Restrained Workspace Palettes & Stage Ripples**: `Nwflower/dsh-claude-style` (MIT — warm charcoal/parchment restraint & character sea ripple concept), `0DNANCY/agy-claude-style` (MIT), Flexoki / Vesper / Catppuccin / Rosé Pine (MIT).
+- **Antigravity Native Light Reference**: Google Antigravity's native onboarding ambient light & anti-banded glow field (clean-room implementation).
+- **Interactive Micro-Moments & Workbench Concepts**: `LLYSH-HANNARI/antigravity-Codex-Claude-effort-slider`, `Microqian2th/dsh-codex-effort-slider`, `mobius/dsh-performance-slider`, `ATtacK030130/antigrative-dashboard`, `yiheng8023/antigravity-chinese`, `wp3171216237/dsh-TUI`, `claudenoshujin/claude-web`.

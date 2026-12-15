@@ -1,36 +1,58 @@
 # Apogee (远地点)
 
-**High-performance, strictly decoupled optical UI & workbench suite for Antigravity — built clean-room in Rust + TypeScript (SolidJS), cross-platform (Windows / macOS / Linux), MIT Licensed.**
+**High-performance, strictly decoupled optical UI & workbench suite for Google Antigravity — 100% clean-room MIT implementation in Rust + TypeScript (SolidJS), cross-platform (Windows / macOS / Linux).**
 
 ---
 
 ## Core Philosophy
 
-1. **100% Local & Offline-First**: Zero third-party AI API features, zero outbound LLM proxies, zero API key vaults.
-2. **Single Native Binary Core (Zero Node.js Runtime Dependency)**: One Rust daemon (`apogee-daemon`) handles CDP lifecycle, local HTTP/WS gateway, cross-platform installation/shortcut management, telemetry, Git inline diff (`gix`), and process supervision via Antigravity's native `sidecar.json`.
-3. **True Process & Runtime Isolation**: Heavy visual subsystems (such as `apogee-wallpaper` for static/video/Wallpaper Engine) run in an **isolated OS worker process** — `0 MB` RAM and `0%` CPU when disabled, instant `0 FPS` suspension during chat streaming/scrolling/blur via `PerfGovernor`.
-4. **Architectural Precision Aesthetics**: Crisp 1px hairlines, flat tonal hierarchy, tabular telemetry, bounded sidebar frosted glass over full-bleed dynamic backgrounds — zero nested rounded-card clutter, no context vial, no 3D keyboard periodic table.
+1. **100% Local & Offline-First**: Zero third-party AI APIs, zero outbound LLM proxies, zero API key vaults.
+2. **Native Geometry, Elevated Optics & Materiality**: Respects Antigravity's native geometry (radii, sizing, layout rhythm) while upgrading **Palette**, **Full-Bleed Stage Background** (static/video/Wallpaper Engine/onboarding ambient glow/character sea ripple), **Dual-Zone Materiality** (independent opacity & blur for Canvas Well vs. Chrome Shell), **OKLCH/HCT Adaptive Colors**, and **Variable Font CJK Typography** (`Noto Sans SC` VF alongside `Google Sans`).
+3. **Single Native Binary Core (Zero Node.js Runtime Dependency)**: One Rust daemon (`apogee-daemon`, ~8–15 MiB RSS) manages multi-target CDP attachment (Primary workbench + isolated Sub-Panels like Swarm UI), authenticated loopback HTTP/WS gateway, telemetry, pure-Rust Git inline diff (`similar` + `gix`), and native sidecar lifecycle via Antigravity's `sidecar.json`.
+4. **True Process & Runtime Isolation (`0 FPS` Suspension)**: Heavy visual/media work (`apogee-wallpaper`) runs in an **isolated OS child process** (`0 B` RAM and `0%` CPU when off) and drops immediately to **`0 FPS`** during streaming, scrolling, blur, or hide via `PerfGovernor`.
+5. **Restrained 90% / Delightful 10%**: Quiet, distraction-free everyday workspace paired with tactile micro-moments (e.g., Reasoning Effort detent slider, smooth caret, streaming ink fade, optional pixel companion). Explicitly excludes Context Vial and 3D Keyboard Model Picker.
+
+---
 
 ## Documentation
 
-- [Architecture & Protocol Specification](./docs/ARCHITECTURE.md)
-- [Visual Design System](./docs/DESIGN_SYSTEM.md)
-- [Project Handoff & Context Guide](./docs/HANDOFF.md)
+- [Architecture & Protocol Specification](./docs/ARCHITECTURE.md) — system topology, multi-target CDP, dual-zone decoupled backdrops, `PerfGovernor`, OKLCH adaptive color pipeline, invariants, and Milestones 1–4.
+- [Visual Design System](./docs/DESIGN_SYSTEM.md) — native geometry inheritance, dual-zone materiality (Zone A Canvas Well vs. Zone B Chrome Shell), Stage sources, adaptive color corridors, and Variable Font typography spec.
 
-## Quick Build
+---
 
-```bash
-# 1. Export Rust -> TypeScript protocol bindings (ts-rs)
+## Build & Verification
+
+Every frontend or backend change MUST keep all verification gates green (`cargo test --workspace`, `npm run typecheck`, `npm run build` including `scripts/check-boundaries.mjs`):
+
+```powershell
+# 1. Regenerate Rust -> TypeScript protocol bindings whenever crates/apogee-protocol changes
 cargo test -p apogee-protocol export_bindings
 
-# 2. Build frontend microkernel, UI kit & decoupled plugins
-npm install
+# 2. Install frontend dependencies (first-time setup)
+npm ci --no-audit --no-fund
+
+# 3. Typecheck, build embedded ESM bundles into crates/apogee-daemon/embedded-dist/, and run architectural boundary gate
+npm run typecheck
 npm run build
 
-# 3. Build Rust workspace (daemon + isolated wallpaper worker)
+# 4. Run Rust workspace tests and build release binaries
+cargo test --workspace
 cargo build --release
 ```
 
+### Local Network Mirror Notes (China UTC+8 Environment)
+- **Cargo (`crates.io` sparse mirror)**:
+  ```powershell
+  cargo --config 'source.crates-io.replace-with="rsproxy-sparse"' --config 'source.rsproxy-sparse.registry="sparse+https://rsproxy.cn/index/"' build --workspace
+  ```
+- **npm (Tencent Cloud mirror)**:
+  ```powershell
+  npm ci --registry=https://mirrors.cloud.tencent.com/npm/ --no-audit --no-fund
+  ```
+
+---
+
 ## License
 
-Released under the [MIT License](./LICENSE).
+Released under the [MIT License](./LICENSE) — 100% clean-room independent implementation.
