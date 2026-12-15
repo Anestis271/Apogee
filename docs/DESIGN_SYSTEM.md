@@ -1,5 +1,7 @@
 # Apogee (远地点) Visual Design System
 
+> **English** | [简体中文](./DESIGN_SYSTEM.zh-CN.md)
+>
 > **Aesthetic Direction: Native Geometry Inheritance + Elevated Optics & Materiality**
 > Preserve Antigravity's native geometry (radii, sizing, padding, layout rhythm) while elevating **Palette**, **Stage Background**, **Dual-Zone Materiality**, **Finish**, and **Typography** — restrained in everyday use (90%), quietly delightful at intentional touchpoints (10%).
 

@@ -1,5 +1,7 @@
 # Apogee (远地点)
 
+> **English** | [简体中文](./README.zh-CN.md)
+
 **High-performance, strictly decoupled optical UI & workbench suite for Google Antigravity — 100% clean-room MIT implementation in Rust + TypeScript (SolidJS), cross-platform (Windows / macOS / Linux).**
 
 ---
@@ -16,14 +18,15 @@
 
 ## Documentation
 
-- [Architecture & Protocol Specification](./docs/ARCHITECTURE.md) — system topology, multi-target CDP, dual-zone decoupled backdrops, `PerfGovernor`, OKLCH adaptive color pipeline, invariants, and Milestones 1–4.
-- [Visual Design System](./docs/DESIGN_SYSTEM.md) — native geometry inheritance, dual-zone materiality (Zone A Canvas Well vs. Zone B Chrome Shell), Stage sources, adaptive color corridors, and Variable Font typography spec.
+- [Architecture & Protocol Specification](./docs/ARCHITECTURE.md) ([中文版](./docs/ARCHITECTURE.zh-CN.md)) — system topology, multi-target CDP, dual-zone decoupled backdrops, `PerfGovernor`, OKLCH adaptive color pipeline, invariants, and Milestones 1–4.
+- [Visual Design System](./docs/DESIGN_SYSTEM.md) ([中文版](./docs/DESIGN_SYSTEM.zh-CN.md)) — native geometry inheritance, dual-zone materiality (Zone A Canvas Well vs. Zone B Chrome Shell), Stage sources, adaptive color corridors, and Variable Font typography spec.
+- [AGENTS.md](./AGENTS.md) — operating constitution for AI coding agents (English-first SSOT reading, bilingual sync rule, invariants, and clean-context adversarial testing discipline).
 
 ---
 
 ## Build & Verification
 
-Every frontend or backend change MUST keep all verification gates green (`cargo test --workspace`, `npm run typecheck`, `npm run build` including `scripts/check-boundaries.mjs`):
+Every frontend or backend change MUST keep all verification gates green (`cargo test --workspace` with `-D warnings`, `npm run typecheck`, `npm test`, `npm run build` including `scripts/check-boundaries.mjs`):
 
 ```powershell
 # 1. Regenerate Rust -> TypeScript protocol bindings whenever crates/apogee-protocol changes
@@ -32,12 +35,13 @@ cargo test -p apogee-protocol export_bindings
 # 2. Install frontend dependencies (first-time setup)
 npm ci --no-audit --no-fund
 
-# 3. Typecheck, build embedded ESM bundles into crates/apogee-daemon/embedded-dist/, and run architectural boundary gate
+# 3. Typecheck, run frontend tests, build embedded ESM bundles into crates/apogee-daemon/embedded-dist/, and run boundary gate
 npm run typecheck
+npm test
 npm run build
 
-# 4. Run Rust workspace tests and build release binaries
-cargo test --workspace
+# 4. Run Rust workspace tests (warnings denied) and build release binaries
+$env:RUSTFLAGS="-D warnings"; cargo test --workspace
 cargo build --release
 ```
 

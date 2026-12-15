@@ -4,6 +4,7 @@ use apogee_cdp::{
     CdpSession, DiscoveredTarget, HostFsmState, TargetRole, classify_target,
     discover_active_endpoint, discover_active_port, list_discovered_targets,
 };
+use apogee_daemon::security::{AuthQuery, verify_loopback_request};
 use apogee_git::compute_repo_file_diff;
 use apogee_platform::{config_dir, current_rss_kb, is_safe_media_path, platform_id, write_file_atomic};
 use apogee_protocol::{
@@ -18,7 +19,6 @@ use axum::routing::get;
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use rust_embed::Embed;
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -37,6 +37,7 @@ use worker::WallpaperSupervisor;
 struct EmbeddedAssets;
 
 struct AppState {
+    port: u16,
     token: String,
     boot_epoch: u64,
     config_path: PathBuf,
@@ -52,48 +53,6 @@ fn generate_session_token() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("OS CSPRNG available");
     hex::encode(bytes)
-}
-
-fn constant_time_eq(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    if ab.len() != bb.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in ab.iter().zip(bb.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct AuthQuery {
-    token: Option<String>,
-    path: Option<String>,
-}
-
-fn verify_loopback_request(headers: &HeaderMap, query: &AuthQuery, expected_token: &str) -> Result<(), StatusCode> {
-    if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
-        let clean = host.split(':').next().unwrap_or("");
-        if clean != "127.0.0.1" && clean != "localhost" {
-            return Err(StatusCode::FORBIDDEN);
-        }
-    }
-    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok())
-        && site.eq_ignore_ascii_case("cross-site")
-    {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    let provided = headers
-        .get("x-apogee-token")
-        .and_then(|v| v.to_str().ok())
-        .or(query.token.as_deref())
-        .unwrap_or("");
-    if !constant_time_eq(provided, expected_token) {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    Ok(())
 }
 
 fn load_or_default_config(path: &PathBuf) -> ApogeeConfig {
@@ -129,7 +88,7 @@ async fn handle_asset(
     Query(query): Query<AuthQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    if let Err(code) = verify_loopback_request(&headers, &query, &state.token) {
+    if let Err(code) = verify_loopback_request(&headers, &query, &state.token, state.port) {
         return code.into_response();
     }
     if asset_path.contains("..") || asset_path.starts_with('/') {
@@ -182,7 +141,7 @@ async fn handle_media_file(
     Query(query): Query<AuthQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    if let Err(code) = verify_loopback_request(&headers, &query, &state.token) {
+    if let Err(code) = verify_loopback_request(&headers, &query, &state.token, state.port) {
         return code.into_response();
     }
     let Some(raw_path) = query.path.as_deref() else {
@@ -258,7 +217,7 @@ async fn handle_ws_upgrade(
     Query(query): Query<AuthQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    if let Err(code) = verify_loopback_request(&headers, &query, &state.token) {
+    if let Err(code) = verify_loopback_request(&headers, &query, &state.token, state.port) {
         return code.into_response();
     }
     ws.on_upgrade(move |socket| serve_ws(socket, state))
@@ -699,6 +658,7 @@ async fn main() {
 
     let dev_assets_dir = std::env::var("APOGEE_ASSETS_DIR").ok().map(PathBuf::from);
     let state = Arc::new(AppState {
+        port: local_addr.port(),
         token: token.clone(),
         boot_epoch,
         config_path: cfg_path,

@@ -1,9 +1,10 @@
 // Static architectural fitness gate for Apogee frontend packages.
 // Enforces:
-// 1. Zero cross-plugin imports (`packages/plugins/<A>` MUST NOT import `packages/plugins/<B>`).
-// 2. Host DOM selectors (`data-testid` / `.agy-`) are strictly confined to `packages/kernel/src/host-adapter.ts`.
-// 3. Zero runtime `innerHTML` / `outerHTML` / `insertAdjacentHTML` writes (Trusted Types & XSS safety).
-// 4. Zero direct `new MutationObserver` inside `packages/plugins/*` (must subscribe via `ctx.domHub`).
+// 1. Zero cross-plugin imports (`packages/plugins/<A>` MUST NOT import `packages/plugins/<B>` via static or dynamic import).
+// 2. Host DOM selectors (`data-testid=` / `.agy-`) are strictly confined to `packages/kernel/src/host-adapter.ts`
+//    across all production `.ts`, `.tsx`, and `.css` files under `packages/`.
+// 3. Zero runtime unsafe HTML writes (Trusted Types & XSS safety) across production `.ts` / `.tsx`.
+// 4. Zero direct `new MutationObserver` outside `packages/kernel/src/dom-hub.ts`.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,45 +20,78 @@ function walk(dir) {
   const out = [];
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'generated-types') continue;
+    if (
+      entry.name === 'node_modules' ||
+      entry.name === 'dist' ||
+      entry.name === 'generated-types' ||
+      entry.name === '__tests__'
+    ) {
+      continue;
+    }
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) out.push(...walk(full));
-    else if (/\.(ts|tsx)$/.test(entry.name)) out.push(full);
+    else if (/\.(ts|tsx|css)$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+      out.push(full);
+    }
   }
   return out;
 }
 
+const IMPORT_SPEC_RE =
+  /(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)(['"])([^'"]+)\1/g;
+
 for (const file of walk(PACKAGES_DIR)) {
   const rel = path.relative(ROOT, file);
   const src = fs.readFileSync(file, 'utf8');
+  const isCss = rel.endsWith('.css');
   const isPlugin = rel.startsWith(path.normalize('packages/plugins/'));
+
+  if (rel !== HOST_ADAPTER_REL) {
+    if (/data-testid\s*=/.test(src)) {
+      violations.push(
+        `[HostAdapter] Raw host selector 'data-testid' leaked into ${rel}; route through HostAdapter`
+      );
+    }
+    if (/(?:^|[^\w-])\.agy-/.test(src)) {
+      violations.push(
+        `[HostAdapter] Raw host class selector '.agy-' leaked into ${rel}; route through HostAdapter`
+      );
+    }
+  }
+
+  if (isCss) continue;
 
   if (/\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b/.test(src)) {
     violations.push(`[XSS/TrustedTypes] Disallowed HTML sink in ${rel}`);
   }
 
+  if (rel !== DOM_HUB_REL && /\bnew\s+MutationObserver\b/.test(src)) {
+    violations.push(
+      `[Perf/DOM] Direct MutationObserver only allowed in ${DOM_HUB_REL}, found in ${rel}`
+    );
+  }
+
   if (isPlugin) {
     const pluginName = rel.split(path.sep)[2];
-    const importMatches = src.matchAll(/from\s+['"]([^'"]+)['"]/g);
-    for (const m of importMatches) {
-      const spec = m[1];
-      if (spec.includes('/plugins/') || (spec.startsWith('@apogee/plugin-') && !spec.endsWith(pluginName))) {
+    for (const m of src.matchAll(IMPORT_SPEC_RE)) {
+      const spec = m[2];
+      if (
+        spec.includes('/plugins/') ||
+        (spec.startsWith('@apogee/plugin-') && !spec.endsWith(pluginName))
+      ) {
         violations.push(`[Decoupling] Cross-plugin import '${spec}' forbidden in ${rel}`);
       }
     }
-    if (/\bnew\s+MutationObserver\b/.test(src)) {
-      violations.push(`[Perf/DOM] Direct MutationObserver forbidden in plugin ${rel}; use ctx.domHub`);
-    }
-    if (rel !== HOST_ADAPTER_REL && /data-testid\s*=/.test(src)) {
-      violations.push(`[HostAdapter] Raw host selector 'data-testid' leaked into ${rel}; route through HostAdapter`);
-    }
-  } else if (rel !== DOM_HUB_REL && /\bnew\s+MutationObserver\b/.test(src)) {
-    violations.push(`[Perf/DOM] Direct MutationObserver only allowed in ${DOM_HUB_REL}, found in ${rel}`);
   }
 }
 
 if (violations.length > 0) {
-  console.error('Apogee architectural boundary check FAILED:\n' + violations.map((v) => `  - ${v}`).join('\n'));
+  console.error(
+    'Apogee architectural boundary check FAILED:\n' +
+      violations.map((v) => `  - ${v}`).join('\n')
+  );
   process.exit(1);
 }
-console.log('[Apogee] Architectural boundary gate PASSED (0 cross-plugin imports, 0 leaked selectors, 0 innerHTML).');
+console.log(
+  '[Apogee] Architectural boundary gate PASSED (0 cross-plugin imports, 0 leaked selectors, 0 disallowed HTML sinks).'
+);

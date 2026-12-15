@@ -21,7 +21,10 @@ export class GatewayModuleLoader {
   private readonly cfg: GatewayConfig;
   private readonly blobs = new Map<string, string>();
   private readonly inflight = new Map<string, Promise<string>>();
+  private readonly waitingOn = new Map<string, Set<string>>();
   private useBlob = false;
+  private disposed = false;
+  private generation = 0;
 
   constructor(cfg: GatewayConfig) {
     this.cfg = cfg;
@@ -33,19 +36,47 @@ export class GatewayModuleLoader {
   }
 
   async load<T = Record<string, unknown>>(assetPath: string): Promise<T> {
+    if (this.disposed) throw new Error('GatewayModuleLoader disposed');
     const clean = assetPath.replace(/^\/+/, '');
+    const gen = this.generation;
     if (!this.useBlob) {
       try {
         return (await import(/* @vite-ignore */ this.assetUrl(clean))) as T;
       } catch (err) {
+        if (this.disposed || gen !== this.generation) {
+          throw new Error('GatewayModuleLoader disposed');
+        }
         console.warn(`[Apogee/Loader] fallback to Blob ESM for '${clean}':`, err);
         this.useBlob = true;
       }
     }
-    return (await import(/* @vite-ignore */ (await this.blobFor(clean, new Set())))) as T;
+    const blobUrl = await this.blobFor(clean, new Set(), gen);
+    if (this.disposed || gen !== this.generation) {
+      throw new Error('GatewayModuleLoader disposed');
+    }
+    return (await import(/* @vite-ignore */ blobUrl)) as T;
   }
 
-  private async blobFor(path: string, seen: Set<string>): Promise<string> {
+  private wouldCycle(from: string, target: string): boolean {
+    if (from === target) return true;
+    const stack = [from];
+    const visited = new Set<string>();
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      const nexts = this.waitingOn.get(cur);
+      if (!nexts) continue;
+      if (nexts.has(target)) return true;
+      for (const n of nexts) stack.push(n);
+    }
+    return false;
+  }
+
+  private async blobFor(path: string, seen: Set<string>, gen: number): Promise<string> {
+    if (this.disposed || gen !== this.generation) {
+      throw new Error('GatewayModuleLoader disposed');
+    }
     const hit = this.blobs.get(path);
     if (hit) return hit;
     const pending = this.inflight.get(path);
@@ -53,8 +84,15 @@ export class GatewayModuleLoader {
 
     const task = (async () => {
       const res = await fetch(this.assetUrl(path), { headers: { 'X-Apogee-Token': this.cfg.token } });
+      if (this.disposed || gen !== this.generation) {
+        throw new Error('GatewayModuleLoader disposed');
+      }
       if (!res.ok) throw new Error(`asset '${path}' HTTP ${res.status}`);
       const src = await res.text();
+      if (this.disposed || gen !== this.generation) {
+        throw new Error('GatewayModuleLoader disposed');
+      }
+
       const map = new Map<string, string>();
       seen.add(path);
       try {
@@ -62,32 +100,64 @@ export class GatewayModuleLoader {
           const spec = m[3];
           if (!spec || map.has(spec)) continue;
           const dep = resolveRel(path, spec);
-          map.set(spec, seen.has(dep) ? this.assetUrl(dep) : await this.blobFor(dep, seen));
+          if (seen.has(dep) || this.wouldCycle(dep, path)) {
+            map.set(spec, this.assetUrl(dep));
+            continue;
+          }
+          let edges = this.waitingOn.get(path);
+          if (!edges) {
+            edges = new Set();
+            this.waitingOn.set(path, edges);
+          }
+          edges.add(dep);
+          try {
+            map.set(spec, await this.blobFor(dep, seen, gen));
+          } finally {
+            edges.delete(dep);
+            if (edges.size === 0) this.waitingOn.delete(path);
+          }
         }
       } finally {
         seen.delete(path);
+      }
+
+      if (this.disposed || gen !== this.generation) {
+        throw new Error('GatewayModuleLoader disposed');
       }
       const out = map.size
         ? src.replace(REL_IMPORT_RE, (f, p: string, q: string, s: string) =>
             map.has(s) ? `${p}${q}${map.get(s)}${q}` : f
           )
         : src;
-      return URL.createObjectURL(new Blob([out], { type: 'text/javascript' }));
+      const url = URL.createObjectURL(new Blob([out], { type: 'text/javascript' }));
+      if (this.disposed || gen !== this.generation) {
+        URL.revokeObjectURL(url);
+        throw new Error('GatewayModuleLoader disposed');
+      }
+      return url;
     })();
 
     this.inflight.set(path, task);
     try {
       const url = await task;
+      if (this.disposed || gen !== this.generation) {
+        URL.revokeObjectURL(url);
+        throw new Error('GatewayModuleLoader disposed');
+      }
       this.blobs.set(path, url);
       return url;
     } finally {
       this.inflight.delete(path);
+      this.waitingOn.delete(path);
     }
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.generation += 1;
     for (const url of this.blobs.values()) URL.revokeObjectURL(url);
     this.blobs.clear();
     this.inflight.clear();
+    this.waitingOn.clear();
   }
 }

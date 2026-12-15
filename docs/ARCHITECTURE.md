@@ -1,5 +1,7 @@
 # Apogee (远地点) Architecture & Protocol Specification
 
+> **English** | [简体中文](./ARCHITECTURE.zh-CN.md)
+>
 > **Clean-Room Specification · MIT License · Cross-Platform (Windows / macOS / Linux)**
 
 ---

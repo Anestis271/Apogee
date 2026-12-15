@@ -66,7 +66,8 @@ const ROLE_SELECTORS: Record<HostRoleQuery, string> = {
 };
 
 const STREAM_SEL = `${tid('input-cancel-button')},${tid('status-loading-spinner')},${tid('stop-generation-button')}`;
-const PROTECTED_SEL = 'pre,code,textarea,input,[contenteditable="true"],.monaco-editor,.rendered-markdown,.prose';
+const PROTECTED_SEL =
+  'pre,code,textarea,input,[contenteditable]:not([contenteditable="false"]),.monaco-editor,.rendered-markdown,.prose';
 const CHROME_SLOTS: readonly HostSlotId[] = [
   'titleBar',
   'activityBar',
@@ -91,10 +92,11 @@ export class HostAdapter {
     if (hit?.isConnected) return hit;
 
     for (const sel of SLOT_SELECTORS[slot].split(',')) {
-      const el = this.doc.querySelector<HTMLElement>(sel);
-      if (el && !el.closest(OWNED)) {
-        this.cache.set(slot, new WeakRef(el));
-        return el;
+      for (const el of this.doc.querySelectorAll<HTMLElement>(sel)) {
+        if (!el.closest(OWNED)) {
+          this.cache.set(slot, new WeakRef(el));
+          return el;
+        }
       }
     }
     this.cache.delete(slot);
@@ -140,7 +142,10 @@ export class HostAdapter {
   }
 
   isStreamingActive(): boolean {
-    return this.doc.querySelector(STREAM_SEL) !== null;
+    for (const el of this.doc.querySelectorAll(STREAM_SEL)) {
+      if (!el.closest(OWNED)) return true;
+    }
+    return false;
   }
 
   isProtectedContentNode(node: Node): boolean {

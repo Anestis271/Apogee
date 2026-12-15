@@ -13,14 +13,17 @@
   "scripts": {
     "types:gen": "cargo test -p apogee-protocol export_bindings",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "build": "vite build && node scripts/check-boundaries.mjs"
   },
   "devDependencies": {
+    "happy-dom": "^21.0.4",
     "lightningcss": "^1.29.2",
     "solid-js": "^1.9.5",
     "typescript": "^5.8.2",
     "vite": "^6.2.0",
-    "vite-plugin-solid": "^2.11.2"
+    "vite-plugin-solid": "^2.11.2",
+    "vitest": "^4.1.12"
   }
 }

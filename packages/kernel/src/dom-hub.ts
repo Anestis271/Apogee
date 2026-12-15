@@ -18,6 +18,63 @@ export interface BoxRect {
 type MutationCallbackFn = (records: MutationRecord[]) => void;
 type ResizeCallbackFn = (rect: BoxRect) => void;
 
+function mergeObserverOptions(
+  current: MutationObserverInit,
+  incoming: MutationObserverInit
+): { merged: MutationObserverInit; changed: boolean } {
+  const childList = Boolean(current.childList || incoming.childList);
+  const subtree = Boolean(current.subtree || incoming.subtree);
+  const attributeOldValue = Boolean(current.attributeOldValue || incoming.attributeOldValue);
+  const characterDataOldValue = Boolean(current.characterDataOldValue || incoming.characterDataOldValue);
+  const attributes = Boolean(
+    current.attributes ||
+      incoming.attributes ||
+      attributeOldValue ||
+      current.attributeFilter ||
+      incoming.attributeFilter
+  );
+  const characterData = Boolean(
+    current.characterData || incoming.characterData || characterDataOldValue
+  );
+
+  // If either subscriber observes all attributes (no filter), union is unfiltered.
+  const curHasAttr = Boolean(current.attributes || current.attributeOldValue || current.attributeFilter);
+  const incHasAttr = Boolean(incoming.attributes || incoming.attributeOldValue || incoming.attributeFilter);
+  let attributeFilter: string[] | undefined;
+  if (curHasAttr && incHasAttr) {
+    if (current.attributeFilter && incoming.attributeFilter) {
+      attributeFilter = Array.from(new Set([...current.attributeFilter, ...incoming.attributeFilter]));
+    }
+  } else if (curHasAttr) {
+    attributeFilter = current.attributeFilter ? [...current.attributeFilter] : undefined;
+  } else if (incHasAttr) {
+    attributeFilter = incoming.attributeFilter ? [...incoming.attributeFilter] : undefined;
+  }
+
+  const merged: MutationObserverInit = {
+    ...(childList ? { childList: true } : {}),
+    ...(subtree ? { subtree: true } : {}),
+    ...(attributes ? { attributes: true } : {}),
+    ...(characterData ? { characterData: true } : {}),
+    ...(attributeOldValue ? { attributeOldValue: true } : {}),
+    ...(characterDataOldValue ? { characterDataOldValue: true } : {}),
+    ...(attributeFilter ? { attributeFilter } : {}),
+  };
+
+  const prevFilter = current.attributeFilter?.join('\0') ?? '';
+  const nextFilter = merged.attributeFilter?.join('\0') ?? '';
+  const changed =
+    Boolean(current.childList) !== Boolean(merged.childList) ||
+    Boolean(current.subtree) !== Boolean(merged.subtree) ||
+    Boolean(current.attributes) !== Boolean(merged.attributes) ||
+    Boolean(current.characterData) !== Boolean(merged.characterData) ||
+    Boolean(current.attributeOldValue) !== Boolean(merged.attributeOldValue) ||
+    Boolean(current.characterDataOldValue) !== Boolean(merged.characterDataOldValue) ||
+    prevFilter !== nextFilter;
+
+  return { merged, changed };
+}
+
 export class DomEventHub {
   private readonly rectCache = new WeakMap<Element, BoxRect>();
   private readonly resizeListeners = new Map<Element, Set<ResizeCallbackFn>>();
@@ -111,22 +168,17 @@ export class DomEventHub {
       slot = { observer, options: initialOptions, listeners };
       this.mutationSlots.set(target, slot);
     } else {
-      // Union observer flags on the shared MutationObserver so a broader subscriber
-      // (e.g., subtree: true) is never silently dropped by an earlier narrower one.
-      const merged: MutationObserverInit = {
-        childList: Boolean(slot.options.childList || options.childList),
-        subtree: Boolean(slot.options.subtree || options.subtree),
-        attributes: Boolean(slot.options.attributes || options.attributes),
-        characterData: Boolean(slot.options.characterData || options.characterData),
-      };
-      if (
-        merged.childList !== slot.options.childList ||
-        merged.subtree !== slot.options.subtree ||
-        merged.attributes !== slot.options.attributes ||
-        merged.characterData !== slot.options.characterData
-      ) {
+      // Union observer flags on the shared MutationObserver and re-attach cleanly
+      // so newly widened options (e.g., subtree: true or attributeOldValue) take effect everywhere.
+      const { merged, changed } = mergeObserverOptions(slot.options, options);
+      if (changed) {
+        const pending = slot.observer.takeRecords();
+        slot.observer.disconnect();
         slot.options = merged;
         slot.observer.observe(target, merged);
+        if (pending.length > 0) {
+          for (const fn of slot.listeners) fn(pending);
+        }
       }
     }
     slot.listeners.add(cb);

@@ -150,14 +150,79 @@ fn is_blocked_scheme(url: &str) -> bool {
         || url.starts_with("blob:")
 }
 
+fn parse_strict_port(raw: &str) -> Option<u16> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<u16>().ok().filter(|&port| port > 0)
+}
+
+fn is_strict_loopback_http(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+
+    let (host, port_part) = if let Some(v6) = authority.strip_prefix('[') {
+        let Some((addr, after)) = v6.split_once(']') else {
+            return false;
+        };
+        if addr != "::1" {
+            return false;
+        }
+        match after {
+            "" => ("::1", None),
+            _ => match after.strip_prefix(':') {
+                Some(p) => ("::1", Some(p)),
+                None => return false,
+            },
+        }
+    } else if let Some((h, p)) = authority.split_once(':') {
+        if p.contains(':') {
+            return false;
+        }
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+
+    let host_ok = host == "127.0.0.1" || host == "localhost" || host == "::1";
+    if !host_ok {
+        return false;
+    }
+    match port_part {
+        None => true,
+        Some(p) => parse_strict_port(p).is_some(),
+    }
+}
+
 fn is_local_workbench_url(url: &str) -> bool {
     url.starts_with("vscode-file://")
         || url.starts_with("app://")
         || url.starts_with("file://")
-        || url.starts_with("http://127.0.0.1")
-        || url.starts_with("https://127.0.0.1")
-        || url.starts_with("http://localhost")
-        || url.starts_with("https://localhost")
+        || is_strict_loopback_http(url)
+}
+
+fn matches_origin(url: &str, origin: &str) -> bool {
+    let norm = origin.trim().trim_end_matches('/').to_ascii_lowercase();
+    if norm.is_empty() {
+        return false;
+    }
+    match url.strip_prefix(&norm) {
+        Some(rest) => {
+            rest.is_empty()
+                || rest.starts_with('/')
+                || rest.starts_with('?')
+                || rest.starts_with('#')
+        }
+        None => false,
+    }
 }
 
 fn is_local_subpanel_scheme(url: &str) -> bool {
@@ -176,11 +241,10 @@ pub fn classify_target(t: &CdpTarget, gateway_origin: Option<&str>) -> Option<Ta
     if is_blocked_scheme(&url) {
         return None;
     }
-    if let Some(origin) = gateway_origin {
-        let normalized_origin = origin.trim().to_ascii_lowercase();
-        if !normalized_origin.is_empty() && url.starts_with(&normalized_origin) {
-            return None;
-        }
+    if let Some(origin) = gateway_origin
+        && matches_origin(&url, origin)
+    {
+        return None;
     }
 
     match t.target_type.as_str() {
@@ -213,10 +277,7 @@ pub fn is_eligible_target(t: &CdpTarget) -> bool {
 pub fn read_active_port_endpoint(path: &Path) -> Option<ActivePortEndpoint> {
     let raw = std::fs::read_to_string(path).ok()?;
     let mut lines = raw.lines().map(str::trim).filter(|l| !l.is_empty());
-    let port: u16 = lines.next()?.parse().ok()?;
-    if port == 0 {
-        return None;
-    }
+    let port = parse_strict_port(lines.next()?)?;
     let browser_ws_path = lines.next().map(ToString::to_string);
     Some(ActivePortEndpoint {
         port,
@@ -231,8 +292,7 @@ pub fn read_port_file(path: &Path) -> Option<u16> {
 
 pub fn discover_active_endpoint() -> Option<ActivePortEndpoint> {
     if let Ok(env_port) = std::env::var("APOGEE_CDP_PORT")
-        && let Ok(port) = env_port.trim().parse::<u16>()
-        && port > 0
+        && let Some(port) = parse_strict_port(env_port.trim())
     {
         return Some(ActivePortEndpoint {
             port,
