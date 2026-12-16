@@ -66,12 +66,12 @@ const SLOT_SELECTORS: Record<HostSlotId, string> = {
   titleBar: `${tid('title-menu-bar')},.part.titlebar,header[role="banner"]`,
   activityBar: `${tid('activity-bar')},.part.activitybar`,
   sidebar: `${tid('sidebar-split')},aside[data-testid*="sidebar"],.part.sidebar,nav[aria-label*="sidebar" i]`,
-  auxiliaryBar: `${tid('auxiliary-bar')},.part.auxiliarybar`,
+  auxiliaryBar: `${tid('sidecar-iframe-slot')},${tid('auxiliary-bar')},.part.auxiliarybar`,
   panel: `${tid('bottom-panel')},.part.panel`,
   statusBar: `${tid('status-bar')},.part.statusbar,footer[role="contentinfo"]`,
   tabBar: `${tid('editor-tabs')},.tabs-and-actions-container,[role="tablist"]`,
-  conversationViewport: `${tid('autoscroll-viewport')},${tid('conversation-view')},${tid('chat-viewport')},.part.editor`,
-  composer: `${tid('agent-input-box')},.surface-composer-card,${tid('chat-composer')}`,
+  conversationViewport: `${tid('conversation-view')},${tid('autoscroll-viewport')},${tid('chat-viewport')},.part.editor`,
+  composer: `.surface-composer-card,${tid('agent-input-box')},${tid('chat-composer')}`,
   composerFooter: `.agy-composer-footer,${tid('agent-input-box')} footer,${tid('composer-toolbar')}`,
   modelMenuAnchor: `${tid('model-selector-panel')},${tid('model-picker-trigger')}`,
   modalLayer: `${tid('modal-root')},.monaco-dialog-modal-block,[role="dialog"]`,
@@ -871,6 +871,30 @@ export class HostAdapter {
         for (const wellEl of zoneA.wellElements) {
           addWithAncestors(wellEl);
         }
+        // Sample the stacking stack behind each Zone A rect center (catches deeply nested
+        // opaque placeholder containers behind overlay-positioned sidecar/Swarm iframes).
+        if (typeof this.doc.elementsFromPoint === 'function') {
+          for (const rect of zoneA.rects) {
+            const cx = rect.left + rect.width * 0.5;
+            const cy = rect.top + rect.height * 0.5;
+            for (const hit of this.doc.elementsFromPoint(cx, cy)) {
+              if (!(hit instanceof HTMLElement) || isProtected(hit)) continue;
+              if (!LAYOUT_CONTAINER_TAGS.has(hit.tagName)) continue;
+              if (hit.matches(CARD_OR_BUBBLE_SEL) || hit.closest(CARD_OR_BUBBLE_SEL) !== null) {
+                continue;
+              }
+              const st = this.safeComputedStyle(hit);
+              if (!isElementVisible(hit, st)) continue;
+              const alreadyStamped = hit.getAttribute('data-apogee-stage-clear') === '1';
+              if (alreadyStamped || isOpaqueOrNearOpaque(st)) {
+                const hitRect = safeRect(hit);
+                if (hitRect && hitRect.width >= 180 && hitRect.height >= 120) {
+                  out.add(hit);
+                }
+              }
+            }
+          }
+        }
       }
 
       // 2. Bounded BFS for large opaque/near-opaque structural layout wrappers
@@ -882,8 +906,8 @@ export class HostAdapter {
       }
 
       let visited = 0;
-      const MAX_VISITED = 600;
-      const MAX_DEPTH = 10;
+      const MAX_VISITED = 800;
+      const MAX_DEPTH = 18;
 
       while (queue.length > 0 && visited < MAX_VISITED) {
         const next = queue.shift();
@@ -928,6 +952,51 @@ export class HostAdapter {
       return Array.from(out);
     } catch {
       return Array.from(out);
+    }
+  }
+
+  /**
+   * Collects decorative bottom/top gradient scrim overlays inside the conversation column
+   * (empty, non-interactive `pointer-events: none`, `position: absolute` elements painting
+   * a CSS `linear-gradient` fade band above the prompt composer).
+   */
+  collectStageScrimOverlays(): HTMLElement[] {
+    const out: HTMLElement[] = [];
+    try {
+      const viewport = this.getSlot('conversationViewport');
+      if (!viewport) return out;
+      const vpRect = safeRect(viewport);
+      if (!vpRect) return out;
+
+      const composer = this.getSlot('composer');
+      const modalLayer = this.getSlot('modalLayer');
+
+      for (const el of viewport.querySelectorAll<HTMLElement>('div, span')) {
+        if (el.closest(OWNED)) continue;
+        if (el.children.length > 0) continue;
+        if (el.textContent && el.textContent.trim().length > 0) continue;
+        if (composer && (el === composer || composer.contains(el))) continue;
+        if (modalLayer && (el === modalLayer || modalLayer.contains(el))) continue;
+
+        const style = this.safeComputedStyle(el);
+        if (!isElementVisible(el, style) || !style) continue;
+        if (style.pointerEvents !== 'none') continue;
+        if (style.position !== 'absolute' && style.position !== 'sticky') continue;
+
+        const alreadyCleared = el.getAttribute('data-apogee-scrim-clear') === '1';
+        const hasGradient =
+          style.backgroundImage.includes('gradient') ||
+          el.style.backgroundImage.includes('gradient');
+        if (!alreadyCleared && !hasGradient) continue;
+
+        const rect = safeRect(el);
+        if (!rect) continue;
+        if (rect.width < vpRect.width * 0.4 || rect.height < 8 || rect.height > 140) continue;
+        out.push(el);
+      }
+      return out;
+    } catch {
+      return out;
     }
   }
 

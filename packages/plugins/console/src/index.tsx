@@ -152,9 +152,23 @@ const consolePlugin: ApogeePlugin = {
         if (signal.aborted) return;
         const geom = ctx.host.sampleHostGeometry();
         const bounds = ctx.host.measureZoneABounds();
+        const vw = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0);
+        // Keep the trigger pill clear of native Windows (- □ ×) + right-side pane buttons (176px),
+        // and when a right sidecar/Swarm pane is open, dock it cleanly in the open conversation
+        // titlebar gap just to the left of the conversation header's right-aligned action icons.
+        let triggerRightPx = 176;
+        if (vw > 0 && bounds && bounds.rects.length >= 2) {
+          const primaryRect = bounds.rects[0];
+          const primaryRight = primaryRect.left + primaryRect.width;
+          const candidateRight = Math.round(vw - primaryRight + 76);
+          if (candidateRight >= 176 && vw - candidateRight >= primaryRect.left + 140) {
+            triggerRightPx = candidateRight;
+          }
+        }
         ctx.domHub.scheduleWrite(() => {
           if (signal.aborted || !hostEl) return;
           applyHostGeometry(hostEl, geom);
+          hostEl.style.setProperty('--ap-trigger-right', `${triggerRightPx}px`);
           setZoneABounds(bounds);
         });
       });
@@ -720,6 +734,7 @@ const consolePlugin: ApogeePlugin = {
     );
 
     syncPaletteAttr(ctx.getConfig());
+    syncGeometry();
     ctx.domHub.observeMutations(
       document.documentElement,
       { attributes: true, attributeFilter: ['class', 'data-theme', 'data-apogee-palette'] },
@@ -746,6 +761,7 @@ const consolePlugin: ApogeePlugin = {
       if (signal.aborted) return;
       latestAdaptive = palette;
       syncPaletteAttr(ctx.getConfig());
+    syncGeometry();
     };
 
     signal.addEventListener(

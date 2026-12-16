@@ -127,12 +127,28 @@ fn is_disallowed_external_origin(origin: &str) -> bool {
     }
 }
 
+fn is_trusted_local_electron_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_whitespace()) || trimmed.contains(',')
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("plugin://")
+        || lower.starts_with("vscode-webview://")
+        || lower.starts_with("webview://")
+        || lower.starts_with("vscode-file://")
+        || lower.starts_with("app://")
+}
+
 /// Fail-closed loopback gateway request verification.
 ///
 /// Enforces:
 /// 1. Exactly one `Host` header strictly matching `127.0.0.1:<port>`, `localhost:<port>`, or `[::1]:<port>`.
-/// 2. Rejection of any `Sec-Fetch-Site: cross-site` header (including duplicate headers).
-/// 3. Rejection of external, multi-origin, or malformed `http(s)://` `Origin` headers (including duplicates).
+/// 2. Rejection of external, multi-origin, or malformed `http(s)://` `Origin` headers (including duplicates).
+/// 3. Rejection of `Sec-Fetch-Site: cross-site` (including duplicates), except when paired with a single
+///    trusted local Electron sub-panel `Origin` (`plugin://`, `vscode-webview://`, `webview://`,
+///    `vscode-file://`, `app://`) which Chromium classifies as cross-site to `http://127.0.0.1`.
 /// 4. Constant-time comparison against the per-boot 256-bit CSPRNG session token.
 pub fn verify_loopback_request(
     headers: &HeaderMap,
@@ -159,19 +175,8 @@ pub fn verify_loopback_request(
         return Err(StatusCode::FORBIDDEN);
     }
 
-    for site_hdr in headers.get_all("sec-fetch-site") {
-        let Ok(site) = site_hdr.to_str() else {
-            return Err(StatusCode::FORBIDDEN);
-        };
-        if site
-            .split(',')
-            .any(|part| part.trim().eq_ignore_ascii_case("cross-site"))
-        {
-            return Err(StatusCode::FORBIDDEN);
-        }
-    }
-
     let mut origin_count = 0usize;
+    let mut trusted_local_electron_origin = false;
     for origin_hdr in headers.get_all(header::ORIGIN) {
         origin_count += 1;
         if origin_count > 1 {
@@ -181,6 +186,20 @@ pub fn verify_loopback_request(
             return Err(StatusCode::FORBIDDEN);
         };
         if is_disallowed_external_origin(origin) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        trusted_local_electron_origin = is_trusted_local_electron_origin(origin);
+    }
+
+    for site_hdr in headers.get_all("sec-fetch-site") {
+        let Ok(site) = site_hdr.to_str() else {
+            return Err(StatusCode::FORBIDDEN);
+        };
+        if site
+            .split(',')
+            .any(|part| part.trim().eq_ignore_ascii_case("cross-site"))
+            && !trusted_local_electron_origin
+        {
             return Err(StatusCode::FORBIDDEN);
         }
     }

@@ -332,6 +332,7 @@ const themeOpticsPlugin: ApogeePlugin = {
 
     const stampedSurfaces = new Set<HTMLElement>();
     const stampedStageClear = new Set<HTMLElement>();
+    const stampedScrimClear = new Set<HTMLElement>();
     const mirroredDocs = new Set<Document>();
 
     let latestCfg: ApogeeConfig = ctx.getConfig();
@@ -596,7 +597,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const applyStageBackdropMarkers = (targets: readonly HTMLElement[]) => {
-      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
+      if (signal.aborted || !latestCfg.wallpaper.enabled) {
         clearStageBackdropMarkers();
         return;
       }
@@ -617,12 +618,44 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const clearStageScrimMarkers = () => {
+      for (const el of stampedScrimClear) {
+        if (el.isConnected) {
+          el.removeAttribute('data-apogee-scrim-clear');
+        }
+      }
+      stampedScrimClear.clear();
+    };
+
+    const applyStageScrimMarkers = (targets: readonly HTMLElement[]) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
+        clearStageScrimMarkers();
+        return;
+      }
+      const nextSet = new Set(targets);
+      for (const prev of Array.from(stampedScrimClear)) {
+        if (!nextSet.has(prev)) {
+          if (prev.isConnected) {
+            prev.removeAttribute('data-apogee-scrim-clear');
+          }
+          stampedScrimClear.delete(prev);
+        }
+      }
+      for (const el of nextSet) {
+        if (el.getAttribute('data-apogee-scrim-clear') !== '1') {
+          el.setAttribute('data-apogee-scrim-clear', '1');
+        }
+        stampedScrimClear.add(el);
+      }
+    };
+
     const removeDualZonePlanes = () => {
       stopBlurLoop();
       detachWellResizeObservers();
       detachStageObserver();
       clearFloatingComposer();
       clearStageBackdropMarkers();
+      clearStageScrimMarkers();
       planeShell?.root.remove();
       planeWell?.root.remove();
       planeShell = null;
@@ -734,6 +767,7 @@ const themeOpticsPlugin: ApogeePlugin = {
 
         const bounds = ctx.host.measureZoneABounds();
         const clearTargets = ctx.host.collectOpaqueBackdropContainers();
+        const scrimTargets = ctx.host.collectStageScrimOverlays();
         const vw = Math.max(window.innerWidth || 0, doc.documentElement.clientWidth || 0);
         const vh = Math.max(window.innerHeight || 0, doc.documentElement.clientHeight || 0);
 
@@ -744,6 +778,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           ensureDualZonePlanes();
           applyZoneAGeometry(bounds, vw, vh);
           applyStageBackdropMarkers(clearTargets);
+          applyStageScrimMarkers(scrimTargets);
         });
       });
     };
@@ -770,6 +805,12 @@ const themeOpticsPlugin: ApogeePlugin = {
         root.setAttribute('data-apogee-stage-active', '1');
       } else {
         root.removeAttribute('data-apogee-stage-active');
+      }
+
+      if (surfaceRole === 'sub-panel' && cfg.wallpaper.enabled) {
+        root.setAttribute('data-apogee-stage-passthrough', '1');
+      } else {
+        root.removeAttribute('data-apogee-stage-passthrough');
       }
 
       if (cfg.theme.horizonAura && surfaceRole === 'primary') {
@@ -834,6 +875,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       root.removeAttribute('data-apogee-horizon-aura');
       root.removeAttribute('data-apogee-ambient-paused');
       root.removeAttribute('data-apogee-stage-active');
+      root.removeAttribute('data-apogee-stage-passthrough');
       root.removeAttribute('data-apogee-blur-strategy');
       for (const prop of ADAPTIVE_CSS_PROPS) {
         root.style.removeProperty(prop);
@@ -875,6 +917,9 @@ const themeOpticsPlugin: ApogeePlugin = {
         if (stageActive) {
           ensureDualZonePlanes();
           scheduleZoneASync();
+        } else if (ctx.surfaceRole === 'sub-panel' && cfg.wallpaper.enabled) {
+          removeDualZonePlanes();
+          applyStageBackdropMarkers(ctx.host.collectOpaqueBackdropContainers());
         } else {
           removeDualZonePlanes();
         }

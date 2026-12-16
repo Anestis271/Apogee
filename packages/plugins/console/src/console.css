@@ -4,17 +4,18 @@
 
 .ap-trigger {
   position: fixed;
-  top: 8px;
-  right: 12px;
+  top: 11px;
+  right: var(--ap-trigger-right, 176px);
   z-index: 2147483000;
   appearance: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: calc(var(--ap-ctrl-height, 28px) - 4px);
-  padding: 4px 10px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 10px;
   border: 1px solid var(--ap-hairline-strong);
-  border-radius: var(--ap-radius-ctrl, 6px);
+  border-radius: 8px;
   background: var(--ap-surface-1);
   color: var(--ap-ink-primary);
   font-family: var(--ap-font-mono);
@@ -32,7 +33,7 @@
 
 .ap-rail {
   position: fixed;
-  top: 8px;
+  top: 46px;
   right: 8px;
   bottom: 8px;
   width: 376px;

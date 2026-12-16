@@ -163,6 +163,45 @@ fn sec_fetch_site_rejects_cross_site_and_allows_safe_values() {
             "Sec-Fetch-Site {allowed:?} MUST be allowed"
         );
     }
+
+    // Trusted local Electron sub-panel origins (e.g. Swarm UI `plugin://`) send
+    // `Sec-Fetch-Site: cross-site` to `127.0.0.1` and MUST be permitted when token & Host pass.
+    for local_origin in [
+        "plugin://swarm--swarm_board-57046",
+        "vscode-webview://panel-1",
+        "webview://artifact-1",
+        "vscode-file://vscode-app",
+        "app://antigravity",
+    ] {
+        let mut headers = valid_headers_with_host(&format!("127.0.0.1:{VALID_PORT}"));
+        headers.insert(header::ORIGIN, HeaderValue::from_str(local_origin).unwrap());
+        headers.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert_eq!(
+            verify_loopback_request(&headers, &empty_query, VALID_TOKEN, VALID_PORT),
+            Ok(()),
+            "trusted local Electron Origin '{local_origin}' with Sec-Fetch-Site: cross-site MUST be allowed"
+        );
+    }
+
+    // Non-Electron origins (`null`, `http(s)://...`, `file://`) with `cross-site` MUST stay 403.
+    for untrusted_origin in [
+        "null",
+        "file://",
+        "http://127.0.0.1:5173",
+        "https://evil.com",
+    ] {
+        let mut headers = valid_headers_with_host(&format!("127.0.0.1:{VALID_PORT}"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_str(untrusted_origin).unwrap(),
+        );
+        headers.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert_eq!(
+            verify_loopback_request(&headers, &empty_query, VALID_TOKEN, VALID_PORT),
+            Err(StatusCode::FORBIDDEN),
+            "Origin '{untrusted_origin}' with Sec-Fetch-Site: cross-site MUST be rejected with 403"
+        );
+    }
 }
 
 #[test]
