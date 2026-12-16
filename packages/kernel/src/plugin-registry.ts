@@ -1,5 +1,6 @@
 import type {
   ActivityState,
+  AdaptivePalette,
   ApogeeConfig,
   ApogeeConfigPatch,
   DaemonCapabilities,
@@ -26,6 +27,7 @@ export interface PluginContext {
   patchConfig(patch: ApogeeConfigPatch): void;
   getCapabilities(): DaemonCapabilities | null;
   getWallpaperStatus(): WallpaperStatus;
+  getAdaptivePalette(): AdaptivePalette | null;
   getTelemetry(): TelemetrySnapshot | null;
   getActivePlugins(): readonly PluginId[];
   getDiagnostics(): HostDiagnostics;
@@ -43,6 +45,7 @@ export interface ApogeePlugin {
   onConfig?(config: ApogeeConfig): void;
   onActivity?(state: ActivityState): void;
   onWallpaperStatus?(status: WallpaperStatus): void;
+  onAdaptivePalette?(palette: AdaptivePalette): void;
 }
 
 export type PluginLoader = () => Promise<{ default: ApogeePlugin }>;
@@ -103,6 +106,10 @@ export class PluginRegistry {
         plugin.onConfig?.(this.ctx.getConfig());
         plugin.onActivity?.(this.ctx.perf.state);
         plugin.onWallpaperStatus?.(this.ctx.getWallpaperStatus());
+        const adaptivePalette = this.ctx.getAdaptivePalette();
+        if (adaptivePalette) {
+          plugin.onAdaptivePalette?.(adaptivePalette);
+        }
         this.mounted.set(id, { plugin, controller });
       } catch (err) {
         console.error(`[Apogee/Registry] failed mounting plugin '${id}':`, err);
@@ -128,6 +135,16 @@ export class PluginRegistry {
         plugin.onWallpaperStatus?.(status);
       } catch (err) {
         console.error(`[Apogee/Registry] onWallpaperStatus failed for '${plugin.id}':`, err);
+      }
+    }
+  }
+
+  broadcastAdaptivePalette(palette: AdaptivePalette): void {
+    for (const { plugin } of this.mounted.values()) {
+      try {
+        plugin.onAdaptivePalette?.(palette);
+      } catch (err) {
+        console.error(`[Apogee/Registry] onAdaptivePalette failed for '${plugin.id}':`, err);
       }
     }
   }

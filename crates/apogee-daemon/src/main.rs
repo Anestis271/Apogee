@@ -14,6 +14,7 @@ use apogee_platform::{
 };
 use apogee_protocol::{
     ApogeeConfig, ClientMessage, DaemonCapabilities, ServerMessage, SurfaceRole, WallpaperStatus,
+    migrate_config_json,
 };
 use apogee_telemetry::TelemetryCollector;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
@@ -81,10 +82,8 @@ fn generate_session_token() -> String {
 }
 
 fn load_or_default_config(path: &PathBuf) -> ApogeeConfig {
-    if let Ok(raw) = std::fs::read_to_string(path)
-        && let Ok(cfg) = serde_json::from_str::<ApogeeConfig>(&raw)
-    {
-        return cfg;
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        return migrate_config_json(&raw);
     }
     ApogeeConfig::default()
 }

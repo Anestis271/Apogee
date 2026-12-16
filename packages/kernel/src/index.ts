@@ -1,4 +1,5 @@
 import type {
+  AdaptivePalette,
   ApogeeConfig,
   ApogeeConfigPatch,
   DaemonCapabilities,
@@ -101,6 +102,7 @@ export function bootApogee(gateway: GatewayConfig): void {
   let currentConfig: ApogeeConfig | null = null;
   let capabilities: DaemonCapabilities | null = null;
   let wallpaperStatus: WallpaperStatus = { ...DEFAULT_WALLPAPER_STATUS };
+  let adaptivePalette: AdaptivePalette | null = null;
   let telemetry: TelemetrySnapshot | null = null;
   let tornDown = false;
   const stateListeners = new Set<() => void>();
@@ -125,6 +127,7 @@ export function bootApogee(gateway: GatewayConfig): void {
     },
     getCapabilities: () => capabilities,
     getWallpaperStatus: () => wallpaperStatus,
+    getAdaptivePalette: () => adaptivePalette,
     getTelemetry: () => telemetry,
     getActivePlugins: () => registry.activeIds(),
     getDiagnostics: () => host.inspectDiagnostics(surfaceRole),
@@ -190,6 +193,11 @@ export function bootApogee(gateway: GatewayConfig): void {
       case 'wallpaper_state':
         wallpaperStatus = msg.status;
         registry.broadcastWallpaperStatus(msg.status);
+        notifyState();
+        break;
+      case 'adaptive_palette_updated':
+        adaptivePalette = msg.palette;
+        registry.broadcastAdaptivePalette(msg.palette);
         notifyState();
         break;
       case 'telemetry_snapshot':
