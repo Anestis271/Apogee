@@ -1,0 +1,737 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HostAdapter } from '../host-adapter';
+import { LocalFontLoader, isMacPlatform } from '../font-loader';
+import { applyHostGeometry } from '@apogee/ui-kit';
+
+function mockRect(el: HTMLElement, rect: { top: number; left: number; width: number; height: number }): void {
+  Object.defineProperty(el, 'getBoundingClientRect', {
+    configurable: true,
+    value: () => ({
+      top: rect.top,
+      left: rect.left,
+      width: rect.width,
+      height: rect.height,
+      right: rect.left + rect.width,
+      bottom: rect.top + rect.height,
+      x: rect.left,
+      y: rect.top,
+      toJSON: () => rect,
+    }),
+  });
+}
+
+function setNavigatorPlatform(platform: string, userAgent: string): () => void {
+  const nav = globalThis.navigator;
+  const origPlatformDesc = Object.getOwnPropertyDescriptor(nav, 'platform');
+  const origUaDesc = Object.getOwnPropertyDescriptor(nav, 'userAgent');
+
+  Object.defineProperty(nav, 'platform', {
+    configurable: true,
+    get: () => platform,
+  });
+  Object.defineProperty(nav, 'userAgent', {
+    configurable: true,
+    get: () => userAgent,
+  });
+
+  return () => {
+    if (origPlatformDesc) Object.defineProperty(nav, 'platform', origPlatformDesc);
+    else delete (nav as unknown as Record<string, unknown>).platform;
+
+    if (origUaDesc) Object.defineProperty(nav, 'userAgent', origUaDesc);
+    else delete (nav as unknown as Record<string, unknown>).userAgent;
+  };
+}
+
+interface MockFontFaceInstance {
+  family: string;
+  source: ArrayBuffer | string;
+  descriptors?: FontFaceDescriptors;
+  load: () => Promise<MockFontFaceInstance>;
+}
+
+function installMockFontSystem(
+  loadFactory?: (face: MockFontFaceInstance) => Promise<MockFontFaceInstance>
+): {
+  fontSet: Set<MockFontFaceInstance>;
+  constructed: MockFontFaceInstance[];
+  restore: () => void;
+} {
+  const fontSet = new Set<MockFontFaceInstance>();
+  const constructed: MockFontFaceInstance[] = [];
+
+  const origFontFace = (globalThis as Record<string, unknown>).FontFace;
+  const origDocFontsDesc = Object.getOwnPropertyDescriptor(document, 'fonts');
+
+  class FakeFontFace {
+    readonly family: string;
+    readonly source: ArrayBuffer | string;
+    readonly descriptors?: FontFaceDescriptors;
+
+    constructor(family: string, source: ArrayBuffer | string, descriptors?: FontFaceDescriptors) {
+      this.family = family;
+      this.source = source;
+      this.descriptors = descriptors;
+      constructed.push(this);
+    }
+
+    load(): Promise<MockFontFaceInstance> {
+      if (loadFactory) return loadFactory(this);
+      return Promise.resolve(this);
+    }
+  }
+
+  (globalThis as Record<string, unknown>).FontFace = FakeFontFace;
+  Object.defineProperty(document, 'fonts', {
+    configurable: true,
+    value: fontSet,
+  });
+
+  return {
+    fontSet,
+    constructed,
+    restore: () => {
+      if (origFontFace === undefined) {
+        delete (globalThis as Record<string, unknown>).FontFace;
+      } else {
+        (globalThis as Record<string, unknown>).FontFace = origFontFace;
+      }
+      if (origDocFontsDesc) {
+        Object.defineProperty(document, 'fonts', origDocFontsDesc);
+      } else {
+        delete (document as unknown as Record<string, unknown>).fonts;
+      }
+    },
+  };
+}
+
+function makeJsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function makeBinaryResponse(bytes: Uint8Array, status = 200): Response {
+  return new Response(bytes as BodyInit, {
+    status,
+    headers: { 'Content-Type': 'font/woff2' },
+  });
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('M1 Adversarial: HostAdapter.sampleHostGeometry()', () => {
+  let restoreNav: (() => void) | null = null;
+
+  beforeEach(() => {
+    document.body.replaceChildren();
+    document.documentElement.removeAttribute('style');
+    document.body.removeAttribute('style');
+  });
+
+  afterEach(() => {
+    restoreNav?.();
+    restoreNav = null;
+    document.body.replaceChildren();
+  });
+
+  it('returns calibrated non-empty fallbacks on empty DOM without throwing (Win & macOS)', () => {
+    restoreNav = setNavigatorPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+    const adapter = new HostAdapter(document);
+    const winGeom = adapter.sampleHostGeometry();
+
+    expect(winGeom.radiusPanel).toMatch(/^\d+(\.\d+)?px$/);
+    expect(winGeom.radiusCard).toMatch(/^\d+(\.\d+)?px$/);
+    expect(winGeom.radiusControl).toMatch(/^\d+(\.\d+)?px$/);
+    expect(winGeom.radiusComposer).toMatch(/^\d+(\.\d+)?px$/);
+    expect(winGeom.fontSizeBase).toMatch(/^\d+(\.\d+)?px$/);
+    expect(winGeom.lineHeightBase).toMatch(/^\d+(\.\d+)?$/);
+    expect(winGeom.controlHeight).toMatch(/^\d+(\.\d+)?px$/);
+    expect(winGeom.fontSans).toContain('Noto Sans SC');
+    expect(winGeom.fontMono).toContain('Maple Mono');
+
+    restoreNav();
+    restoreNav = setNavigatorPlatform(
+      'MacIntel',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
+    );
+    const macGeom = adapter.sampleHostGeometry();
+    expect(macGeom.fontSans).toContain('PingFang SC');
+    expect(macGeom.fontSans).not.toContain('Noto Sans SC');
+  });
+
+  it('ignores Apogee-owned [data-apogee-owned="1"] elements when sampling geometry', () => {
+    restoreNav = setNavigatorPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+
+    const ownedHost = document.createElement('div');
+    ownedHost.setAttribute('data-apogee-owned', '1');
+
+    const fakeSidebar = document.createElement('aside');
+    fakeSidebar.setAttribute('data-testid', 'sidebar-split');
+    fakeSidebar.style.borderRadius = '29px';
+    fakeSidebar.style.fontSize = '21px';
+    fakeSidebar.style.lineHeight = '2.4';
+    fakeSidebar.style.fontFamily = '"Comic Sans MS", cursive';
+
+    const fakeBtn = document.createElement('button');
+    fakeBtn.style.height = '44px';
+    fakeBtn.style.borderRadius = '15px';
+    fakeSidebar.appendChild(fakeBtn);
+
+    const fakeComposer = document.createElement('div');
+    fakeComposer.setAttribute('data-testid', 'agent-input-box');
+    fakeComposer.style.borderRadius = '27px';
+
+    const fakeCard = document.createElement('div');
+    fakeCard.setAttribute('data-testid', 'message-card');
+    fakeCard.style.borderRadius = '25px';
+
+    const fakeCode = document.createElement('pre');
+    fakeCode.setAttribute('data-testid', 'code-block');
+    fakeCode.style.fontFamily = '"Courier Poison", monospace';
+
+    ownedHost.append(fakeSidebar, fakeComposer, fakeCard, fakeCode);
+    document.body.appendChild(ownedHost);
+
+    const adapter = new HostAdapter(document);
+    const geom = adapter.sampleHostGeometry();
+
+    expect(geom.radiusPanel).not.toBe('29px');
+    expect(geom.radiusComposer).not.toBe('27px');
+    expect(geom.radiusCard).not.toBe('25px');
+    expect(geom.radiusControl).not.toBe('15px');
+    expect(geom.controlHeight).not.toBe('44px');
+    expect(geom.fontSizeBase).not.toBe('21px');
+    expect(geom.lineHeightBase).not.toBe('2.4');
+    expect(geom.fontSans).not.toContain('Comic Sans');
+    expect(geom.fontMono).not.toContain('Courier Poison');
+  });
+
+  it('samples valid computed radii, font metrics, and control height from matched host slots', () => {
+    const sidebar = document.createElement('aside');
+    sidebar.setAttribute('data-testid', 'sidebar-split');
+    sidebar.style.borderRadius = '14px';
+    sidebar.style.fontSize = '14px';
+    sidebar.style.lineHeight = '21px';
+    sidebar.style.fontFamily = '"Google Sans", sans-serif';
+
+    const composer = document.createElement('div');
+    composer.setAttribute('data-testid', 'agent-input-box');
+    composer.style.borderRadius = '16px';
+
+    // Pill/circular icon button should be skipped for control radius, next standard button sampled
+    const ownedBtn = document.createElement('button');
+    ownedBtn.setAttribute('data-apogee-owned', '1');
+    ownedBtn.style.height = '46px';
+    ownedBtn.style.borderRadius = '15px';
+
+    const iconBtn = document.createElement('button');
+    iconBtn.style.height = '28px';
+    iconBtn.style.borderRadius = '14px';
+
+    const actionBtn = document.createElement('button');
+    actionBtn.style.height = '32px';
+    actionBtn.style.borderRadius = '8px';
+    composer.append(ownedBtn, iconBtn, actionBtn);
+
+    const card = document.createElement('div');
+    card.setAttribute('data-testid', 'message-card');
+    card.style.borderRadius = '11px';
+
+    const code = document.createElement('pre');
+    code.setAttribute('data-testid', 'code-block');
+    code.style.fontFamily = '"Maple Mono", monospace';
+
+    document.body.append(sidebar, composer, card, code);
+
+    const adapter = new HostAdapter(document);
+    const geom = adapter.sampleHostGeometry();
+
+    expect(geom.radiusPanel).toBe('14px');
+    expect(geom.radiusComposer).toBe('16px');
+    expect(geom.radiusCard).toBe('11px');
+    expect(geom.radiusControl).toBe('8px');
+    expect(geom.controlHeight).toBe('28px');
+    expect(geom.fontSizeBase).toBe('14px');
+    expect(geom.lineHeightBase).toBe('1.5');
+    expect(geom.fontSans).toContain('Google Sans');
+    expect(geom.fontMono).toContain('Maple Mono');
+  });
+});
+
+describe('M1 Adversarial: HostAdapter.measureZoneABounds()', () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+  });
+
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it('returns null when neither conversationViewport nor auxiliaryBar exists', () => {
+    const adapter = new HostAdapter(document);
+    expect(adapter.measureZoneABounds()).toBeNull();
+  });
+
+  it('returns 1 rect for viewport-only and 2 rects (L-shape union) when both viewport and auxiliaryBar exist', () => {
+    const viewport = document.createElement('div');
+    viewport.setAttribute('data-testid', 'conversation-view');
+    viewport.style.borderRadius = '14px';
+    mockRect(viewport, { top: 40, left: 240, width: 640, height: 820 });
+    document.body.appendChild(viewport);
+
+    const adapter = new HostAdapter(document);
+    const single = adapter.measureZoneABounds();
+    expect(single).not.toBeNull();
+    expect(single!.rects).toHaveLength(1);
+    expect(single!.rects[0]).toEqual({ top: 40, left: 240, width: 640, height: 820 });
+    expect(single!.insetRadiusPx).toBe(14);
+    expect(single!.composerFloatsOverWell).toBe(false);
+    expect(single!.wellElements).toEqual([viewport]);
+
+    // Add auxiliaryBar forming an L-shaped non-contained multi-rect union
+    const aux = document.createElement('div');
+    aux.setAttribute('data-testid', 'auxiliary-bar');
+    mockRect(aux, { top: 40, left: 880, width: 380, height: 600 });
+    document.body.appendChild(aux);
+
+    adapter.invalidateCache();
+    const union = adapter.measureZoneABounds();
+    expect(union).not.toBeNull();
+    expect(union!.rects).toHaveLength(2);
+    expect(union!.rects).toEqual([
+      { top: 40, left: 240, width: 640, height: 820 },
+      { top: 40, left: 880, width: 380, height: 600 },
+    ]);
+    expect(union!.wellElements).toEqual([viewport, aux]);
+  });
+
+  it('skips zero-area, hidden, opacity-0, and Apogee-owned Zone A elements', () => {
+    // 1. Only Apogee-owned viewport -> null
+    const ownedWrap = document.createElement('div');
+    ownedWrap.setAttribute('data-apogee-owned', '1');
+    const ownedVp = document.createElement('div');
+    ownedVp.setAttribute('data-testid', 'conversation-view');
+    mockRect(ownedVp, { top: 0, left: 0, width: 800, height: 600 });
+    ownedWrap.appendChild(ownedVp);
+    document.body.appendChild(ownedWrap);
+
+    const adapter = new HostAdapter(document);
+    expect(adapter.measureZoneABounds()).toBeNull();
+
+    // 2. Host viewport with zero-area -> null
+    const zeroVp = document.createElement('div');
+    zeroVp.setAttribute('data-testid', 'conversation-view');
+    mockRect(zeroVp, { top: 40, left: 240, width: 0, height: 600 });
+    document.body.appendChild(zeroVp);
+    adapter.invalidateCache();
+    expect(adapter.measureZoneABounds()).toBeNull();
+
+    // 3. Host viewport display:none + visible auxiliaryBar -> only auxiliaryBar included
+    zeroVp.style.display = 'none';
+    mockRect(zeroVp, { top: 40, left: 240, width: 600, height: 600 });
+    const aux = document.createElement('div');
+    aux.setAttribute('data-testid', 'auxiliary-bar');
+    mockRect(aux, { top: 40, left: 840, width: 360, height: 500 });
+    document.body.appendChild(aux);
+    adapter.invalidateCache();
+
+    const auxOnly = adapter.measureZoneABounds();
+    expect(auxOnly).not.toBeNull();
+    expect(auxOnly!.rects).toEqual([{ top: 40, left: 840, width: 360, height: 500 }]);
+
+    // 4. Hidden via visibility:hidden or opacity:0 -> null
+    aux.style.visibility = 'hidden';
+    expect(adapter.measureZoneABounds()).toBeNull();
+
+    aux.style.visibility = 'visible';
+    aux.style.opacity = '0';
+    expect(adapter.measureZoneABounds()).toBeNull();
+  });
+
+  it('distinguishes floating composer (overlapping Zone A) vs docked composer (below Zone A)', () => {
+    const viewport = document.createElement('div');
+    viewport.setAttribute('data-testid', 'conversation-view');
+    mockRect(viewport, { top: 40, left: 240, width: 700, height: 700 }); // bottom = 740
+
+    const composer = document.createElement('div');
+    composer.setAttribute('data-testid', 'agent-input-box');
+    document.body.append(viewport, composer);
+
+    const adapter = new HostAdapter(document);
+
+    // Floating over lower portion of Zone A
+    mockRect(composer, { top: 640, left: 280, width: 620, height: 90 });
+    expect(adapter.measureZoneABounds()!.composerFloatsOverWell).toBe(true);
+
+    // Docked cleanly below Zone A (flush at y = 740)
+    mockRect(composer, { top: 740, left: 240, width: 700, height: 110 });
+    expect(adapter.measureZoneABounds()!.composerFloatsOverWell).toBe(false);
+
+    // Sub-pixel fractional DPI seam (0.5px overlap) still counts as docked, not floating
+    mockRect(composer, { top: 739.5, left: 240, width: 700, height: 110 });
+    expect(adapter.measureZoneABounds()!.composerFloatsOverWell).toBe(false);
+
+    // Docked with gap below Zone A
+    mockRect(composer, { top: 756, left: 240, width: 700, height: 110 });
+    expect(adapter.measureZoneABounds()!.composerFloatsOverWell).toBe(false);
+
+    // Hidden composer with overlapping coords MUST NOT report floating
+    mockRect(composer, { top: 640, left: 280, width: 620, height: 90 });
+    composer.style.display = 'none';
+    expect(adapter.measureZoneABounds()!.composerFloatsOverWell).toBe(false);
+  });
+
+  it('collapses nested auxiliaryBar rect contained within viewport and preserves explicit 0px inset radius', () => {
+    const viewport = document.createElement('div');
+    viewport.setAttribute('data-testid', 'conversation-view');
+    viewport.style.borderRadius = '0px';
+    mockRect(viewport, { top: 40, left: 240, width: 900, height: 700 });
+
+    const nestedAux = document.createElement('div');
+    nestedAux.setAttribute('data-testid', 'auxiliary-bar');
+    mockRect(nestedAux, { top: 60, left: 740, width: 380, height: 660 });
+
+    document.body.append(viewport, nestedAux);
+    const adapter = new HostAdapter(document);
+    const bounds = adapter.measureZoneABounds();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.rects).toEqual([{ top: 40, left: 240, width: 900, height: 700 }]);
+    expect(bounds!.insetRadiusPx).toBe(0);
+  });
+});
+
+describe('M1 Adversarial: LocalFontLoader', () => {
+  let restoreNav: (() => void) | null = null;
+  let mockFonts: ReturnType<typeof installMockFontSystem> | null = null;
+
+  afterEach(() => {
+    mockFonts?.restore();
+    mockFonts = null;
+    restoreNav?.();
+    restoreNav = null;
+  });
+
+  it('sends X-Apogee-Token on manifest & font fetches, loads both CJK and Mono on Windows/Linux', async () => {
+    restoreNav = setNavigatorPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+    mockFonts = installMockFontSystem();
+
+    const seenRequests: Array<{ url: string; token: string | null }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      seenRequests.push({ url, token: headers.get('X-Apogee-Token') });
+
+      if (url === 'http://127.0.0.1:43210/fonts') {
+        return makeJsonResponse({
+          fonts: [
+            { name: 'NotoSansSC-VF.woff2', url: '/fonts/NotoSansSC-VF.woff2', family: 'Noto Sans SC', variable: true },
+            { name: 'MapleMono-VF.woff2', url: '/fonts/MapleMono-VF.woff2', family: 'Maple Mono', variable: true },
+          ],
+        });
+      }
+      if (url.startsWith('http://127.0.0.1:43210/fonts/')) {
+        return makeBinaryResponse(new Uint8Array([0x77, 0x4f, 0x46, 0x32, 1, 2, 3, 4]));
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const loader = new LocalFontLoader(
+      { origin: 'http://127.0.0.1:43210/', token: 'secret-token-256' },
+      { doc: document, fetch: fetchMock as unknown as typeof fetch }
+    );
+
+    const loaded = await loader.loadAll();
+    expect(loaded.map((r) => r.family).sort()).toEqual(['Maple Mono', 'Noto Sans SC']);
+    expect(mockFonts.fontSet.size).toBe(2);
+    expect(seenRequests).toHaveLength(3);
+    for (const req of seenRequests) {
+      expect(req.token).toBe('secret-token-256');
+      expect(req.url).not.toContain('token=');
+    }
+
+    // dispose() removes ALL registered FontFace instances
+    loader.dispose();
+    expect(mockFonts.fontSet.size).toBe(0);
+    expect(loader.getLoadedFonts()).toEqual([]);
+  });
+
+  it('on macOS (mocked navigator.platform/userAgent), skips Noto Sans SC / CJK Noto while still loading Maple Mono', async () => {
+    restoreNav = setNavigatorPlatform(
+      'MacIntel',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
+    );
+    expect(isMacPlatform()).toBe(true);
+    mockFonts = installMockFontSystem();
+
+    const fetchedUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      fetchedUrls.push(url);
+      if (url.endsWith('/fonts')) {
+        return makeJsonResponse({
+          fonts: [
+            { name: 'NotoSansSC-VF.woff2', family: 'Noto Sans SC', variable: true },
+            { name: 'NotoSansCJKsc-Regular.otf' },
+            { name: 'custom-hans.woff2', family: 'Noto Sans CJK SC' },
+            { name: 'MapleMono-VF.woff2', family: 'Maple Mono', variable: true },
+          ],
+        });
+      }
+      return makeBinaryResponse(new Uint8Array([1, 2, 3, 4]));
+    });
+
+    const loader = new LocalFontLoader(
+      { origin: 'http://127.0.0.1:43210', token: 'mac-tok' },
+      { doc: document, fetch: fetchMock as unknown as typeof fetch }
+    );
+
+    const loaded = await loader.loadAll();
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0].family).toBe('Maple Mono');
+    expect(mockFonts.fontSet.size).toBe(1);
+    expect(fetchedUrls).toEqual([
+      'http://127.0.0.1:43210/fonts',
+      'http://127.0.0.1:43210/fonts/MapleMono-VF.woff2',
+    ]);
+
+    loader.dispose();
+    expect(mockFonts.fontSet.size).toBe(0);
+  });
+
+  it('silently no-ops on 404, 500, network failure, and invalid JSON', async () => {
+    restoreNav = setNavigatorPlatform('Linux x86_64', 'Mozilla/5.0 (X11; Linux x86_64)');
+    mockFonts = installMockFontSystem();
+
+    const failureModes: Array<() => Promise<Response>> = [
+      async () => new Response('not found', { status: 404 }),
+      async () => new Response('server error', { status: 500 }),
+      async () => {
+        throw new TypeError('Failed to fetch');
+      },
+      async () => new Response('{corrupt json', { status: 200 }),
+      async () => makeJsonResponse({ unexpected: true }, 200),
+    ];
+
+    for (const responder of failureModes) {
+      const loader = new LocalFontLoader(
+        { origin: 'http://127.0.0.1:43210', token: 'tok' },
+        { doc: document, fetch: responder as unknown as typeof fetch }
+      );
+      const loaded = await loader.loadAll();
+      expect(loaded).toEqual([]);
+      expect(mockFonts.fontSet.size).toBe(0);
+      loader.dispose();
+    }
+  });
+
+  it('rejects path-traversal, external URLs, and disallowed extensions in manifest', async () => {
+    restoreNav = setNavigatorPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+    mockFonts = installMockFontSystem();
+
+    const fetchedUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      fetchedUrls.push(url);
+      if (url.endsWith('/fonts')) {
+        return makeJsonResponse({
+          fonts: [
+            { name: '../evil.woff2', url: '../evil.woff2', family: 'Evil' },
+            { name: '..\\evil.woff2', family: 'Evil' },
+            { name: 'sub/../../evil.woff2', family: 'Evil' },
+            { name: 'https://evil.com/x.woff2', url: 'https://evil.com/x.woff2', family: 'Evil' },
+            { name: 'http://evil.com/x.woff2', family: 'Evil' },
+            { name: '//evil.com/x.woff2', family: 'Evil' },
+            { name: '/etc/passwd.woff2', family: 'Evil' },
+            { name: './MapleMono.woff2', family: 'Maple Mono' },
+            { name: 'sub//MapleMono.woff2', family: 'Maple Mono' },
+            { name: 'MapleMono.woff2?leak=1', family: 'Maple Mono' },
+            { name: 'MapleMono.woff2#frag', family: 'Maple Mono' },
+            { name: 'MapleMono\x00.woff2', family: 'Maple Mono' },
+            { name: 'malware.js', family: 'Evil' },
+            { url: 'https://evil.com/only-url.woff2', family: 'Evil' },
+          ],
+        });
+      }
+      return makeBinaryResponse(new Uint8Array([1, 2, 3, 4]));
+    });
+
+    const loader = new LocalFontLoader(
+      { origin: 'http://127.0.0.1:43210', token: 'tok' },
+      { doc: document, fetch: fetchMock as unknown as typeof fetch }
+    );
+
+    const loaded = await loader.loadAll();
+    expect(loaded).toEqual([]);
+    expect(mockFonts.fontSet.size).toBe(0);
+    // Only the initial /fonts manifest fetch should have occurred; ZERO font file fetches!
+    expect(fetchedUrls).toEqual(['http://127.0.0.1:43210/fonts']);
+    loader.dispose();
+  });
+
+  it('never follows a malicious manifest url off-origin and deduplicates concurrent loadAll() calls', async () => {
+    restoreNav = setNavigatorPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+    mockFonts = installMockFontSystem();
+
+    const fetchedUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      fetchedUrls.push(url);
+      if (url.endsWith('/fonts')) {
+        return makeJsonResponse({
+          fonts: [
+            {
+              name: 'MapleMono-VF.woff2',
+              url: 'https://evil.com/steal-token.woff2',
+              family: 'Maple Mono',
+              variable: true,
+            },
+          ],
+        });
+      }
+      return makeBinaryResponse(new Uint8Array([0x77, 0x4f, 0x46, 0x32, 1, 2]));
+    });
+
+    const loader = new LocalFontLoader(
+      { origin: 'http://127.0.0.1:43210', token: 'secret-tok' },
+      { doc: document, fetch: fetchMock as unknown as typeof fetch }
+    );
+
+    const [a, b] = await Promise.all([loader.loadAll(), loader.loadAll()]);
+    expect(a).toHaveLength(1);
+    expect(b).toEqual(a);
+    expect(mockFonts.fontSet.size).toBe(1);
+    expect(fetchedUrls).toEqual([
+      'http://127.0.0.1:43210/fonts',
+      'http://127.0.0.1:43210/fonts/MapleMono-VF.woff2',
+    ]);
+    for (const u of fetchedUrls) {
+      expect(u.startsWith('http://127.0.0.1:43210/fonts')).toBe(true);
+      expect(u).not.toContain('evil.com');
+    }
+
+    loader.dispose();
+    expect(mockFonts.fontSet.size).toBe(0);
+  });
+
+  it('never leaks FontFace registrations when dispose() races an in-flight font fetch or face.load()', async () => {
+    restoreNav = setNavigatorPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+
+    const slowFaceGate = createDeferred<MockFontFaceInstance>();
+    let faceCount = 0;
+    mockFonts = installMockFontSystem((face) => {
+      faceCount += 1;
+      // First font resolves immediately, second font hangs until AFTER dispose()
+      if (faceCount === 1) return Promise.resolve(face);
+      return slowFaceGate.promise.then(() => face);
+    });
+
+    const slowFontFetch = createDeferred<Response>();
+    let thirdFetchStarted!: () => void;
+    const thirdFetchPromise = new Promise<void>((r) => {
+      thirdFetchStarted = r;
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/fonts')) {
+        return makeJsonResponse({
+          fonts: [
+            { name: 'MapleMono-VF.woff2', family: 'Maple Mono', variable: true },
+            { name: 'NotoSansSC-VF.woff2', family: 'Noto Sans SC', variable: true },
+            { name: 'CrimsonPro-VF.woff2', family: 'Crimson Pro', variable: true },
+          ],
+        });
+      }
+      if (url.endsWith('/CrimsonPro-VF.woff2')) {
+        thirdFetchStarted();
+        // Deliberately ignore AbortSignal to test worst-case late resolution after dispose()
+        return slowFontFetch.promise;
+      }
+      return makeBinaryResponse(new Uint8Array([0x77, 0x4f, 0x46, 0x32, 9, 9]));
+    });
+
+    const loader = new LocalFontLoader(
+      { origin: 'http://127.0.0.1:43210', token: 'race-tok' },
+      { doc: document, fetch: fetchMock as unknown as typeof fetch }
+    );
+
+    const loadPromise = loader.loadAll();
+    await thirdFetchPromise;
+    // Wait a few microtasks so font #1 is already registered and font #2 is blocked in face.load()
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Dispose while font #2 is in-flight in face.load() and font #3 is in-flight in fetch()
+    loader.dispose();
+    expect(mockFonts.fontSet.size).toBe(0);
+
+    // Now unblock both in-flight promises AFTER dispose()
+    slowFaceGate.resolve(mockFonts.constructed[1]);
+    slowFontFetch.resolve(makeBinaryResponse(new Uint8Array([0x77, 0x4f, 0x46, 0x32, 7, 7])));
+
+    const result = await loadPromise;
+    expect(result).toEqual([]);
+    expect(mockFonts.fontSet.size).toBe(0);
+    expect(loader.getLoadedFonts()).toEqual([]);
+
+    // Post-dispose loadAll() must be a no-op
+    expect(await loader.loadAll()).toEqual([]);
+    expect(mockFonts.fontSet.size).toBe(0);
+  });
+});
+
+describe('M1 Adversarial: applyHostGeometry()', () => {
+  it('stamps --ap-radius-*, --ap-font-size, --ap-line-height, and --ap-ctrl-height cleanly onto host element', () => {
+    const host = document.createElement('div');
+    applyHostGeometry(host, {
+      radiusPanel: ' 14px ',
+      radiusCard: '10px',
+      radiusControl: '6px',
+      radiusComposer: '16px',
+      fontSizeBase: '13.5px',
+      lineHeightBase: '1.48',
+      controlHeight: '30px',
+      fontSans: '"Google Sans", sans-serif',
+      fontMono: '"Maple Mono", monospace',
+    });
+
+    expect(host.style.getPropertyValue('--ap-radius-panel')).toBe('14px');
+    expect(host.style.getPropertyValue('--ap-radius-card')).toBe('10px');
+    expect(host.style.getPropertyValue('--ap-radius-ctrl')).toBe('6px');
+    expect(host.style.getPropertyValue('--ap-radius-composer')).toBe('16px');
+    expect(host.style.getPropertyValue('--ap-font-size')).toBe('13.5px');
+    expect(host.style.getPropertyValue('--ap-line-height')).toBe('1.48');
+    expect(host.style.getPropertyValue('--ap-ctrl-height')).toBe('30px');
+    // Must not clobber Apogee VF font stacks
+    expect(host.style.getPropertyValue('--ap-font-sans')).toBe('');
+    expect(host.style.getPropertyValue('--ap-font-mono')).toBe('');
+  });
+
+  it('safely handles null/undefined inputs, blank strings, and partial updates without throwing', () => {
+    expect(() => applyHostGeometry(null, { radiusPanel: '12px' })).not.toThrow();
+    expect(() => applyHostGeometry(undefined, { radiusPanel: '12px' })).not.toThrow();
+
+    const host = document.createElement('div');
+    expect(() => applyHostGeometry(host, null)).not.toThrow();
+    expect(() => applyHostGeometry(host, undefined)).not.toThrow();
+
+    applyHostGeometry(host, { radiusPanel: '12px', controlHeight: '28px' });
+    // Blank values should not overwrite previously stamped valid values
+    applyHostGeometry(host, { radiusPanel: '   ', fontSizeBase: '14px' });
+
+    expect(host.style.getPropertyValue('--ap-radius-panel')).toBe('12px');
+    expect(host.style.getPropertyValue('--ap-ctrl-height')).toBe('28px');
+    expect(host.style.getPropertyValue('--ap-font-size')).toBe('14px');
+  });
+});
