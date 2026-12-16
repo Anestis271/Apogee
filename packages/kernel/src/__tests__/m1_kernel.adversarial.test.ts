@@ -494,6 +494,232 @@ describe('M1 Adversarial: HostAdapter.measureZoneABounds()', () => {
     expect(targets).not.toContain(card);
     expect(targets).not.toContain(owned);
   });
+
+  it('never returns Apogee-owned DOM nodes (#apogee-stage-root, #apogee-plane-well, #apogee-plane-shell, #apogee-console-root, [data-apogee-owned="1"]) as slots, scrim overlays, or backdrop containers', () => {
+    const root = document.createElement('div');
+    root.id = 'root';
+
+    const apogeeOwnedIds = [
+      'apogee-stage-root',
+      'apogee-bg-stage',
+      'apogee-plane-well',
+      'apogee-plane-shell',
+      'apogee-console-root',
+    ];
+
+    const ownedNodes: HTMLElement[] = [];
+    for (const id of apogeeOwnedIds) {
+      // Intentionally omit data-apogee-owned="1" on the first variant to ensure ID-level protection too
+      const node = document.createElement('div');
+      node.id = id;
+      node.setAttribute('data-testid', 'conversation-view');
+      node.style.backgroundColor = 'rgb(12, 13, 18)';
+      node.style.pointerEvents = 'none';
+      node.style.position = 'absolute';
+      node.style.backgroundImage = 'linear-gradient(to bottom, transparent, #000)';
+      mockRect(node, { top: 0, left: 0, width: 1200, height: 80 });
+      root.appendChild(node);
+      ownedNodes.push(node);
+    }
+
+    const attrOwned = document.createElement('div');
+    attrOwned.setAttribute('data-apogee-owned', '1');
+    attrOwned.setAttribute('data-testid', 'workbench-shell');
+    attrOwned.style.backgroundColor = 'rgb(12, 13, 18)';
+    mockRect(attrOwned, { top: 0, left: 0, width: 1440, height: 900 });
+    root.appendChild(attrOwned);
+    ownedNodes.push(attrOwned);
+
+    // Real host viewport + real shell after the owned nodes
+    const realShell = document.createElement('div');
+    realShell.setAttribute('data-testid', 'workbench-shell');
+    mockRect(realShell, { top: 0, left: 0, width: 1440, height: 900 });
+
+    const realVp = document.createElement('div');
+    realVp.setAttribute('data-testid', 'conversation-view');
+    mockRect(realVp, { top: 40, left: 240, width: 800, height: 800 });
+
+    // Place owned scrim lookalike inside realVp too
+    const ownedScrim = document.createElement('div');
+    ownedScrim.id = 'apogee-plane-well';
+    ownedScrim.style.pointerEvents = 'none';
+    ownedScrim.style.position = 'absolute';
+    ownedScrim.style.backgroundImage = 'linear-gradient(transparent, #000)';
+    mockRect(ownedScrim, { top: 700, left: 240, width: 800, height: 60 });
+    realVp.appendChild(ownedScrim);
+
+    realShell.appendChild(realVp);
+    root.appendChild(realShell);
+    document.body.appendChild(root);
+
+    const adapter = new HostAdapter(document);
+    expect(adapter.getSlot('shell')).toBe(realShell);
+    expect(adapter.getSlot('conversationViewport')).toBe(realVp);
+    expect(ownedNodes).not.toContain(adapter.getSlot('shell'));
+    expect(ownedNodes).not.toContain(adapter.getSlot('conversationViewport'));
+
+    const backdrops = adapter.collectOpaqueBackdropContainers();
+    for (const node of [...ownedNodes, ownedScrim]) {
+      expect(backdrops).not.toContain(node);
+    }
+
+    const scrims = adapter.collectStageScrimOverlays();
+    expect(scrims).not.toContain(ownedScrim);
+    for (const node of ownedNodes) {
+      expect(scrims).not.toContain(node);
+    }
+
+    const bounds = adapter.measureZoneABounds();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.wellElements).toEqual([realVp]);
+  });
+
+  it('collectStageScrimOverlays() collects only empty pointer-events:none gradient scrims and never misclassifies text, interactive elements, or chat cards', () => {
+    const viewport = document.createElement('div');
+    viewport.setAttribute('data-testid', 'conversation-view');
+    mockRect(viewport, { top: 40, left: 240, width: 700, height: 800 });
+
+    const composer = document.createElement('div');
+    composer.setAttribute('data-testid', 'agent-input-box');
+    mockRect(composer, { top: 720, left: 260, width: 660, height: 100 });
+
+    // 1. Valid decorative gradient scrim above composer (empty, pointer-events: none, position: absolute)
+    const validScrim = document.createElement('div');
+    validScrim.style.pointerEvents = 'none';
+    validScrim.style.position = 'absolute';
+    validScrim.style.backgroundImage = 'linear-gradient(to bottom, rgba(0,0,0,0), rgba(0,0,0,0.9))';
+    mockRect(validScrim, { top: 680, left: 240, width: 700, height: 48 });
+
+    // 2. Interactive gradient overlay (pointer-events: auto) -> MUST NOT collect
+    const interactiveOverlay = document.createElement('div');
+    interactiveOverlay.style.pointerEvents = 'auto';
+    interactiveOverlay.style.position = 'absolute';
+    interactiveOverlay.style.backgroundImage = 'linear-gradient(to bottom, rgba(0,0,0,0), rgba(0,0,0,0.9))';
+    mockRect(interactiveOverlay, { top: 680, left: 240, width: 700, height: 48 });
+
+    // 3. Visible text node -> MUST NOT collect
+    const textOverlay = document.createElement('div');
+    textOverlay.style.pointerEvents = 'none';
+    textOverlay.style.position = 'absolute';
+    textOverlay.style.backgroundImage = 'linear-gradient(to bottom, rgba(0,0,0,0), rgba(0,0,0,0.9))';
+    textOverlay.textContent = 'Streaming response...';
+    mockRect(textOverlay, { top: 640, left: 240, width: 700, height: 48 });
+
+    // 4. Non-empty element with child element -> MUST NOT collect
+    const childOverlay = document.createElement('div');
+    childOverlay.style.pointerEvents = 'none';
+    childOverlay.style.position = 'absolute';
+    childOverlay.style.backgroundImage = 'linear-gradient(to bottom, rgba(0,0,0,0), rgba(0,0,0,0.9))';
+    childOverlay.appendChild(document.createElement('span'));
+    mockRect(childOverlay, { top: 600, left: 240, width: 700, height: 48 });
+
+    // 5. Regular chat card (even if styled with gradient & pointer-events:none) -> MUST NOT collect
+    const chatCard = document.createElement('div');
+    chatCard.setAttribute('data-testid', 'message-card');
+    chatCard.style.pointerEvents = 'none';
+    chatCard.style.position = 'absolute';
+    chatCard.style.backgroundImage = 'linear-gradient(to bottom, #111, #222)';
+    mockRect(chatCard, { top: 100, left: 260, width: 620, height: 80 });
+
+    // 6. Decorative gradient fade nested INSIDE a chat card -> MUST NOT collect
+    const nestedCardFade = document.createElement('div');
+    nestedCardFade.style.pointerEvents = 'none';
+    nestedCardFade.style.position = 'absolute';
+    nestedCardFade.style.backgroundImage = 'linear-gradient(transparent, #111)';
+    mockRect(nestedCardFade, { top: 150, left: 260, width: 620, height: 32 });
+    const hostCard = document.createElement('div');
+    hostCard.setAttribute('data-testid', 'message-card');
+    hostCard.appendChild(nestedCardFade);
+
+    // 7. Scrim nested inside composer -> MUST NOT collect
+    const composerScrim = document.createElement('div');
+    composerScrim.style.pointerEvents = 'none';
+    composerScrim.style.position = 'absolute';
+    composerScrim.style.backgroundImage = 'linear-gradient(transparent, #111)';
+    mockRect(composerScrim, { top: 720, left: 260, width: 660, height: 24 });
+    composer.appendChild(composerScrim);
+
+    // 8. Non-positioned static divider with gradient -> MUST NOT collect
+    const staticBar = document.createElement('div');
+    staticBar.style.pointerEvents = 'none';
+    staticBar.style.position = 'static';
+    staticBar.style.backgroundImage = 'linear-gradient(to right, #333, #444)';
+    mockRect(staticBar, { top: 200, left: 240, width: 700, height: 20 });
+
+    viewport.append(
+      validScrim,
+      interactiveOverlay,
+      textOverlay,
+      childOverlay,
+      chatCard,
+      hostCard,
+      composer,
+      staticBar
+    );
+    document.body.appendChild(viewport);
+
+    const adapter = new HostAdapter(document);
+    const scrims = adapter.collectStageScrimOverlays();
+    expect(scrims).toEqual([validScrim]);
+  });
+
+  it('measureZoneABounds() spans full central column including composer region + right sidecar and handles malformed/overlapping DOM rects safely', () => {
+    const shell = document.createElement('div');
+    shell.setAttribute('data-testid', 'workbench-shell');
+    mockRect(shell, { top: 0, left: 0, width: 1440, height: 900 });
+
+    // Full central conversation column extends all the way down behind docked/floating composer
+    const viewport = document.createElement('div');
+    viewport.setAttribute('data-testid', 'conversation-view');
+    mockRect(viewport, { top: 38, left: 240, width: 660, height: 850 }); // bottom = 888
+
+    const composer = document.createElement('div');
+    composer.setAttribute('data-testid', 'agent-input-box');
+    mockRect(composer, { top: 740, left: 260, width: 620, height: 120 });
+    viewport.appendChild(composer);
+
+    // Right sidecar pane overlapping slightly (by 12px) with viewport
+    const sidecar = document.createElement('div');
+    sidecar.setAttribute('data-testid', 'sidecar-iframe-slot');
+    mockRect(sidecar, { top: 38, left: 888, width: 540, height: 850 });
+
+    shell.append(viewport, sidecar);
+    document.body.appendChild(shell);
+
+    const adapter = new HostAdapter(document);
+    const bounds = adapter.measureZoneABounds();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.rects).toEqual([
+      { top: 38, left: 240, width: 660, height: 850 },
+      { top: 38, left: 888, width: 540, height: 850 },
+    ]);
+    expect(bounds!.composerFloatsOverWell).toBe(true);
+    for (const r of bounds!.rects) {
+      expect(Number.isFinite(r.top)).toBe(true);
+      expect(Number.isFinite(r.left)).toBe(true);
+      expect(r.width).toBeGreaterThan(0);
+      expect(r.height).toBeGreaterThan(0);
+    }
+
+    // Malformed / throwing / NaN / negative / detached rect on auxiliaryBar must never throw
+    Object.defineProperty(sidecar, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: NaN, left: Infinity, width: -10, height: 0, right: 0, bottom: 0, x: 0, y: 0 }),
+    });
+    const boundsAfterNan = adapter.measureZoneABounds();
+    expect(boundsAfterNan).not.toBeNull();
+    expect(boundsAfterNan!.rects).toEqual([{ top: 38, left: 240, width: 660, height: 850 }]);
+
+    Object.defineProperty(viewport, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => {
+        throw new Error('Layout crashed');
+      },
+    });
+    sidecar.remove();
+    expect(() => adapter.measureZoneABounds()).not.toThrow();
+    expect(adapter.measureZoneABounds()).toBeNull();
+  });
 });
 
 describe('M1 Adversarial: LocalFontLoader', () => {

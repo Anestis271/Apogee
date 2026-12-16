@@ -478,3 +478,221 @@ fn constant_time_eq_handles_boundaries_and_subtle_differences() {
         }
     }
 }
+
+#[test]
+fn sec_fetch_site_cross_site_rejects_external_null_loopback_and_smuggled_origins() {
+    let empty_query = AuthQuery::default();
+    let valid_host = format!("127.0.0.1:{VALID_PORT}");
+
+    let rejected_with_cross_site = [
+        "https://evil.com",
+        "http://attacker.local",
+        "http://evil.com:45678",
+        "null",
+        "NULL",
+        "file://",
+        "http://localhost:3000",
+        "http://localhost:45678",
+        "https://localhost:8443",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:45678",
+        "http://[::1]:5173",
+        // Multi-origin smuggling
+        "plugin://ok https://evil.com",
+        "plugin://ok,https://evil.com",
+        "https://evil.com plugin://ok",
+        "vscode-webview://panel-1, https://evil.com",
+        "vscode-webview://panel-1 plugin://ok",
+    ];
+
+    for origin in rejected_with_cross_site {
+        let mut headers = valid_headers_with_host(&valid_host);
+        headers.insert(header::ORIGIN, HeaderValue::from_str(origin).unwrap());
+        headers.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert_eq!(
+            verify_loopback_request(&headers, &empty_query, VALID_TOKEN, VALID_PORT),
+            Err(StatusCode::FORBIDDEN),
+            "Origin '{origin}' with Sec-Fetch-Site: cross-site MUST be rejected with 403"
+        );
+    }
+
+    // Multi-origin smuggling with trusted scheme must also fail when Sec-Fetch-Site is omitted
+    for smuggled in [
+        "plugin://ok https://evil.com",
+        "plugin://ok,https://evil.com",
+        "vscode-webview://panel-1, plugin://ok",
+    ] {
+        let mut headers = valid_headers_with_host(&valid_host);
+        headers.insert(header::ORIGIN, HeaderValue::from_str(smuggled).unwrap());
+        assert_eq!(
+            verify_loopback_request(&headers, &empty_query, VALID_TOKEN, VALID_PORT),
+            Err(StatusCode::FORBIDDEN),
+            "multi-origin '{smuggled}' MUST be rejected even without Sec-Fetch-Site"
+        );
+    }
+
+    // Duplicate Host / Origin / Sec-Fetch-Site MUST fail closed even with a trusted Electron Origin
+    let mut dup_host = valid_headers_with_host(&valid_host);
+    dup_host.append(header::HOST, HeaderValue::from_str(&valid_host).unwrap());
+    dup_host.insert(header::ORIGIN, HeaderValue::from_static("plugin://swarm-ui"));
+    dup_host.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+    assert_eq!(
+        verify_loopback_request(&dup_host, &empty_query, VALID_TOKEN, VALID_PORT),
+        Err(StatusCode::FORBIDDEN),
+        "duplicate Host with trusted Origin MUST be rejected"
+    );
+
+    let mut dup_origin = valid_headers_with_host(&valid_host);
+    dup_origin.append(header::ORIGIN, HeaderValue::from_static("plugin://swarm-ui"));
+    dup_origin.append(
+        header::ORIGIN,
+        HeaderValue::from_static("vscode-webview://panel-1"),
+    );
+    dup_origin.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+    assert_eq!(
+        verify_loopback_request(&dup_origin, &empty_query, VALID_TOKEN, VALID_PORT),
+        Err(StatusCode::FORBIDDEN),
+        "duplicate Origin headers MUST be rejected even when both look local"
+    );
+
+    for sfs_pair in [
+        ["same-origin", "cross-site"],
+        ["cross-site", "same-origin"],
+        ["same-origin", "same-site"],
+    ] {
+        let mut dup_sfs = valid_headers_with_host(&valid_host);
+        dup_sfs.insert(header::ORIGIN, HeaderValue::from_static("plugin://swarm-ui"));
+        dup_sfs.append("sec-fetch-site", HeaderValue::from_static(sfs_pair[0]));
+        dup_sfs.append("sec-fetch-site", HeaderValue::from_static(sfs_pair[1]));
+        assert_eq!(
+            verify_loopback_request(&dup_sfs, &empty_query, VALID_TOKEN, VALID_PORT),
+            Err(StatusCode::FORBIDDEN),
+            "duplicate Sec-Fetch-Site ({sfs_pair:?}) MUST be rejected"
+        );
+    }
+
+    for folded_sfs in ["same-origin, cross-site", "cross-site, same-origin"] {
+        let mut folded = valid_headers_with_host(&valid_host);
+        folded.insert(header::ORIGIN, HeaderValue::from_static("plugin://swarm-ui"));
+        folded.insert("sec-fetch-site", HeaderValue::from_str(folded_sfs).unwrap());
+        assert_eq!(
+            verify_loopback_request(&folded, &empty_query, VALID_TOKEN, VALID_PORT),
+            Err(StatusCode::FORBIDDEN),
+            "comma-folded Sec-Fetch-Site '{folded_sfs}' MUST be rejected"
+        );
+    }
+}
+
+#[test]
+fn trusted_electron_origin_rejects_malformed_spoofed_and_smuggled_schemes() {
+    let empty_query = AuthQuery::default();
+    let valid_host = format!("127.0.0.1:{VALID_PORT}");
+
+    // Valid single trusted Electron origins (including uppercase scheme) with cross-site + valid auth
+    for valid_origin in [
+        "plugin://swarm--swarm_board-57046",
+        "PLUGIN://swarm--swarm_board-57046",
+        "vscode-webview://panel-1",
+        "webview://artifact-1",
+        "vscode-file://vscode-app",
+        "app://antigravity",
+    ] {
+        let mut hdrs = valid_headers_with_host(&valid_host);
+        hdrs.insert(header::ORIGIN, HeaderValue::from_str(valid_origin).unwrap());
+        hdrs.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert_eq!(
+            verify_loopback_request(&hdrs, &empty_query, VALID_TOKEN, VALID_PORT),
+            Ok(()),
+            "valid trusted local origin '{valid_origin}' MUST pass"
+        );
+
+        // Wrong Host port with trusted origin + cross-site -> 403
+        let mut bad_host = valid_headers_with_host("127.0.0.1:45679");
+        bad_host.insert(header::ORIGIN, HeaderValue::from_str(valid_origin).unwrap());
+        bad_host.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert_eq!(
+            verify_loopback_request(&bad_host, &empty_query, VALID_TOKEN, VALID_PORT),
+            Err(StatusCode::FORBIDDEN)
+        );
+
+        // Invalid token with trusted origin + cross-site -> 401
+        let mut bad_tok = HeaderMap::new();
+        bad_tok.insert(header::HOST, HeaderValue::from_str(&valid_host).unwrap());
+        bad_tok.insert(header::ORIGIN, HeaderValue::from_str(valid_origin).unwrap());
+        bad_tok.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        bad_tok.insert("x-apogee-token", HeaderValue::from_static("wrong-token"));
+        assert_eq!(
+            verify_loopback_request(&bad_tok, &empty_query, VALID_TOKEN, VALID_PORT),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+    }
+
+    // Malformed / spoofed / smuggled scheme tricks MUST be rejected BOTH with and without cross-site
+    let malformed_or_spoofed = [
+        // Empty authority
+        "plugin://",
+        "PLUGIN://",
+        "PlUgIn://",
+        "vscode-webview://",
+        "webview://",
+        "vscode-file://",
+        "app://",
+        // Whitespace / tab smuggling
+        "plugin://a b",
+        "plugin://a\tb",
+        "vscode-webview://panel 1",
+        " plugin://ok",
+        "plugin://ok ",
+        // Userinfo @ smuggling
+        "plugin://foo@bar",
+        "plugin://trusted@evil.com",
+        "PlUgIn://foo@bar",
+        "vscode-webview://user:pass@evil.com",
+        "app://user@evil.com",
+        // Path / query / fragment smuggling
+        "plugin://ok/evil",
+        "plugin://ok?leak=1",
+        "plugin://ok#frag",
+        "vscode-file://vscode-app/../../etc",
+        // Missing // (opaque scheme)
+        "plugin:evil",
+        "Plugin:evil",
+        "vscode-webview:evil",
+        "app:evil",
+        "http:evil.com",
+        "https:evil.com",
+        // Prefix / suffix spoofing
+        "plugin-evil://x",
+        "PLUGIN-EVIL://x",
+        "vscode-webview-evil://x",
+        "webview-evil://x",
+        "vscode-file-evil://x",
+        "app-evil://x",
+        "evil-plugin://x",
+        "xplugin://y",
+        "evil://attacker",
+    ];
+
+    for bad_origin in malformed_or_spoofed {
+        let mut with_cross_site = valid_headers_with_host(&valid_host);
+        with_cross_site.insert(header::ORIGIN, HeaderValue::from_str(bad_origin).unwrap());
+        with_cross_site.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert_eq!(
+            verify_loopback_request(&with_cross_site, &empty_query, VALID_TOKEN, VALID_PORT),
+            Err(StatusCode::FORBIDDEN),
+            "malformed/spoofed Origin '{bad_origin}' with cross-site MUST be rejected with 403"
+        );
+
+        let mut without_cross_site = valid_headers_with_host(&valid_host);
+        without_cross_site.insert(header::ORIGIN, HeaderValue::from_str(bad_origin).unwrap());
+        assert_eq!(
+            verify_loopback_request(&without_cross_site, &empty_query, VALID_TOKEN, VALID_PORT),
+            Err(StatusCode::FORBIDDEN),
+            "malformed/spoofed Origin '{bad_origin}' without cross-site MUST be rejected with 403"
+        );
+    }
+
+    // CRLF / LF header injection values cannot even be constructed as valid HeaderValues
+    assert!(HeaderValue::from_str("plugin://foo\r\n").is_err());
+    assert!(HeaderValue::from_str("plugin://foo\nX-Bypass: 1").is_err());
+}

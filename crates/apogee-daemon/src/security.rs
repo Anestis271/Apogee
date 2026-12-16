@@ -68,23 +68,24 @@ fn is_valid_loopback_host_header(host: &str, expected_port: u16) -> bool {
 }
 
 fn is_disallowed_external_origin(origin: &str) -> bool {
-    let trimmed = origin.trim();
-    if trimmed.is_empty() {
+    if origin.is_empty() {
         return true;
     }
-    // Reject RFC 6454 multi-origin lists or comma-smuggled Origin headers fail-closed.
-    if trimmed.bytes().any(|b| b.is_ascii_whitespace()) || trimmed.contains(',') {
+    // Reject RFC 6454 multi-origin lists, whitespace, or comma-smuggled Origin headers fail-closed.
+    if origin.bytes().any(|b| b.is_ascii_whitespace()) || origin.contains(',') {
         return true;
     }
 
-    let lower = trimmed.to_ascii_lowercase();
+    let lower = origin.to_ascii_lowercase();
     let Some(rest) = lower
         .strip_prefix("http://")
         .or_else(|| lower.strip_prefix("https://"))
     else {
-        // Non-HTTP origins (`vscode-file://`, `vscode-webview://`, `app://`, `file://`, `null`)
-        // are standard Electron renderer origins and remain permitted when token checks pass.
-        return false;
+        // Non-HTTP origins are strictly restricted to Electron renderer origins (`null`, `file://`,
+        // or a validated trusted local Electron/IDE origin with non-empty authority).
+        return !(origin == "null"
+            || lower == "file://"
+            || is_trusted_local_electron_origin(origin));
     };
 
     // An HTTP Origin must be strictly `scheme://host[:port]` (no path/query/fragment/userinfo).
@@ -128,27 +129,32 @@ fn is_disallowed_external_origin(origin: &str) -> bool {
 }
 
 fn is_trusted_local_electron_origin(origin: &str) -> bool {
-    let trimmed = origin.trim();
-    if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_whitespace()) || trimmed.contains(',')
+    if origin.is_empty() || origin.bytes().any(|b| b.is_ascii_whitespace()) || origin.contains(',')
     {
         return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    lower.starts_with("plugin://")
-        || lower.starts_with("vscode-webview://")
-        || lower.starts_with("webview://")
-        || lower.starts_with("vscode-file://")
-        || lower.starts_with("app://")
+    let lower = origin.to_ascii_lowercase();
+    let Some(authority) = lower
+        .strip_prefix("plugin://")
+        .or_else(|| lower.strip_prefix("vscode-webview://"))
+        .or_else(|| lower.strip_prefix("webview://"))
+        .or_else(|| lower.strip_prefix("vscode-file://"))
+        .or_else(|| lower.strip_prefix("app://"))
+    else {
+        return false;
+    };
+    !authority.is_empty() && !authority.contains(['/', '?', '#', '@'])
 }
 
 /// Fail-closed loopback gateway request verification.
 ///
 /// Enforces:
 /// 1. Exactly one `Host` header strictly matching `127.0.0.1:<port>`, `localhost:<port>`, or `[::1]:<port>`.
-/// 2. Rejection of external, multi-origin, or malformed `http(s)://` `Origin` headers (including duplicates).
-/// 3. Rejection of `Sec-Fetch-Site: cross-site` (including duplicates), except when paired with a single
-///    trusted local Electron sub-panel `Origin` (`plugin://`, `vscode-webview://`, `webview://`,
-///    `vscode-file://`, `app://`) which Chromium classifies as cross-site to `http://127.0.0.1`.
+/// 2. Rejection of external, multi-origin, or malformed `Origin` headers (including duplicates).
+/// 3. Rejection of duplicate/folded `Sec-Fetch-Site` headers and `Sec-Fetch-Site: cross-site`, except
+///    when paired with a single validated trusted local Electron sub-panel `Origin` (`plugin://`,
+///    `vscode-webview://`, `webview://`, `vscode-file://`, `app://`) which Chromium classifies as
+///    cross-site to `http://127.0.0.1`.
 /// 4. Constant-time comparison against the per-boot 256-bit CSPRNG session token.
 pub fn verify_loopback_request(
     headers: &HeaderMap,
@@ -191,15 +197,18 @@ pub fn verify_loopback_request(
         trusted_local_electron_origin = is_trusted_local_electron_origin(origin);
     }
 
-    for site_hdr in headers.get_all("sec-fetch-site") {
-        let Ok(site) = site_hdr.to_str() else {
+    let mut site_headers = headers.get_all("sec-fetch-site").iter();
+    if let Some(first_site) = site_headers.next() {
+        if site_headers.next().is_some() {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let Ok(site) = first_site.to_str() else {
             return Err(StatusCode::FORBIDDEN);
         };
-        if site
-            .split(',')
-            .any(|part| part.trim().eq_ignore_ascii_case("cross-site"))
-            && !trusted_local_electron_origin
-        {
+        if site.contains(',') {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if site.trim().eq_ignore_ascii_case("cross-site") && !trusted_local_electron_origin {
             return Err(StatusCode::FORBIDDEN);
         }
     }

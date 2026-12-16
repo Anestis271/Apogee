@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { transform as lightningTransform } from 'lightningcss';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DomEventHub,
@@ -1033,5 +1034,154 @@ describe('M1 Adversarial: theme-optics & wallpaper invariants', () => {
     raf!.flushAll();
     expect(raf!.pendingCount()).toBe(0);
     expect(canvasMock.getImageDataCalls).toBe(0);
+  });
+
+  // 7. Sub-panel Wallpaper Passthrough, Backdrop/Scrim Clear, Zero-Residue & Minified CSS Invariants
+  it('7a. sub-panel supports wallpaper passthrough without spawning Plane 0/1 or data-apogee-stage-active and clears all markers when wallpaper is disabled or torn down', () => {
+    const swarmRoot = document.createElement('div');
+    swarmRoot.setAttribute('data-testid', 'swarm-root');
+    swarmRoot.style.backgroundColor = 'rgb(18, 20, 26)';
+    mockRect(swarmRoot, { top: 0, left: 0, width: 640, height: 720 });
+
+    const opaqueWrapper = document.createElement('div');
+    opaqueWrapper.style.backgroundColor = 'rgb(20, 22, 30)';
+    mockRect(opaqueWrapper, { top: 40, left: 0, width: 640, height: 640 });
+    swarmRoot.appendChild(opaqueWrapper);
+    document.body.appendChild(swarmRoot);
+
+    const enabledCfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+    });
+    const h = trackHarness({ config: enabledCfg, surfaceRole: 'sub-panel' });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // Passthrough active on sub-panel without Plane 0/1 or stage-active
+    expect(document.documentElement.getAttribute('data-apogee-active')).toBe('1');
+    expect(document.documentElement.getAttribute('data-apogee-surface-role')).toBe('sub-panel');
+    expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBe('1');
+    expect(document.documentElement.getAttribute('data-apogee-stage-active')).toBeNull();
+    expect(document.getElementById(STAGE_ID)).toBeNull();
+    expect(document.getElementById(PLANE_SHELL_ID)).toBeNull();
+    expect(document.getElementById(PLANE_WELL_ID)).toBeNull();
+    expect(swarmRoot.getAttribute('data-apogee-surface')).toBe('swarm-root');
+    expect(swarmRoot.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(opaqueWrapper.getAttribute('data-apogee-stage-clear')).toBe('1');
+
+    // Disable wallpaper -> passthrough + backdrop clear markers MUST clear cleanly
+    const disabledCfg = makeDefaultConfig({
+      wallpaper: { enabled: false, source: { kind: 'none' } },
+    });
+    h.setConfig(disabledCfg);
+    themeOpticsPlugin.onConfig?.(disabledCfg);
+    raf!.flushAll();
+
+    expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBeNull();
+    expect(document.documentElement.getAttribute('data-apogee-stage-active')).toBeNull();
+    expect(document.querySelectorAll('[data-apogee-stage-clear]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-apogee-scrim-clear]')).toHaveLength(0);
+
+    // Re-enable wallpaper, then abort -> zero data-apogee-* residue anywhere in DOM
+    h.setConfig(enabledCfg);
+    themeOpticsPlugin.onConfig?.(enabledCfg);
+    raf!.flushAll();
+    expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBe('1');
+    expect(opaqueWrapper.getAttribute('data-apogee-stage-clear')).toBe('1');
+
+    ac.abort();
+    expect(document.getElementById(STYLE_ID)).toBeNull();
+    for (const el of [document.documentElement, document.body, swarmRoot, opaqueWrapper]) {
+      const residual = Array.from(el.attributes).filter((a) => a.name.startsWith('data-apogee-'));
+      expect(residual).toEqual([]);
+    }
+  });
+
+  it('7b. primary surface clears stage-active, stage-clear, scrim-clear, floating-composer, and mirrored subDoc passthrough when wallpaper is disabled or torn down', () => {
+    const dom = mountHostWorkbenchDom();
+    mockRect(dom.viewport, { top: 40, left: 240, width: 700, height: 760 });
+    mockRect(dom.auxBar, { top: 0, left: 0, width: 0, height: 0 });
+    mockRect(dom.composer, { top: 680, left: 260, width: 660, height: 100 });
+    dom.shell.style.backgroundColor = 'rgb(18, 20, 26)';
+    mockRect(dom.shell, { top: 0, left: 0, width: 1440, height: 900 });
+
+    const scrim = document.createElement('div');
+    scrim.style.pointerEvents = 'none';
+    scrim.style.position = 'absolute';
+    scrim.style.backgroundImage = 'linear-gradient(to bottom, transparent, #090a0d)';
+    mockRect(scrim, { top: 640, left: 240, width: 700, height: 48 });
+    dom.viewport.appendChild(scrim);
+
+    const subDoc = document.implementation.createHTMLDocument('subpanel-frame');
+    const enabledCfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+    });
+    const h = trackHarness({ config: enabledCfg, sameOriginFrames: [subDoc] });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    expect(document.documentElement.getAttribute('data-apogee-stage-active')).toBe('1');
+    expect(dom.shell.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(scrim.getAttribute('data-apogee-scrim-clear')).toBe('1');
+    expect(dom.composer.getAttribute('data-apogee-floating-composer')).toBe('1');
+    expect(subDoc.documentElement.getAttribute('data-apogee-stage-passthrough')).toBe('1');
+    expect(subDoc.documentElement.getAttribute('data-apogee-stage-active')).toBeNull();
+
+    // Disable wallpaper -> stage markers, passthrough, scrim-clear, stage-clear, and Plane 1 must all clear
+    const disabledCfg = makeDefaultConfig({
+      wallpaper: { enabled: false, source: { kind: 'none' } },
+    });
+    h.setConfig(disabledCfg);
+    themeOpticsPlugin.onConfig?.(disabledCfg);
+    raf!.flushAll();
+
+    expect(document.documentElement.getAttribute('data-apogee-stage-active')).toBeNull();
+    expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBeNull();
+    expect(document.getElementById(PLANE_SHELL_ID)).toBeNull();
+    expect(document.getElementById(PLANE_WELL_ID)).toBeNull();
+    expect(document.querySelectorAll('[data-apogee-stage-clear]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-apogee-scrim-clear]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-apogee-floating-composer]')).toHaveLength(0);
+    expect(subDoc.documentElement.getAttribute('data-apogee-stage-passthrough')).toBeNull();
+
+    ac.abort();
+    for (const el of [document.documentElement, dom.shell, dom.viewport, dom.composer, scrim]) {
+      const residual = Array.from(el.attributes).filter((a) => a.name.startsWith('data-apogee-'));
+      expect(residual).toEqual([]);
+    }
+    expect(
+      Array.from(subDoc.documentElement.attributes).filter((a) => a.name.startsWith('data-apogee-'))
+    ).toEqual([]);
+  });
+
+  it('7c. LightningCSS-minified CSS and built theme-optics bundle retain standard backdrop-filter declarations', () => {
+    const minified = lightningTransform({
+      filename: 'theme.css',
+      code: Buffer.from(REAL_THEME_CSS),
+      minify: true,
+    });
+    const minifiedCss = Buffer.from(minified.code).toString('utf8');
+
+    expect(minifiedCss).toMatch(/backdrop-filter:\s*blur\(var\(--apogee-shell-blur\)\)/i);
+    expect(minifiedCss).toMatch(/backdrop-filter:\s*blur\(var\(--apogee-well-blur\)\)/i);
+    expect(minifiedCss).toMatch(/backdrop-filter:\s*none/i);
+
+    // When Vite build artifacts exist under embedded-dist, assert the bundled JS retains standard backdrop-filter too.
+    const repoRoot = path.resolve(import.meta.dirname, '../../../../..');
+    const candidateBundles = [
+      path.join(repoRoot, 'crates/apogee-daemon/embedded-dist/plugins/theme-optics.js'),
+      path.join(repoRoot, 'crates/apogee-daemon/embedded-dist/plugins/theme-optics/index.js'),
+      path.join(repoRoot, 'crates/apogee-daemon/embedded-dist/plugins/theme-optics/theme.css'),
+    ];
+    for (const bundlePath of candidateBundles) {
+      if (fs.existsSync(bundlePath)) {
+        const built = fs.readFileSync(bundlePath, 'utf8');
+        expect(built).toMatch(/backdrop-filter:\s*blur\(var\(--apogee-shell-blur\)\)/i);
+        expect(built).toMatch(/backdrop-filter:\s*blur\(var\(--apogee-well-blur\)\)/i);
+      }
+    }
   });
 });

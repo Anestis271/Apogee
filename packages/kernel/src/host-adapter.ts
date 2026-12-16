@@ -59,7 +59,8 @@ export interface HostDiagnostics {
 }
 
 const tid = (id: string): string => `[data-testid="${id}"]`;
-const OWNED = '[data-apogee-owned="1"]';
+const OWNED =
+  '[data-apogee-owned="1"],#apogee-stage-root,#apogee-bg-stage,#apogee-plane-well,#apogee-plane-shell,#apogee-console-root';
 
 const SLOT_SELECTORS: Record<HostSlotId, string> = {
   shell: `.agy-shell,.agy-inset-shell,.monaco-workbench,${tid('workbench-shell')},#root>div`,
@@ -376,7 +377,7 @@ export class HostAdapter {
 
   getSlot(slot: HostSlotId): HTMLElement | null {
     const hit = this.cache.get(slot)?.deref();
-    if (hit?.isConnected) return hit;
+    if (hit?.isConnected && !hit.closest(OWNED)) return hit;
 
     for (const sel of SLOT_SELECTORS[slot].split(',')) {
       for (const el of this.doc.querySelectorAll<HTMLElement>(sel)) {
@@ -977,6 +978,10 @@ export class HostAdapter {
         if (el.textContent && el.textContent.trim().length > 0) continue;
         if (composer && (el === composer || composer.contains(el))) continue;
         if (modalLayer && (el === modalLayer || modalLayer.contains(el))) continue;
+        if (el.matches(CARD_OR_BUBBLE_SEL) || el.closest(CARD_OR_BUBBLE_SEL) !== null) continue;
+        if (el.closest(STAGE_CLEAR_PROTECTED_ANCESTOR_SEL) !== null || el.closest(PROTECTED_SEL) !== null) {
+          continue;
+        }
 
         const style = this.safeComputedStyle(el);
         if (!isElementVisible(el, style) || !style) continue;
