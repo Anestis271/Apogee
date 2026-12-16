@@ -4,12 +4,16 @@ use apogee_cdp::{
     CdpSession, DiscoveredTarget, HostFsmState, TargetRole, classify_target_with_dev_origin,
     discover_active_endpoint, discover_active_port, list_discovered_targets_with_dev_origin,
 };
+use apogee_daemon::activity::WindowActivityAggregator;
+use apogee_daemon::fonts::{build_font_manifest_response, build_font_response};
 use apogee_daemon::media::build_media_response;
 use apogee_daemon::security::{AuthQuery, verify_loopback_request};
 use apogee_git::compute_repo_file_diff;
-use apogee_platform::{config_dir, current_rss_kb, is_safe_media_path, platform_id, write_file_atomic};
+use apogee_platform::{
+    config_dir, current_rss_kb, fonts_dir, is_safe_media_path, platform_id, write_file_atomic,
+};
 use apogee_protocol::{
-    ApogeeConfig, ClientMessage, DaemonCapabilities, ServerMessage, WallpaperStatus,
+    ApogeeConfig, ClientMessage, DaemonCapabilities, ServerMessage, SurfaceRole, WallpaperStatus,
 };
 use apogee_telemetry::TelemetryCollector;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
@@ -44,8 +48,30 @@ struct AppState {
     config_rev: AtomicU64,
     telemetry: Mutex<TelemetryCollector>,
     wallpaper: Mutex<WallpaperSupervisor>,
+    activity: Mutex<WindowActivityAggregator>,
     broadcast_tx: broadcast::Sender<ServerMessage>,
     dev_assets_dir: Option<PathBuf>,
+    fonts_dir: PathBuf,
+}
+
+fn resolve_fonts_dir() -> PathBuf {
+    std::env::var_os("APOGEE_FONTS_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            fonts_dir().unwrap_or_else(|_| {
+                config_dir()
+                    .unwrap_or_else(|_| PathBuf::from("."))
+                    .join("fonts")
+            })
+        })
+}
+
+async fn sync_aggregate_wallpaper_activity(state: &AppState) {
+    let wp_cfg = state.config.read().await.wallpaper.clone();
+    let mut wp = state.wallpaper.lock().await;
+    let effective = state.activity.lock().await.effective_activity(&wp_cfg);
+    wp.on_activity(effective, &wp_cfg).await;
 }
 
 fn generate_session_token() -> String {
@@ -134,6 +160,34 @@ async fn handle_asset(
     resp
 }
 
+/// List available external local font bundles (`GET /fonts`).
+async fn handle_fonts_manifest(
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    if let Err(code) = verify_loopback_request(&headers, &query, &state.token, state.port) {
+        return code.into_response();
+    }
+    build_font_manifest_response(&state.fonts_dir).await
+}
+
+/// Hardened constant-memory streaming local font handler (`GET /fonts/{*name}`).
+async fn handle_font_file(
+    AxumPath(name): AxumPath<String>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    if let Err(code) = verify_loopback_request(&headers, &query, &state.token, state.port) {
+        return code.into_response();
+    }
+    let if_none_match = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok());
+    build_font_response(&state.fonts_dir, &name, if_none_match).await
+}
+
 /// Hardened HTTP 206 Range media streamer for Omni Viewer & dynamic video wallpapers.
 async fn handle_media_file(
     headers: HeaderMap,
@@ -210,9 +264,13 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
         }
     });
 
+    let mut registered_window: Option<(String, SurfaceRole, u64)> = None;
+
     while let Some(Ok(frame)) = stream.next().await {
-        let WsMessage::Text(text) = frame else {
-            continue;
+        let text = match frame {
+            WsMessage::Text(text) => text,
+            WsMessage::Close(_) => break,
+            _ => continue,
         };
         let Ok(client_msg) = serde_json::from_str::<ClientMessage>(&text) else {
             let _ = direct_tx
@@ -229,12 +287,24 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
                 kernel_version,
                 surface_role,
             } => {
+                let role = surface_role.unwrap_or_default();
                 info!(
                     window_id,
                     kernel_version,
-                    role = ?surface_role.unwrap_or_default(),
+                    role = ?role,
                     "renderer kernel connected"
                 );
+                {
+                    let mut agg = state.activity.lock().await;
+                    if let Some((prev_id, prev_role, prev_gen)) = registered_window.take()
+                        && prev_role == SurfaceRole::Primary
+                    {
+                        agg.remove_window_generation(&prev_id, prev_gen);
+                    }
+                    let generation = agg.register_window(window_id.clone(), role);
+                    registered_window = Some((window_id, role, generation));
+                }
+                sync_aggregate_wallpaper_activity(&state).await;
                 let snap = state.telemetry.lock().await.snapshot();
                 let _ = direct_tx
                     .send(ServerMessage::TelemetrySnapshot { snapshot: snap })
@@ -258,15 +328,36 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
                     let rev = state.config_rev.fetch_add(1, Ordering::Relaxed) + 1;
                     (guard.clone(), rev)
                 };
-                state.wallpaper.lock().await.sync_config(&next_cfg.wallpaper).await;
+                {
+                    let mut wp = state.wallpaper.lock().await;
+                    wp.sync_config(&next_cfg.wallpaper).await;
+                    let effective = state
+                        .activity
+                        .lock()
+                        .await
+                        .effective_activity(&next_cfg.wallpaper);
+                    wp.on_activity(effective, &next_cfg.wallpaper).await;
+                }
                 let _ = state.broadcast_tx.send(ServerMessage::ConfigUpdated {
                     config: next_cfg,
                     revision: rev,
                 });
             }
             ClientMessage::ActivityChanged { state: activity } => {
-                let wp_cfg = state.config.read().await.wallpaper.clone();
-                state.wallpaper.lock().await.on_activity(activity, &wp_cfg).await;
+                let updated =
+                    if let Some((ref win_id, SurfaceRole::Primary, generation)) = registered_window
+                    {
+                        state
+                            .activity
+                            .lock()
+                            .await
+                            .update_activity_generation(win_id, generation, activity)
+                    } else {
+                        false
+                    };
+                if updated {
+                    sync_aggregate_wallpaper_activity(&state).await;
+                }
             }
             ClientMessage::WallpaperCommand { .. } => {
                 let wp_status = state.wallpaper.lock().await.status.clone();
@@ -300,6 +391,16 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
     }
 
     send_task.abort();
+    if let Some((win_id, SurfaceRole::Primary, generation)) = registered_window.take() {
+        let removed = state
+            .activity
+            .lock()
+            .await
+            .remove_window_generation(&win_id, generation);
+        if removed {
+            sync_aggregate_wallpaper_activity(&state).await;
+        }
+    }
 }
 
 struct AttachedTarget {
@@ -566,12 +667,14 @@ async fn main() {
         }
         Some("status") => {
             let cfg_dir = config_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let local_fonts = resolve_fonts_dir();
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
                     "version": env!("CARGO_PKG_VERSION"),
                     "platform": platform_id(),
                     "configDir": cfg_dir,
+                    "fontsDir": local_fonts,
                     "activeCdpPort": discover_active_port(),
                     "daemonRssKb": current_rss_kb(),
                     "capabilities": build_capabilities(),
@@ -609,6 +712,7 @@ async fn main() {
     supervisor.sync_config(&initial_cfg.wallpaper).await;
 
     let dev_assets_dir = std::env::var("APOGEE_ASSETS_DIR").ok().map(PathBuf::from);
+    let local_fonts_dir = resolve_fonts_dir();
     let state = Arc::new(AppState {
         port: local_addr.port(),
         token: token.clone(),
@@ -618,8 +722,10 @@ async fn main() {
         config_rev: AtomicU64::new(1),
         telemetry: Mutex::new(TelemetryCollector::new(512_000)),
         wallpaper: Mutex::new(supervisor),
+        activity: Mutex::new(WindowActivityAggregator::new()),
         broadcast_tx: broadcast_tx.clone(),
         dev_assets_dir,
+        fonts_dir: local_fonts_dir,
     });
 
     // Forward worker wallpaper status updates to all connected renderer windows.
@@ -647,6 +753,8 @@ async fn main() {
 
     let router = Router::new()
         .route("/assets/{*path}", get(handle_asset))
+        .route("/fonts", get(handle_fonts_manifest))
+        .route("/fonts/{*name}", get(handle_font_file))
         .route("/media/file", get(handle_media_file))
         .route("/ws", get(handle_ws_upgrade))
         .with_state(Arc::clone(&state));

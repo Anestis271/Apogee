@@ -49,6 +49,12 @@ pub fn config_dir() -> Result<PathBuf, PlatformError> {
     Ok(home_dir()?.join(".config/apogee"))
 }
 
+/// Optional external local font directory (`%APPDATA%\Apogee\fonts`,
+/// `~/Library/Application Support/Apogee/fonts`, or `~/.config/apogee/fonts`).
+pub fn fonts_dir() -> Result<PathBuf, PlatformError> {
+    Ok(config_dir()?.join("fonts"))
+}
+
 /// Cache directory for pre-baked wallpaper loops and sidebar pre-blur textures.
 pub fn cache_dir() -> Result<PathBuf, PlatformError> {
     #[cfg(target_os = "windows")]
@@ -228,5 +234,12 @@ mod tests {
         write_file_atomic(&target, br#"{"ok":true}"#).expect("atomic write");
         assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"ok":true}"#);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fonts_dir_is_child_of_config_dir() {
+        let cfg = config_dir().expect("config_dir");
+        let fonts = fonts_dir().expect("fonts_dir");
+        assert_eq!(fonts, cfg.join("fonts"));
     }
 }
