@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// Current SSOT configuration schema version (Milestone 1: Dual-Zone Materiality & VF Typography).
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+
 /// Identifies whether a connected renderer target is a primary workbench window
 /// or an isolated sub-panel (`webview` / OOPIF `iframe`, e.g., Swarm UI or artifact pane).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
@@ -39,7 +42,7 @@ pub enum PluginTier {
     Ambient,
 }
 
-/// Curated architectural palettes (no nested card clutter).
+/// Curated architectural palettes plus OKLCH background-derived adaptive mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum PaletteId {
@@ -48,9 +51,38 @@ pub enum PaletteId {
     GraphiteWarm,
     AlabasterLight,
     PorcelainCool,
+    /// OKLCH background-derived adaptive palette pushed from `apogee-wallpaper`.
+    Auto,
 }
 
-/// Sidebar frosted-glass strategy over full-bleed wallpaper.
+/// Complete semantic color token set for a single color scheme (dark or light).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PaletteTokenSet {
+    pub zone_a: String,
+    pub zone_b: String,
+    pub elevated: String,
+    pub ink: String,
+    pub ink_muted: String,
+    pub accent: String,
+    pub on_accent: String,
+    pub accent_soft: String,
+    pub hairline: String,
+    pub hairline_strong: String,
+    pub gradient_start: String,
+    pub gradient_end: String,
+}
+
+/// Dual-scheme adaptive palette computed in pure-Rust OKLCH space by `apogee-wallpaper`.
+/// Emits both `dark` and `light` token sets together so host scheme flips are instant (`0 ms`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AdaptivePalette {
+    pub dark: PaletteTokenSet,
+    pub light: PaletteTokenSet,
+}
+
+/// Legacy v1 sidebar frosted-glass strategy (retained for backwards-compatible deserialization).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum GlassStrategy {
@@ -63,6 +95,69 @@ pub enum GlassStrategy {
     Flat,
 }
 
+/// Material blur strategy for Geometrically Mutually Exclusive Dual-Zone Backdrops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlurStrategy {
+    /// One-shot Rust pre-blur for static stages; renderer GPU-to-GPU downsampled canvas blur for dynamic stages.
+    #[default]
+    GpuDownsampledBlur,
+    /// Opt-in `backdrop-filter` strictly on the two static non-scrolling Plane-1 backdrop siblings.
+    DecoupledBackdrop,
+    /// Pure tinted translucent/opaque surfaces (`0px` blur, lowest GPU cost).
+    Flat,
+}
+
+/// Independent opacity & blur controls for Zone A (Canvas Well) and Zone B (Chrome Shell).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DualZoneMaterialConfig {
+    /// Zone A (Canvas Well) backdrop opacity (`0.0` .. `1.0`).
+    pub well_opacity: f32,
+    /// Zone A (Canvas Well) blur radius in pixels (`0` .. `48`).
+    pub well_blur_px: u8,
+    /// Zone B (Chrome Shell) backdrop opacity (`0.0` .. `1.0`).
+    pub shell_opacity: f32,
+    /// Zone B (Chrome Shell) blur radius in pixels (`0` .. `48`).
+    pub shell_blur_px: u8,
+    /// Blur rendering strategy across both non-overlapping material zones.
+    pub blur_strategy: BlurStrategy,
+}
+
+impl Default for DualZoneMaterialConfig {
+    fn default() -> Self {
+        Self {
+            well_opacity: 0.86,
+            well_blur_px: 8,
+            shell_opacity: 0.78,
+            shell_blur_px: 20,
+            blur_strategy: BlurStrategy::GpuDownsampledBlur,
+        }
+    }
+}
+
+/// Platform-aware offline-first Variable Font (VF) typography preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TypographyConfig {
+    /// Prefer Noto Sans SC / CJK Variable Fonts on Windows/Linux (macOS preserves native PingFang SC).
+    pub prefer_vf_cjk: bool,
+    /// Load optional user-placed local font bundles from the daemon `/fonts/*` route.
+    pub use_local_fonts: bool,
+    /// Primary monospace family for code & tabular-nums telemetry.
+    pub mono_family: String,
+}
+
+impl Default for TypographyConfig {
+    fn default() -> Self {
+        Self {
+            prefer_vf_cjk: true,
+            use_local_fonts: true,
+            mono_family: "Maple Mono".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum MotionTier {
@@ -73,7 +168,7 @@ pub enum MotionTier {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct ThemeConfig {
     pub palette: PaletteId,
     pub follow_host_scheme: bool,
@@ -81,7 +176,7 @@ pub struct ThemeConfig {
     pub horizon_aura: bool,
     pub smooth_caret: bool,
     pub streaming_ink_fade: bool,
-    /// Main reading canvas scrim opacity over dynamic background (`0.0` .. `1.0`).
+    /// Legacy v1 reading canvas scrim opacity (`0.0` .. `1.0`); migrated into `material.well_opacity`.
     pub canvas_scrim_opacity: f32,
 }
 
@@ -118,15 +213,24 @@ pub enum WallpaperSource {
         workshop_id: String,
         scene_title: String,
     },
+    /// Clean-room atmospheric light & anti-banded tonal wave stage.
+    OnboardingAmbientGlow,
+    /// Clean-room `OffscreenCanvas` typographic/ASCII wave-ripple stage.
+    CharacterSeaRipple,
 }
 
+/// Milestone 1+ alias for `WallpaperSource` covering both media and procedural Plane-0 stages.
+pub type StageSource = WallpaperSource;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct WallpaperConfig {
     pub enabled: bool,
     pub source: WallpaperSource,
+    /// Legacy v1 sidebar frosted-glass strategy; migrated into `material.blur_strategy`.
     pub sidebar_glass: GlassStrategy,
     pub opacity: f32,
+    /// Legacy v1 sidebar blur radius (`0` .. `48`); migrated into `material.shell_blur_px`.
     pub blur_px: u8,
     pub max_fps: u8,
     pub pause_on_blur: bool,
@@ -149,7 +253,7 @@ impl Default for WallpaperConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct MascotConfig {
     pub enabled: bool,
     pub variant: String,
@@ -169,7 +273,7 @@ impl Default for MascotConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct I18nConfig {
     pub enabled: bool,
     pub locale: String,
@@ -187,7 +291,7 @@ impl Default for I18nConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct TelemetryConfig {
     pub enabled: bool,
     pub show_home_dashboard: bool,
@@ -205,7 +309,7 @@ impl Default for TelemetryConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct WorkbenchConfig {
     pub effort_slider: bool,
     pub inline_diff: bool,
@@ -237,10 +341,12 @@ impl Default for WorkbenchConfig {
 /// Root SSOT configuration for Apogee (远地点).
 /// Explicitly excludes third-party AI API keys/endpoints, context vial, and 3D keyboard picker.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct ApogeeConfig {
     pub schema_version: u32,
     pub theme: ThemeConfig,
+    pub material: DualZoneMaterialConfig,
+    pub typography: TypographyConfig,
     pub wallpaper: WallpaperConfig,
     pub mascot: MascotConfig,
     pub i18n: I18nConfig,
@@ -251,8 +357,10 @@ pub struct ApogeeConfig {
 impl Default for ApogeeConfig {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: CURRENT_SCHEMA_VERSION,
             theme: ThemeConfig::default(),
+            material: DualZoneMaterialConfig::default(),
+            typography: TypographyConfig::default(),
             wallpaper: WallpaperConfig::default(),
             mascot: MascotConfig::default(),
             i18n: I18nConfig::default(),
@@ -269,6 +377,10 @@ pub struct ApogeeConfigPatch {
     #[ts(optional)]
     pub theme: Option<ThemeConfig>,
     #[ts(optional)]
+    pub material: Option<DualZoneMaterialConfig>,
+    #[ts(optional)]
+    pub typography: Option<TypographyConfig>,
+    #[ts(optional)]
     pub wallpaper: Option<WallpaperConfig>,
     #[ts(optional)]
     pub mascot: Option<MascotConfig>,
@@ -280,16 +392,68 @@ pub struct ApogeeConfigPatch {
     pub workbench: Option<WorkbenchConfig>,
 }
 
+fn clamp_unit(val: f32, fallback: f32) -> f32 {
+    if val.is_nan() {
+        fallback
+    } else {
+        val.clamp(0.0, 1.0)
+    }
+}
+
+fn map_legacy_glass_strategy(glass: GlassStrategy) -> BlurStrategy {
+    match glass {
+        GlassStrategy::Prebaked => BlurStrategy::GpuDownsampledBlur,
+        GlassStrategy::NativeBackdrop => BlurStrategy::DecoupledBackdrop,
+        GlassStrategy::Flat => BlurStrategy::Flat,
+    }
+}
+
 impl ApogeeConfig {
+    /// Clamps all numeric bounds and normalizes empty strings in-place.
+    pub fn sanitize(&mut self) {
+        let default_theme = ThemeConfig::default();
+        let default_material = DualZoneMaterialConfig::default();
+        let default_typography = TypographyConfig::default();
+        let default_wallpaper = WallpaperConfig::default();
+
+        self.theme.canvas_scrim_opacity = clamp_unit(
+            self.theme.canvas_scrim_opacity,
+            default_theme.canvas_scrim_opacity,
+        );
+        self.material.well_opacity = clamp_unit(
+            self.material.well_opacity,
+            default_material.well_opacity,
+        );
+        self.material.well_blur_px = self.material.well_blur_px.min(48);
+        self.material.shell_opacity = clamp_unit(
+            self.material.shell_opacity,
+            default_material.shell_opacity,
+        );
+        self.material.shell_blur_px = self.material.shell_blur_px.min(48);
+
+        let trimmed_mono = self.typography.mono_family.trim();
+        if trimmed_mono.is_empty() {
+            self.typography.mono_family = default_typography.mono_family;
+        } else if trimmed_mono.len() != self.typography.mono_family.len() {
+            self.typography.mono_family = trimmed_mono.to_string();
+        }
+
+        self.wallpaper.opacity = clamp_unit(self.wallpaper.opacity, default_wallpaper.opacity);
+        self.wallpaper.blur_px = self.wallpaper.blur_px.min(48);
+        self.wallpaper.max_fps = self.wallpaper.max_fps.clamp(1, 60);
+    }
+
     pub fn apply_patch(&mut self, patch: ApogeeConfigPatch) {
-        if let Some(mut theme) = patch.theme {
-            theme.canvas_scrim_opacity = theme.canvas_scrim_opacity.clamp(0.0, 1.0);
+        if let Some(theme) = patch.theme {
             self.theme = theme;
         }
-        if let Some(mut wallpaper) = patch.wallpaper {
-            wallpaper.opacity = wallpaper.opacity.clamp(0.0, 1.0);
-            wallpaper.blur_px = wallpaper.blur_px.min(48);
-            wallpaper.max_fps = wallpaper.max_fps.clamp(1, 60);
+        if let Some(material) = patch.material {
+            self.material = material;
+        }
+        if let Some(typography) = patch.typography {
+            self.typography = typography;
+        }
+        if let Some(wallpaper) = patch.wallpaper {
             self.wallpaper = wallpaper;
         }
         if let Some(mascot) = patch.mascot {
@@ -304,7 +468,154 @@ impl ApogeeConfig {
         if let Some(workbench) = patch.workbench {
             self.workbench = workbench;
         }
+        self.sanitize();
     }
+}
+
+fn clamp_json_u8_field(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str) {
+    if let Some(val) = obj.get_mut(key) {
+        if let Some(n) = val.as_i64() {
+            let clamped = n.clamp(0, i64::from(u8::MAX)) as u64;
+            *val = serde_json::Value::from(clamped);
+        } else if let Some(n) = val.as_u64() {
+            let clamped = n.min(u64::from(u8::MAX));
+            *val = serde_json::Value::from(clamped);
+        } else if let Some(n) = val.as_f64()
+            && n.is_finite()
+        {
+            let clamped = n.round().clamp(0.0, f64::from(u8::MAX)) as u64;
+            *val = serde_json::Value::from(clamped);
+        }
+    }
+}
+
+/// Parses and migrates raw `config.json` text into a sanitized `schema_version: 2` [`ApogeeConfig`].
+///
+/// - Upgrades `schema_version: 1` (or unversioned) configs cleanly without wiping valid user settings,
+///   mapping legacy `theme.canvasScrimOpacity`, `wallpaper.blurPx`, and `wallpaper.sidebarGlass`
+///   into `material` whenever the corresponding `material.*` key is not explicitly set.
+/// - Recovers valid sibling sections if an unrelated section is malformed, and falls back to
+///   [`ApogeeConfig::default`] on non-JSON or non-object input.
+pub fn migrate_config_json(raw: &str) -> ApogeeConfig {
+    let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return ApogeeConfig::default();
+    };
+
+    if let Some(serde_json::Value::Object(material_map)) = map.get_mut("material") {
+        clamp_json_u8_field(material_map, "wellBlurPx");
+        clamp_json_u8_field(material_map, "shellBlurPx");
+    }
+    if let Some(serde_json::Value::Object(wallpaper_map)) = map.get_mut("wallpaper") {
+        clamp_json_u8_field(wallpaper_map, "blurPx");
+        clamp_json_u8_field(wallpaper_map, "maxFps");
+    }
+
+    let raw_version = map.get("schemaVersion").and_then(|v| v.as_u64());
+    let is_legacy_v1 = raw_version.is_none_or(|v| v < u64::from(CURRENT_SCHEMA_VERSION));
+
+    let mut cfg = ApogeeConfig::default();
+    cfg.schema_version = match raw_version {
+        Some(v) if v >= u64::from(CURRENT_SCHEMA_VERSION) => {
+            u32::try_from(v).unwrap_or(CURRENT_SCHEMA_VERSION)
+        }
+        _ => CURRENT_SCHEMA_VERSION,
+    };
+
+    let theme_parsed = map
+        .get("theme")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<ThemeConfig>(v).ok());
+    if let Some(theme) = &theme_parsed {
+        cfg.theme = theme.clone();
+    }
+    if let Some(material) = map
+        .get("material")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<DualZoneMaterialConfig>(v).ok())
+    {
+        cfg.material = material;
+    }
+    if let Some(typography) = map
+        .get("typography")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<TypographyConfig>(v).ok())
+    {
+        cfg.typography = typography;
+    }
+    let wallpaper_parsed = map
+        .get("wallpaper")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<WallpaperConfig>(v).ok());
+    if let Some(wallpaper) = &wallpaper_parsed {
+        cfg.wallpaper = wallpaper.clone();
+    }
+    if let Some(mascot) = map
+        .get("mascot")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<MascotConfig>(v).ok())
+    {
+        cfg.mascot = mascot;
+    }
+    if let Some(i18n) = map
+        .get("i18n")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<I18nConfig>(v).ok())
+    {
+        cfg.i18n = i18n;
+    }
+    if let Some(telemetry) = map
+        .get("telemetry")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<TelemetryConfig>(v).ok())
+    {
+        cfg.telemetry = telemetry;
+    }
+    if let Some(workbench) = map
+        .get("workbench")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<WorkbenchConfig>(v).ok())
+    {
+        cfg.workbench = workbench;
+    }
+
+    if is_legacy_v1 {
+        let material_obj = map.get("material").and_then(|v| v.as_object());
+        let theme_obj = map.get("theme").and_then(|v| v.as_object());
+        let wallpaper_obj = map.get("wallpaper").and_then(|v| v.as_object());
+
+        if material_obj.is_none_or(|m| !m.contains_key("wellOpacity"))
+            && let Some(raw_scrim) = theme_obj.and_then(|t| t.get("canvasScrimOpacity"))
+        {
+            if theme_parsed.is_some() {
+                cfg.material.well_opacity = cfg.theme.canvas_scrim_opacity;
+            } else if let Some(val) = raw_scrim.as_f64() {
+                cfg.material.well_opacity = val as f32;
+            }
+        }
+
+        if material_obj.is_none_or(|m| !m.contains_key("shellBlurPx"))
+            && let Some(raw_blur) = wallpaper_obj.and_then(|w| w.get("blurPx"))
+        {
+            if wallpaper_parsed.is_some() {
+                cfg.material.shell_blur_px = cfg.wallpaper.blur_px;
+            } else if let Some(val) = raw_blur.as_u64() {
+                cfg.material.shell_blur_px = u8::try_from(val).unwrap_or(u8::MAX);
+            }
+        }
+
+        if material_obj.is_none_or(|m| !m.contains_key("blurStrategy"))
+            && let Some(raw_glass) = wallpaper_obj.and_then(|w| w.get("sidebarGlass"))
+        {
+            if wallpaper_parsed.is_some() {
+                cfg.material.blur_strategy = map_legacy_glass_strategy(cfg.wallpaper.sidebar_glass);
+            } else if let Ok(glass) = serde_json::from_value::<GlassStrategy>(raw_glass.clone()) {
+                cfg.material.blur_strategy = map_legacy_glass_strategy(glass);
+            }
+        }
+    }
+
+    cfg.sanitize();
+    cfg
 }
 
 /// Real-time renderer activity reported by `PerfGovernor`.
@@ -473,6 +784,9 @@ pub enum ServerMessage {
     WallpaperState {
         status: WallpaperStatus,
     },
+    AdaptivePaletteUpdated {
+        palette: AdaptivePalette,
+    },
     TelemetrySnapshot {
         snapshot: TelemetrySnapshot,
     },
@@ -503,10 +817,22 @@ mod tests {
     #[test]
     fn config_patch_clamps_bounds() {
         let mut cfg = ApogeeConfig::default();
+        assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
         cfg.apply_patch(ApogeeConfigPatch {
             theme: Some(ThemeConfig {
                 canvas_scrim_opacity: 4.5,
                 ..ThemeConfig::default()
+            }),
+            material: Some(DualZoneMaterialConfig {
+                well_opacity: -0.5,
+                well_blur_px: 120,
+                shell_opacity: 2.0,
+                shell_blur_px: 99,
+                blur_strategy: BlurStrategy::DecoupledBackdrop,
+            }),
+            typography: Some(TypographyConfig {
+                mono_family: "   ".to_string(),
+                ..TypographyConfig::default()
             }),
             wallpaper: Some(WallpaperConfig {
                 enabled: true,
@@ -518,9 +844,47 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(cfg.theme.canvas_scrim_opacity, 1.0);
+        assert_eq!(cfg.material.well_opacity, 0.0);
+        assert_eq!(cfg.material.well_blur_px, 48);
+        assert_eq!(cfg.material.shell_opacity, 1.0);
+        assert_eq!(cfg.material.shell_blur_px, 48);
+        assert_eq!(cfg.material.blur_strategy, BlurStrategy::DecoupledBackdrop);
+        assert_eq!(cfg.typography.mono_family, "Maple Mono");
         assert_eq!(cfg.wallpaper.opacity, 0.0);
         assert_eq!(cfg.wallpaper.blur_px, 48);
         assert_eq!(cfg.wallpaper.max_fps, 60);
+    }
+
+    #[test]
+    fn v1_config_migrates_to_v2() {
+        let v1 = r#"{
+            "schemaVersion": 1,
+            "theme": {
+                "palette": "graphite-warm",
+                "followHostScheme": false,
+                "canvasScrimOpacity": 0.72
+            },
+            "wallpaper": {
+                "enabled": true,
+                "sidebarGlass": "native-backdrop",
+                "blurPx": 28
+            },
+            "i18n": {
+                "enabled": true
+            }
+        }"#;
+        let cfg = migrate_config_json(v1);
+        assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(cfg.theme.palette, PaletteId::GraphiteWarm);
+        assert!(!cfg.theme.follow_host_scheme);
+        assert_eq!(cfg.material.well_opacity, 0.72);
+        assert_eq!(cfg.material.shell_blur_px, 28);
+        assert_eq!(cfg.material.blur_strategy, BlurStrategy::DecoupledBackdrop);
+        assert_eq!(cfg.material.well_blur_px, 8);
+        assert_eq!(cfg.material.shell_opacity, 0.78);
+        assert!(cfg.wallpaper.enabled);
+        assert!(cfg.i18n.enabled);
+        assert_eq!(cfg.typography, TypographyConfig::default());
     }
 
     #[test]
@@ -543,7 +907,12 @@ mod tests {
         PluginId::export_all_to(&out_dir).expect("export PluginId");
         PluginTier::export_all_to(&out_dir).expect("export PluginTier");
         PaletteId::export_all_to(&out_dir).expect("export PaletteId");
+        PaletteTokenSet::export_all_to(&out_dir).expect("export PaletteTokenSet");
+        AdaptivePalette::export_all_to(&out_dir).expect("export AdaptivePalette");
         GlassStrategy::export_all_to(&out_dir).expect("export GlassStrategy");
+        BlurStrategy::export_all_to(&out_dir).expect("export BlurStrategy");
+        DualZoneMaterialConfig::export_all_to(&out_dir).expect("export DualZoneMaterialConfig");
+        TypographyConfig::export_all_to(&out_dir).expect("export TypographyConfig");
         MotionTier::export_all_to(&out_dir).expect("export MotionTier");
         ThemeConfig::export_all_to(&out_dir).expect("export ThemeConfig");
         WallpaperSource::export_all_to(&out_dir).expect("export WallpaperSource");
@@ -564,6 +933,12 @@ mod tests {
         WallpaperCommand::export_all_to(&out_dir).expect("export WallpaperCommand");
         ClientMessage::export_all_to(&out_dir).expect("export ClientMessage");
         ServerMessage::export_all_to(&out_dir).expect("export ServerMessage");
+
+        fs::write(
+            out_dir.join("StageSource.ts"),
+            "// This file was generated by [ts-rs](https://github.com/Aleph-Alpha/ts-rs). Do not edit this file manually.\nimport type { WallpaperSource } from \"./WallpaperSource\";\n\nexport type StageSource = WallpaperSource;\n",
+        )
+        .expect("write StageSource alias");
 
         let mut exports: Vec<String> = fs::read_dir(&out_dir)
             .expect("read generated-types dir")

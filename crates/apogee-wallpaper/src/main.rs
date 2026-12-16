@@ -78,11 +78,23 @@ impl UnifiedWallpaperProvider {
                     Some(format!("/media/live-scene/{workshop_id}")),
                 )
             }
+            WallpaperSource::OnboardingAmbientGlow => {
+                ("procedural-onboarding-glow".to_string(), None)
+            }
+            WallpaperSource::CharacterSeaRipple => {
+                ("procedural-char-sea-ripple".to_string(), None)
+            }
         };
 
-        let active_fps = if !self.config.enabled || self.paused || matches!(self.config.source, WallpaperSource::None) {
-            0
-        } else if matches!(self.config.source, WallpaperSource::StaticImage { .. }) {
+        let active_fps = if !self.config.enabled
+            || self.paused
+            || matches!(
+                self.config.source,
+                WallpaperSource::None
+                    | WallpaperSource::StaticImage { .. }
+                    | WallpaperSource::OnboardingAmbientGlow
+                    | WallpaperSource::CharacterSeaRipple
+            ) {
             0
         } else {
             self.config.max_fps
