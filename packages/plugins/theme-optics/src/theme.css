@@ -1,56 +1,68 @@
 /*
- * Apogee Theme & Three-Plane Optical Compositing Layer
- * Aesthetic: Orbital Precision — 1px architectural hairlines, 0px structural rails,
- * 2px-4px control chamfers, zero nested rounded-card glowing double borders.
+ * Apogee Theme & Geometrically Mutually Exclusive Dual-Zone Optical Layer (Milestone 1)
  *
- * Architectural boundary: ZERO raw Antigravity selectors here. All target elements
- * are stamped with `data-apogee-*` attributes exclusively via `HostAdapter`.
+ * Aesthetic: Native Geometry Inheritance + Elevated Optics & Materiality.
+ * - Preserves Antigravity's native radii, sizing, padding, and layout flow verbatim.
+ * - Separates Plane 0 (#apogee-bg-stage), Plane 1 (#apogee-plane-shell / #apogee-plane-well),
+ *   and Plane 2 (interactive host UI + bounded floating composer) with zero double-blur.
+ * - Never applies live `backdrop-filter` onto scrolling conversation viewports or chat bubbles.
+ * - Never animates `:root` CSS custom properties via `@property`.
+ * - Architectural boundary: ZERO raw host selectors here; all targets are stamped via HostAdapter.
  */
 
 :root[data-apogee-active='1'] {
-  --apogee-bg-rail: #090a0d;
-  --apogee-bg-canvas: #0e1015;
-  --apogee-bg-elevated: #151821;
+  /* Curated Baseline: zenith-dark (docs/DESIGN_SYSTEM.md §4.1) */
+  --apogee-zone-a: #090a0d;
+  --apogee-zone-b: #12141a;
+  --apogee-bg-canvas: var(--apogee-zone-a);
+  --apogee-bg-rail: var(--apogee-zone-b);
+  --apogee-bg-elevated: #181b24;
   --apogee-ink: #eceef2;
   --apogee-ink-muted: #8c95a6;
   --apogee-accent: #5b8cff;
+  --apogee-on-accent: #090a0d;
   --apogee-accent-soft: rgba(91, 140, 255, 0.14);
   --apogee-hairline: rgba(255, 255, 255, 0.08);
   --apogee-hairline-strong: rgba(255, 255, 255, 0.14);
   --apogee-top-sheen: rgba(255, 255, 255, 0.06);
-  --apogee-radius-structural: 0px;
-  --apogee-radius-control: 3px;
-  --apogee-radius-composer: 4px;
-  --apogee-radius-popover: 6px;
-  --apogee-canvas-scrim-alpha: 0.84;
-  --apogee-sidebar-glass-alpha: 0.62;
-  --apogee-sidebar-blur: 18px;
+  --apogee-gradient-start: #5b8cff;
+  --apogee-gradient-end: #7ca4ff;
 
-  /* Host workbench & webview token mapping (VS Code / Electron / Tailwind semantic vars) */
+  /* Dual-Zone Materiality defaults (overridden dynamically from DualZoneMaterialConfig) */
+  --apogee-well-opacity: 0.86;
+  --apogee-well-blur: 8px;
+  --apogee-shell-opacity: 0.78;
+  --apogee-shell-blur: 20px;
+
+  /* Platform-aware VF Typography defaults (overridden dynamically from TypographyConfig) */
+  --apogee-font-sans: 'Google Sans', 'Google Sans Text', 'Noto Sans SC', 'Noto Sans CJK SC', system-ui, sans-serif;
+  --apogee-font-mono: 'Maple Mono', 'Maple Mono NF CN', 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, monospace;
+
+  /* Host workbench & webview semantic token mapping (VS Code / Electron / Tailwind) */
   --vscode-foreground: var(--apogee-ink);
   --vscode-descriptionForeground: var(--apogee-ink-muted);
-  --vscode-editor-background: var(--apogee-bg-canvas);
+  --vscode-editor-background: var(--apogee-zone-a);
   --vscode-editor-foreground: var(--apogee-ink);
-  --vscode-sideBar-background: var(--apogee-bg-rail);
+  --vscode-sideBar-background: var(--apogee-zone-b);
   --vscode-sideBar-foreground: var(--apogee-ink);
   --vscode-sideBar-border: var(--apogee-hairline);
-  --vscode-sideBarSectionHeader-background: var(--apogee-bg-rail);
+  --vscode-sideBarSectionHeader-background: var(--apogee-zone-b);
   --vscode-sideBarSectionHeader-border: var(--apogee-hairline);
-  --vscode-activityBar-background: var(--apogee-bg-rail);
+  --vscode-activityBar-background: var(--apogee-zone-b);
   --vscode-activityBar-border: var(--apogee-hairline);
-  --vscode-titleBar-activeBackground: var(--apogee-bg-rail);
-  --vscode-titleBar-inactiveBackground: var(--apogee-bg-rail);
+  --vscode-titleBar-activeBackground: var(--apogee-zone-b);
+  --vscode-titleBar-inactiveBackground: var(--apogee-zone-b);
   --vscode-titleBar-border: var(--apogee-hairline);
-  --vscode-panel-background: var(--apogee-bg-rail);
+  --vscode-panel-background: var(--apogee-zone-b);
   --vscode-panel-border: var(--apogee-hairline);
-  --vscode-statusBar-background: var(--apogee-bg-rail);
+  --vscode-statusBar-background: var(--apogee-zone-b);
   --vscode-statusBar-foreground: var(--apogee-ink-muted);
   --vscode-statusBar-border: var(--apogee-hairline);
   --vscode-editorGroup-border: var(--apogee-hairline);
-  --vscode-editorGroupHeader-tabsBackground: var(--apogee-bg-rail);
+  --vscode-editorGroupHeader-tabsBackground: var(--apogee-zone-b);
   --vscode-editorGroupHeader-tabsBorder: var(--apogee-hairline);
-  --vscode-tab-activeBackground: var(--apogee-bg-canvas);
-  --vscode-tab-inactiveBackground: var(--apogee-bg-rail);
+  --vscode-tab-activeBackground: var(--apogee-zone-a);
+  --vscode-tab-inactiveBackground: var(--apogee-zone-b);
   --vscode-tab-border: var(--apogee-hairline);
   --vscode-input-background: var(--apogee-bg-elevated);
   --vscode-input-foreground: var(--apogee-ink);
@@ -58,10 +70,13 @@
   --vscode-widget-border: var(--apogee-hairline);
   --vscode-focusBorder: var(--apogee-accent);
   --vscode-button-background: var(--apogee-accent);
+  --vscode-button-foreground: var(--apogee-on-accent);
+  --vscode-font-family: var(--apogee-font-sans);
+  --vscode-editor-font-family: var(--apogee-font-mono);
 
-  --background: var(--apogee-bg-canvas);
+  --background: var(--apogee-zone-a);
   --foreground: var(--apogee-ink);
-  --card: var(--apogee-bg-rail);
+  --card: var(--apogee-zone-b);
   --card-foreground: var(--apogee-ink);
   --popover: var(--apogee-bg-elevated);
   --popover-foreground: var(--apogee-ink);
@@ -71,57 +86,85 @@
   --input: var(--apogee-hairline-strong);
   --ring: var(--apogee-accent);
   --primary: var(--apogee-accent);
+  --primary-foreground: var(--apogee-on-accent);
+  --font-sans: var(--apogee-font-sans);
+  --font-mono: var(--apogee-font-mono);
 }
 
 :root[data-apogee-active='1'][data-apogee-palette='graphite-warm'] {
-  --apogee-bg-rail: #111110;
-  --apogee-bg-canvas: #161614;
-  --apogee-bg-elevated: #1e1d1a;
+  --apogee-zone-a: #0c0c0b;
+  --apogee-zone-b: #171614;
+  --apogee-bg-elevated: #201e1b;
   --apogee-ink: #f0eee9;
   --apogee-ink-muted: #9b968d;
   --apogee-accent: #d99b52;
+  --apogee-on-accent: #0c0c0b;
   --apogee-accent-soft: rgba(217, 155, 82, 0.15);
   --apogee-hairline: rgba(255, 255, 255, 0.085);
   --apogee-hairline-strong: rgba(255, 255, 255, 0.15);
+  --apogee-top-sheen: rgba(255, 255, 255, 0.06);
+  --apogee-gradient-start: #d99b52;
+  --apogee-gradient-end: #e7b574;
 }
 
 :root[data-apogee-active='1'][data-apogee-palette='alabaster-light'] {
-  --apogee-bg-rail: #edebe6;
-  --apogee-bg-canvas: #f6f5f0;
+  --apogee-zone-a: #faf9f5;
+  --apogee-zone-b: #eeece6;
   --apogee-bg-elevated: #ffffff;
   --apogee-ink: #17191d;
   --apogee-ink-muted: #5d6470;
   --apogee-accent: #2d5bff;
+  --apogee-on-accent: #ffffff;
   --apogee-accent-soft: rgba(45, 91, 255, 0.1);
   --apogee-hairline: rgba(18, 20, 24, 0.09);
   --apogee-hairline-strong: rgba(18, 20, 24, 0.16);
-  --apogee-top-sheen: rgba(255, 255, 255, 0.5);
+  --apogee-top-sheen: rgba(255, 255, 255, 0.55);
+  --apogee-gradient-start: #2d5bff;
+  --apogee-gradient-end: #5479ff;
 }
 
 :root[data-apogee-active='1'][data-apogee-palette='porcelain-cool'] {
-  --apogee-bg-rail: #e9eef5;
-  --apogee-bg-canvas: #f5f8fc;
+  --apogee-zone-a: #f7fafe;
+  --apogee-zone-b: #e9eef5;
   --apogee-bg-elevated: #ffffff;
   --apogee-ink: #111827;
   --apogee-ink-muted: #556277;
   --apogee-accent: #2463eb;
+  --apogee-on-accent: #ffffff;
   --apogee-accent-soft: rgba(36, 99, 235, 0.1);
   --apogee-hairline: rgba(15, 23, 42, 0.09);
   --apogee-hairline-strong: rgba(15, 23, 42, 0.16);
   --apogee-top-sheen: rgba(255, 255, 255, 0.55);
+  --apogee-gradient-start: #2463eb;
+  --apogee-gradient-end: #4e83f4;
+}
+
+/* Base VF typography inheritance without altering native layout metrics */
+:root[data-apogee-active='1'] body {
+  font-family: var(--apogee-font-sans);
+}
+
+:root[data-apogee-active='1'] code,
+:root[data-apogee-active='1'] pre,
+:root[data-apogee-active='1'] kbd,
+:root[data-apogee-active='1'] samp {
+  font-family: var(--apogee-font-mono);
 }
 
 /* Sub-panel satellite mode (Swarm UI / artifact webviews / same-origin frames) */
 :root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'] body {
-  background-color: var(--apogee-bg-canvas);
+  background-color: var(--apogee-zone-a);
   color: var(--apogee-ink);
 }
 
-/* Plane 0: Full-bleed background stage — completely isolated compositor layer */
+/*
+ * Plane 0: Full-bleed background stage — completely isolated compositor layer.
+ * Painted below Plane 1 and Plane 2 without forcing stacking contexts onto host roots.
+ */
 #apogee-bg-stage {
   position: fixed;
   inset: 0;
-  z-index: 0;
+  z-index: -2;
   pointer-events: none;
   contain: strict;
   isolation: isolate;
@@ -129,114 +172,180 @@
   overflow: hidden;
 }
 
-/* Structural Geometry: 0px rails, hairlines, and flat tonal elevation */
-:root[data-apogee-active='1'] [data-apogee-surface='titlebar'] {
-  border-radius: var(--apogee-radius-structural);
-  border-bottom: 1px solid var(--apogee-hairline);
-  background-color: var(--apogee-bg-rail);
+/*
+ * Plane 1: Geometrically Mutually Exclusive Dual-Zone Backdrops.
+ * Direct siblings of #apogee-bg-stage (NO shared contain: paint / isolation: isolate wrapper).
+ * #apogee-plane-shell (Zone B) cuts out Zone A via clip-path: path(evenodd, ...).
+ * #apogee-plane-well (Zone A) covers strictly Zone A rects with native insetRadiusPx.
+ */
+#apogee-plane-shell,
+#apogee-plane-well {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+  transition: background-color 180ms ease;
 }
 
-:root[data-apogee-active='1'] [data-apogee-surface='activitybar'] {
-  border-radius: var(--apogee-radius-structural);
-  border-right: 1px solid var(--apogee-hairline);
-  background-color: var(--apogee-bg-rail);
+.apogee-plane-blur-layer,
+.apogee-plane-tint {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
 }
 
-:root[data-apogee-active='1'] [data-apogee-surface='sidebar'] {
-  border-radius: var(--apogee-radius-structural);
-  border-right: 1px solid var(--apogee-hairline);
+.apogee-plane-blur-layer {
+  overflow: hidden;
+  display: none;
+}
+
+.apogee-plane-blur-media {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  transform: scale(1.08);
+  transform-origin: center;
+}
+
+#apogee-plane-shell .apogee-plane-blur-media {
+  filter: blur(var(--apogee-shell-blur));
+}
+
+#apogee-plane-well .apogee-plane-blur-media {
+  filter: blur(var(--apogee-well-blur));
+}
+
+#apogee-plane-shell .apogee-plane-tint {
+  background-color: color-mix(
+    in srgb,
+    var(--apogee-zone-b) calc(var(--apogee-shell-opacity) * 100%),
+    transparent
+  );
   box-shadow: inset 0 1px 0 var(--apogee-top-sheen);
 }
 
-:root[data-apogee-active='1'] [data-apogee-surface='auxiliarybar'] {
-  border-radius: var(--apogee-radius-structural);
-  border-left: 1px solid var(--apogee-hairline);
-  background-color: var(--apogee-bg-rail);
+#apogee-plane-well .apogee-plane-tint {
+  background-color: color-mix(
+    in srgb,
+    var(--apogee-zone-a) calc(var(--apogee-well-opacity) * 100%),
+    transparent
+  );
 }
 
-:root[data-apogee-active='1'] [data-apogee-surface='panel'] {
-  border-radius: var(--apogee-radius-structural);
-  border-top: 1px solid var(--apogee-hairline);
-  background-color: var(--apogee-bg-rail);
+/* BlurStrategy: gpu-downsampled-blur (default) */
+:root[data-apogee-active='1'][data-apogee-blur-strategy='gpu-downsampled-blur'] #apogee-plane-shell,
+:root[data-apogee-active='1'][data-apogee-blur-strategy='gpu-downsampled-blur'] #apogee-plane-well {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
-:root[data-apogee-active='1'] [data-apogee-surface='statusbar'] {
-  border-radius: var(--apogee-radius-structural);
-  border-top: 1px solid var(--apogee-hairline);
-  background-color: var(--apogee-bg-rail);
+:root[data-apogee-active='1'][data-apogee-blur-strategy='gpu-downsampled-blur'] .apogee-plane-blur-layer[data-active='1'] {
+  display: block;
+}
+
+/* BlurStrategy: decoupled-backdrop (static non-scrolling Plane-1 siblings ONLY) */
+:root[data-apogee-active='1'][data-apogee-blur-strategy='decoupled-backdrop'] #apogee-plane-shell {
+  backdrop-filter: blur(var(--apogee-shell-blur)) saturate(1.12);
+  -webkit-backdrop-filter: blur(var(--apogee-shell-blur)) saturate(1.12);
+}
+
+:root[data-apogee-active='1'][data-apogee-blur-strategy='decoupled-backdrop'] #apogee-plane-well {
+  backdrop-filter: blur(var(--apogee-well-blur)) saturate(1.06);
+  -webkit-backdrop-filter: blur(var(--apogee-well-blur)) saturate(1.06);
+}
+
+/* BlurStrategy: flat (0px blur, pure tinted translucent/opaque surfaces) */
+:root[data-apogee-active='1'][data-apogee-blur-strategy='flat'] #apogee-plane-shell,
+:root[data-apogee-active='1'][data-apogee-blur-strategy='flat'] #apogee-plane-well {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/*
+ * Stage-active Plane 2 fill transparency.
+ * Preserves native geometry (ZERO border-radius / sizing overrides) and NEVER applies
+ * backdrop-filter onto scrolling conversation containers or chat bubbles.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] {
+  background-color: var(--apogee-zone-b);
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] body {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-surface='shell'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-surface='titlebar'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-surface='activitybar'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-surface='sidebar'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-surface='auxiliarybar'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-surface='panel'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-surface='statusbar'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-surface='tabbar'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-surface='well'] {
+  background-color: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Non-stage solid palette surfaces (preserving all native host radii & layout geometry) */
+:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='titlebar'],
+:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='activitybar'],
+:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='sidebar'],
+:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='panel'],
+:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='statusbar'],
+:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='swarm-sidebar'] {
+  background-color: var(--apogee-zone-b);
+}
+
+:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='well'],
+:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='auxiliarybar'] {
+  background-color: var(--apogee-zone-a);
+}
+
+/* Subtle finish & tabular numeric discipline (zero geometry overrides) */
+:root[data-apogee-active='1'] [data-apogee-surface='sidebar'] {
+  box-shadow: inset 0 1px 0 var(--apogee-top-sheen);
+}
+
+:root[data-apogee-active='1'] [data-apogee-surface='statusbar'],
+:root[data-apogee-active='1'] [data-apogee-surface='swarm-root'],
+:root[data-apogee-active='1'] [data-apogee-surface='swarm-board'],
+:root[data-apogee-active='1'] [data-apogee-surface='swarm-sidebar'] {
   font-variant-numeric: tabular-nums;
-}
-
-:root[data-apogee-active='1'] [data-apogee-surface='tabbar'] {
-  border-radius: var(--apogee-radius-structural);
-  border-bottom: 1px solid var(--apogee-hairline);
-}
-
-:root[data-apogee-active='1'] [data-apogee-surface='composer'] {
-  border-radius: var(--apogee-radius-composer);
-  border: 1px solid var(--apogee-hairline-strong);
-  box-shadow: none;
 }
 
 :root[data-apogee-active='1'] [data-apogee-surface='composer']:focus-within {
   border-color: var(--apogee-accent);
-  box-shadow: none;
 }
 
-:root[data-apogee-active='1'] [data-apogee-surface='modal'] {
-  border-radius: var(--apogee-radius-popover);
-  border: 1px solid var(--apogee-hairline-strong);
+/*
+ * Bounded Plane-2 Floating Composer Surface.
+ * When composer floats over scrolling Zone A text, it renders its own bounded surface
+ * inheriting Zone B tokens without altering native radii or letting chat text bleed through.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-floating-composer='1'] {
+  background-color: color-mix(
+    in srgb,
+    var(--apogee-zone-b) calc(var(--apogee-shell-opacity) * 100%),
+    transparent
+  ) !important;
+  box-shadow: inset 0 1px 0 var(--apogee-top-sheen);
 }
 
-:root[data-apogee-active='1'] [data-apogee-surface='swarm-root'],
-:root[data-apogee-active='1'] [data-apogee-surface='swarm-board'],
-:root[data-apogee-active='1'] [data-apogee-surface='swarm-sidebar'] {
-  border-radius: var(--apogee-radius-structural);
-  font-variant-numeric: tabular-nums;
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-blur-strategy='flat'])
+  [data-apogee-floating-composer='1'] {
+  backdrop-filter: blur(var(--apogee-shell-blur)) saturate(1.12);
+  -webkit-backdrop-filter: blur(var(--apogee-shell-blur)) saturate(1.12);
 }
 
-:root[data-apogee-active='1'] [data-apogee-surface='swarm-sidebar'] {
-  border-right: 1px solid var(--apogee-hairline);
-  background-color: var(--apogee-bg-rail);
-}
-
-/* Reject nested rounded-cards-inside-rounded-cards & glowing double borders */
-:root[data-apogee-active='1'] [data-apogee-card='1'] {
-  border-radius: var(--apogee-radius-control);
-  border: 1px solid var(--apogee-hairline);
-  box-shadow: none;
-}
-
-/* Plane 1: Bounded Sidebar Frosted Glass (ONLY the sidebar shell — never chat bubbles or scrolling viewport) */
-[data-apogee-sidebar-glass='native-backdrop'] {
-  position: relative;
-  contain: layout style paint;
-  isolation: isolate;
-  background-color: color-mix(in srgb, var(--apogee-bg-rail) calc(var(--apogee-sidebar-glass-alpha) * 100%), transparent) !important;
-  backdrop-filter: blur(var(--apogee-sidebar-blur)) saturate(1.15);
-  -webkit-backdrop-filter: blur(var(--apogee-sidebar-blur)) saturate(1.15);
-  border-right: 1px solid var(--apogee-hairline);
-}
-
-[data-apogee-sidebar-glass='prebaked'] {
-  position: relative;
-  contain: layout style paint;
-  isolation: isolate;
-  background-color: color-mix(in srgb, var(--apogee-bg-rail) calc(var(--apogee-sidebar-glass-alpha) * 100%), transparent) !important;
-  backdrop-filter: none !important;
-  border-right: 1px solid var(--apogee-hairline);
-}
-
-[data-apogee-sidebar-glass='flat'] {
-  background-color: var(--apogee-bg-rail) !important;
-  backdrop-filter: none !important;
-  border-right: 1px solid var(--apogee-hairline);
-}
-
-/* Plane 2: Main conversation canvas — pure single-pass alpha scrim, ZERO backdrop-filter for 300Hz scrolling */
-[data-apogee-canvas-scrim='1'] {
-  background-color: color-mix(in srgb, var(--apogee-bg-canvas) calc(var(--apogee-canvas-scrim-alpha) * 100%), transparent) !important;
-  backdrop-filter: none !important;
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-blur-strategy='flat']
+  [data-apogee-floating-composer='1'] {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 /* Motion discipline */
@@ -246,7 +355,8 @@
 }
 
 /* Horizon Aura: subtle single-hairline bottom accent on primary shell; disabled when ambient paused */
-:root[data-apogee-active='1'][data-apogee-horizon-aura='1']:not([data-apogee-ambient-paused='1']) [data-apogee-surface='shell']::after {
+:root[data-apogee-active='1'][data-apogee-horizon-aura='1']:not([data-apogee-ambient-paused='1'])
+  [data-apogee-surface='shell']::after {
   content: '';
   position: fixed;
   left: 0;
@@ -255,6 +365,12 @@
   height: 1px;
   pointer-events: none;
   z-index: 2;
-  background: linear-gradient(90deg, transparent 0%, var(--apogee-accent) 50%, transparent 100%);
-  opacity: 0.35;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--apogee-gradient-start) 35%,
+    var(--apogee-gradient-end) 65%,
+    transparent 100%
+  );
+  opacity: 0.4;
 }

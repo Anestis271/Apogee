@@ -1,7 +1,21 @@
-import type { ApogeePlugin, PluginContext } from '@apogee/kernel';
-import type { ApogeeConfig, GlassStrategy, PaletteId } from '@apogee/protocol';
-import { HairlineSection, RangeRow, Segmented, ToggleRow, mountShadowSolid } from '@apogee/ui-kit';
-import { Show, Switch, Match, createSignal } from 'solid-js';
+import type { ApogeePlugin, PluginContext, ZoneABounds } from '@apogee/kernel';
+import type {
+  AdaptivePalette,
+  ApogeeConfig,
+  BlurStrategy,
+  PaletteId,
+  PaletteTokenSet,
+  WallpaperSource,
+} from '@apogee/protocol';
+import {
+  HairlineSection,
+  RangeRow,
+  Segmented,
+  ToggleRow,
+  applyHostGeometry,
+  mountShadowSolid,
+} from '@apogee/ui-kit';
+import { For, Match, Show, Switch, createSignal } from 'solid-js';
 import consoleCss from './console.css?inline';
 
 type TabId = 'appearance' | 'background' | 'workbench' | 'system';
@@ -11,17 +25,101 @@ const PALETTES: readonly { value: PaletteId; label: string }[] = [
   { value: 'graphite-warm', label: 'Graphite' },
   { value: 'alabaster-light', label: 'Alabaster' },
   { value: 'porcelain-cool', label: 'Porcelain' },
+  { value: 'auto', label: 'Auto' },
 ];
 
-const GLASS_STRATEGIES: readonly { value: GlassStrategy; label: string }[] = [
-  { value: 'prebaked', label: 'Prebaked' },
-  { value: 'native-backdrop', label: 'Backdrop' },
+const BLUR_STRATEGIES: readonly { value: BlurStrategy; label: string }[] = [
+  { value: 'gpu-downsampled-blur', label: 'GPU Blur' },
+  { value: 'decoupled-backdrop', label: 'Backdrop' },
   { value: 'flat', label: 'Flat' },
 ];
 
+const MONO_PRESETS: readonly { value: string; label: string }[] = [
+  { value: 'Maple Mono', label: 'Maple Mono' },
+  { value: 'JetBrains Mono', label: 'JetBrains' },
+  { value: 'Cascadia Code', label: 'Cascadia' },
+];
+
+type SelectableStageKind =
+  | 'none'
+  | 'onboarding-ambient-glow'
+  | 'character-sea-ripple'
+  | 'static-image'
+  | 'video-loop';
+
+const STAGE_SOURCES: readonly { value: SelectableStageKind; label: string; fullWidth?: boolean }[] = [
+  { value: 'none', label: 'None (Solid)' },
+  { value: 'onboarding-ambient-glow', label: 'Onboarding Glow' },
+  { value: 'character-sea-ripple', label: 'Char Sea Ripple' },
+  { value: 'static-image', label: 'Static Image' },
+  { value: 'video-loop', label: 'Video Loop', fullWidth: true },
+];
+
+const ADAPTIVE_HOST_PROPS: readonly string[] = [
+  '--ap-surface-0',
+  '--ap-surface-1',
+  '--ap-ink-primary',
+  '--ap-ink-muted',
+  '--ap-accent',
+  '--ap-on-accent',
+  '--ap-accent-muted',
+  '--ap-hairline',
+  '--ap-hairline-strong',
+  '--ap-top-sheen',
+];
+
+function buildConsoleMonoStack(primaryRaw: string): string {
+  const clean = primaryRaw.trim().replace(/^["']+|["']+$/g, '') || 'Maple Mono';
+  const quoted = /^[a-z0-9-]+$/i.test(clean) ? clean : `'${clean.replace(/'/g, "\\'")}'`;
+  return `${quoted}, 'Maple Mono', 'Maple Mono NF CN', 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, monospace`;
+}
+
+function buildSourceForKind(kind: SelectableStageKind, current: WallpaperSource): WallpaperSource {
+  const existingPath =
+    current.kind === 'static-image' || current.kind === 'video-loop' ? current.path : '';
+  switch (kind) {
+    case 'none':
+      return { kind: 'none' };
+    case 'onboarding-ambient-glow':
+      return { kind: 'onboarding-ambient-glow' };
+    case 'character-sea-ripple':
+      return { kind: 'character-sea-ripple' };
+    case 'static-image':
+      return { kind: 'static-image', path: existingPath };
+    case 'video-loop':
+      return { kind: 'video-loop', path: existingPath };
+  }
+}
+
+function applyAdaptiveHostTokens(
+  hostEl: HTMLElement,
+  tokens: PaletteTokenSet,
+  scheme: 'dark' | 'light'
+): void {
+  hostEl.style.setProperty('--ap-surface-0', tokens.zoneA);
+  hostEl.style.setProperty('--ap-surface-1', tokens.zoneB);
+  hostEl.style.setProperty('--ap-ink-primary', tokens.ink);
+  hostEl.style.setProperty('--ap-ink-muted', tokens.inkMuted);
+  hostEl.style.setProperty('--ap-accent', tokens.accent);
+  hostEl.style.setProperty('--ap-on-accent', tokens.onAccent);
+  hostEl.style.setProperty('--ap-accent-muted', tokens.accentSoft);
+  hostEl.style.setProperty('--ap-hairline', tokens.hairline);
+  hostEl.style.setProperty('--ap-hairline-strong', tokens.hairlineStrong);
+  hostEl.style.setProperty(
+    '--ap-top-sheen',
+    scheme === 'light' ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.06)'
+  );
+}
+
+function clearAdaptiveHostTokens(hostEl: HTMLElement): void {
+  for (const prop of ADAPTIVE_HOST_PROPS) {
+    hostEl.style.removeProperty(prop);
+  }
+}
+
 /**
- * Apogee Console (远地点控制中心) — Flush architectural right-hand inspector rail
- * rendered inside Shadow DOM. Zero nested rounded-card clutter.
+ * Apogee Console (远地点控制中心) — Native-geometry-mirrored inspector rail
+ * rendered inside Shadow DOM.
  */
 const consolePlugin: ApogeePlugin = {
   id: 'console',
@@ -35,13 +133,72 @@ const consolePlugin: ApogeePlugin = {
     const [wpStatus, setWpStatus] = createSignal(ctx.getWallpaperStatus());
     const [telemetry, setTelemetry] = createSignal(ctx.getTelemetry());
     const [diag, setDiag] = createSignal(ctx.getDiagnostics());
+    const [zoneABounds, setZoneABounds] = createSignal<ZoneABounds | null>(
+      ctx.host.measureZoneABounds()
+    );
+
+    let hostEl: HTMLElement | null = null;
+    let latestAdaptive: AdaptivePalette | null = ctx.getAdaptivePalette();
+
+    const syncGeometry = () => {
+      if (!hostEl || signal.aborted) return;
+      ctx.domHub.scheduleRead(() => {
+        if (signal.aborted) return;
+        const geom = ctx.host.sampleHostGeometry();
+        const bounds = ctx.host.measureZoneABounds();
+        ctx.domHub.scheduleWrite(() => {
+          if (signal.aborted || !hostEl) return;
+          applyHostGeometry(hostEl, geom);
+          setZoneABounds(bounds);
+        });
+      });
+    };
+
+    const syncPaletteAttr = (nextCfg: ApogeeConfig) => {
+      if (!hostEl) return;
+      const scheme = ctx.host.detectHostColorScheme();
+      const chosen = nextCfg.theme.palette;
+
+      hostEl.style.setProperty('--ap-font-mono', buildConsoleMonoStack(nextCfg.typography.monoFamily));
+
+      if (chosen === 'auto') {
+        if (latestAdaptive) {
+          hostEl.setAttribute('data-palette', 'auto');
+          applyAdaptiveHostTokens(
+            hostEl,
+            scheme === 'light' ? latestAdaptive.light : latestAdaptive.dark,
+            scheme
+          );
+          return;
+        }
+        clearAdaptiveHostTokens(hostEl);
+        hostEl.setAttribute('data-palette', scheme === 'light' ? 'porcelain-cool' : 'zenith-dark');
+        return;
+      }
+
+      clearAdaptiveHostTokens(hostEl);
+      let effective: Exclude<PaletteId, 'auto'> = chosen;
+      if (nextCfg.theme.followHostScheme) {
+        const isLight = chosen === 'alabaster-light' || chosen === 'porcelain-cool';
+        if (scheme === 'light' && !isLight) {
+          effective = chosen === 'graphite-warm' ? 'alabaster-light' : 'porcelain-cool';
+        } else if (scheme === 'dark' && isLight) {
+          effective = chosen === 'alabaster-light' ? 'graphite-warm' : 'zenith-dark';
+        }
+      }
+      hostEl.setAttribute('data-palette', effective);
+    };
 
     const syncAll = () => {
-      setCfg(ctx.getConfig());
+      const nextCfg = ctx.getConfig();
+      latestAdaptive = ctx.getAdaptivePalette();
+      setCfg(nextCfg);
       setActivity(ctx.perf.state);
       setWpStatus(ctx.getWallpaperStatus());
       setTelemetry(ctx.getTelemetry());
       setDiag(ctx.getDiagnostics());
+      syncPaletteAttr(nextCfg);
+      syncGeometry();
     };
 
     ctx.onStateChange(syncAll, signal);
@@ -49,22 +206,50 @@ const consolePlugin: ApogeePlugin = {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && e.shiftKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
-        setOpen((v) => !v);
+        setOpen((v) => {
+          const next = !v;
+          if (next) syncGeometry();
+          return next;
+        });
       } else if (e.key === 'Escape' && open()) {
         setOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown, { signal });
+    window.addEventListener('resize', syncGeometry, { passive: true, signal });
 
-    const hostEl = mountShadowSolid(
+    hostEl = mountShadowSolid(
       'apogee-console-host',
       consoleCss,
       () => {
         const c = cfg;
+        const currentMediaPath = () => {
+          const src = c().wallpaper.source;
+          return src.kind === 'static-image' || src.kind === 'video-loop' ? src.path : '';
+        };
+        const zoneAStatusLabel = () => {
+          const z = zoneABounds();
+          if (!z || z.rects.length === 0) return 'fallback';
+          return `matched (${z.rects.length} ${z.rects.length === 1 ? 'rect' : 'rects'})`;
+        };
+        const floatingComposerLabel = () => {
+          const z = zoneABounds();
+          if (!z || z.rects.length === 0) return 'n/a';
+          return z.composerFloatsOverWell ? 'floating' : 'docked';
+        };
+
         return (
           <>
             <Show when={!open()}>
-              <button type="button" class="ap-trigger" onClick={() => setOpen(true)} title="Alt+Shift+A">
+              <button
+                type="button"
+                class="ap-trigger"
+                onClick={() => {
+                  syncGeometry();
+                  setOpen(true);
+                }}
+                title="Alt+Shift+A"
+              >
                 <span>APOGEE</span>
               </button>
             </Show>
@@ -95,7 +280,10 @@ const consolePlugin: ApogeePlugin = {
                       role="tab"
                       class="ap-tab"
                       aria-selected={tab() === id ? 'true' : 'false'}
-                      onClick={() => setTab(id)}
+                      onClick={() => {
+                        setTab(id);
+                        if (id === 'system') syncGeometry();
+                      }}
                     >
                       {label}
                     </button>
@@ -106,18 +294,81 @@ const consolePlugin: ApogeePlugin = {
                   <Switch>
                     <Match when={tab() === 'appearance'}>
                       <HairlineSection title="Palette">
-                        <Segmented
-                          options={PALETTES}
-                          value={c().theme.palette}
-                          onChange={(palette) =>
-                            ctx.patchConfig({ theme: { ...c().theme, palette } })
+                        <div class="ap-seg-wrap">
+                          <Segmented
+                            options={PALETTES}
+                            value={c().theme.palette}
+                            onChange={(palette) =>
+                              ctx.patchConfig({ theme: { ...c().theme, palette } })
+                            }
+                          />
+                        </div>
+                        <ToggleRow
+                          title="Follow Host Scheme"
+                          description="Auto-pair curated dark/light preset with Antigravity"
+                          checked={c().theme.followHostScheme}
+                          onChange={(followHostScheme) =>
+                            ctx.patchConfig({ theme: { ...c().theme, followHostScheme } })
                           }
                         />
                       </HairlineSection>
+
+                      <HairlineSection title="Typography">
+                        <div class="ap-field-row">
+                          <span class="ap-row-title">Monospace Family</span>
+                          <div class="ap-seg-wrap">
+                            <Segmented
+                              options={MONO_PRESETS}
+                              value={c().typography.monoFamily}
+                              onChange={(monoFamily) =>
+                                ctx.patchConfig({
+                                  typography: { ...c().typography, monoFamily },
+                                })
+                              }
+                            />
+                          </div>
+                          <input
+                            type="text"
+                            class="ap-input"
+                            aria-label="Custom monospace font family"
+                            placeholder="Maple Mono"
+                            value={c().typography.monoFamily}
+                            onChange={(e) => {
+                              const next = e.currentTarget.value.trim();
+                              if (next) {
+                                ctx.patchConfig({
+                                  typography: { ...c().typography, monoFamily: next },
+                                });
+                              }
+                            }}
+                          />
+                        </div>
+                        <ToggleRow
+                          title="Prefer VF CJK"
+                          description="Noto Sans SC VF on Win/Linux; preserves PingFang SC on macOS"
+                          checked={c().typography.preferVfCjk}
+                          onChange={(preferVfCjk) =>
+                            ctx.patchConfig({
+                              typography: { ...c().typography, preferVfCjk },
+                            })
+                          }
+                        />
+                        <ToggleRow
+                          title="Local Fonts"
+                          description="Load offline WOFF2 bundles from daemon /fonts/*"
+                          checked={c().typography.useLocalFonts}
+                          onChange={(useLocalFonts) =>
+                            ctx.patchConfig({
+                              typography: { ...c().typography, useLocalFonts },
+                            })
+                          }
+                        />
+                      </HairlineSection>
+
                       <HairlineSection title="Optical Pipeline">
                         <ToggleRow
                           title="Horizon Aura"
-                          description="Low-frequency bottom ambient glow (0 FPS on blur)"
+                          description="Subtle bottom hairline accent (0 FPS when paused)"
                           checked={c().theme.horizonAura}
                           onChange={(horizonAura) =>
                             ctx.patchConfig({ theme: { ...c().theme, horizonAura } })
@@ -139,33 +390,85 @@ const consolePlugin: ApogeePlugin = {
                             ctx.patchConfig({ theme: { ...c().theme, streamingInkFade } })
                           }
                         />
-                        <RangeRow
-                          title="Canvas Scrim"
-                          valueLabel={`${Math.round(c().theme.canvasScrimOpacity * 100)}%`}
-                          min={0.3}
-                          max={1}
-                          step={0.02}
-                          value={c().theme.canvasScrimOpacity}
-                          onChange={(canvasScrimOpacity) =>
-                            ctx.patchConfig({ theme: { ...c().theme, canvasScrimOpacity } })
-                          }
-                        />
                       </HairlineSection>
                     </Match>
 
                     <Match when={tab() === 'background'}>
-                      <HairlineSection title="Full-Bleed Stage (Isolated Worker)">
+                      <HairlineSection title="Full-Bleed Stage">
                         <ToggleRow
-                          title="Dynamic Background"
-                          description="Spawns apogee-wallpaper worker; 0 B RAM when off"
+                          title="Enable Stage"
+                          description="Full-bleed Plane 0 stage & dual-zone backdrop planes"
                           checked={c().wallpaper.enabled}
                           onChange={(enabled) =>
                             ctx.patchConfig({ wallpaper: { ...c().wallpaper, enabled } })
                           }
                         />
+                        <div class="ap-subhead">Stage Source</div>
+                        <div class="ap-source-grid" role="group" aria-label="Stage Source">
+                          <For each={STAGE_SOURCES}>
+                            {(opt) => (
+                              <button
+                                type="button"
+                                class={
+                                  opt.fullWidth
+                                    ? 'ap-source-chip ap-source-chip-full'
+                                    : 'ap-source-chip'
+                                }
+                                aria-pressed={
+                                  c().wallpaper.source.kind === opt.value ? 'true' : 'false'
+                                }
+                                onClick={() => {
+                                  const source = buildSourceForKind(
+                                    opt.value,
+                                    c().wallpaper.source
+                                  );
+                                  ctx.patchConfig({
+                                    wallpaper: {
+                                      ...c().wallpaper,
+                                      enabled:
+                                        opt.value === 'none' ? c().wallpaper.enabled : true,
+                                      source,
+                                    },
+                                  });
+                                }}
+                              >
+                                {opt.label}
+                              </button>
+                            )}
+                          </For>
+                        </div>
+
+                        <Show
+                          when={
+                            c().wallpaper.source.kind === 'static-image' ||
+                            c().wallpaper.source.kind === 'video-loop'
+                          }
+                        >
+                          <div class="ap-field-row">
+                            <span class="ap-row-desc">Local Media Path</span>
+                            <input
+                              type="text"
+                              class="ap-input"
+                              placeholder="/path/to/stage.png or .mp4"
+                              value={currentMediaPath()}
+                              onChange={(e) => {
+                                const src = c().wallpaper.source;
+                                if (src.kind === 'static-image' || src.kind === 'video-loop') {
+                                  ctx.patchConfig({
+                                    wallpaper: {
+                                      ...c().wallpaper,
+                                      source: { kind: src.kind, path: e.currentTarget.value },
+                                    },
+                                  });
+                                }
+                              }}
+                            />
+                          </div>
+                        </Show>
+
                         <ToggleRow
                           title="Auto-Pause on Stream & Scroll"
-                          description="Hard-pauses capture/video to 0 FPS during activity"
+                          description="Hard-pauses stage rendering to 0 FPS during activity"
                           checked={c().wallpaper.pauseOnStreaming}
                           onChange={(pauseOnStreaming) =>
                             ctx.patchConfig({ wallpaper: { ...c().wallpaper, pauseOnStreaming } })
@@ -180,26 +483,75 @@ const consolePlugin: ApogeePlugin = {
                           }
                         />
                       </HairlineSection>
-                      <HairlineSection title="Sidebar Frosted Glass">
+
+                      <HairlineSection title="Dual-Zone Materiality">
                         <Segmented
-                          options={GLASS_STRATEGIES}
-                          value={c().wallpaper.sidebarGlass}
-                          onChange={(sidebarGlass) =>
-                            ctx.patchConfig({ wallpaper: { ...c().wallpaper, sidebarGlass } })
+                          options={BLUR_STRATEGIES}
+                          value={c().material.blurStrategy}
+                          onChange={(blurStrategy) =>
+                            ctx.patchConfig({
+                              material: { ...c().material, blurStrategy },
+                            })
+                          }
+                        />
+
+                        <div class="ap-subhead">Zone A — Canvas Well</div>
+                        <RangeRow
+                          title="Well Opacity"
+                          valueLabel={`${Math.round(c().material.wellOpacity * 100)}%`}
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          value={c().material.wellOpacity}
+                          onChange={(wellOpacity) =>
+                            ctx.patchConfig({
+                              material: { ...c().material, wellOpacity },
+                            })
                           }
                         />
                         <RangeRow
-                          title="Sidebar Blur Radius"
-                          valueLabel={`${c().wallpaper.blurPx}px`}
-                          min={4}
-                          max={36}
-                          step={2}
-                          value={c().wallpaper.blurPx}
-                          onChange={(blurPx) =>
-                            ctx.patchConfig({ wallpaper: { ...c().wallpaper, blurPx } })
+                          title="Well Blur"
+                          valueLabel={`${c().material.wellBlurPx}px`}
+                          min={0}
+                          max={48}
+                          step={1}
+                          value={c().material.wellBlurPx}
+                          onChange={(wellBlurPx) =>
+                            ctx.patchConfig({
+                              material: { ...c().material, wellBlurPx },
+                            })
+                          }
+                        />
+
+                        <div class="ap-subhead">Zone B — Chrome Shell</div>
+                        <RangeRow
+                          title="Shell Opacity"
+                          valueLabel={`${Math.round(c().material.shellOpacity * 100)}%`}
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          value={c().material.shellOpacity}
+                          onChange={(shellOpacity) =>
+                            ctx.patchConfig({
+                              material: { ...c().material, shellOpacity },
+                            })
+                          }
+                        />
+                        <RangeRow
+                          title="Shell Blur"
+                          valueLabel={`${c().material.shellBlurPx}px`}
+                          min={0}
+                          max={48}
+                          step={1}
+                          value={c().material.shellBlurPx}
+                          onChange={(shellBlurPx) =>
+                            ctx.patchConfig({
+                              material: { ...c().material, shellBlurPx },
+                            })
                           }
                         />
                       </HairlineSection>
+
                       <HairlineSection title="Companion Rig">
                         <ToggleRow
                           title="Pixel Mascot"
@@ -290,15 +642,25 @@ const consolePlugin: ApogeePlugin = {
                           <span class="ap-kv-v ap-mono">{ctx.getActivePlugins().length}</span>
                         </div>
                       </HairlineSection>
+
                       <HairlineSection title="Host Surface Diagnostics">
                         <div class="ap-kv">
                           <span class="ap-kv-k">Surface Role</span>
                           <span class="ap-kv-v ap-mono">{diag().surfaceRole}</span>
                         </div>
                         <div class="ap-kv">
+                          <span class="ap-kv-k">Zone A</span>
+                          <span class="ap-kv-v ap-mono">{zoneAStatusLabel()}</span>
+                        </div>
+                        <div class="ap-kv">
+                          <span class="ap-kv-k">Floating Composer</span>
+                          <span class="ap-kv-v ap-mono">{floatingComposerLabel()}</span>
+                        </div>
+                        <div class="ap-kv">
                           <span class="ap-kv-k">Matched Slots</span>
                           <span class="ap-kv-v ap-mono">
-                            {diag().foundSlots.length}/{diag().foundSlots.length + diag().missingSlots.length}
+                            {diag().foundSlots.length}/
+                            {diag().foundSlots.length + diag().missingSlots.length}
                           </span>
                         </div>
                         <div class="ap-kv">
@@ -333,37 +695,47 @@ const consolePlugin: ApogeePlugin = {
           </>
         );
       },
-      signal
+      signal,
+      ctx.host.sampleHostGeometry()
     );
 
-    const resolveEffectivePalette = (nextCfg: ApogeeConfig): PaletteId => {
-      const chosen = nextCfg.theme.palette;
-      if (!nextCfg.theme.followHostScheme) return chosen;
-      const scheme = ctx.host.detectHostColorScheme();
-      const isLight = chosen === 'alabaster-light' || chosen === 'porcelain-cool';
-      if (scheme === 'light' && !isLight) {
-        return chosen === 'graphite-warm' ? 'alabaster-light' : 'porcelain-cool';
-      }
-      if (scheme === 'dark' && isLight) {
-        return chosen === 'alabaster-light' ? 'graphite-warm' : 'zenith-dark';
-      }
-      return chosen;
-    };
-
-    const syncPaletteAttr = (nextCfg: ApogeeConfig) => {
-      hostEl.setAttribute('data-palette', resolveEffectivePalette(nextCfg));
-    };
     syncPaletteAttr(ctx.getConfig());
     ctx.domHub.observeMutations(
       document.documentElement,
-      { attributes: true },
+      { attributes: true, attributeFilter: ['class', 'data-theme', 'data-apogee-palette'] },
       () => syncPaletteAttr(ctx.getConfig()),
       signal
     );
+    if (document.body) {
+      ctx.domHub.observeMutations(
+        document.body,
+        { attributes: true, attributeFilter: ['class'] },
+        () => syncPaletteAttr(ctx.getConfig()),
+        signal
+      );
+    }
+
     this.onConfig = (nextCfg) => {
+      if (signal.aborted) return;
       syncPaletteAttr(nextCfg);
       setCfg(nextCfg);
+      syncGeometry();
     };
+    this.onAdaptivePalette = (palette) => {
+      if (signal.aborted) return;
+      latestAdaptive = palette;
+      syncPaletteAttr(ctx.getConfig());
+    };
+
+    signal.addEventListener(
+      'abort',
+      () => {
+        this.onConfig = undefined;
+        this.onAdaptivePalette = undefined;
+        hostEl = null;
+      },
+      { once: true }
+    );
   },
 };
 
