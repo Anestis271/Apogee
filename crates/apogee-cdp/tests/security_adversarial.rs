@@ -944,3 +944,95 @@ fn host_fsm_state_transitions_and_saturating_backoff() {
     assert_eq!(saturated, HostFsmState::Backoff { attempts: u32::MAX });
     assert_eq!(saturated.next_delay(), Duration::from_secs(30));
 }
+
+#[test]
+fn classify_target_auto_detects_live_antigravity_ipv4_page_only() {
+    let gateway = Some("http://127.0.0.1:45678");
+
+    // 1. Live Antigravity primary pages on strict IPv4 http://127.0.0.1:<port>/... with valid title -> Primary
+    for (url, title) in [
+        ("http://127.0.0.1:53124/", "Antigravity"),
+        ("http://127.0.0.1:53124/workbench/index.html", "Apogee - Antigravity"),
+        ("HTTP://127.0.0.1:53124/app?x=1", "  My Project - Antigravity  "),
+    ] {
+        let mut t = make_target("page", url, true);
+        t.title = title.to_string();
+        assert_eq!(
+            classify_target(&t, gateway),
+            Some(TargetRole::Primary),
+            "expected Primary for live Antigravity page '{url}' with title '{title}'"
+        );
+    }
+
+    // 2. Gateway self-injection MUST still be blocked even with Antigravity title!
+    let mut self_gw = make_target("page", "http://127.0.0.1:45678/workbench", true);
+    self_gw.title = "Antigravity".to_string();
+    assert_eq!(classify_target(&self_gw, gateway), None);
+
+    // 3. Reject localhost, https, [::1], portless IPv4, non-Antigravity titles, and webview/iframe even with Antigravity title
+    let rejected_cases = [
+        ("page", "http://localhost:53124/", "Antigravity"),
+        ("page", "https://127.0.0.1:53124/", "Antigravity"),
+        ("page", "http://[::1]:53124/", "Antigravity"),
+        ("page", "http://127.0.0.1/", "Antigravity"),
+        ("page", "http://127.0.0.1:0/", "Antigravity"),
+        ("page", "http://127.0.0.1:+53124/", "Antigravity"),
+        ("page", "http://127.0.0.1:53124@evil.com/", "Antigravity"),
+        ("page", "http://127.0.0.1:53124\\evil.com", "Antigravity"),
+        ("page", "https://evil.com/", "Antigravity"),
+        ("page", "http://127.0.0.1:53124/", "Antigravity Docs"),
+        ("page", "http://127.0.0.1:53124/", "Fake-Antigravity"),
+        ("page", "http://127.0.0.1:53124/", ""),
+        ("webview", "http://127.0.0.1:53124/", "Antigravity"),
+        ("iframe", "http://127.0.0.1:53124/", "Apogee - Antigravity"),
+        ("service_worker", "http://127.0.0.1:53124/", "Antigravity"),
+    ];
+    for (target_type, url, title) in rejected_cases {
+        let mut t = make_target(target_type, url, true);
+        t.title = title.to_string();
+        assert_eq!(
+            classify_target(&t, gateway),
+            None,
+            "MUST reject {target_type} '{url}' title '{title}'"
+        );
+    }
+}
+
+#[tokio::test]
+async fn list_raw_targets_returns_immediately_on_content_length_without_keepalive_stall() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock CDP HTTP server");
+    let port = listener.local_addr().expect("local addr").port();
+
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept tcp");
+        let mut req_buf = [0u8; 1024];
+        let _ = stream.read(&mut req_buf).await;
+        let body = r#"[{"id":"p1","type":"page","title":"Apogee - Antigravity","url":"http://127.0.0.1:55555/","webSocketDebuggerUrl":"ws://127.0.0.1:9222/devtools/page/p1"}]"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=UTF-8\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
+        // Deliberately hold socket open (simulating Chromium CDP keep-alive)
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+
+    let start = std::time::Instant::now();
+    let targets = apogee_cdp::list_raw_targets(port)
+        .await
+        .expect("fetch /json/list without stalling on keep-alive");
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "fetch_json_list stalled on keep-alive: {:?}",
+        start.elapsed()
+    );
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].title, "Apogee - Antigravity");
+
+    server.abort();
+}

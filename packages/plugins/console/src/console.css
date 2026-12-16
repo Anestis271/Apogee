@@ -158,6 +158,38 @@
   padding: 7px 0;
 }
 
+.ap-input-group {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.ap-input-group .ap-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.ap-apply-btn {
+  appearance: none;
+  flex-shrink: 0;
+  min-height: var(--ap-ctrl-height, 28px);
+  padding: 4px 10px;
+  border: 1px solid var(--ap-accent);
+  border-radius: var(--ap-radius-ctrl, 6px);
+  background: var(--ap-accent-muted);
+  color: var(--ap-accent);
+  font-family: var(--ap-font-sans);
+  font-size: calc(var(--ap-font-size, 13px) - 1.5px);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.ap-apply-btn:hover {
+  background: var(--ap-accent);
+  color: var(--ap-on-accent);
+}
+
 .ap-input {
   width: 100%;
   min-height: var(--ap-ctrl-height, 28px);

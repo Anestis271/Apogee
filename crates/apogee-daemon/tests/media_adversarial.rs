@@ -413,3 +413,27 @@ async fn missing_file_returns_404_not_found() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn explicit_modern_image_mime_types_for_avif_webp_and_jxl() {
+    let dir = unique_temp_dir("modern-mimes");
+    for (filename, expected_mime) in [
+        ("wallpaper.avif", "image/avif"),
+        ("WALLPAPER.AVIF", "image/avif"),
+        ("stage.webp", "image/webp"),
+        ("photo.jxl", "image/jxl"),
+    ] {
+        let p = dir.join(filename);
+        std::fs::write(&p, b"fake-image-bytes").expect("write temp image");
+        let resp = build_media_response(&p, None).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some(expected_mime),
+            "expected explicit Content-Type '{expected_mime}' for '{filename}'"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

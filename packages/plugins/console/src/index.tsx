@@ -74,9 +74,12 @@ function buildConsoleMonoStack(primaryRaw: string): string {
   return `${quoted}, 'Maple Mono', 'Maple Mono NF CN', 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, monospace`;
 }
 
+function extractMediaPath(source: WallpaperSource): string {
+  return source.kind === 'static-image' || source.kind === 'video-loop' ? source.path : '';
+}
+
 function buildSourceForKind(kind: SelectableStageKind, current: WallpaperSource): WallpaperSource {
-  const existingPath =
-    current.kind === 'static-image' || current.kind === 'video-loop' ? current.path : '';
+  const existingPath = extractMediaPath(current);
   switch (kind) {
     case 'none':
       return { kind: 'none' };
@@ -129,6 +132,9 @@ const consolePlugin: ApogeePlugin = {
     const [open, setOpen] = createSignal(false);
     const [tab, setTab] = createSignal<TabId>('appearance');
     const [cfg, setCfg] = createSignal<ApogeeConfig>(ctx.getConfig());
+    const [mediaPathDraft, setMediaPathDraft] = createSignal<string>(
+      extractMediaPath(ctx.getConfig().wallpaper.source)
+    );
     const [activity, setActivity] = createSignal(ctx.perf.state);
     const [wpStatus, setWpStatus] = createSignal(ctx.getWallpaperStatus());
     const [telemetry, setTelemetry] = createSignal(ctx.getTelemetry());
@@ -193,6 +199,7 @@ const consolePlugin: ApogeePlugin = {
       const nextCfg = ctx.getConfig();
       latestAdaptive = ctx.getAdaptivePalette();
       setCfg(nextCfg);
+      setMediaPathDraft(extractMediaPath(nextCfg.wallpaper.source));
       setActivity(ctx.perf.state);
       setWpStatus(ctx.getWallpaperStatus());
       setTelemetry(ctx.getTelemetry());
@@ -223,9 +230,16 @@ const consolePlugin: ApogeePlugin = {
       consoleCss,
       () => {
         const c = cfg;
-        const currentMediaPath = () => {
+        const applyMediaPath = () => {
           const src = c().wallpaper.source;
-          return src.kind === 'static-image' || src.kind === 'video-loop' ? src.path : '';
+          if (src.kind !== 'static-image' && src.kind !== 'video-loop') return;
+          ctx.patchConfig({
+            wallpaper: {
+              ...c().wallpaper,
+              enabled: true,
+              source: { kind: src.kind, path: mediaPathDraft().trim() },
+            },
+          });
         };
         const zoneAStatusLabel = () => {
           const z = zoneABounds();
@@ -446,23 +460,29 @@ const consolePlugin: ApogeePlugin = {
                         >
                           <div class="ap-field-row">
                             <span class="ap-row-desc">Local Media Path</span>
-                            <input
-                              type="text"
-                              class="ap-input"
-                              placeholder="/path/to/stage.png or .mp4"
-                              value={currentMediaPath()}
-                              onChange={(e) => {
-                                const src = c().wallpaper.source;
-                                if (src.kind === 'static-image' || src.kind === 'video-loop') {
-                                  ctx.patchConfig({
-                                    wallpaper: {
-                                      ...c().wallpaper,
-                                      source: { kind: src.kind, path: e.currentTarget.value },
-                                    },
-                                  });
-                                }
-                              }}
-                            />
+                            <div class="ap-input-group">
+                              <input
+                                type="text"
+                                class="ap-input"
+                                aria-label="Local media path"
+                                placeholder="C:\path\to\wallpaper.avif or .mp4"
+                                value={mediaPathDraft()}
+                                onInput={(e) => setMediaPathDraft(e.currentTarget.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    applyMediaPath();
+                                  }
+                                }}
+                              />
+                              <button
+                                type="button"
+                                class="ap-apply-btn"
+                                onClick={applyMediaPath}
+                              >
+                                Apply
+                              </button>
+                            </div>
                           </div>
                         </Show>
 
@@ -719,6 +739,7 @@ const consolePlugin: ApogeePlugin = {
       if (signal.aborted) return;
       syncPaletteAttr(nextCfg);
       setCfg(nextCfg);
+      setMediaPathDraft(extractMediaPath(nextCfg.wallpaper.source));
       syncGeometry();
     };
     this.onAdaptivePalette = (palette) => {

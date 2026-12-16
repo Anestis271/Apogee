@@ -90,6 +90,25 @@ pub fn parse_byte_range(
     Ok(ByteRangeSpec::Partial { start, end })
 }
 
+fn resolve_media_mime(path: &Path) -> std::borrow::Cow<'static, str> {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        if ext.eq_ignore_ascii_case("avif") {
+            return std::borrow::Cow::Borrowed("image/avif");
+        }
+        if ext.eq_ignore_ascii_case("webp") {
+            return std::borrow::Cow::Borrowed("image/webp");
+        }
+        if ext.eq_ignore_ascii_case("jxl") {
+            return std::borrow::Cow::Borrowed("image/jxl");
+        }
+    }
+    std::borrow::Cow::Owned(
+        mime_guess::from_path(path)
+            .first_or_octet_stream()
+            .to_string(),
+    )
+}
+
 /// Stream a file with constant 64 KiB memory for full `200 OK` responses or bounded `206 Partial Content`.
 pub async fn build_media_response(path: &Path, range_header: Option<&str>) -> Response {
     let Ok(mut file) = File::open(path).await else {
@@ -99,7 +118,7 @@ pub async fn build_media_response(path: &Path, range_header: Option<&str>) -> Re
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let total_len = meta.len();
-    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    let mime = resolve_media_mime(path);
 
     let spec = match parse_byte_range(range_header, total_len) {
         Ok(s) => s,
@@ -151,6 +170,14 @@ pub async fn build_media_response(path: &Path, range_header: Option<&str>) -> Re
     );
     resp.headers_mut()
         .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    resp.headers_mut().insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("cross-origin"),
+    );
     if let Ok(cl) = HeaderValue::from_str(&remaining.to_string()) {
         resp.headers_mut().insert(header::CONTENT_LENGTH, cl);
     }

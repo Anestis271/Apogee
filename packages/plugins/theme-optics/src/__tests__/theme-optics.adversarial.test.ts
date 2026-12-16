@@ -854,6 +854,10 @@ describe('M1 Adversarial: theme-optics & wallpaper invariants', () => {
     expect(document.getElementById(PLANE_WELL_ID)).not.toBeNull();
     expect(document.documentElement.getAttribute('data-apogee-active')).toBe('1');
     expect(dom.viewport.getAttribute('data-apogee-surface')).toBe('well');
+    expect(dom.viewport.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(dom.shell.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(dom.composer.getAttribute('data-apogee-stage-clear')).toBeNull();
+    expect(dom.card.getAttribute('data-apogee-stage-clear')).toBeNull();
     expect(dom.composer.getAttribute('data-apogee-floating-composer')).toBe('1');
     expect(subDoc.getElementById(STYLE_ID)).not.toBeNull();
     expect(subDoc.documentElement.getAttribute('data-apogee-active')).toBe('1');
@@ -877,7 +881,10 @@ describe('M1 Adversarial: theme-optics & wallpaper invariants', () => {
     expect(document.documentElement.style.getPropertyValue('--apogee-font-sans')).toBe('');
     expect(document.documentElement.style.getPropertyValue('--apogee-font-mono')).toBe('');
     expect(dom.viewport.getAttribute('data-apogee-surface')).toBeNull();
+    expect(dom.viewport.getAttribute('data-apogee-stage-clear')).toBeNull();
+    expect(dom.shell.getAttribute('data-apogee-stage-clear')).toBeNull();
     expect(dom.sidebar.getAttribute('data-apogee-surface')).toBeNull();
+    expect(dom.sidebar.getAttribute('data-apogee-stage-clear')).toBeNull();
     expect(dom.composer.getAttribute('data-apogee-floating-composer')).toBeNull();
 
     // Mirrored same-origin iframe document cleaned completely

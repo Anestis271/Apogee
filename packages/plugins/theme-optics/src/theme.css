@@ -291,6 +291,11 @@
   -webkit-backdrop-filter: none !important;
 }
 
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-stage-clear='1'] {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
 /* Non-stage solid palette surfaces (preserving all native host radii & layout geometry) */
 :root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='titlebar'],
 :root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='activitybar'],

@@ -98,7 +98,42 @@ const CHROME_SLOTS: readonly HostSlotId[] = [
   'tabBar',
   'composerFooter',
 ];
+const BACKDROP_SLOTS: readonly HostSlotId[] = [
+  'shell',
+  'titleBar',
+  'sidebar',
+  'conversationViewport',
+  'auxiliaryBar',
+  'panel',
+  'statusBar',
+];
 const SWARM_SLOTS: readonly HostSlotId[] = ['swarmRoot', 'swarmSidebar', 'swarmBoard'];
+const LAYOUT_CONTAINER_TAGS = new Set([
+  'DIV',
+  'MAIN',
+  'SECTION',
+  'ASIDE',
+  'HEADER',
+  'FOOTER',
+  'NAV',
+  'ARTICLE',
+]);
+const PROTECTED_CONTROL_TAGS = new Set([
+  'BUTTON',
+  'INPUT',
+  'TEXTAREA',
+  'SELECT',
+  'PRE',
+  'CODE',
+  'IMG',
+  'SVG',
+  'CANVAS',
+  'VIDEO',
+  'IFRAME',
+]);
+const STAGE_CLEAR_PROTECTED_ANCESTOR_SEL =
+  'button,input,textarea,select,pre,code,[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[role="tooltip"],[role="button"],[contenteditable]:not([contenteditable="false"])';
+const CARD_OR_BUBBLE_SEL = `${ROLE_SELECTORS.cardSurface},${ROLE_SELECTORS.messageBubble}`;
 
 const DEFAULT_FONT_SANS_WIN =
   "'Google Sans', 'Google Sans Text', 'Noto Sans SC', 'Noto Sans CJK SC', system-ui, sans-serif";
@@ -258,6 +293,77 @@ function rectsOverlap(a: BoxRect, b: BoxRect, eps = 1): boolean {
   const overlapX = Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left);
   const overlapY = Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top);
   return overlapX > eps && overlapY > eps;
+}
+
+function parseAlphaComponent(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return 0;
+  if (trimmed.endsWith('%')) {
+    const pct = Number(trimmed.slice(0, -1));
+    return Number.isFinite(pct) ? Math.max(0, Math.min(1, pct / 100)) : 0;
+  }
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+}
+
+function parseCssColorAlpha(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const s = raw.trim().toLowerCase();
+  if (!s || s === 'transparent' || s === 'none' || CSS_KEYWORDS.has(s)) return 0;
+
+  if (s.startsWith('#')) {
+    const hex = s.slice(1);
+    if (hex.length === 3 || hex.length === 6) return 1;
+    if (hex.length === 4) {
+      const v = parseInt(hex[3] + hex[3], 16);
+      return Number.isFinite(v) ? v / 255 : 0;
+    }
+    if (hex.length === 8) {
+      const v = parseInt(hex.slice(6, 8), 16);
+      return Number.isFinite(v) ? v / 255 : 0;
+    }
+    return 0;
+  }
+
+  const parenOpen = s.indexOf('(');
+  const parenClose = s.lastIndexOf(')');
+  if (parenOpen > 0 && parenClose > parenOpen) {
+    const fn = s.slice(0, parenOpen).trim();
+    const inner = s.slice(parenOpen + 1, parenClose).trim();
+    if (!inner) return 0;
+    const slashIdx = inner.lastIndexOf('/');
+    if (slashIdx >= 0) {
+      return parseAlphaComponent(inner.slice(slashIdx + 1));
+    }
+    if (fn === 'rgba' || fn === 'hsla') {
+      const parts = inner.split(',');
+      if (parts.length >= 4) {
+        return parseAlphaComponent(parts[3]);
+      }
+    }
+    if (
+      fn === 'rgb' ||
+      fn === 'rgba' ||
+      fn === 'hsl' ||
+      fn === 'hsla' ||
+      fn === 'oklch' ||
+      fn === 'oklab' ||
+      fn === 'lab' ||
+      fn === 'lch' ||
+      fn === 'color'
+    ) {
+      return 1;
+    }
+    return 0;
+  }
+
+  // Named opaque CSS colors (e.g. "black", "white")
+  return /^[a-z]+$/.test(s) ? 1 : 0;
+}
+
+function isOpaqueOrNearOpaque(style: CSSStyleDeclaration | null): boolean {
+  if (!style) return false;
+  return parseCssColorAlpha(style.backgroundColor) >= 0.7;
 }
 
 export class HostAdapter {
@@ -522,45 +628,157 @@ export class HostAdapter {
 
   /**
    * Measures live viewport bounds of Zone A (Canvas Well: `conversationViewport` +
-   * `auxiliaryBar`), supporting single-rect or L-shaped multi-rect unions, sampling
-   * the native inset corner radius, and detecting whether `composer` floats over the well.
+   * `auxiliaryBar` + live right-side iframe/split pane beside `conversationViewport`),
+   * supporting single-rect or L-shaped multi-rect unions, sampling the native inset
+   * corner radius, and detecting whether `composer` floats over the well.
    * Returns `null` when no visible Zone A slots resolve so callers cleanly fall back
    * to a full-window Zone B plane.
    */
   measureZoneABounds(): ZoneABounds | null {
     try {
       const candidates: HTMLElement[] = [];
+      const candidateSet = new Set<HTMLElement>();
+      const pushCandidate = (el: HTMLElement | null) => {
+        if (!el || candidateSet.has(el) || el.closest(OWNED)) return;
+        candidateSet.add(el);
+        candidates.push(el);
+      };
+
       const viewport = this.getSlot('conversationViewport');
-      if (viewport) candidates.push(viewport);
+      pushCandidate(viewport);
       const aux = this.getSlot('auxiliaryBar');
-      if (aux && aux !== viewport) candidates.push(aux);
+      pushCandidate(aux);
 
       const visible: Array<{ el: HTMLElement; rect: BoxRect; style: CSSStyleDeclaration | null }> = [];
-      for (const el of candidates) {
+      const pushVisible = (el: HTMLElement): boolean => {
         const style = this.safeComputedStyle(el);
-        if (!isElementVisible(el, style)) continue;
+        if (!isElementVisible(el, style)) return false;
         const rect = safeRect(el);
-        if (!rect) continue;
+        if (!rect) return false;
         visible.push({ el, rect, style });
+        return true;
+      };
+
+      for (const el of candidates) {
+        pushVisible(el);
+      }
+
+      // If conversationViewport is visible, also detect live right-side plugin/Swarm iframes
+      // or large right-side split panes sitting beside the chat viewport.
+      const viewportEntry = viewport ? visible.find((v) => v.el === viewport) ?? null : null;
+      if (viewportEntry) {
+        const vpEl = viewportEntry.el;
+        const vpRect = viewportEntry.rect;
+        const shellEl = this.getSlot('shell');
+        const sidebarEl = this.getSlot('sidebar');
+        const sidebarRect =
+          sidebarEl && isElementVisible(sidebarEl, this.safeComputedStyle(sidebarEl))
+            ? safeRect(sidebarEl)
+            : null;
+        const composerEl = this.getSlot('composer');
+        const modalEl = this.getSlot('modalLayer');
+
+        const isValidRightPane = (el: HTMLElement, rect: BoxRect): boolean => {
+          if (el === this.doc.body || el === this.doc.documentElement || el === shellEl) return false;
+          if (el.closest(OWNED)) return false;
+          if (el === vpEl || el.contains(vpEl) || vpEl.contains(el)) return false;
+          if (composerEl && (el === composerEl || composerEl.contains(el) || el.contains(composerEl))) {
+            return false;
+          }
+          if (modalEl && (el === modalEl || modalEl.contains(el) || el.contains(modalEl))) {
+            return false;
+          }
+          if (rect.width < 200 || rect.height < 300) return false;
+          if (sidebarRect && rectsOverlap(rect, sidebarRect, 4)) return false;
+          // Must sit beside (to the right of) conversationViewport without overlapping it substantially.
+          if (rect.left < vpRect.left + vpRect.width - 24) return false;
+          const overlapY =
+            Math.min(rect.top + rect.height, vpRect.top + vpRect.height) -
+            Math.max(rect.top, vpRect.top);
+          return overlapY >= Math.min(rect.height, vpRect.height) * 0.5;
+        };
+
+        let foundRightPane = visible.some((v) => v.el !== vpEl);
+
+        // 1. Live cross-origin / plugin iframes (e.g. Swarm UI) sitting beside conversationViewport
+        for (const frame of this.doc.querySelectorAll<HTMLIFrameElement>('iframe')) {
+          if (frame.closest(OWNED)) continue;
+          const frameStyle = this.safeComputedStyle(frame);
+          if (!isElementVisible(frame, frameStyle)) continue;
+          const frameRect = safeRect(frame);
+          if (!frameRect || !isValidRightPane(frame, frameRect)) continue;
+
+          // Promote to the outermost right-side host container wrapping the iframe (up to 4 levels)
+          let hostContainer: HTMLElement = frame;
+          let cur = frame.parentElement;
+          for (let depth = 0; depth < 4 && cur; depth += 1) {
+            const pStyle = this.safeComputedStyle(cur);
+            const pRect = isElementVisible(cur, pStyle) ? safeRect(cur) : null;
+            if (!pRect || !isValidRightPane(cur, pRect)) break;
+            hostContainer = cur;
+            cur = cur.parentElement;
+          }
+
+          if (!candidateSet.has(hostContainer)) {
+            candidateSet.add(hostContainer);
+            if (pushVisible(hostContainer)) {
+              foundRightPane = true;
+            }
+          }
+        }
+
+        // 2. Fallback: large right-side split container sitting beside conversationViewport
+        if (!foundRightPane) {
+          let branch: HTMLElement | null = vpEl;
+          let parent = vpEl.parentElement;
+          for (let depth = 0; depth < 6 && parent && parent !== this.doc.body; depth += 1) {
+            let bestSibling: HTMLElement | null = null;
+            let bestArea = 0;
+            for (const child of Array.from(parent.children)) {
+              if (!(child instanceof HTMLElement) || child === branch) continue;
+              if (PROTECTED_CONTROL_TAGS.has(child.tagName)) continue;
+              if (child.tagName === 'HEADER' || child.tagName === 'FOOTER' || child.tagName === 'NAV') {
+                continue;
+              }
+              const st = this.safeComputedStyle(child);
+              if (!isElementVisible(child, st)) continue;
+              const r = safeRect(child);
+              if (!r || !isValidRightPane(child, r)) continue;
+              const area = r.width * r.height;
+              if (area > bestArea) {
+                bestArea = area;
+                bestSibling = child;
+              }
+            }
+            if (bestSibling && !candidateSet.has(bestSibling)) {
+              candidateSet.add(bestSibling);
+              pushVisible(bestSibling);
+              break;
+            }
+            branch = parent;
+            parent = parent.parentElement;
+          }
+        }
       }
 
       if (visible.length === 0) return null;
 
-      const wellElements = visible.map((v) => v.el);
-      let rects: BoxRect[];
-      if (visible.length === 1) {
-        rects = [visible[0].rect];
-      } else {
-        const a = visible[0].rect;
-        const b = visible[1].rect;
-        if (rectContains(a, b)) {
-          rects = [a];
-        } else if (rectContains(b, a)) {
-          rects = [b];
-        } else {
-          rects = [a, b];
-        }
+      // Collapse any candidate rect fully contained inside another candidate rect.
+      const deduped: Array<{ el: HTMLElement; rect: BoxRect; style: CSSStyleDeclaration | null }> = [];
+      for (let i = 0; i < visible.length; i += 1) {
+        const entry = visible[i];
+        const containedByOther = visible.some((other, j) => {
+          if (i === j) return false;
+          if (!rectContains(other.rect, entry.rect)) return false;
+          // Break exact-equality ties by keeping the earlier entry.
+          if (rectContains(entry.rect, other.rect)) return j < i;
+          return true;
+        });
+        if (!containedByOther) deduped.push(entry);
       }
+
+      const wellElements = visible.map((v) => v.el);
+      const rects = deduped.map((v) => v.rect);
 
       // Sample native inset corner radius from visible well elements
       let maxPositiveRadius = -1;
@@ -603,6 +821,113 @@ export class HostAdapter {
       };
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Collects structural host containers, their ancestor chain up to `document.body`,
+   * and large opaque/near-opaque layout wrappers (`width >= 180 && height >= 40`) so
+   * `theme-optics` can transparentize opaque host fills while Plane 0 Stage is active.
+   * Never returns Apogee-owned elements, `composer`, `modalLayer`, interactive controls,
+   * code blocks, or small cards/bubbles.
+   */
+  collectOpaqueBackdropContainers(): HTMLElement[] {
+    const out = new Set<HTMLElement>();
+    try {
+      const body = this.doc.body;
+      if (!body) return [];
+
+      const composer = this.getSlot('composer');
+      const modalLayer = this.getSlot('modalLayer');
+      const viewport = this.getSlot('conversationViewport');
+      const viewportRect = viewport ? safeRect(viewport) : null;
+
+      const isProtected = (el: HTMLElement): boolean => {
+        if (el === body || el === this.doc.documentElement) return true;
+        if (el.closest(OWNED) !== null) return true;
+        if (composer && (el === composer || composer.contains(el))) return true;
+        if (modalLayer && (el === modalLayer || modalLayer.contains(el))) return true;
+        if (PROTECTED_CONTROL_TAGS.has(el.tagName)) return true;
+        if (el.closest(STAGE_CLEAR_PROTECTED_ANCESTOR_SEL) !== null) return true;
+        return false;
+      };
+
+      const addWithAncestors = (el: HTMLElement | null) => {
+        let cur: HTMLElement | null = el;
+        while (cur && cur !== body && cur !== this.doc.documentElement) {
+          if (!isProtected(cur)) {
+            out.add(cur);
+          }
+          cur = cur.parentElement;
+        }
+      };
+
+      // 1. Matched structural slots + their ancestor chains up to document.body
+      for (const slotId of BACKDROP_SLOTS) {
+        addWithAncestors(this.getSlot(slotId));
+      }
+      const zoneA = this.measureZoneABounds();
+      if (zoneA) {
+        for (const wellEl of zoneA.wellElements) {
+          addWithAncestors(wellEl);
+        }
+      }
+
+      // 2. Bounded BFS for large opaque/near-opaque structural layout wrappers
+      const queue: Array<{ el: HTMLElement; depth: number }> = [];
+      for (const child of Array.from(body.children)) {
+        if (child instanceof HTMLElement) {
+          queue.push({ el: child, depth: 1 });
+        }
+      }
+
+      let visited = 0;
+      const MAX_VISITED = 600;
+      const MAX_DEPTH = 10;
+
+      while (queue.length > 0 && visited < MAX_VISITED) {
+        const next = queue.shift();
+        if (!next) break;
+        const { el, depth } = next;
+        visited += 1;
+
+        if (isProtected(el)) continue;
+        if (el.matches(CARD_OR_BUBBLE_SEL) || el.closest(CARD_OR_BUBBLE_SEL) !== null) continue;
+
+        const style = this.safeComputedStyle(el);
+        if (!isElementVisible(el, style)) continue;
+
+        if (LAYOUT_CONTAINER_TAGS.has(el.tagName)) {
+          const alreadyStamped = el.getAttribute('data-apogee-stage-clear') === '1';
+          if (alreadyStamped || isOpaqueOrNearOpaque(style)) {
+            const rect = safeRect(el);
+            if (rect && rect.width >= 180 && rect.height >= 40) {
+              const isSmallNestedCard =
+                viewport !== null &&
+                el !== viewport &&
+                viewport.contains(el) &&
+                rect.height < 200 &&
+                (samplePositiveRadius(style, 1, 64) !== null ||
+                  (viewportRect !== null && rect.width < viewportRect.width * 0.85));
+              if (!isSmallNestedCard) {
+                out.add(el);
+              }
+            }
+          }
+        }
+
+        if (depth < MAX_DEPTH) {
+          for (const child of Array.from(el.children)) {
+            if (child instanceof HTMLElement && LAYOUT_CONTAINER_TAGS.has(child.tagName)) {
+              queue.push({ el: child, depth: depth + 1 });
+            }
+          }
+        }
+      }
+
+      return Array.from(out);
+    } catch {
+      return Array.from(out);
     }
   }
 

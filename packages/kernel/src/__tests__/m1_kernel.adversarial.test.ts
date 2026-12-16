@@ -408,6 +408,92 @@ describe('M1 Adversarial: HostAdapter.measureZoneABounds()', () => {
     expect(bounds!.rects).toEqual([{ top: 40, left: 240, width: 900, height: 700 }]);
     expect(bounds!.insetRadiusPx).toBe(0);
   });
+
+  it('includes live right-side plugin iframe host container in Zone A while ignoring left sidebar and owned iframes', () => {
+    const shell = document.createElement('div');
+    shell.setAttribute('data-testid', 'workbench-shell');
+    mockRect(shell, { top: 0, left: 0, width: 1440, height: 900 });
+
+    const sidebar = document.createElement('aside');
+    sidebar.setAttribute('data-testid', 'sidebar-split');
+    mockRect(sidebar, { top: 38, left: 0, width: 240, height: 862 });
+
+    const viewport = document.createElement('div');
+    viewport.setAttribute('data-testid', 'conversation-view');
+    mockRect(viewport, { top: 38, left: 240, width: 640, height: 850 });
+
+    const rightPaneWrap = document.createElement('div');
+    mockRect(rightPaneWrap, { top: 38, left: 888, width: 540, height: 850 });
+    const swarmIframe = document.createElement('iframe');
+    mockRect(swarmIframe, { top: 72, left: 888, width: 540, height: 816 });
+    rightPaneWrap.appendChild(swarmIframe);
+
+    const ownedWrap = document.createElement('div');
+    ownedWrap.setAttribute('data-apogee-owned', '1');
+    const ownedIframe = document.createElement('iframe');
+    mockRect(ownedIframe, { top: 38, left: 900, width: 400, height: 700 });
+    ownedWrap.appendChild(ownedIframe);
+
+    shell.append(sidebar, viewport, rightPaneWrap);
+    document.body.append(shell, ownedWrap);
+
+    const adapter = new HostAdapter(document);
+    const bounds = adapter.measureZoneABounds();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.rects).toEqual([
+      { top: 38, left: 240, width: 640, height: 850 },
+      { top: 38, left: 888, width: 540, height: 850 },
+    ]);
+    expect(bounds!.wellElements).toEqual([viewport, rightPaneWrap]);
+  });
+
+  it('collectOpaqueBackdropContainers() includes slots, ancestors, and opaque layout wrappers while protecting composer/controls/cards/owned', () => {
+    const rootApp = document.createElement('div');
+    rootApp.id = 'root';
+    rootApp.style.backgroundColor = 'rgb(12, 13, 18)';
+    mockRect(rootApp, { top: 0, left: 0, width: 1440, height: 900 });
+
+    const shell = document.createElement('div');
+    shell.setAttribute('data-testid', 'workbench-shell');
+    mockRect(shell, { top: 0, left: 0, width: 1440, height: 900 });
+
+    const opaquePane = document.createElement('div');
+    opaquePane.style.backgroundColor = 'rgba(18, 20, 26, 0.95)';
+    mockRect(opaquePane, { top: 40, left: 240, width: 600, height: 700 });
+
+    const composer = document.createElement('div');
+    composer.setAttribute('data-testid', 'agent-input-box');
+    composer.style.backgroundColor = 'rgb(24, 27, 36)';
+    mockRect(composer, { top: 750, left: 260, width: 560, height: 110 });
+
+    const btn = document.createElement('button');
+    btn.style.backgroundColor = 'rgb(91, 140, 255)';
+    mockRect(btn, { top: 760, left: 700, width: 200, height: 44 });
+
+    const card = document.createElement('div');
+    card.setAttribute('data-testid', 'message-card');
+    card.style.backgroundColor = 'rgb(24, 27, 36)';
+    mockRect(card, { top: 100, left: 260, width: 500, height: 120 });
+
+    const owned = document.createElement('div');
+    owned.setAttribute('data-apogee-owned', '1');
+    owned.style.backgroundColor = 'rgb(0, 0, 0)';
+    mockRect(owned, { top: 0, left: 0, width: 1440, height: 900 });
+
+    shell.append(opaquePane, composer, btn, card);
+    rootApp.appendChild(shell);
+    document.body.append(rootApp, owned);
+
+    const adapter = new HostAdapter(document);
+    const targets = adapter.collectOpaqueBackdropContainers();
+    expect(targets).toContain(rootApp);
+    expect(targets).toContain(shell);
+    expect(targets).toContain(opaquePane);
+    expect(targets).not.toContain(composer);
+    expect(targets).not.toContain(btn);
+    expect(targets).not.toContain(card);
+    expect(targets).not.toContain(owned);
+  });
 });
 
 describe('M1 Adversarial: LocalFontLoader', () => {

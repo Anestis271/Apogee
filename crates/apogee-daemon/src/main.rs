@@ -2,7 +2,7 @@ mod worker;
 
 use apogee_cdp::{
     CdpSession, DiscoveredTarget, HostFsmState, TargetRole, classify_target_with_dev_origin,
-    discover_active_endpoint, discover_active_port, list_discovered_targets_with_dev_origin,
+    discover_active_endpoint, discover_active_port, list_raw_targets,
 };
 use apogee_daemon::activity::WindowActivityAggregator;
 use apogee_daemon::fonts::{build_font_manifest_response, build_font_response};
@@ -450,6 +450,7 @@ async fn run_cdp_supervisor(
     let mut fsm = HostFsmState::Idle;
     let mut browser_conn: Option<(String, Arc<CdpSession>)> = None;
     let dev_host_origin = std::env::var("APOGEE_DEV_HOST_ORIGIN").ok();
+    let mut logged_unmatched_port: Option<u16> = None;
 
     loop {
         if *shutdown_rx.borrow() {
@@ -459,17 +460,35 @@ async fn run_cdp_supervisor(
         if let Some(endpoint) = discover_active_endpoint() {
             let mut merged: HashMap<String, DiscoveredTarget> = HashMap::new();
             let mut discovery_ok = false;
+            let mut seen_raw_ids: HashSet<String> = HashSet::new();
+            let mut unmatched_samples: Vec<String> = Vec::new();
 
-            if let Ok(direct_targets) = list_discovered_targets_with_dev_origin(
-                endpoint.port,
-                Some(&gateway_origin),
-                dev_host_origin.as_deref(),
-            )
-            .await
-            {
+            if let Ok(direct_raw) = list_raw_targets(endpoint.port).await {
                 discovery_ok = true;
-                for t in direct_targets {
-                    merged.insert(t.id.clone(), t);
+                for raw in direct_raw {
+                    let is_new = seen_raw_ids.insert(raw.id.clone());
+                    if let Some(role) = classify_target_with_dev_origin(
+                        &raw,
+                        Some(&gateway_origin),
+                        dev_host_origin.as_deref(),
+                    ) {
+                        merged.insert(
+                            raw.id.clone(),
+                            DiscoveredTarget {
+                                id: raw.id,
+                                target_type: raw.target_type,
+                                title: raw.title,
+                                url: raw.url,
+                                role,
+                                web_socket_debugger_url: raw.web_socket_debugger_url,
+                            },
+                        );
+                    } else if is_new && unmatched_samples.len() < 4 {
+                        unmatched_samples.push(format!(
+                            "[{}] {:?} ({})",
+                            raw.target_type, raw.title, raw.url
+                        ));
+                    }
                 }
             }
 
@@ -503,6 +522,7 @@ async fn run_cdp_supervisor(
                             discovery_ok = true;
                             active_browser_session = Some(Arc::clone(&bs));
                             for raw in raw_targets {
+                                let is_new = seen_raw_ids.insert(raw.id.clone());
                                 if let Some(role) = classify_target_with_dev_origin(
                                     &raw,
                                     Some(&gateway_origin),
@@ -516,6 +536,11 @@ async fn run_cdp_supervisor(
                                         role,
                                         web_socket_debugger_url: raw.web_socket_debugger_url,
                                     });
+                                } else if is_new && unmatched_samples.len() < 4 {
+                                    unmatched_samples.push(format!(
+                                        "[{}] {:?} ({})",
+                                        raw.target_type, raw.title, raw.url
+                                    ));
                                 }
                             }
                         }
@@ -529,6 +554,19 @@ async fn run_cdp_supervisor(
 
             if discovery_ok {
                 fsm = fsm.on_discovered();
+                if merged.is_empty() && !seen_raw_ids.is_empty() {
+                    if logged_unmatched_port != Some(endpoint.port) {
+                        info!(
+                            port = endpoint.port,
+                            raw_targets = seen_raw_ids.len(),
+                            sample = %unmatched_samples.join("; "),
+                            "CDP targets discovered on port, but 0 matched attach allowlist"
+                        );
+                        logged_unmatched_port = Some(endpoint.port);
+                    }
+                } else if !merged.is_empty() {
+                    logged_unmatched_port = None;
+                }
                 let live_ids: HashSet<String> = merged.keys().cloned().collect();
                 {
                     let mut guard = attached_targets.lock().await;
@@ -630,11 +668,13 @@ async fn run_cdp_supervisor(
             } else {
                 attached_targets.lock().await.clear();
                 browser_conn = None;
+                logged_unmatched_port = None;
                 fsm = fsm.on_failure();
             }
         } else {
             attached_targets.lock().await.clear();
             browser_conn = None;
+            logged_unmatched_port = None;
             fsm = fsm.on_failure();
         }
 

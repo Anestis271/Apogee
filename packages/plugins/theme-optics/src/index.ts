@@ -191,6 +191,33 @@ function roundedRectSubpath(rect: BoxRect, radiusPx: number): string {
   return `M ${x1} ${y} H ${x2} A ${r} ${r} 0 0 1 ${xEnd} ${y1} V ${y2} A ${r} ${r} 0 0 1 ${x2} ${yEnd} H ${x1} A ${r} ${r} 0 0 1 ${x} ${y2} V ${y1} A ${r} ${r} 0 0 1 ${x1} ${y} Z`;
 }
 
+function trimRectAgainst(a: BoxRect, b: BoxRect): BoxRect | null {
+  const overlapX = Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left);
+  const overlapY = Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top);
+  if (overlapX <= 0 || overlapY <= 0) {
+    return b;
+  }
+
+  // Trim the narrower overlap axis from rect `b` so the two rects remain disjoint.
+  if (overlapX <= overlapY) {
+    if (b.left >= a.left) {
+      const nextLeft = a.left + a.width;
+      const nextWidth = b.left + b.width - nextLeft;
+      return nextWidth > 0.5 ? { ...b, left: nextLeft, width: nextWidth } : null;
+    }
+    const nextWidth = a.left - b.left;
+    return nextWidth > 0.5 ? { ...b, width: nextWidth } : null;
+  }
+
+  if (b.top >= a.top) {
+    const nextTop = a.top + a.height;
+    const nextHeight = b.top + b.height - nextTop;
+    return nextHeight > 0.5 ? { ...b, top: nextTop, height: nextHeight } : null;
+  }
+  const nextHeight = a.top - b.top;
+  return nextHeight > 0.5 ? { ...b, height: nextHeight } : null;
+}
+
 /**
  * Ensures multi-rect Zone A unions never self-overlap so `clip-path: path(evenodd, ...)`
  * cutouts on `#apogee-plane-shell` remain geometrically disjoint.
@@ -199,31 +226,18 @@ function normalizeDisjointRects(rects: readonly BoxRect[]): BoxRect[] {
   const valid = rects.filter((r) => r.width > 0.5 && r.height > 0.5);
   if (valid.length <= 1) return valid;
 
-  const [a, b] = valid;
-  const overlapX = Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left);
-  const overlapY = Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top);
-  if (overlapX <= 0 || overlapY <= 0) {
-    return [a, b];
-  }
-
-  // Trim the narrower overlap axis from rect `b` so the two rects remain disjoint.
-  if (overlapX <= overlapY) {
-    if (b.left >= a.left) {
-      const nextLeft = a.left + a.width;
-      const nextWidth = b.left + b.width - nextLeft;
-      return nextWidth > 0.5 ? [a, { ...b, left: nextLeft, width: nextWidth }] : [a];
+  const accepted: BoxRect[] = [valid[0]];
+  for (let i = 1; i < valid.length; i += 1) {
+    let candidate: BoxRect | null = valid[i];
+    for (const existing of accepted) {
+      if (!candidate) break;
+      candidate = trimRectAgainst(existing, candidate);
     }
-    const nextWidth = a.left - b.left;
-    return nextWidth > 0.5 ? [a, { ...b, width: nextWidth }] : [a];
+    if (candidate && candidate.width > 0.5 && candidate.height > 0.5) {
+      accepted.push(candidate);
+    }
   }
-
-  if (b.top >= a.top) {
-    const nextTop = a.top + a.height;
-    const nextHeight = b.top + b.height - nextTop;
-    return nextHeight > 0.5 ? [a, { ...b, top: nextTop, height: nextHeight }] : [a];
-  }
-  const nextHeight = a.top - b.top;
-  return nextHeight > 0.5 ? [a, { ...b, height: nextHeight }] : [a];
+  return accepted;
 }
 
 function ensureStyleElement(doc: Document): HTMLStyleElement {
@@ -317,6 +331,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     const styleEl = ensureStyleElement(doc);
 
     const stampedSurfaces = new Set<HTMLElement>();
+    const stampedStageClear = new Set<HTMLElement>();
     const mirroredDocs = new Set<Document>();
 
     let latestCfg: ApogeeConfig = ctx.getConfig();
@@ -571,11 +586,43 @@ const themeOpticsPlugin: ApogeePlugin = {
       );
     };
 
+    const clearStageBackdropMarkers = () => {
+      for (const el of stampedStageClear) {
+        if (el.isConnected) {
+          el.removeAttribute('data-apogee-stage-clear');
+        }
+      }
+      stampedStageClear.clear();
+    };
+
+    const applyStageBackdropMarkers = (targets: readonly HTMLElement[]) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
+        clearStageBackdropMarkers();
+        return;
+      }
+      const nextSet = new Set(targets);
+      for (const prev of Array.from(stampedStageClear)) {
+        if (!nextSet.has(prev)) {
+          if (prev.isConnected) {
+            prev.removeAttribute('data-apogee-stage-clear');
+          }
+          stampedStageClear.delete(prev);
+        }
+      }
+      for (const el of nextSet) {
+        if (el.getAttribute('data-apogee-stage-clear') !== '1') {
+          el.setAttribute('data-apogee-stage-clear', '1');
+        }
+        stampedStageClear.add(el);
+      }
+    };
+
     const removeDualZonePlanes = () => {
       stopBlurLoop();
       detachWellResizeObservers();
       detachStageObserver();
       clearFloatingComposer();
+      clearStageBackdropMarkers();
       planeShell?.root.remove();
       planeWell?.root.remove();
       planeShell = null;
@@ -686,6 +733,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         if (signal.aborted || !latestCfg.wallpaper.enabled) return;
 
         const bounds = ctx.host.measureZoneABounds();
+        const clearTargets = ctx.host.collectOpaqueBackdropContainers();
         const vw = Math.max(window.innerWidth || 0, doc.documentElement.clientWidth || 0);
         const vh = Math.max(window.innerHeight || 0, doc.documentElement.clientHeight || 0);
 
@@ -695,6 +743,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           if (signal.aborted || !latestCfg.wallpaper.enabled) return;
           ensureDualZonePlanes();
           applyZoneAGeometry(bounds, vw, vh);
+          applyStageBackdropMarkers(clearTargets);
         });
       });
     };
@@ -865,6 +914,7 @@ const themeOpticsPlugin: ApogeePlugin = {
               ensureDualZonePlanes();
               syncGpuBlurPipeline();
             });
+            scheduleZoneASync();
           }
         },
         signal

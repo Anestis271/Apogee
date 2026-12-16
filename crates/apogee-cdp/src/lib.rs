@@ -202,6 +202,28 @@ fn is_strict_loopback_http(url: &str) -> bool {
     }
 }
 
+fn is_strict_ipv4_loopback_http_with_port(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let Some((host, port_part)) = authority.split_once(':') else {
+        return false;
+    };
+    if host != "127.0.0.1" || port_part.contains(':') {
+        return false;
+    }
+    parse_strict_port(port_part).is_some()
+}
+
+fn is_antigravity_workbench_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed == "Antigravity" || trimmed.ends_with(" - Antigravity")
+}
+
 fn is_local_workbench_url(url: &str) -> bool {
     url.starts_with("vscode-file://") || url.starts_with("app://") || url.starts_with("file://")
 }
@@ -242,7 +264,9 @@ fn is_local_subpanel_scheme(url: &str) -> bool {
 /// Security invariant: NEVER inject the Apogee loopback session token into external internet
 /// origins, arbitrary `http(s)://localhost:*` pages (e.g., Antigravity's built-in Browser previewing
 /// third-party local dev servers), or DevTools/extension internals. Loopback HTTP origins are only
-/// accepted when explicitly allowlisted via `dev_host_origin` (`APOGEE_DEV_HOST_ORIGIN`).
+/// accepted when explicitly allowlisted via `dev_host_origin` (`APOGEE_DEV_HOST_ORIGIN`), OR for
+/// live Antigravity primary workbench `page` windows served on strict IPv4 `http://127.0.0.1:<port>/...`
+/// whose window title is `"Antigravity"` or ends with `" - Antigravity"`.
 pub fn classify_target_with_dev_origin(
     t: &CdpTarget,
     gateway_origin: Option<&str>,
@@ -258,13 +282,16 @@ pub fn classify_target_with_dev_origin(
         return None;
     }
 
-    let trusted_workbench = is_local_workbench_url(&url) || is_allowed_dev_origin(&url, dev_host_origin);
+    let trusted_workbench =
+        is_local_workbench_url(&url) || is_allowed_dev_origin(&url, dev_host_origin);
+    let live_antigravity_page =
+        is_strict_ipv4_loopback_http_with_port(&url) && is_antigravity_workbench_title(&t.title);
 
     match t.target_type.as_str() {
         "page" => {
             if is_local_subpanel_scheme(&url) {
                 Some(TargetRole::SubPanel)
-            } else if trusted_workbench {
+            } else if trusted_workbench || live_antigravity_page {
                 Some(TargetRole::Primary)
             } else {
                 None
@@ -328,7 +355,21 @@ pub fn discover_active_port() -> Option<u16> {
     discover_active_endpoint().map(|ep| ep.port)
 }
 
+fn parse_content_length(headers: &[u8]) -> Option<usize> {
+    let text = std::str::from_utf8(headers).ok()?;
+    for line in text.split("\r\n").skip(1) {
+        if let Some((name, value)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
+        {
+            return value.trim().parse::<usize>().ok();
+        }
+    }
+    None
+}
+
 /// Minimal zero-TLS HTTP/1.1 loopback GET to `http://127.0.0.1:<port>/json/list`.
+/// Stops reading immediately once `Content-Length` bytes of body are received so Chromium's
+/// keep-alive CDP HTTP server never stalls on EOF.
 async fn fetch_json_list(port: u16) -> Result<Vec<CdpTarget>, CdpError> {
     let mut stream = tokio::time::timeout(
         Duration::from_secs(2),
@@ -347,17 +388,55 @@ async fn fetch_json_list(port: u16) -> Result<Vec<CdpTarget>, CdpError> {
         .map_err(|e| CdpError::Transport(e.to_string()))?;
 
     let mut buf = Vec::with_capacity(8192);
-    tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut buf))
-        .await
-        .map_err(|_| CdpError::Timeout(Duration::from_secs(3)))?
-        .map_err(|e| CdpError::Transport(e.to_string()))?;
+    let mut tmp = [0u8; 4096];
+    let mut header_end: Option<usize> = None;
+    let mut content_length: Option<usize> = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
 
-    let split = buf
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| CdpError::Transport("malformed HTTP response from CDP".into()))?;
-    let body = &buf[split + 4..];
+    loop {
+        if let (Some(body_start), Some(len)) = (header_end, content_length)
+            && buf.len() >= body_start.saturating_add(len)
+        {
+            break;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(CdpError::Timeout(Duration::from_secs(3)));
+        }
+        let remaining = deadline - now;
+        let n = tokio::time::timeout(remaining, stream.read(&mut tmp))
+            .await
+            .map_err(|_| CdpError::Timeout(Duration::from_secs(3)))?
+            .map_err(|e| CdpError::Transport(e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if header_end.is_none()
+            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            content_length = parse_content_length(&buf[..pos]);
+            header_end = Some(pos + 4);
+        }
+    }
+
+    let body_start =
+        header_end.ok_or_else(|| CdpError::Transport("malformed HTTP response from CDP".into()))?;
+    let body = match content_length {
+        Some(len) => {
+            let end = body_start.saturating_add(len);
+            if buf.len() < end {
+                return Err(CdpError::Transport("truncated HTTP response from CDP".into()));
+            }
+            &buf[body_start..end]
+        }
+        None => &buf[body_start..],
+    };
     serde_json::from_slice(body).map_err(|e| CdpError::Transport(e.to_string()))
+}
+
+pub async fn list_raw_targets(port: u16) -> Result<Vec<CdpTarget>, CdpError> {
+    fetch_json_list(port).await
 }
 
 pub async fn list_eligible_targets(port: u16) -> Result<Vec<CdpTarget>, CdpError> {
