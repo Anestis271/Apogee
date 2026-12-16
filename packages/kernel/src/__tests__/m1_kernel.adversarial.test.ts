@@ -1327,3 +1327,313 @@ describe('M1 Adversarial: HostAdapter Zone A CornerRadii, Welcome Fallback, Nati
     }
   });
 });
+
+describe('M1 Adversarial: HostAdapter Collectors, Portals, Window Controls & Owned Isolation', () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  const OWNED_MARKERS: ReadonlyArray<{ id?: string; attr?: boolean }> = [
+    { attr: true },
+    { id: 'apogee-stage-root' },
+    { id: 'apogee-bg-stage' },
+    { id: 'apogee-plane-well' },
+    { id: 'apogee-plane-shell' },
+    { id: 'apogee-console-root' },
+  ];
+
+  it('collectBackdropRootBlockers() & collectRowMaskOverlays() collect valid host targets and exclude unmasked, hidden, and Apogee-owned nodes', () => {
+    const maskedList = document.createElement('div');
+    maskedList.setAttribute('data-testid', 'conversation-list-sidebar');
+    maskedList.style.maskImage = 'linear-gradient(black 80%, transparent)';
+
+    const unmaskedList = document.createElement('div');
+    unmaskedList.setAttribute('data-testid', 'conversation-list-sidebar');
+    unmaskedList.style.maskImage = 'none';
+
+    const hiddenMaskedList = document.createElement('div');
+    hiddenMaskedList.setAttribute('data-testid', 'conversation-list-sidebar');
+    hiddenMaskedList.style.maskImage = 'linear-gradient(black, transparent)';
+    hiddenMaskedList.style.display = 'none';
+
+    const alreadyUnblockedList = document.createElement('div');
+    alreadyUnblockedList.setAttribute('data-testid', 'conversation-list-sidebar');
+    alreadyUnblockedList.setAttribute('data-apogee-backdrop-unblock', '1');
+
+    const sidebarRow = document.createElement('div');
+    sidebarRow.setAttribute('data-testid', 'conversation-row-sidebar');
+    const rowActions = document.createElement('div');
+    rowActions.className = 'agy-row-actions';
+    const rowShortcutClass = document.createElement('div');
+    rowShortcutClass.className = 'agy-row-shortcut-badge';
+    const rowShortcutTid = document.createElement('div');
+    rowShortcutTid.setAttribute('data-testid', 'sidebar-row-shortcut-badge');
+    sidebarRow.append(rowActions, rowShortcutClass, rowShortcutTid);
+
+    const historyRow = document.createElement('div');
+    historyRow.setAttribute('data-testid', 'conversation-row-history');
+    const historyActions = document.createElement('div');
+    historyActions.className = 'agy-row-actions';
+    historyRow.appendChild(historyActions);
+
+    const strayActions = document.createElement('div');
+    strayActions.className = 'agy-row-actions';
+
+    const ownedTraps: HTMLElement[] = [];
+    for (const marker of OWNED_MARKERS) {
+      const container = document.createElement('div');
+      if (marker.attr) container.setAttribute('data-apogee-owned', '1');
+      if (marker.id) container.id = marker.id;
+
+      const ownedList = document.createElement('div');
+      ownedList.setAttribute('data-testid', 'conversation-list-sidebar');
+      ownedList.style.maskImage = 'linear-gradient(black, transparent)';
+      ownedList.setAttribute('data-apogee-backdrop-unblock', '1');
+
+      const ownedRow = document.createElement('div');
+      ownedRow.setAttribute('data-testid', 'conversation-row-sidebar');
+      const ownedAct = document.createElement('div');
+      ownedAct.className = 'agy-row-actions';
+      const ownedBadge = document.createElement('div');
+      ownedBadge.className = 'agy-row-shortcut-badge';
+      ownedRow.append(ownedAct, ownedBadge);
+
+      container.append(ownedList, ownedRow);
+      document.body.appendChild(container);
+      ownedTraps.push(container, ownedList, ownedRow, ownedAct, ownedBadge);
+    }
+
+    document.body.append(
+      maskedList,
+      unmaskedList,
+      hiddenMaskedList,
+      alreadyUnblockedList,
+      sidebarRow,
+      historyRow,
+      strayActions
+    );
+
+    const adapter = new HostAdapter(document);
+    const blockers = adapter.collectBackdropRootBlockers();
+    expect(blockers).toContain(maskedList);
+    expect(blockers).toContain(alreadyUnblockedList);
+    expect(blockers).not.toContain(unmaskedList);
+    expect(blockers).not.toContain(hiddenMaskedList);
+
+    const rowMasks = adapter.collectRowMaskOverlays();
+    expect(rowMasks).toContain(rowActions);
+    expect(rowMasks).toContain(rowShortcutClass);
+    expect(rowMasks).toContain(rowShortcutTid);
+    expect(rowMasks).toContain(historyActions);
+    expect(rowMasks).not.toContain(strayActions);
+
+    for (const trap of ownedTraps) {
+      expect(blockers).not.toContain(trap);
+      expect(rowMasks).not.toContain(trap);
+    }
+  });
+
+  it('collectOpaqueChromePatches() clears opaque window-controls-reserve & custom-window-controls containers without touching window-control buttons', () => {
+    const reserve = document.createElement('div');
+    reserve.setAttribute('data-testid', 'window-controls-reserve');
+    reserve.style.backgroundColor = 'rgb(18, 20, 26)';
+
+    const reserveInnerWrap = document.createElement('div');
+    reserveInnerWrap.style.backgroundColor = 'rgb(22, 24, 30)';
+    reserve.appendChild(reserveInnerWrap);
+
+    const customControls = document.createElement('div');
+    customControls.setAttribute('data-testid', 'custom-window-controls');
+    customControls.style.backgroundColor = 'rgba(18, 20, 26, 0.95)';
+
+    const minBtn = document.createElement('button');
+    minBtn.setAttribute('data-testid', 'window-control-minimize');
+    minBtn.style.backgroundColor = 'rgb(40, 44, 52)';
+
+    const maxBtn = document.createElement('button');
+    maxBtn.setAttribute('data-testid', 'window-control-maximize');
+    maxBtn.style.backgroundColor = 'rgb(40, 44, 52)';
+
+    const closeBtn = document.createElement('button');
+    closeBtn.setAttribute('data-testid', 'window-control-close');
+    closeBtn.style.backgroundColor = 'rgb(232, 17, 35)';
+
+    const btnWrapper = document.createElement('div');
+    btnWrapper.style.backgroundColor = 'rgb(18, 20, 26)';
+    btnWrapper.append(minBtn, maxBtn, closeBtn);
+    customControls.appendChild(btnWrapper);
+
+    // Direct child buttons inside custom-window-controls too
+    const directCloseBtn = document.createElement('button');
+    directCloseBtn.setAttribute('data-testid', 'window-control-close');
+    directCloseBtn.style.backgroundColor = 'rgb(232, 17, 35)';
+    customControls.appendChild(directCloseBtn);
+
+    // Transparent reserve without data-apogee-chrome-clear should NOT be included
+    const transparentReserve = document.createElement('div');
+    transparentReserve.setAttribute('data-testid', 'window-controls-reserve');
+    transparentReserve.style.backgroundColor = 'transparent';
+
+    // Owned window controls trap
+    const ownedShell = document.createElement('div');
+    ownedShell.id = 'apogee-console-root';
+    const ownedReserve = document.createElement('div');
+    ownedReserve.setAttribute('data-testid', 'window-controls-reserve');
+    ownedReserve.style.backgroundColor = 'rgb(0, 0, 0)';
+    ownedShell.appendChild(ownedReserve);
+
+    document.body.append(reserve, customControls, transparentReserve, ownedShell);
+
+    const adapter = new HostAdapter(document);
+    const patches = adapter.collectOpaqueChromePatches();
+
+    expect(patches).toContain(reserve);
+    expect(patches).toContain(reserveInnerWrap);
+    expect(patches).toContain(customControls);
+    expect(patches).toContain(btnWrapper);
+
+    expect(patches).not.toContain(minBtn);
+    expect(patches).not.toContain(maxBtn);
+    expect(patches).not.toContain(closeBtn);
+    expect(patches).not.toContain(directCloseBtn);
+    expect(patches).not.toContain(transparentReserve);
+    expect(patches).not.toContain(ownedShell);
+    expect(patches).not.toContain(ownedReserve);
+  });
+
+  it('collectElevatedSurfacePopovers() & getPortalObservationRoots() return nested menus and portal roots while excluding hidden & Apogee-owned nodes', () => {
+    const basePortal = document.createElement('div');
+    basePortal.setAttribute('data-base-ui-portal', '');
+
+    const outerMenu = document.createElement('div');
+    outerMenu.setAttribute('role', 'menu');
+    // Simulate static menu already stamped in a prior pass whose CSS flipped position to relative
+    outerMenu.setAttribute('data-apogee-popover-static', '1');
+    outerMenu.style.position = 'relative';
+
+    const childSubmenu = document.createElement('div');
+    childSubmenu.setAttribute('role', 'menu');
+    // Static positioning by default
+
+    const hiddenSubmenu = document.createElement('div');
+    hiddenSubmenu.setAttribute('role', 'menu');
+    hiddenSubmenu.style.display = 'none';
+
+    outerMenu.append(childSubmenu, hiddenSubmenu);
+    basePortal.appendChild(outerMenu);
+
+    const radixPortal = document.createElement('div');
+    radixPortal.setAttribute('data-radix-portal', '');
+    const listbox = document.createElement('div');
+    listbox.setAttribute('role', 'listbox');
+    listbox.style.position = 'fixed';
+    radixPortal.appendChild(listbox);
+
+    const floatingPortal = document.createElement('div');
+    floatingPortal.setAttribute('data-floating-ui-portal', '');
+
+    const modalRoot = document.createElement('div');
+    modalRoot.setAttribute('data-testid', 'modal-root');
+
+    const ownedNodes: HTMLElement[] = [];
+    for (const marker of OWNED_MARKERS) {
+      const ownedPortal = document.createElement('div');
+      if (marker.attr) ownedPortal.setAttribute('data-apogee-owned', '1');
+      if (marker.id) ownedPortal.id = marker.id;
+      ownedPortal.setAttribute('data-base-ui-portal', '');
+
+      const ownedMenu = document.createElement('div');
+      ownedMenu.setAttribute('role', 'menu');
+      const ownedModal = document.createElement('div');
+      ownedModal.setAttribute('data-testid', 'modal-root');
+      ownedPortal.append(ownedMenu, ownedModal);
+      document.body.appendChild(ownedPortal);
+      ownedNodes.push(ownedPortal, ownedMenu, ownedModal);
+    }
+
+    document.body.append(basePortal, radixPortal, floatingPortal, modalRoot);
+
+    const adapter = new HostAdapter(document);
+    const popovers = adapter.collectElevatedSurfacePopovers();
+    const popoverEls = popovers.map((p) => p.el);
+
+    expect(popoverEls).toContain(outerMenu);
+    expect(popoverEls).toContain(childSubmenu);
+    expect(popoverEls).toContain(listbox);
+    expect(popoverEls).not.toContain(hiddenSubmenu);
+
+    expect(popovers.find((p) => p.el === outerMenu)?.isStatic).toBe(true);
+    expect(popovers.find((p) => p.el === childSubmenu)?.isStatic).toBe(true);
+    expect(popovers.find((p) => p.el === listbox)?.isStatic).toBe(false);
+
+    const portalRoots = adapter.getPortalObservationRoots();
+    expect(portalRoots).toContain(basePortal);
+    expect(portalRoots).toContain(radixPortal);
+    expect(portalRoots).toContain(floatingPortal);
+    expect(portalRoots).toContain(modalRoot);
+
+    for (const owned of ownedNodes) {
+      expect(popoverEls).not.toContain(owned);
+      expect(portalRoots).not.toContain(owned);
+    }
+  });
+
+  it('collectElevatedSurfaceCards() includes .o2-th.done in sub-panel mode, handles primary card exclusions, and rejects Apogee-owned cards', () => {
+    // Sub-panel Swarm cards including completed .o2-th.done
+    const thDone = document.createElement('section');
+    thDone.className = 'o2-th done';
+    const thRunning = document.createElement('section');
+    thRunning.className = 'o2-th running';
+    const goal = document.createElement('section');
+    goal.className = 'o2-goal';
+    const thDoneHidden = document.createElement('section');
+    thDoneHidden.className = 'o2-th done';
+    thDoneHidden.style.opacity = '0';
+
+    const ownedDoneWrap = document.createElement('div');
+    ownedDoneWrap.id = 'apogee-stage-root';
+    const ownedDone = document.createElement('section');
+    ownedDone.className = 'o2-th done';
+    ownedDoneWrap.appendChild(ownedDone);
+
+    document.body.append(thDone, thRunning, goal, thDoneHidden, ownedDoneWrap);
+
+    const adapter = new HostAdapter(document);
+    const subCards = adapter.collectElevatedSurfaceCards('sub-panel');
+    expect(subCards).toContain(thDone);
+    expect(subCards).toContain(thRunning);
+    expect(subCards).toContain(goal);
+    expect(subCards).not.toContain(thDoneHidden);
+    expect(subCards).not.toContain(ownedDone);
+
+    // Primary cards: unselected rows excluded, outer user-message with inner bubble excluded
+    document.body.replaceChildren();
+    const selectedRow = document.createElement('div');
+    selectedRow.setAttribute('data-testid', 'conversation-row-sidebar');
+    selectedRow.setAttribute('data-selected', 'true');
+    const unselectedRow = document.createElement('div');
+    unselectedRow.setAttribute('data-testid', 'conversation-row-sidebar');
+
+    const outerUserMsg = document.createElement('div');
+    outerUserMsg.setAttribute('data-testid', 'user-message');
+    const innerBubble = document.createElement('div');
+    innerBubble.setAttribute('data-testid', 'user-message-bubble');
+    outerUserMsg.appendChild(innerBubble);
+
+    const plainUserMsg = document.createElement('div');
+    plainUserMsg.setAttribute('data-testid', 'user-message');
+
+    document.body.append(selectedRow, unselectedRow, outerUserMsg, plainUserMsg);
+    const primaryCards = adapter.collectElevatedSurfaceCards('primary');
+    expect(primaryCards).toContain(selectedRow);
+    expect(primaryCards).toContain(innerBubble);
+    expect(primaryCards).toContain(plainUserMsg);
+    expect(primaryCards).not.toContain(unselectedRow);
+    expect(primaryCards).not.toContain(outerUserMsg);
+  });
+});

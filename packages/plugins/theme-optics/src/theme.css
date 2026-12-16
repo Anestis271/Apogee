@@ -341,6 +341,24 @@
   background-color: var(--apogee-accent-soft) !important;
 }
 
+/* Unblock Backdrop Root on masked sidebar scroll containers so selected rows blur Plane 0/1 */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-backdrop-unblock='1'] {
+  mask-image: none !important;
+  -webkit-mask-image: none !important;
+}
+
+/* Neutralize opaque solid-theme right-edge fade masks on sidebar conversation rows */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] body [data-apogee-row-mask-clear='1'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] body [data-apogee-row-mask-clear='1']::before,
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] body [data-apogee-row-mask-clear='1']::after {
+  background: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+  mask-image: none !important;
+  -webkit-mask-image: none !important;
+  box-shadow: none !important;
+}
+
 /* Non-stage solid palette surfaces (preserving all native host radii & layout geometry) */
 :root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='titlebar'],
 :root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='activitybar'],
@@ -387,9 +405,9 @@
 }
 
 :root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-surface-blur-active='1']
-  [data-apogee-surface-card='1'],
+  [data-apogee-surface-card='1']:not([data-apogee-surface-popover='1']),
 :root[data-apogee-active='1'][data-apogee-stage-passthrough='1'][data-apogee-surface-blur-active='1']
-  [data-apogee-surface-card='1'] {
+  [data-apogee-surface-card='1']:not([data-apogee-surface-popover='1']) {
   backdrop-filter: blur(var(--apogee-surface-blur)) saturate(1.08);
 }
 
@@ -397,6 +415,63 @@
   [data-apogee-surface-card='1'],
 :root[data-apogee-active='1'][data-apogee-stage-passthrough='1']:not([data-apogee-surface-blur-active='1'])
   [data-apogee-surface-card='1'] {
+  backdrop-filter: none;
+}
+
+/*
+ * Floating Menu / Listbox Popovers (Zone C):
+ * Paint translucent fill + blur onto ::before rather than the menu container itself so
+ * parent menus never become a Chromium Backdrop Root that strips blur from DOM-nested
+ * flyout submenus (e.g. Model Picker -> Thinking effort).
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-surface-card='1'][data-apogee-surface-popover='1'],
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1']
+  [data-apogee-surface-card='1'][data-apogee-surface-popover='1'] {
+  background-color: transparent !important;
+  background-image: none !important;
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-surface-card='1'][data-apogee-surface-popover='1'][data-apogee-popover-static='1'],
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1']
+  [data-apogee-surface-card='1'][data-apogee-surface-popover='1'][data-apogee-popover-static='1'] {
+  position: relative;
+  z-index: 0;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-surface-card='1'][data-apogee-surface-popover='1']::before,
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1']
+  [data-apogee-surface-card='1'][data-apogee-surface-popover='1']::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-start-start-radius: inherit;
+  border-start-end-radius: inherit;
+  border-end-start-radius: inherit;
+  border-end-end-radius: inherit;
+  background-color: var(--apogee-surface-bg);
+  box-shadow:
+    inset 0 1px 0 var(--apogee-top-sheen),
+    0 0 0 1px var(--apogee-hairline);
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-surface-blur-active='1']
+  [data-apogee-surface-card='1'][data-apogee-surface-popover='1']::before,
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1'][data-apogee-surface-blur-active='1']
+  [data-apogee-surface-card='1'][data-apogee-surface-popover='1']::before {
+  backdrop-filter: blur(var(--apogee-surface-blur)) saturate(1.08);
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-surface-blur-active='1'])
+  [data-apogee-surface-card='1'][data-apogee-surface-popover='1']::before,
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1']:not([data-apogee-surface-blur-active='1'])
+  [data-apogee-surface-card='1'][data-apogee-surface-popover='1']::before {
   backdrop-filter: none;
 }
 
@@ -422,10 +497,11 @@
   backdrop-filter: none;
 }
 
-/* Prevent nested double-blur when a Tier-3 card or composer card sits inside an outer Tier-3 shell */
+/* Prevent nested double-blur when a Tier-3 card or composer card sits inside an outer Tier-3 shell
+ * (excluding independent floating popovers/submenus whose glass lives on ::before). */
 :root[data-apogee-active='1'][data-apogee-stage-active='1']
   [data-apogee-surface-card='1']
-  [data-apogee-surface-card='1'],
+  [data-apogee-surface-card='1']:not([data-apogee-surface-popover='1']),
 :root[data-apogee-active='1'][data-apogee-stage-active='1']
   [data-apogee-surface-card='1']
   [data-apogee-floating-composer='1'] {

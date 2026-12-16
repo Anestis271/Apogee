@@ -100,7 +100,17 @@ const AUX_SPLIT_SEL = tid('aux-pane-split');
 const TITLEBAR_MORE_SEL = tid('titlebar-more-actions');
 const TITLEBAR_TOOLBAR_SEL = tid('pane-titlebar-toolbar');
 const TOP_RIGHT_ACTION_BTN_SEL = `${tid('toggle-maximize-pane')},${tid('toggle-aux-sidebar')}`;
+const WINDOW_CONTROLS_CHROME_SEL = `${tid('window-controls-reserve')},${tid('custom-window-controls')}`;
 const SIDEBAR_CHROME_PATCH_SEL = `.bg-sidebar,${tid('project-header')}`;
+const SIDEBAR_BACKDROP_BLOCKER_SEL = tid('conversation-list-sidebar');
+const ROW_MASK_OVERLAY_SEL = [
+  `${tid('conversation-row-sidebar')} .agy-row-actions`,
+  `${tid('conversation-row-sidebar')} .agy-row-shortcut-badge`,
+  `${tid('conversation-row-sidebar')} ${tid('sidebar-row-shortcut-badge')}`,
+  `${tid('conversation-row-history')} .agy-row-actions`,
+].join(',');
+const ELEVATED_POPOVER_SEL = '[role="menu"],[role="listbox"]';
+const PORTAL_ROOT_SEL = `[data-base-ui-portal],[data-radix-portal],[data-floating-ui-portal],${tid('modal-root')}`;
 const PRIMARY_SURFACE_CARD_SEL = [
   '.surface-composer-card',
   tid('new-conversation-button'),
@@ -123,9 +133,13 @@ const SUBPANEL_SURFACE_CARD_SEL = [
   '.o2-goal',
   '.o2-run',
   '.o2-prog',
-  '.o2-th:not(.done)',
+  '.o2-th',
   '.o2-lead',
   '.o2-card',
+  '.o2-reel',
+  '.o2-stall',
+  '.hv-card',
+  '.gif-modal-card',
   '.msg-card',
   '.board-card',
   tid('swarm-card'),
@@ -1538,6 +1552,28 @@ export class HostAdapter {
         }
       }
 
+      // Top-right native window controls reserve / container (`[data-testid="window-controls-reserve"]`
+      // & `[data-testid="custom-window-controls"]` behind `— □ ×`). Never stamps the control buttons
+      // themselves so native hover highlights (including red Close hover) remain intact.
+      for (const el of this.doc.querySelectorAll<HTMLElement>(WINDOW_CONTROLS_CHROME_SEL)) {
+        if (el.closest(OWNED)) continue;
+        const st = this.safeComputedStyle(el);
+        const alreadyCleared = el.getAttribute('data-apogee-chrome-clear') === '1';
+        if (isElementVisible(el, st) && (alreadyCleared || isOpaqueOrNearOpaque(st))) {
+          out.add(el);
+        }
+        for (const child of Array.from(el.children)) {
+          if (!(child instanceof HTMLElement) || child.tagName === 'BUTTON' || child.closest(OWNED)) {
+            continue;
+          }
+          const cSt = this.safeComputedStyle(child);
+          const cCleared = child.getAttribute('data-apogee-chrome-clear') === '1';
+          if (isElementVisible(child, cSt) && (cCleared || isOpaqueOrNearOpaque(cSt))) {
+            out.add(child);
+          }
+        }
+      }
+
       // Outer 1px `.surface-composer` wrapper that paints opaque `#0D0D11` behind `.surface-composer-card`.
       // Only clear when it tightly wraps `.surface-composer-card` (not when it carries a top strip
       // like Welcome's "This Computer | Apogee | main" header bar).
@@ -1556,6 +1592,96 @@ export class HostAdapter {
         }
       }
 
+      return Array.from(out);
+    } catch {
+      return Array.from(out);
+    }
+  }
+
+  /**
+   * Collects scroll containers whose inline `mask-image` creates a Chromium Backdrop Root
+   * (e.g. `[data-testid="conversation-list-sidebar"]`), preventing descendant Zone-C cards
+   * such as selected sidebar conversation rows from blurring Plane 0/1 behind them.
+   */
+  collectBackdropRootBlockers(): HTMLElement[] {
+    const out = new Set<HTMLElement>();
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(SIDEBAR_BACKDROP_BLOCKER_SEL)) {
+        if (el.closest(OWNED)) continue;
+        const st = this.safeComputedStyle(el);
+        if (!isElementVisible(el, st)) continue;
+        const alreadyUnblocked = el.getAttribute('data-apogee-backdrop-unblock') === '1';
+        const hasMask =
+          Boolean(st?.maskImage && st.maskImage !== 'none') ||
+          Boolean(st?.webkitMaskImage && st.webkitMaskImage !== 'none') ||
+          Boolean(el.style.maskImage && el.style.maskImage !== 'none');
+        if (alreadyUnblocked || hasMask) {
+          out.add(el);
+        }
+      }
+      return Array.from(out);
+    } catch {
+      return Array.from(out);
+    }
+  }
+
+  /**
+   * Collects right-edge opaque gradient fade overlays on sidebar/history conversation rows
+   * (`.agy-row-actions`, `.agy-row-shortcut-badge`) whose `::before` pseudo-element paints
+   * an opaque solid-theme gradient mask beside timestamps over translucent Zone-C pills.
+   */
+  collectRowMaskOverlays(): HTMLElement[] {
+    const out = new Set<HTMLElement>();
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(ROW_MASK_OVERLAY_SEL)) {
+        if (el.closest(OWNED)) continue;
+        if (!el.isConnected) continue;
+        out.add(el);
+      }
+      return Array.from(out);
+    } catch {
+      return Array.from(out);
+    }
+  }
+
+  /**
+   * Collects visible floating menu/listbox popovers (`[role="menu"]`, `[role="listbox"]`)
+   * so `theme-optics` can render their Zone-C glass on `::before` rather than the element
+   * itself — avoiding a Chromium Backdrop Root on parent menus that would block blur on
+   * DOM-nested flyout submenus (e.g. Model Picker -> Thinking effort).
+   */
+  collectElevatedSurfacePopovers(): Array<{ el: HTMLElement; isStatic: boolean }> {
+    const seen = new Set<HTMLElement>();
+    const out: Array<{ el: HTMLElement; isStatic: boolean }> = [];
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(ELEVATED_POPOVER_SEL)) {
+        if (seen.has(el) || el.closest(OWNED)) continue;
+        const st = this.safeComputedStyle(el);
+        if (!isElementVisible(el, st)) continue;
+        seen.add(el);
+        const pos = st?.position || '';
+        const alreadyStatic = el.getAttribute('data-apogee-popover-static') === '1';
+        out.push({ el, isStatic: alreadyStatic || pos === '' || pos === 'static' });
+      }
+      return out;
+    } catch {
+      return out;
+    }
+  }
+
+  /**
+   * Returns active dynamic portal host roots under `document.body` (`[data-base-ui-portal]`,
+   * `[data-radix-portal]`, `[data-floating-ui-portal]`, `[data-testid="modal-root"]`) so
+   * `theme-optics` can attach lightweight scoped observers for nested submenus mounted
+   * inside an already-open portal without observing all of `document.body` subtree.
+   */
+  getPortalObservationRoots(): HTMLElement[] {
+    const out = new Set<HTMLElement>();
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(PORTAL_ROOT_SEL)) {
+        if (el.closest(OWNED)) continue;
+        if (el.isConnected) out.add(el);
+      }
       return Array.from(out);
     } catch {
       return Array.from(out);

@@ -1424,4 +1424,427 @@ describe('M1 Adversarial: theme-optics & wallpaper invariants', () => {
       Array.from(root.attributes).filter((a) => a.name.startsWith('data-apogee-'))
     ).toEqual([]);
   });
+
+  // 9. Live Visual Polish Fixes: Sidebar Blur Unblock & Row Mask Clear, Swarm Done Threads, Nested Popovers & Window Controls Reserve
+  it('9a. unblocks masked sidebar scroll list, neutralizes sidebar row right-edge gradient masks, and clears window-controls-reserve without touching window control buttons', () => {
+    const dom = mountHostWorkbenchDom();
+    mockRect(dom.viewport, { top: 46, left: 256, width: 800, height: 850 });
+    mockRect(dom.auxBar, { top: 0, left: 0, width: 0, height: 0 });
+    mockRect(dom.composer, { top: 760, left: 280, width: 720, height: 100 });
+
+    // Bug 1a: masked sidebar conversation scroll container
+    const convList = document.createElement('div');
+    convList.setAttribute('data-testid', 'conversation-list-sidebar');
+    convList.style.maskImage = 'linear-gradient(black calc(100% - 32px), transparent)';
+
+    const selRow = document.createElement('div');
+    selRow.setAttribute('data-testid', 'conversation-row-sidebar');
+    selRow.setAttribute('data-selected', 'true');
+
+    // Bug 1b: right-edge opaque hover/shortcut gradient masks inside row
+    const rowActions = document.createElement('div');
+    rowActions.className = 'agy-row-actions';
+    rowActions.style.background = 'linear-gradient(to right, transparent 0%, var(--row-bg) 25%)';
+    const shortcutBadge = document.createElement('div');
+    shortcutBadge.className = 'agy-row-shortcut-badge';
+    shortcutBadge.setAttribute('data-testid', 'sidebar-row-shortcut-badge');
+    selRow.append(rowActions, shortcutBadge);
+    convList.appendChild(selRow);
+    dom.sidebar.appendChild(convList);
+
+    // Bug 3: opaque window-controls-reserve behind transparent custom-window-controls buttons
+    const reserve = document.createElement('div');
+    reserve.setAttribute('data-testid', 'window-controls-reserve');
+    reserve.style.backgroundColor = 'rgb(17, 17, 20)';
+    dom.shell.appendChild(reserve);
+
+    const wc = document.createElement('div');
+    wc.setAttribute('data-testid', 'custom-window-controls');
+    const closeBtn = document.createElement('button');
+    closeBtn.setAttribute('data-testid', 'window-control-close');
+    closeBtn.style.backgroundColor = 'rgb(232, 17, 35)';
+    wc.appendChild(closeBtn);
+    document.body.appendChild(wc);
+
+    const enabledCfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      material: { shellBlurPx: 0, wellBlurPx: 0, surfaceOpacity: 0.65, surfaceBlurPx: 22, blurStrategy: 'decoupled-backdrop' },
+    });
+    const h = trackHarness({ config: enabledCfg });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // Bug 1a + 1b markers stamped cleanly
+    expect(convList.getAttribute('data-apogee-backdrop-unblock')).toBe('1');
+    expect(selRow.getAttribute('data-apogee-surface-card')).toBe('1');
+    expect(rowActions.getAttribute('data-apogee-row-mask-clear')).toBe('1');
+    expect(shortcutBadge.getAttribute('data-apogee-row-mask-clear')).toBe('1');
+
+    // Bug 3: reserve cleared, close button untouched so native hover remains intact
+    expect(reserve.getAttribute('data-apogee-chrome-clear')).toBe('1');
+    expect(closeBtn.getAttribute('data-apogee-chrome-clear')).toBeNull();
+
+    // Static CSS checks for Bug 1a & 1b
+    const css = stripCssComments(REAL_THEME_CSS);
+    expect(css).toMatch(/\[data-apogee-backdrop-unblock='1'\][\s\S]*?mask-image:\s*none\s*!important/i);
+    expect(css).toMatch(/\[data-apogee-row-mask-clear='1'\]::before[\s\S]*?background-image:\s*none\s*!important/i);
+
+    // Disable wallpaper -> zero residue
+    const disabledCfg = makeDefaultConfig({ wallpaper: { enabled: false, source: { kind: 'none' } } });
+    h.setConfig(disabledCfg);
+    themeOpticsPlugin.onConfig?.(disabledCfg);
+    raf!.flushAll();
+    expect(convList.getAttribute('data-apogee-backdrop-unblock')).toBeNull();
+    expect(rowActions.getAttribute('data-apogee-row-mask-clear')).toBeNull();
+    expect(shortcutBadge.getAttribute('data-apogee-row-mask-clear')).toBeNull();
+    expect(reserve.getAttribute('data-apogee-chrome-clear')).toBeNull();
+
+    // Re-enable then abort -> zero residue
+    h.setConfig(enabledCfg);
+    themeOpticsPlugin.onConfig?.(enabledCfg);
+    raf!.flushAll();
+    expect(convList.getAttribute('data-apogee-backdrop-unblock')).toBe('1');
+    ac.abort();
+    for (const el of [convList, selRow, rowActions, shortcutBadge, reserve, wc, closeBtn]) {
+      const residual = Array.from(el.attributes).filter((a) => a.name.startsWith('data-apogee-'));
+      expect(residual).toEqual([]);
+    }
+  });
+
+  it('9b. stamps ALL Swarm UI cards including .o2-th.done threads and dynamically mounted nested [role="menu"] submenus inside portals with ::before glass', async () => {
+    // Part 1: Sub-panel Swarm UI completed Threads & Graph/Modal cards
+    const goal = document.createElement('section');
+    goal.className = 'o2-goal';
+    const thRunning = document.createElement('section');
+    thRunning.className = 'o2-th running';
+    const thDone = document.createElement('section');
+    thDone.className = 'o2-th done';
+    const hvCard = document.createElement('section');
+    hvCard.className = 'hv-card';
+    document.body.append(goal, thRunning, thDone, hvCard);
+
+    const cfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      material: { surfaceOpacity: 0.65, surfaceBlurPx: 22, blurStrategy: 'decoupled-backdrop' },
+    });
+    const hSub = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+    const acSub = trackAc();
+    themeOpticsPlugin.mount(hSub.ctx, acSub.signal);
+    raf!.flushAll();
+
+    expect(goal.getAttribute('data-apogee-surface-card')).toBe('1');
+    expect(thRunning.getAttribute('data-apogee-surface-card')).toBe('1');
+    expect(thDone.getAttribute('data-apogee-surface-card')).toBe('1');
+    expect(hvCard.getAttribute('data-apogee-surface-card')).toBe('1');
+
+    // Transitioning running -> done must retain data-apogee-surface-card="1"
+    thRunning.className = 'o2-th done';
+    await Promise.resolve();
+    raf!.flushAll();
+    expect(thRunning.getAttribute('data-apogee-surface-card')).toBe('1');
+
+    acSub.abort();
+    for (const el of [goal, thRunning, thDone, hvCard]) {
+      expect(el.getAttribute('data-apogee-surface-card')).toBeNull();
+    }
+
+    // Part 2: Primary nested portal menus (Model Picker -> Thinking effort submenu)
+    document.body.replaceChildren();
+    const dom = mountHostWorkbenchDom();
+    mockRect(dom.viewport, { top: 46, left: 256, width: 800, height: 850 });
+    mockRect(dom.auxBar, { top: 0, left: 0, width: 0, height: 0 });
+    mockRect(dom.composer, { top: 760, left: 280, width: 720, height: 100 });
+
+    const hPrim = trackHarness({ config: cfg, surfaceRole: 'primary' });
+    const acPrim = trackAc();
+    themeOpticsPlugin.mount(hPrim.ctx, acPrim.signal);
+    raf!.flushAll();
+
+    // Mount Base UI portal with outer menu (static position inside transformed wrapper)
+    const portal = document.createElement('div');
+    portal.setAttribute('data-base-ui-portal', '');
+    const outerMenu = document.createElement('div');
+    outerMenu.setAttribute('role', 'menu');
+    portal.appendChild(outerMenu);
+    document.body.appendChild(portal);
+    await Promise.resolve();
+    raf!.flushAll();
+
+    expect(outerMenu.getAttribute('data-apogee-surface-card')).toBe('1');
+    expect(outerMenu.getAttribute('data-apogee-surface-popover')).toBe('1');
+    expect(outerMenu.getAttribute('data-apogee-popover-static')).toBe('1');
+
+    // Mount nested Thinking effort submenu inside the SAME portal (does NOT mutate document.body childList!)
+    const subMenu = document.createElement('div');
+    subMenu.setAttribute('role', 'menu');
+    const fixedMenu = document.createElement('div');
+    fixedMenu.setAttribute('role', 'listbox');
+    fixedMenu.style.position = 'fixed';
+    outerMenu.append(subMenu, fixedMenu);
+    await Promise.resolve();
+    raf!.flushAll();
+
+    expect(subMenu.getAttribute('data-apogee-surface-card')).toBe('1');
+    expect(subMenu.getAttribute('data-apogee-surface-popover')).toBe('1');
+    expect(subMenu.getAttribute('data-apogee-popover-static')).toBe('1');
+    expect(fixedMenu.getAttribute('data-apogee-surface-card')).toBe('1');
+    expect(fixedMenu.getAttribute('data-apogee-surface-popover')).toBe('1');
+    expect(fixedMenu.getAttribute('data-apogee-popover-static')).toBeNull();
+
+    // Static CSS checks: parent menu avoids Backdrop Root; ::before paints Zone C glass + blur;
+    // nested-card rule excludes floating popovers.
+    const css = stripCssComments(REAL_THEME_CSS);
+    expect(css).toMatch(
+      /\[data-apogee-surface-card='1'\]\[data-apogee-surface-popover='1'\][\s\S]*?backdrop-filter:\s*none\s*!important/i
+    );
+    expect(css).toMatch(
+      /\[data-apogee-surface-card='1'\]\[data-apogee-surface-popover='1'\]::before[\s\S]*?backdrop-filter:\s*blur\(var\(--apogee-surface-blur\)\)/i
+    );
+    expect(css).toMatch(
+      /\[data-apogee-surface-card='1'\]\s*\[data-apogee-surface-card='1'\]:not\(\[data-apogee-surface-popover='1'\]\)/i
+    );
+
+    // Abort -> zero residue on portal menus
+    acPrim.abort();
+    for (const el of [outerMenu, subMenu, fixedMenu]) {
+      const residual = Array.from(el.attributes).filter((a) => a.name.startsWith('data-apogee-'));
+      expect(residual).toEqual([]);
+    }
+  });
+
+  it('9c. keeps [data-apogee-surface-popover="1"] backdrop-filter-free (no Backdrop Root) and preserves ::before blur in both LightningCSS and built bundle', () => {
+    const minified = lightningTransform({
+      filename: 'theme.css',
+      code: Buffer.from(REAL_THEME_CSS),
+      minify: true,
+    });
+    const minifiedCss = Buffer.from(minified.code).toString('utf8');
+
+    const assertPopoverBlurArchitecture = (cssPayload: string) => {
+      // Parent popover container itself MUST disable backdrop-filter so nested submenus are never clipped by a Chromium Backdrop Root
+      expect(cssPayload).toMatch(
+        /\[data-apogee-surface-card=["']1["']\]\[data-apogee-surface-popover=["']1["']\][^{]*\{[^}]*backdrop-filter:\s*none\s*!important/i
+      );
+      // Popover glass & blur MUST live on ::before (:before in minified LightningCSS) when surface blur is active
+      expect(cssPayload).toMatch(
+        /\[data-apogee-surface-blur-active=["']1["']\]\s*\[data-apogee-surface-card=["']1["']\]\[data-apogee-surface-popover=["']1["']\]::?before[^{]*\{[^}]*backdrop-filter:\s*blur\(var\(--apogee-surface-blur\)\)/i
+      );
+      // When surface blur is inactive, ::before degrades cleanly to backdrop-filter: none
+      expect(cssPayload).toMatch(
+        /:not\(\[data-apogee-surface-blur-active=["']1["']\]\)\s*\[data-apogee-surface-card=["']1["']\]\[data-apogee-surface-popover=["']1["']\]::?before[^{]*\{[^}]*backdrop-filter:\s*none/i
+      );
+      // Anti-nested-card rule excludes popovers so nested submenus keep their ::before blur
+      expect(cssPayload).toMatch(
+        /\[data-apogee-surface-card=["']1["']\]\s*\[data-apogee-surface-card=["']1["']\]:not\(\[data-apogee-surface-popover=["']1["']\]\)/i
+      );
+    };
+
+    assertPopoverBlurArchitecture(minifiedCss);
+
+    const repoRoot = path.resolve(import.meta.dirname, '../../../../..');
+    const builtPluginPath = path.join(
+      repoRoot,
+      'crates/apogee-daemon/embedded-dist/plugins/theme-optics.js'
+    );
+    if (fs.existsSync(builtPluginPath)) {
+      const builtJs = fs.readFileSync(builtPluginPath, 'utf8');
+      assertPopoverBlurArchitecture(builtJs);
+    }
+  });
+
+  it('9d. dynamically marks newly mounted portals & nested submenus ONLY while stageActive === true and ignores Apogee-owned portals', async () => {
+    const dom = mountHostWorkbenchDom();
+    mockRect(dom.viewport, { top: 46, left: 256, width: 800, height: 850 });
+    mockRect(dom.auxBar, { top: 0, left: 0, width: 0, height: 0 });
+    mockRect(dom.composer, { top: 760, left: 280, width: 720, height: 100 });
+
+    const disabledCfg = makeDefaultConfig({
+      wallpaper: { enabled: false, source: { kind: 'none' } },
+      material: { surfaceOpacity: 0.72, surfaceBlurPx: 14, blurStrategy: 'decoupled-backdrop' },
+    });
+    const h = trackHarness({ config: disabledCfg, surfaceRole: 'primary' });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // While stageActive === false, mounting a portal + menu MUST NOT stamp popover/card markers
+    const radixPortal = document.createElement('div');
+    radixPortal.setAttribute('data-radix-portal', '');
+    const radixMenu = document.createElement('div');
+    radixMenu.setAttribute('role', 'menu');
+    radixPortal.appendChild(radixMenu);
+    document.body.appendChild(radixPortal);
+    await Promise.resolve();
+    raf!.flushAll();
+
+    expect(radixMenu.getAttribute('data-apogee-surface-popover')).toBeNull();
+    expect(radixMenu.getAttribute('data-apogee-surface-card')).toBeNull();
+
+    // Enable wallpaper -> existing portal menu gets marked, and new portals/nested submenus get marked dynamically
+    const enabledCfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      material: { surfaceOpacity: 0.72, surfaceBlurPx: 14, blurStrategy: 'decoupled-backdrop' },
+    });
+    h.setConfig(enabledCfg);
+    themeOpticsPlugin.onConfig?.(enabledCfg);
+    raf!.flushAll();
+
+    expect(radixMenu.getAttribute('data-apogee-surface-popover')).toBe('1');
+    expect(radixMenu.getAttribute('data-apogee-surface-card')).toBe('1');
+
+    // Mount a Floating UI portal AFTER stageActive === true, then append a nested submenu revealed via data-state
+    const floatingPortal = document.createElement('div');
+    floatingPortal.setAttribute('data-floating-ui-portal', '');
+    const parentMenu = document.createElement('div');
+    parentMenu.setAttribute('role', 'menu');
+    floatingPortal.appendChild(parentMenu);
+    document.body.appendChild(floatingPortal);
+    await Promise.resolve();
+    raf!.flushAll();
+
+    expect(parentMenu.getAttribute('data-apogee-surface-popover')).toBe('1');
+
+    const nestedSubmenu = document.createElement('div');
+    nestedSubmenu.setAttribute('role', 'menu');
+    nestedSubmenu.style.display = 'none';
+    parentMenu.appendChild(nestedSubmenu);
+    await Promise.resolve();
+    raf!.flushAll();
+    expect(nestedSubmenu.getAttribute('data-apogee-surface-popover')).toBeNull();
+
+    // Reveal nested submenu via attribute + style update
+    nestedSubmenu.style.display = 'block';
+    nestedSubmenu.setAttribute('data-state', 'open');
+    await Promise.resolve();
+    raf!.flushAll();
+    expect(nestedSubmenu.getAttribute('data-apogee-surface-popover')).toBe('1');
+    expect(nestedSubmenu.getAttribute('data-apogee-surface-card')).toBe('1');
+
+    // Apogee-owned portal / menu MUST NEVER be stamped
+    const ownedPortal = document.createElement('div');
+    ownedPortal.id = 'apogee-console-root';
+    ownedPortal.setAttribute('data-base-ui-portal', '');
+    const ownedMenu = document.createElement('div');
+    ownedMenu.setAttribute('role', 'menu');
+    ownedPortal.appendChild(ownedMenu);
+    document.body.appendChild(ownedPortal);
+    await Promise.resolve();
+    raf!.flushAll();
+    expect(ownedMenu.getAttribute('data-apogee-surface-popover')).toBeNull();
+    expect(ownedMenu.getAttribute('data-apogee-surface-card')).toBeNull();
+  });
+
+  it('9e. removes ALL 5 new marker attributes and disconnects dynamic portal observers on wallpaper disable AND signal.abort()', async () => {
+    const dom = mountHostWorkbenchDom();
+    mockRect(dom.viewport, { top: 46, left: 256, width: 800, height: 850 });
+    mockRect(dom.auxBar, { top: 0, left: 0, width: 0, height: 0 });
+    mockRect(dom.composer, { top: 760, left: 280, width: 720, height: 100 });
+
+    const convList = document.createElement('div');
+    convList.setAttribute('data-testid', 'conversation-list-sidebar');
+    convList.style.maskImage = 'linear-gradient(black 80%, transparent)';
+    const selRow = document.createElement('div');
+    selRow.setAttribute('data-testid', 'conversation-row-sidebar');
+    selRow.setAttribute('data-selected', 'true');
+    const rowActions = document.createElement('div');
+    rowActions.className = 'agy-row-actions';
+    selRow.appendChild(rowActions);
+    convList.appendChild(selRow);
+    dom.sidebar.appendChild(convList);
+
+    const reserve = document.createElement('div');
+    reserve.setAttribute('data-testid', 'window-controls-reserve');
+    reserve.style.backgroundColor = 'rgb(18, 20, 26)';
+    dom.shell.appendChild(reserve);
+
+    const portal = document.createElement('div');
+    portal.setAttribute('data-base-ui-portal', '');
+    const outerMenu = document.createElement('div');
+    outerMenu.setAttribute('role', 'menu');
+    const innerSubmenu = document.createElement('div');
+    innerSubmenu.setAttribute('role', 'menu');
+    outerMenu.appendChild(innerSubmenu);
+    portal.appendChild(outerMenu);
+    document.body.appendChild(portal);
+
+    const enabledCfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      material: { surfaceOpacity: 0.72, surfaceBlurPx: 14, blurStrategy: 'decoupled-backdrop' },
+    });
+    const h = trackHarness({ config: enabledCfg, surfaceRole: 'primary' });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // Confirm all 5 new marker families are actively stamped
+    expect(convList.getAttribute('data-apogee-backdrop-unblock')).toBe('1');
+    expect(rowActions.getAttribute('data-apogee-row-mask-clear')).toBe('1');
+    expect(reserve.getAttribute('data-apogee-chrome-clear')).toBe('1');
+    expect(selRow.getAttribute('data-apogee-surface-card')).toBe('1');
+    expect(outerMenu.getAttribute('data-apogee-surface-popover')).toBe('1');
+    expect(innerSubmenu.getAttribute('data-apogee-surface-popover')).toBe('1');
+
+    // 1. Disable wallpaper -> ALL markers cleared + portal observer detached
+    const disabledCfg = makeDefaultConfig({
+      wallpaper: { enabled: false, source: { kind: 'none' } },
+    });
+    h.setConfig(disabledCfg);
+    themeOpticsPlugin.onConfig?.(disabledCfg);
+    raf!.flushAll();
+
+    const NEW_MARKER_ATTRS = [
+      'data-apogee-backdrop-unblock',
+      'data-apogee-row-mask-clear',
+      'data-apogee-surface-popover',
+      'data-apogee-popover-static',
+      'data-apogee-chrome-clear',
+      'data-apogee-surface-card',
+    ] as const;
+
+    for (const attr of NEW_MARKER_ATTRS) {
+      expect(document.querySelectorAll(`[${attr}]`)).toHaveLength(0);
+    }
+
+    // Mutate portal while wallpaper is disabled -> MUST NOT process or stamp anything
+    const postDisableMenu = document.createElement('div');
+    postDisableMenu.setAttribute('role', 'menu');
+    portal.appendChild(postDisableMenu);
+    portal.setAttribute('data-open', 'true');
+    await Promise.resolve();
+    raf!.flushAll();
+    expect(postDisableMenu.getAttribute('data-apogee-surface-popover')).toBeNull();
+    expect(postDisableMenu.getAttribute('data-apogee-surface-card')).toBeNull();
+
+    // 2. Re-enable wallpaper, verify dynamic portal & markers return, then abort -> zero residue & disconnected observers
+    h.setConfig(enabledCfg);
+    themeOpticsPlugin.onConfig?.(enabledCfg);
+    raf!.flushAll();
+    expect(postDisableMenu.getAttribute('data-apogee-surface-popover')).toBe('1');
+    expect(convList.getAttribute('data-apogee-backdrop-unblock')).toBe('1');
+
+    ac.abort();
+    for (const attr of NEW_MARKER_ATTRS) {
+      expect(document.querySelectorAll(`[${attr}]`)).toHaveLength(0);
+    }
+
+    // Mutate portal and workbench DOM AFTER abort -> zero mutations processed
+    const postAbortPortal = document.createElement('div');
+    postAbortPortal.setAttribute('data-radix-portal', '');
+    const postAbortMenu = document.createElement('div');
+    postAbortMenu.setAttribute('role', 'menu');
+    postAbortPortal.appendChild(postAbortMenu);
+    portal.appendChild(postAbortMenu.cloneNode(true));
+    portal.setAttribute('data-state', 'open');
+    document.body.appendChild(postAbortPortal);
+    await Promise.resolve();
+    raf!.flushAll();
+
+    for (const attr of NEW_MARKER_ATTRS) {
+      expect(document.querySelectorAll(`[${attr}]`)).toHaveLength(0);
+    }
+  });
 });

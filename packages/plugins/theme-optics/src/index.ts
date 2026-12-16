@@ -612,7 +612,10 @@ const themeOpticsPlugin: ApogeePlugin = {
     const stampedStageClear = new Set<HTMLElement>();
     const stampedScrimClear = new Set<HTMLElement>();
     const stampedChromeClear = new Set<HTMLElement>();
+    const stampedBackdropUnblock = new Set<HTMLElement>();
+    const stampedRowMaskClear = new Set<HTMLElement>();
     const stampedSurfaceCards = new Set<HTMLElement>();
+    const stampedSurfacePopovers = new Set<HTMLElement>();
     const mirroredDocs = new Set<Document>();
 
     let latestCfg: ApogeeConfig = ctx.getConfig();
@@ -627,9 +630,12 @@ const themeOpticsPlugin: ApogeePlugin = {
     let wellResizeAc: AbortController | null = null;
     let observedLayoutRoots: HTMLElement[] = [];
     let layoutObserverAc: AbortController | null = null;
+    let observedPortalRoots: HTMLElement[] = [];
+    let portalObserverAc: AbortController | null = null;
     let observedStageEl: HTMLElement | null = null;
     let stageObserverAc: AbortController | null = null;
     let zoneSyncQueued = false;
+    let surfaceCardSyncQueued = false;
     let subPanelSyncQueued = false;
 
     let blurRafId = 0;
@@ -963,6 +969,68 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const clearBackdropUnblockMarkers = () => {
+      for (const el of stampedBackdropUnblock) {
+        if (el.isConnected) {
+          el.removeAttribute('data-apogee-backdrop-unblock');
+        }
+      }
+      stampedBackdropUnblock.clear();
+    };
+
+    const applyBackdropUnblockMarkers = (targets: readonly HTMLElement[]) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
+        clearBackdropUnblockMarkers();
+        return;
+      }
+      const nextSet = new Set(targets);
+      for (const prev of Array.from(stampedBackdropUnblock)) {
+        if (!nextSet.has(prev)) {
+          if (prev.isConnected) {
+            prev.removeAttribute('data-apogee-backdrop-unblock');
+          }
+          stampedBackdropUnblock.delete(prev);
+        }
+      }
+      for (const el of nextSet) {
+        if (el.getAttribute('data-apogee-backdrop-unblock') !== '1') {
+          el.setAttribute('data-apogee-backdrop-unblock', '1');
+        }
+        stampedBackdropUnblock.add(el);
+      }
+    };
+
+    const clearRowMaskClearMarkers = () => {
+      for (const el of stampedRowMaskClear) {
+        if (el.isConnected) {
+          el.removeAttribute('data-apogee-row-mask-clear');
+        }
+      }
+      stampedRowMaskClear.clear();
+    };
+
+    const applyRowMaskClearMarkers = (targets: readonly HTMLElement[]) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
+        clearRowMaskClearMarkers();
+        return;
+      }
+      const nextSet = new Set(targets);
+      for (const prev of Array.from(stampedRowMaskClear)) {
+        if (!nextSet.has(prev)) {
+          if (prev.isConnected) {
+            prev.removeAttribute('data-apogee-row-mask-clear');
+          }
+          stampedRowMaskClear.delete(prev);
+        }
+      }
+      for (const el of nextSet) {
+        if (el.getAttribute('data-apogee-row-mask-clear') !== '1') {
+          el.setAttribute('data-apogee-row-mask-clear', '1');
+        }
+        stampedRowMaskClear.add(el);
+      }
+    };
+
     const clearSurfaceCardMarkers = () => {
       for (const el of stampedSurfaceCards) {
         if (el.isConnected) {
@@ -994,21 +1062,76 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const clearSurfacePopoverMarkers = () => {
+      for (const el of stampedSurfacePopovers) {
+        if (el.isConnected) {
+          el.removeAttribute('data-apogee-surface-popover');
+          el.removeAttribute('data-apogee-popover-static');
+        }
+      }
+      stampedSurfacePopovers.clear();
+    };
+
+    const applySurfacePopoverMarkers = (
+      targets: ReadonlyArray<{ el: HTMLElement; isStatic: boolean }>
+    ) => {
+      if (signal.aborted || !latestCfg.wallpaper.enabled) {
+        clearSurfacePopoverMarkers();
+        return;
+      }
+      const nextMap = new Map<HTMLElement, boolean>();
+      for (const entry of targets) {
+        nextMap.set(entry.el, entry.isStatic);
+      }
+      for (const prev of Array.from(stampedSurfacePopovers)) {
+        if (!nextMap.has(prev)) {
+          if (prev.isConnected) {
+            prev.removeAttribute('data-apogee-surface-popover');
+            prev.removeAttribute('data-apogee-popover-static');
+          }
+          stampedSurfacePopovers.delete(prev);
+        }
+      }
+      for (const [el, isStatic] of nextMap) {
+        if (el.getAttribute('data-apogee-surface-popover') !== '1') {
+          el.setAttribute('data-apogee-surface-popover', '1');
+        }
+        if (isStatic) {
+          if (el.getAttribute('data-apogee-popover-static') !== '1') {
+            el.setAttribute('data-apogee-popover-static', '1');
+          }
+        } else {
+          el.removeAttribute('data-apogee-popover-static');
+        }
+        stampedSurfacePopovers.add(el);
+      }
+    };
+
     const detachLayoutObservers = () => {
       layoutObserverAc?.abort();
       layoutObserverAc = null;
       observedLayoutRoots = [];
     };
 
+    const detachPortalObservers = () => {
+      portalObserverAc?.abort();
+      portalObserverAc = null;
+      observedPortalRoots = [];
+    };
+
     const removeDualZonePlanes = () => {
       stopBlurLoop();
       detachWellResizeObservers();
       detachStageObserver();
+      detachPortalObservers();
       clearFloatingComposer();
       clearStageBackdropMarkers();
       clearStageScrimMarkers();
       clearChromeClearMarkers();
+      clearBackdropUnblockMarkers();
+      clearRowMaskClearMarkers();
       clearSurfaceCardMarkers();
+      clearSurfacePopoverMarkers();
       planeShell?.root.remove();
       planeWell?.root.remove();
       planeShell = null;
@@ -1154,6 +1277,62 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const scheduleSurfaceCardSync = () => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) return;
+      if (surfaceCardSyncQueued) return;
+      surfaceCardSyncQueued = true;
+
+      ctx.domHub.scheduleRead(() => {
+        surfaceCardSyncQueued = false;
+        if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+        const surfaceCards = ctx.host.collectElevatedSurfaceCards('primary');
+        const surfacePopovers = ctx.host.collectElevatedSurfacePopovers();
+        ctx.domHub.scheduleWrite(() => {
+          if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+          applySurfaceCardMarkers(surfaceCards);
+          applySurfacePopoverMarkers(surfacePopovers);
+        });
+      });
+    };
+
+    const bindPortalObservers = () => {
+      if (ctx.surfaceRole !== 'primary' || signal.aborted || !latestCfg.wallpaper.enabled) {
+        detachPortalObservers();
+        return;
+      }
+      const roots = ctx.host.getPortalObservationRoots();
+      if (sameElementList(observedPortalRoots, roots)) return;
+      detachPortalObservers();
+      if (roots.length === 0) return;
+
+      const ac = new AbortController();
+      portalObserverAc = ac;
+      observedPortalRoots = [...roots];
+
+      for (const rootEl of roots) {
+        ctx.domHub.observeMutations(
+          rootEl,
+          {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['data-open', 'data-state', 'hidden', 'aria-expanded'],
+          },
+          (records) => {
+            if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+            for (const rec of records) {
+              if (rec.target instanceof HTMLElement && rec.target.closest('[data-apogee-owned="1"]')) {
+                continue;
+              }
+              scheduleSurfaceCardSync();
+              return;
+            }
+          },
+          ac.signal
+        );
+      }
+    };
+
     const scheduleSubPanelSync = () => {
       if (signal.aborted || ctx.surfaceRole !== 'sub-panel' || !latestCfg.wallpaper.enabled) return;
       if (subPanelSyncQueued) return;
@@ -1164,10 +1343,12 @@ const themeOpticsPlugin: ApogeePlugin = {
         if (signal.aborted || !latestCfg.wallpaper.enabled) return;
         const clearTargets = ctx.host.collectOpaqueBackdropContainers();
         const surfaceCards = ctx.host.collectElevatedSurfaceCards('sub-panel');
+        const surfacePopovers = ctx.host.collectElevatedSurfacePopovers();
         ctx.domHub.scheduleWrite(() => {
           if (signal.aborted || !latestCfg.wallpaper.enabled) return;
           applyStageBackdropMarkers(clearTargets);
           applySurfaceCardMarkers(surfaceCards);
+          applySurfacePopoverMarkers(surfacePopovers);
         });
       });
     };
@@ -1185,12 +1366,16 @@ const themeOpticsPlugin: ApogeePlugin = {
         const clearTargets = ctx.host.collectOpaqueBackdropContainers();
         const scrimTargets = ctx.host.collectStageScrimOverlays();
         const chromeTargets = ctx.host.collectOpaqueChromePatches();
+        const backdropUnblockTargets = ctx.host.collectBackdropRootBlockers();
+        const rowMaskTargets = ctx.host.collectRowMaskOverlays();
         const surfaceCards = ctx.host.collectElevatedSurfaceCards('primary');
+        const surfacePopovers = ctx.host.collectElevatedSurfacePopovers();
         const vw = Math.max(window.innerWidth || 0, doc.documentElement.clientWidth || 0);
         const vh = Math.max(window.innerHeight || 0, doc.documentElement.clientHeight || 0);
 
         bindWellResizeObservers(bounds?.wellElements ?? []);
         bindLayoutObservers();
+        bindPortalObservers();
 
         ctx.domHub.scheduleWrite(() => {
           if (signal.aborted || !latestCfg.wallpaper.enabled) return;
@@ -1199,7 +1384,10 @@ const themeOpticsPlugin: ApogeePlugin = {
           applyStageBackdropMarkers(clearTargets);
           applyStageScrimMarkers(scrimTargets);
           applyChromeClearMarkers(chromeTargets);
+          applyBackdropUnblockMarkers(backdropUnblockTargets);
+          applyRowMaskClearMarkers(rowMaskTargets);
           applySurfaceCardMarkers(surfaceCards);
+          applySurfacePopoverMarkers(surfacePopovers);
         });
       });
     };
@@ -1367,6 +1555,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           removeDualZonePlanes();
           applyStageBackdropMarkers(ctx.host.collectOpaqueBackdropContainers());
           applySurfaceCardMarkers(ctx.host.collectElevatedSurfaceCards('sub-panel'));
+          applySurfacePopoverMarkers(ctx.host.collectElevatedSurfacePopovers());
         } else {
           removeDualZonePlanes();
         }
@@ -1394,13 +1583,15 @@ const themeOpticsPlugin: ApogeePlugin = {
       );
     }
 
-    // Observe body childList so if #apogee-bg-stage is mounted/replaced we keep Plane 1 right after it.
+    // Observe body childList so if #apogee-bg-stage is mounted/replaced we keep Plane 1 right after it,
+    // and immediately bind scoped portal observers when Base UI / Radix portals mount.
     if (ctx.surfaceRole === 'primary' && doc.body) {
       ctx.domHub.observeMutations(
         doc.body,
         { childList: true, subtree: false },
         () => {
           if (latestCfg.wallpaper.enabled) {
+            bindPortalObservers();
             ctx.domHub.scheduleWrite(() => {
               if (signal.aborted || !latestCfg.wallpaper.enabled) return;
               ensureDualZonePlanes();
@@ -1431,11 +1622,17 @@ const themeOpticsPlugin: ApogeePlugin = {
 
     if (ctx.surfaceRole === 'primary') {
       bindLayoutObservers();
+      bindPortalObservers();
       window.addEventListener('resize', () => scheduleZoneASync(), { passive: true, signal });
     } else if (ctx.surfaceRole === 'sub-panel' && doc.body) {
       ctx.domHub.observeMutations(
         doc.body,
-        { childList: true, subtree: true },
+        {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['class', 'hidden', 'style', 'data-state'],
+        },
         () => {
           if (latestCfg.wallpaper.enabled) {
             scheduleSubPanelSync();
@@ -1443,6 +1640,11 @@ const themeOpticsPlugin: ApogeePlugin = {
         },
         signal
       );
+      window.addEventListener('resize', () => scheduleSubPanelSync(), { passive: true, signal });
+      doc.addEventListener('visibilitychange', () => scheduleSubPanelSync(), {
+        passive: true,
+        signal,
+      });
     }
 
     this.onConfig = (nextCfg) => {
