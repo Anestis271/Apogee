@@ -1,0 +1,1030 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DomEventHub,
+  HostAdapter,
+  LocalFontLoader,
+  PerfGovernor,
+  type PluginContext,
+  type RpcClient,
+} from '@apogee/kernel';
+import type {
+  ActivityState,
+  AdaptivePalette,
+  ApogeeConfig,
+  PaletteId,
+  SurfaceRole,
+  WallpaperStatus,
+} from '@apogee/protocol';
+import themeOpticsPlugin from '../index';
+import wallpaperPlugin from '../../../wallpaper/src/index';
+
+const STYLE_ID = 'apogee-theme-optics-css';
+const STAGE_ID = 'apogee-bg-stage';
+const PLANE_SHELL_ID = 'apogee-plane-shell';
+const PLANE_WELL_ID = 'apogee-plane-well';
+
+// Vitest stubs `.css?inline` to `""` when CSS processing is disabled; read the real stylesheet
+// from disk so every CSS invariant assertion runs non-vacuously against actual production CSS.
+const REAL_THEME_CSS = fs.readFileSync(path.resolve(import.meta.dirname, '../theme.css'), 'utf8');
+
+function makeDefaultConfig(overrides?: {
+  theme?: Partial<ApogeeConfig['theme']>;
+  material?: Partial<ApogeeConfig['material']>;
+  typography?: Partial<ApogeeConfig['typography']>;
+  wallpaper?: Partial<ApogeeConfig['wallpaper']>;
+}): ApogeeConfig {
+  return {
+    schemaVersion: 2,
+    theme: {
+      palette: 'zenith-dark',
+      followHostScheme: false,
+      motion: 'precision',
+      horizonAura: true,
+      smoothCaret: true,
+      streamingInkFade: true,
+      canvasScrimOpacity: 0.84,
+      ...overrides?.theme,
+    },
+    material: {
+      wellOpacity: 0.86,
+      wellBlurPx: 8,
+      shellOpacity: 0.78,
+      shellBlurPx: 20,
+      blurStrategy: 'gpu-downsampled-blur',
+      ...overrides?.material,
+    },
+    typography: {
+      preferVfCjk: true,
+      useLocalFonts: false,
+      monoFamily: 'Maple Mono',
+      ...overrides?.typography,
+    },
+    wallpaper: {
+      enabled: false,
+      source: { kind: 'none' },
+      sidebarGlass: 'prebaked',
+      opacity: 1,
+      blurPx: 16,
+      maxFps: 30,
+      pauseOnBlur: true,
+      pauseOnStreaming: true,
+      ...overrides?.wallpaper,
+    },
+    mascot: {
+      enabled: false,
+      variant: 'deepy',
+      stackable: true,
+      pauseOnStreaming: true,
+    },
+    i18n: {
+      enabled: false,
+      locale: 'zh-CN',
+      localizeSwarm: true,
+    },
+    telemetry: {
+      enabled: true,
+      showHomeDashboard: true,
+      showQuotaBar: true,
+    },
+    workbench: {
+      effortSlider: true,
+      inlineDiff: true,
+      omniViewer: true,
+      chatMode: false,
+      codeFolding: true,
+      railOutline: true,
+      contextMenuBtw: true,
+      composerDraftGuard: true,
+      projectPartitions: false,
+    },
+  };
+}
+
+function makeAdaptivePalette(): AdaptivePalette {
+  return {
+    dark: {
+      zoneA: '#111319',
+      zoneB: '#1b1e28',
+      elevated: '#232836',
+      ink: '#eef1f6',
+      inkMuted: '#9aa3b5',
+      accent: '#7aa2ff',
+      onAccent: '#090a0d',
+      accentSoft: 'rgba(122, 162, 255, 0.16)',
+      hairline: 'rgba(255, 255, 255, 0.08)',
+      hairlineStrong: 'rgba(255, 255, 255, 0.15)',
+      gradientStart: '#7aa2ff',
+      gradientEnd: '#a48bff',
+    },
+    light: {
+      zoneA: '#f8f9fc',
+      zoneB: '#eceff6',
+      elevated: '#ffffff',
+      ink: '#141923',
+      inkMuted: '#586274',
+      accent: '#2b59e6',
+      onAccent: '#ffffff',
+      accentSoft: 'rgba(43, 89, 230, 0.12)',
+      hairline: 'rgba(15, 23, 42, 0.09)',
+      hairlineStrong: 'rgba(15, 23, 42, 0.16)',
+      gradientStart: '#2b59e6',
+      gradientEnd: '#5a7df0',
+    },
+  };
+}
+
+function makeWallpaperStatus(overrides?: Partial<WallpaperStatus>): WallpaperStatus {
+  return {
+    workerRunning: false,
+    paused: true,
+    activeFps: 0,
+    mediaUrl: null,
+    preblurUrl: null,
+    backend: 'off',
+    lastError: null,
+    ...overrides,
+  };
+}
+
+function mockRect(
+  el: HTMLElement,
+  rect: { top: number; left: number; width: number; height: number }
+): void {
+  Object.defineProperty(el, 'getBoundingClientRect', {
+    configurable: true,
+    value: () => ({
+      top: rect.top,
+      left: rect.left,
+      width: rect.width,
+      height: rect.height,
+      right: rect.left + rect.width,
+      bottom: rect.top + rect.height,
+      x: rect.left,
+      y: rect.top,
+      toJSON: () => rect,
+    }),
+  });
+}
+
+function setViewportSize(width: number, height: number): void {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
+  Object.defineProperty(document.documentElement, 'clientWidth', {
+    configurable: true,
+    value: width,
+  });
+  Object.defineProperty(document.documentElement, 'clientHeight', {
+    configurable: true,
+    value: height,
+  });
+}
+
+function setNavigatorPlatform(platform: string, userAgent: string): () => void {
+  const nav = globalThis.navigator;
+  const origPlatformDesc = Object.getOwnPropertyDescriptor(nav, 'platform');
+  const origUaDesc = Object.getOwnPropertyDescriptor(nav, 'userAgent');
+
+  Object.defineProperty(nav, 'platform', { configurable: true, get: () => platform });
+  Object.defineProperty(nav, 'userAgent', { configurable: true, get: () => userAgent });
+
+  return () => {
+    if (origPlatformDesc) Object.defineProperty(nav, 'platform', origPlatformDesc);
+    else delete (nav as unknown as Record<string, unknown>).platform;
+
+    if (origUaDesc) Object.defineProperty(nav, 'userAgent', origUaDesc);
+    else delete (nav as unknown as Record<string, unknown>).userAgent;
+  };
+}
+
+function createHarness(options?: {
+  config?: ApogeeConfig;
+  surfaceRole?: SurfaceRole;
+  adaptivePalette?: AdaptivePalette | null;
+  wallpaperStatus?: WallpaperStatus;
+  sameOriginFrames?: Document[];
+}) {
+  let config = options?.config ?? makeDefaultConfig();
+  let adaptivePalette = options?.adaptivePalette ?? null;
+  let wallpaperStatus = options?.wallpaperStatus ?? makeWallpaperStatus();
+
+  const host = new HostAdapter(document);
+  if (options?.sameOriginFrames) {
+    vi.spyOn(host, 'discoverSameOriginFrames').mockReturnValue(options.sameOriginFrames);
+  }
+  const domHub = new DomEventHub();
+  const perf = new PerfGovernor(host);
+  const fontLoader = new LocalFontLoader(
+    { origin: 'http://127.0.0.1:43210', token: 'test-token' },
+    { doc: document, fetch: vi.fn() as unknown as typeof fetch }
+  );
+  const rpc = {
+    buildMediaUrl: (path: string) => `http://127.0.0.1:43210${path}`,
+  } as unknown as RpcClient;
+
+  const ctx: PluginContext = {
+    host,
+    domHub,
+    fontLoader,
+    perf,
+    rpc,
+    surfaceRole: options?.surfaceRole ?? 'primary',
+    getConfig: () => config,
+    patchConfig: () => {},
+    getCapabilities: () => null,
+    getWallpaperStatus: () => wallpaperStatus,
+    getAdaptivePalette: () => adaptivePalette,
+    getTelemetry: () => null,
+    getActivePlugins: () => ['theme-optics'],
+    getDiagnostics: () => host.inspectDiagnostics(options?.surfaceRole ?? 'primary'),
+    onStateChange: () => {},
+  };
+
+  return {
+    ctx,
+    host,
+    domHub,
+    perf,
+    fontLoader,
+    setConfig(next: ApogeeConfig) {
+      config = next;
+    },
+    setAdaptive(next: AdaptivePalette | null) {
+      adaptivePalette = next;
+    },
+    setWallpaperStatus(next: WallpaperStatus) {
+      wallpaperStatus = next;
+    },
+    dispose() {
+      domHub.dispose();
+      perf.dispose();
+      fontLoader.dispose();
+    },
+  };
+}
+
+function stripCssComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+interface RafController {
+  readonly pendingCount: () => number;
+  readonly requestCount: () => number;
+  readonly cancelCount: () => number;
+  flushNext(nowMs?: number): number;
+  flushAll(maxSteps?: number, stepMs?: number): number;
+  restore(): void;
+}
+
+function installManualRaf(): RafController {
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCaf = globalThis.cancelAnimationFrame;
+
+  let nextId = 1;
+  let now = 100;
+  let reqCalls = 0;
+  let cancelCalls = 0;
+  const callbacks = new Map<number, FrameRequestCallback>();
+
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    reqCalls += 1;
+    const id = nextId++;
+    callbacks.set(id, cb);
+    return id;
+  }) as typeof requestAnimationFrame;
+
+  globalThis.cancelAnimationFrame = ((id: number) => {
+    cancelCalls += 1;
+    callbacks.delete(id);
+  }) as typeof cancelAnimationFrame;
+
+  const flushNext = (nowMs?: number): number => {
+    if (callbacks.size === 0) return 0;
+    now = nowMs ?? now + 40;
+    const batch = Array.from(callbacks.entries());
+    callbacks.clear();
+    for (const [, cb] of batch) {
+      cb(now);
+    }
+    return batch.length;
+  };
+
+  return {
+    pendingCount: () => callbacks.size,
+    requestCount: () => reqCalls,
+    cancelCount: () => cancelCalls,
+    flushNext,
+    flushAll: (maxSteps = 8, stepMs = 40) => {
+      let total = 0;
+      for (let i = 0; i < maxSteps && callbacks.size > 0; i += 1) {
+        total += flushNext(now + stepMs);
+      }
+      return total;
+    },
+    restore: () => {
+      callbacks.clear();
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCaf;
+    },
+  };
+}
+
+function installMockCanvas2D(): {
+  fillRectCalls: number;
+  fillTextCalls: number;
+  drawImageCalls: number;
+  getImageDataCalls: number;
+  restore: () => void;
+} {
+  const stats = {
+    fillRectCalls: 0,
+    fillTextCalls: 0,
+    drawImageCalls: 0,
+    getImageDataCalls: 0,
+  };
+  const origGetContext = HTMLCanvasElement.prototype.getContext;
+
+  const makeGradient = () => ({ addColorStop: vi.fn() });
+  const fakeCtx = {
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    fillStyle: '',
+    font: '',
+    textAlign: 'start',
+    textBaseline: 'alphabetic',
+    createLinearGradient: vi.fn(makeGradient),
+    createRadialGradient: vi.fn(makeGradient),
+    save: vi.fn(),
+    restore: vi.fn(),
+    drawImage: vi.fn(() => {
+      stats.drawImageCalls += 1;
+    }),
+    getImageData: vi.fn(() => {
+      stats.getImageDataCalls += 1;
+      throw new Error('getImageData is strictly forbidden on renderer main thread');
+    }),
+    fillRect: vi.fn(() => {
+      stats.fillRectCalls += 1;
+    }),
+    fillText: vi.fn(() => {
+      stats.fillTextCalls += 1;
+    }),
+  };
+
+  HTMLCanvasElement.prototype.getContext = vi.fn(
+    () => fakeCtx as unknown as CanvasRenderingContext2D
+  ) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+  return {
+    get fillRectCalls() {
+      return stats.fillRectCalls;
+    },
+    get fillTextCalls() {
+      return stats.fillTextCalls;
+    },
+    get drawImageCalls() {
+      return stats.drawImageCalls;
+    },
+    get getImageDataCalls() {
+      return stats.getImageDataCalls;
+    },
+    restore: () => {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+    },
+  };
+}
+
+function mountHostWorkbenchDom(): {
+  shell: HTMLDivElement;
+  sidebar: HTMLElement;
+  viewport: HTMLDivElement;
+  auxBar: HTMLDivElement;
+  composer: HTMLDivElement;
+  card: HTMLDivElement;
+} {
+  const shell = document.createElement('div');
+  shell.setAttribute('data-testid', 'workbench-shell');
+
+  const sidebar = document.createElement('aside');
+  sidebar.setAttribute('data-testid', 'sidebar-split');
+  sidebar.style.borderRadius = '12px';
+
+  const viewport = document.createElement('div');
+  viewport.setAttribute('data-testid', 'conversation-view');
+  viewport.style.borderRadius = '14px';
+
+  const auxBar = document.createElement('div');
+  auxBar.setAttribute('data-testid', 'auxiliary-bar');
+  auxBar.style.borderRadius = '14px';
+
+  const composer = document.createElement('div');
+  composer.setAttribute('data-testid', 'agent-input-box');
+  composer.style.borderRadius = '16px';
+
+  const card = document.createElement('div');
+  card.setAttribute('data-testid', 'message-card');
+  card.style.borderRadius = '10px';
+
+  viewport.appendChild(card);
+  shell.append(sidebar, viewport, auxBar, composer);
+  document.body.appendChild(shell);
+
+  return { shell, sidebar, viewport, auxBar, composer, card };
+}
+
+describe('M1 Adversarial: theme-optics & wallpaper invariants', () => {
+  const activeControllers: AbortController[] = [];
+  const activeHarnesses: Array<ReturnType<typeof createHarness>> = [];
+  let raf: RafController | null = null;
+  let restoreNav: (() => void) | null = null;
+  let canvasMock: ReturnType<typeof installMockCanvas2D> | null = null;
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    document.documentElement.removeAttribute('style');
+    document.documentElement.className = '';
+    delete document.documentElement.dataset.theme;
+    for (const attr of Array.from(document.documentElement.attributes)) {
+      if (attr.name.startsWith('data-apogee-')) {
+        document.documentElement.removeAttribute(attr.name);
+      }
+    }
+    setViewportSize(1440, 900);
+    raf = installManualRaf();
+  });
+
+  afterEach(() => {
+    for (const ac of activeControllers.splice(0)) {
+      ac.abort();
+    }
+    for (const h of activeHarnesses.splice(0)) {
+      h.dispose();
+    }
+    canvasMock?.restore();
+    canvasMock = null;
+    restoreNav?.();
+    restoreNav = null;
+    raf?.restore();
+    raf = null;
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  function trackAc(): AbortController {
+    const ac = new AbortController();
+    activeControllers.push(ac);
+    return ac;
+  }
+
+  function trackHarness(opts?: Parameters<typeof createHarness>[0]) {
+    const h = createHarness(opts);
+    activeHarnesses.push(h);
+    return h;
+  }
+
+  // 1. Native Geometry Preservation
+  it('1. preserves Antigravity native geometry (zero border-radius or card-flattening overrides in CSS or DOM)', () => {
+    const dom = mountHostWorkbenchDom();
+    const h = trackHarness({ config: makeDefaultConfig() });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    const styleEl = document.getElementById(STYLE_ID) as HTMLStyleElement | null;
+    expect(styleEl).not.toBeNull();
+
+    const cssSource =
+      styleEl!.textContent && styleEl!.textContent.trim().length > 0
+        ? styleEl!.textContent
+        : REAL_THEME_CSS;
+    const cssNoComments = stripCssComments(cssSource);
+    expect(cssNoComments.length).toBeGreaterThan(500);
+    // Must NEVER override border-radius (no border-radius: 0px or card flattening)
+    expect(cssNoComments).not.toMatch(/border-radius\s*:/i);
+    expect(cssNoComments).not.toMatch(/border-(?:top|bottom)-(?:left|right)-radius\s*:/i);
+
+    // Host inline native radii stay completely untouched
+    expect(dom.sidebar.style.borderRadius).toBe('12px');
+    expect(dom.viewport.style.borderRadius).toBe('14px');
+    expect(dom.composer.style.borderRadius).toBe('16px');
+    expect(dom.card.style.borderRadius).toBe('10px');
+  });
+
+  // 2. Geometrically Mutually Exclusive Dual-Zone Backdrops
+  it('2a. mounts #apogee-plane-shell and #apogee-plane-well as direct siblings of #apogee-bg-stage with evenodd single-rect & L-shaped 2-rect cutouts', () => {
+    const dom = mountHostWorkbenchDom();
+    mockRect(dom.viewport, { top: 40, left: 240, width: 640, height: 820 });
+    mockRect(dom.auxBar, { top: 0, left: 0, width: 0, height: 0 }); // initially hidden/zero-area
+
+    const cfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      material: { wellOpacity: 0.65, wellBlurPx: 6, shellOpacity: 0.85, shellBlurPx: 24 },
+    });
+    const h = trackHarness({ config: cfg });
+    const wpAc = trackAc();
+    const themeAc = trackAc();
+
+    // Mount wallpaper first, then theme-optics
+    wallpaperPlugin.mount(h.ctx, wpAc.signal);
+    themeOpticsPlugin.mount(h.ctx, themeAc.signal);
+    raf!.flushAll();
+
+    const stage = document.getElementById(STAGE_ID);
+    const shellPlane = document.getElementById(PLANE_SHELL_ID);
+    const wellPlane = document.getElementById(PLANE_WELL_ID);
+    expect(stage).not.toBeNull();
+    expect(shellPlane).not.toBeNull();
+    expect(wellPlane).not.toBeNull();
+
+    // Direct siblings on document.body with ZERO intervening Backdrop-Root wrapper
+    expect(stage!.parentElement).toBe(document.body);
+    expect(shellPlane!.parentElement).toBe(document.body);
+    expect(wellPlane!.parentElement).toBe(document.body);
+    expect(stage!.nextElementSibling).toBe(shellPlane);
+    expect(shellPlane!.nextElementSibling).toBe(wellPlane);
+
+    // Single-rect Zone A: shell uses evenodd cutout with 2 subpaths (outer + 1 well), well covers 1 subpath
+    const singleShellClip = shellPlane!.style.clipPath;
+    const singleWellClip = wellPlane!.style.clipPath;
+    expect(singleShellClip).toMatch(/^path\(evenodd,\s*"M 0 0 H 1440 V 900 H 0 Z M .+? Z"\)$/);
+    expect((singleShellClip.match(/\bM /g) ?? []).length).toBe(2);
+    expect(wellPlane!.style.display).not.toBe('none');
+    expect(singleWellClip).toMatch(/^path\("M .+? Z"\)$/);
+    expect((singleWellClip.match(/\bM /g) ?? []).length).toBe(1);
+
+    // Now reveal auxiliaryBar -> L-shaped 2-rect union!
+    mockRect(dom.auxBar, { top: 40, left: 880, width: 380, height: 600 });
+    h.host.invalidateCache();
+    window.dispatchEvent(new Event('resize'));
+    raf!.flushAll();
+
+    const lShellClip = shellPlane!.style.clipPath;
+    const lWellClip = wellPlane!.style.clipPath;
+    expect(lShellClip).toMatch(/^path\(evenodd,\s*"M 0 0 H 1440 V 900 H 0 Z /);
+    // 1 outer subpath + 2 disjoint Zone A subpaths = 3 subpaths
+    expect((lShellClip.match(/\bM /g) ?? []).length).toBe(3);
+    expect((lWellClip.match(/\bM /g) ?? []).length).toBe(2);
+    expect(wellPlane!.style.display).not.toBe('none');
+
+    // Slightly overlapping 2-rect Zone A MUST be trimmed disjoint so evenodd never double-flips
+    mockRect(dom.auxBar, { top: 40, left: 874, width: 386, height: 600 }); // 6px overlap with viewport [240..880]
+    window.dispatchEvent(new Event('resize'));
+    raf!.flushAll();
+    const trimmedClip = shellPlane!.style.clipPath;
+    expect((trimmedClip.match(/\bM /g) ?? []).length).toBe(3);
+    expect(trimmedClip).not.toContain('874');
+  });
+
+  it('2b. keeps direct sibling ordering even when theme-optics mounts before wallpaper, and falls back unclipped when Zone A is null', () => {
+    // Empty DOM (no conversationViewport or auxiliaryBar -> measureZoneABounds() === null)
+    const cfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+    });
+    const h = trackHarness({ config: cfg });
+    const themeAc = trackAc();
+    const wpAc = trackAc();
+
+    // Reverse mount order: theme-optics BEFORE wallpaper
+    themeOpticsPlugin.mount(h.ctx, themeAc.signal);
+    raf!.flushAll();
+    wallpaperPlugin.mount(h.ctx, wpAc.signal);
+    raf!.flushAll();
+
+    const stage = document.getElementById(STAGE_ID);
+    const shellPlane = document.getElementById(PLANE_SHELL_ID);
+    const wellPlane = document.getElementById(PLANE_WELL_ID);
+    expect(stage).not.toBeNull();
+    expect(shellPlane).not.toBeNull();
+    expect(wellPlane).not.toBeNull();
+
+    // Direct siblings in strict Plane 0 -> Plane 1 order
+    expect(stage!.parentElement).toBe(document.body);
+    expect(shellPlane!.parentElement).toBe(document.body);
+    expect(wellPlane!.parentElement).toBe(document.body);
+    expect(stage!.nextElementSibling).toBe(shellPlane);
+    expect(shellPlane!.nextElementSibling).toBe(wellPlane);
+
+    // Null Zone A fallback: Zone A hidden, Zone B unclipped full window
+    expect(wellPlane!.style.display).toBe('none');
+    expect(shellPlane!.style.clipPath).toBe('none');
+  });
+
+  it('2c. does not mount dual-zone backdrop planes on sub-panel surfaces', () => {
+    const dom = mountHostWorkbenchDom();
+    mockRect(dom.viewport, { top: 40, left: 240, width: 640, height: 820 });
+    const cfg = makeDefaultConfig({ wallpaper: { enabled: true } });
+    const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    expect(document.getElementById(PLANE_SHELL_ID)).toBeNull();
+    expect(document.getElementById(PLANE_WELL_ID)).toBeNull();
+    expect(document.documentElement.getAttribute('data-apogee-stage-active')).toBeNull();
+  });
+
+  // 3. Floating Composer & Zero-Blur Scrolling Viewport
+  it('3. marks floating composer with data-apogee-floating-composer="1", clears when docked, and NEVER applies backdrop-filter to scrolling viewport', () => {
+    const dom = mountHostWorkbenchDom();
+    mockRect(dom.viewport, { top: 40, left: 240, width: 700, height: 700 }); // bottom = 740
+    mockRect(dom.auxBar, { top: 0, left: 0, width: 0, height: 0 });
+    mockRect(dom.composer, { top: 640, left: 280, width: 620, height: 90 }); // floating over well
+
+    const cfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      material: { blurStrategy: 'decoupled-backdrop', wellBlurPx: 12, shellBlurPx: 24 },
+    });
+    const h = trackHarness({ config: cfg });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    expect(dom.composer.getAttribute('data-apogee-floating-composer')).toBe('1');
+    expect(dom.viewport.getAttribute('data-apogee-surface')).toBe('well');
+
+    // Move composer docked cleanly below Zone A -> attribute MUST clear
+    mockRect(dom.composer, { top: 740, left: 240, width: 700, height: 100 });
+    window.dispatchEvent(new Event('resize'));
+    raf!.flushAll();
+    expect(dom.composer.getAttribute('data-apogee-floating-composer')).toBeNull();
+
+    // Structural CSS invariant: inspect every CSS rule block that applies `backdrop-filter: blur(`
+    const styleEl = document.getElementById(STYLE_ID) as HTMLStyleElement;
+    const rawCss =
+      styleEl.textContent && styleEl.textContent.trim().length > 0
+        ? styleEl.textContent
+        : REAL_THEME_CSS;
+    const css = stripCssComments(rawCss);
+    expect(css.length).toBeGreaterThan(500);
+    const ruleRegex = /([^{}]+)\{([^{}]+)\}/g;
+    let match: RegExpExecArray | null;
+    while ((match = ruleRegex.exec(css)) !== null) {
+      const selector = match[1].trim();
+      const body = match[2];
+      if (/backdrop-filter\s*:\s*blur\(/i.test(body)) {
+        const isAllowedTarget =
+          selector.includes('#apogee-plane-shell') ||
+          selector.includes('#apogee-plane-well') ||
+          selector.includes("[data-apogee-floating-composer='1']");
+        expect(
+          isAllowedTarget,
+          `disallowed selector received live backdrop-filter blur: ${selector}`
+        ).toBe(true);
+        expect(selector).not.toContain("[data-apogee-surface='well']");
+      }
+    }
+
+    // Also verify stage-active well explicitly enforces `backdrop-filter: none !important`
+    expect(css).toMatch(
+      /\[data-apogee-surface='well'\][\s\S]*?backdrop-filter\s*:\s*none\s*!important/i
+    );
+    expect(dom.viewport.style.backdropFilter).toBe('');
+  });
+
+  // 4. Palettes, PaletteId::Auto & Zero :root @property Animation
+  it('4. enforces --apogee-on-accent on all 4 curated palettes, instant dark/light AdaptivePalette switching with fallback, and zero @property animations', () => {
+    const h = trackHarness({ config: makeDefaultConfig({ theme: { palette: 'zenith-dark' } }) });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    const styleEl = document.getElementById(STYLE_ID) as HTMLStyleElement;
+    const rawCss =
+      styleEl.textContent && styleEl.textContent.trim().length > 0
+        ? styleEl.textContent
+        : REAL_THEME_CSS;
+    const css = stripCssComments(rawCss);
+    expect(css.length).toBeGreaterThan(500);
+
+    // Zero @property rules and zero :root animations
+    expect(css).not.toMatch(/@property\b/i);
+    expect(css).not.toMatch(/@keyframes\b/i);
+
+    // All 4 curated palettes define --apogee-on-accent with WCAG-compliant tokens
+    const curatedPalettes: Array<{ id: Exclude<PaletteId, 'auto'>; scheme: 'dark' | 'light' }> = [
+      { id: 'zenith-dark', scheme: 'dark' },
+      { id: 'graphite-warm', scheme: 'dark' },
+      { id: 'alabaster-light', scheme: 'light' },
+      { id: 'porcelain-cool', scheme: 'light' },
+    ];
+    expect(css).toMatch(/:root\[data-apogee-active='1'\][\s\S]*?--apogee-on-accent\s*:/);
+    for (const p of curatedPalettes) {
+      if (p.id !== 'zenith-dark') {
+        expect(css).toMatch(
+          new RegExp(`\\[data-apogee-palette='${p.id}'\\][\\s\\S]*?--apogee-on-accent\\s*:`)
+        );
+      }
+      const next = makeDefaultConfig({ theme: { palette: p.id, followHostScheme: false } });
+      h.setConfig(next);
+      themeOpticsPlugin.onConfig?.(next);
+      raf!.flushAll();
+      expect(document.documentElement.getAttribute('data-apogee-palette')).toBe(p.id);
+      expect(document.documentElement.getAttribute('data-apogee-scheme')).toBe(p.scheme);
+    }
+
+    // PaletteId::Auto with adaptive === null -> graceful curated fallback (dark -> zenith-dark, light -> porcelain-cool)
+    document.documentElement.dataset.theme = 'dark';
+    const autoCfg = makeDefaultConfig({ theme: { palette: 'auto', followHostScheme: true } });
+    h.setConfig(autoCfg);
+    themeOpticsPlugin.onConfig?.(autoCfg);
+    raf!.flushAll();
+    expect(document.documentElement.getAttribute('data-apogee-palette')).toBe('zenith-dark');
+    expect(document.documentElement.style.getPropertyValue('--apogee-zone-a')).toBe('');
+
+    document.documentElement.dataset.theme = 'light';
+    themeOpticsPlugin.onConfig?.(autoCfg);
+    raf!.flushAll();
+    expect(document.documentElement.getAttribute('data-apogee-palette')).toBe('porcelain-cool');
+
+    // Push AdaptivePalette via onAdaptivePalette() -> immediate light tokens
+    const adaptive = makeAdaptivePalette();
+    h.setAdaptive(adaptive);
+    themeOpticsPlugin.onAdaptivePalette?.(adaptive);
+    raf!.flushAll();
+    expect(document.documentElement.getAttribute('data-apogee-palette')).toBe('auto');
+    expect(document.documentElement.getAttribute('data-apogee-scheme')).toBe('light');
+    expect(document.documentElement.style.getPropertyValue('--apogee-zone-a')).toBe(
+      adaptive.light.zoneA
+    );
+    expect(document.documentElement.style.getPropertyValue('--apogee-zone-b')).toBe(
+      adaptive.light.zoneB
+    );
+    expect(document.documentElement.style.getPropertyValue('--apogee-accent')).toBe(
+      adaptive.light.accent
+    );
+    expect(document.documentElement.style.getPropertyValue('--apogee-on-accent')).toBe(
+      adaptive.light.onAccent
+    );
+
+    // Instant flip to dark scheme -> dark tokens applied immediately
+    document.documentElement.dataset.theme = 'dark';
+    themeOpticsPlugin.onConfig?.(autoCfg);
+    raf!.flushAll();
+    expect(document.documentElement.getAttribute('data-apogee-palette')).toBe('auto');
+    expect(document.documentElement.getAttribute('data-apogee-scheme')).toBe('dark');
+    expect(document.documentElement.style.getPropertyValue('--apogee-zone-a')).toBe(
+      adaptive.dark.zoneA
+    );
+    expect(document.documentElement.style.getPropertyValue('--apogee-on-accent')).toBe(
+      adaptive.dark.onAccent
+    );
+
+    // Switching back from 'auto' to curated removes inline adaptive overrides
+    const backCurated = makeDefaultConfig({
+      theme: { palette: 'graphite-warm', followHostScheme: false },
+    });
+    h.setConfig(backCurated);
+    themeOpticsPlugin.onConfig?.(backCurated);
+    raf!.flushAll();
+    expect(document.documentElement.getAttribute('data-apogee-palette')).toBe('graphite-warm');
+    expect(document.documentElement.style.getPropertyValue('--apogee-zone-a')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--apogee-on-accent')).toBe('');
+  });
+
+  // 5. Typography & Zero-Residue Teardown
+  it('5a. applies Maple Mono default stack and platform-aware PingFang SC (macOS) vs Noto Sans SC (Win/Linux)', () => {
+    // Windows / Linux
+    restoreNav = setNavigatorPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+    const hWin = trackHarness({ config: makeDefaultConfig() });
+    const acWin = trackAc();
+    themeOpticsPlugin.mount(hWin.ctx, acWin.signal);
+    raf!.flushAll();
+
+    const winSans = document.documentElement.style.getPropertyValue('--apogee-font-sans');
+    const winMono = document.documentElement.style.getPropertyValue('--apogee-font-mono');
+    expect(winSans).toContain('Google Sans');
+    expect(winSans).toContain('Noto Sans SC');
+    expect(winSans).not.toContain('PingFang SC');
+    expect(winMono).toMatch(/^'Maple Mono'/);
+
+    acWin.abort();
+    restoreNav();
+
+    // macOS
+    restoreNav = setNavigatorPlatform(
+      'MacIntel',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
+    );
+    const hMac = trackHarness({ config: makeDefaultConfig() });
+    const acMac = trackAc();
+    themeOpticsPlugin.mount(hMac.ctx, acMac.signal);
+    raf!.flushAll();
+
+    const macSans = document.documentElement.style.getPropertyValue('--apogee-font-sans');
+    const macMono = document.documentElement.style.getPropertyValue('--apogee-font-mono');
+    expect(macSans).toContain('Google Sans');
+    expect(macSans).toContain('PingFang SC');
+    expect(macSans).not.toContain('Noto Sans SC');
+    expect(macMono).toMatch(/^'Maple Mono'/);
+  });
+
+  it('5b. performs 100% zero-residue teardown on signal.abort across root, planes, slots, and mirrored same-origin iframes', () => {
+    document.documentElement.dataset.theme = 'dark';
+    const dom = mountHostWorkbenchDom();
+    mockRect(dom.viewport, { top: 40, left: 240, width: 700, height: 700 });
+    mockRect(dom.auxBar, { top: 0, left: 0, width: 0, height: 0 });
+    mockRect(dom.composer, { top: 640, left: 280, width: 620, height: 90 });
+
+    const subDoc = document.implementation.createHTMLDocument('embedded-subpanel');
+    const adaptive = makeAdaptivePalette();
+    const cfg = makeDefaultConfig({
+      theme: { palette: 'auto' },
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+    });
+    const h = trackHarness({
+      config: cfg,
+      adaptivePalette: adaptive,
+      sameOriginFrames: [subDoc],
+    });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // Confirm everything is actively mounted before abort
+    expect(document.getElementById(STYLE_ID)).not.toBeNull();
+    expect(document.getElementById(PLANE_SHELL_ID)).not.toBeNull();
+    expect(document.getElementById(PLANE_WELL_ID)).not.toBeNull();
+    expect(document.documentElement.getAttribute('data-apogee-active')).toBe('1');
+    expect(dom.viewport.getAttribute('data-apogee-surface')).toBe('well');
+    expect(dom.composer.getAttribute('data-apogee-floating-composer')).toBe('1');
+    expect(subDoc.getElementById(STYLE_ID)).not.toBeNull();
+    expect(subDoc.documentElement.getAttribute('data-apogee-active')).toBe('1');
+    expect(subDoc.documentElement.style.getPropertyValue('--apogee-zone-a')).toBe(
+      adaptive.dark.zoneA
+    );
+
+    // Abort and verify complete zero-residue teardown
+    ac.abort();
+
+    expect(document.getElementById(STYLE_ID)).toBeNull();
+    expect(document.getElementById(PLANE_SHELL_ID)).toBeNull();
+    expect(document.getElementById(PLANE_WELL_ID)).toBeNull();
+    expect(
+      Array.from(document.documentElement.attributes).filter((a) =>
+        a.name.startsWith('data-apogee-')
+      )
+    ).toEqual([]);
+    expect(document.documentElement.style.getPropertyValue('--apogee-zone-a')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--apogee-well-opacity')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--apogee-font-sans')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--apogee-font-mono')).toBe('');
+    expect(dom.viewport.getAttribute('data-apogee-surface')).toBeNull();
+    expect(dom.sidebar.getAttribute('data-apogee-surface')).toBeNull();
+    expect(dom.composer.getAttribute('data-apogee-floating-composer')).toBeNull();
+
+    // Mirrored same-origin iframe document cleaned completely
+    expect(subDoc.getElementById(STYLE_ID)).toBeNull();
+    expect(
+      Array.from(subDoc.documentElement.attributes).filter((a) => a.name.startsWith('data-apogee-'))
+    ).toEqual([]);
+    expect(subDoc.documentElement.style.getPropertyValue('--apogee-zone-a')).toBe('');
+    expect(subDoc.documentElement.style.getPropertyValue('--apogee-font-sans')).toBe('');
+
+    // Late callbacks after abort MUST be no-ops
+    themeOpticsPlugin.onConfig?.(cfg);
+    themeOpticsPlugin.onAdaptivePalette?.(adaptive);
+    raf!.flushAll();
+    expect(document.getElementById(STYLE_ID)).toBeNull();
+    expect(document.getElementById(PLANE_SHELL_ID)).toBeNull();
+  });
+
+  // 6. Wallpaper Procedural Stage 0 FPS Pause & Teardown
+  it.each(['onboarding-ambient-glow', 'character-sea-ripple'] as const)(
+    '6. wallpaper procedural stage "%s" hard-pauses to 0 FPS on scrolling/streaming/blurred/hidden and removes #apogee-bg-stage on abort',
+    (stageKind) => {
+      canvasMock = installMockCanvas2D();
+      const cfg = makeDefaultConfig({
+        wallpaper: {
+          enabled: true,
+          source: { kind: stageKind },
+          maxFps: 30,
+          pauseOnBlur: true,
+          pauseOnStreaming: true,
+        },
+      });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+
+      wallpaperPlugin.mount(h.ctx, ac.signal);
+      // Initial reconcileStage() runs via domHub.scheduleWrite -> mounts canvas & starts rAF loop
+      raf!.flushNext(100);
+
+      const stage = document.getElementById(STAGE_ID);
+      expect(stage).not.toBeNull();
+      expect(stage!.getAttribute('data-apogee-owned')).toBe('1');
+      const canvas = stage!.querySelector('canvas');
+      expect(canvas).not.toBeNull();
+      expect(canvas!.getAttribute('data-apogee-stage-kind')).toBe(stageKind);
+
+      // While active, rAF animation loop is running and painting subsequent frames
+      expect(raf!.pendingCount()).toBe(1);
+      const fillsBefore = canvasMock.fillRectCalls;
+      raf!.flushNext(200);
+      raf!.flushNext(300);
+      expect(canvasMock.fillRectCalls).toBeGreaterThan(fillsBefore);
+      expect(raf!.pendingCount()).toBe(1);
+
+      // Every suspending PerfGovernor state MUST hard-pause to 0 FPS (0 pending rAF callbacks)
+      const pauseStates: ActivityState[] = ['scrolling', 'streaming', 'blurred', 'hidden'];
+      for (const state of pauseStates) {
+        wallpaperPlugin.onActivity?.(state);
+        expect(
+          raf!.pendingCount(),
+          `expected 0 pending rAF (0 FPS) when PerfGovernor enters "${state}"`
+        ).toBe(0);
+
+        const fillsWhilePaused = canvasMock.fillRectCalls;
+        expect(raf!.flushNext(500)).toBe(0);
+        expect(canvasMock.fillRectCalls).toBe(fillsWhilePaused);
+
+        // Returning to active resumes animation loop cleanly
+        wallpaperPlugin.onActivity?.('active');
+        expect(
+          raf!.pendingCount(),
+          `expected animation loop to resume on "active" after "${state}"`
+        ).toBe(1);
+      }
+
+      // Motion 'off' must also stay at 0 FPS even when active
+      const motionOff = makeDefaultConfig({
+        theme: { motion: 'off' },
+        wallpaper: { enabled: true, source: { kind: stageKind } },
+      });
+      h.setConfig(motionOff);
+      wallpaperPlugin.onConfig?.(motionOff);
+      raf!.flushAll();
+      expect(raf!.pendingCount()).toBe(0);
+
+      // Re-enable motion and verify abort cleanly cancels rAF and removes #apogee-bg-stage
+      h.setConfig(cfg);
+      wallpaperPlugin.onConfig?.(cfg);
+      raf!.flushNext(900);
+      expect(raf!.pendingCount()).toBe(1);
+
+      ac.abort();
+      expect(raf!.pendingCount()).toBe(0);
+      expect(document.getElementById(STAGE_ID)).toBeNull();
+    }
+  );
+
+  it('6b. gpu-downsampled-blur uses 160x90 GPU drawImage (zero getImageData) and pauses at 0 FPS on ambient suspension', () => {
+    canvasMock = installMockCanvas2D();
+    const dom = mountHostWorkbenchDom();
+    mockRect(dom.viewport, { top: 40, left: 240, width: 640, height: 820 });
+    mockRect(dom.auxBar, { top: 0, left: 0, width: 0, height: 0 });
+
+    const cfg = makeDefaultConfig({
+      wallpaper: {
+        enabled: true,
+        source: { kind: 'onboarding-ambient-glow' },
+        pauseOnBlur: true,
+        pauseOnStreaming: true,
+      },
+      material: {
+        blurStrategy: 'gpu-downsampled-blur',
+        wellBlurPx: 8,
+        shellBlurPx: 20,
+      },
+    });
+    const h = trackHarness({ config: cfg });
+    const wpAc = trackAc();
+    const themeAc = trackAc();
+
+    wallpaperPlugin.mount(h.ctx, wpAc.signal);
+    themeOpticsPlugin.mount(h.ctx, themeAc.signal);
+    // Flush write -> read -> write so stage canvas + dual-zone planes mount and draw
+    raf!.flushNext(100);
+    raf!.flushNext(160);
+    raf!.flushNext(220);
+
+    const shellCanvas = document
+      .getElementById(PLANE_SHELL_ID)
+      ?.querySelector('canvas') as HTMLCanvasElement | null;
+    const wellCanvas = document
+      .getElementById(PLANE_WELL_ID)
+      ?.querySelector('canvas') as HTMLCanvasElement | null;
+    expect(shellCanvas).not.toBeNull();
+    expect(wellCanvas).not.toBeNull();
+    expect(shellCanvas!.width).toBe(160);
+    expect(shellCanvas!.height).toBe(90);
+    expect(wellCanvas!.width).toBe(160);
+    expect(wellCanvas!.height).toBe(90);
+    expect(canvasMock.drawImageCalls).toBeGreaterThanOrEqual(2);
+    expect(canvasMock.getImageDataCalls).toBe(0);
+
+    // Pause both plugins on streaming -> ZERO pending rAF callbacks (0 FPS across both Plane 0 & Plane 1)
+    wallpaperPlugin.onActivity?.('streaming');
+    themeOpticsPlugin.onActivity?.('streaming');
+    raf!.flushAll();
+    expect(raf!.pendingCount()).toBe(0);
+    expect(canvasMock.getImageDataCalls).toBe(0);
+  });
+});
