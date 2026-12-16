@@ -108,7 +108,16 @@ pub enum BlurStrategy {
     Flat,
 }
 
-/// Independent opacity & blur controls for Zone A (Canvas Well) and Zone B (Chrome Shell).
+fn default_surface_opacity() -> f32 {
+    0.72
+}
+
+fn default_surface_blur_px() -> u8 {
+    12
+}
+
+/// Independent opacity & blur controls for Zone A (Canvas Well), Zone B (Chrome Shell),
+/// and Zone C (Elevated Surfaces / Cards).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DualZoneMaterialConfig {
@@ -120,7 +129,13 @@ pub struct DualZoneMaterialConfig {
     pub shell_opacity: f32,
     /// Zone B (Chrome Shell) blur radius in pixels (`0` .. `48`).
     pub shell_blur_px: u8,
-    /// Blur rendering strategy across both non-overlapping material zones.
+    /// Zone C (Elevated Surfaces / Cards) backdrop opacity (`0.0` .. `1.0`).
+    #[serde(default = "default_surface_opacity")]
+    pub surface_opacity: f32,
+    /// Zone C (Elevated Surfaces / Cards) blur radius in pixels (`0` .. `48`).
+    #[serde(default = "default_surface_blur_px")]
+    pub surface_blur_px: u8,
+    /// Blur rendering strategy across material zones.
     pub blur_strategy: BlurStrategy,
 }
 
@@ -131,6 +146,8 @@ impl Default for DualZoneMaterialConfig {
             well_blur_px: 8,
             shell_opacity: 0.78,
             shell_blur_px: 20,
+            surface_opacity: default_surface_opacity(),
+            surface_blur_px: default_surface_blur_px(),
             blur_strategy: BlurStrategy::GpuDownsampledBlur,
         }
     }
@@ -430,6 +447,11 @@ impl ApogeeConfig {
             default_material.shell_opacity,
         );
         self.material.shell_blur_px = self.material.shell_blur_px.min(48);
+        self.material.surface_opacity = clamp_unit(
+            self.material.surface_opacity,
+            default_material.surface_opacity,
+        );
+        self.material.surface_blur_px = self.material.surface_blur_px.min(48);
 
         let trimmed_mono = self.typography.mono_family.trim();
         if trimmed_mono.is_empty() {
@@ -504,6 +526,7 @@ pub fn migrate_config_json(raw: &str) -> ApogeeConfig {
     if let Some(serde_json::Value::Object(material_map)) = map.get_mut("material") {
         clamp_json_u8_field(material_map, "wellBlurPx");
         clamp_json_u8_field(material_map, "shellBlurPx");
+        clamp_json_u8_field(material_map, "surfaceBlurPx");
     }
     if let Some(serde_json::Value::Object(wallpaper_map)) = map.get_mut("wallpaper") {
         clamp_json_u8_field(wallpaper_map, "blurPx");
@@ -828,6 +851,8 @@ mod tests {
                 well_blur_px: 120,
                 shell_opacity: 2.0,
                 shell_blur_px: 99,
+                surface_opacity: 1.8,
+                surface_blur_px: 88,
                 blur_strategy: BlurStrategy::DecoupledBackdrop,
             }),
             typography: Some(TypographyConfig {
@@ -848,6 +873,8 @@ mod tests {
         assert_eq!(cfg.material.well_blur_px, 48);
         assert_eq!(cfg.material.shell_opacity, 1.0);
         assert_eq!(cfg.material.shell_blur_px, 48);
+        assert_eq!(cfg.material.surface_opacity, 1.0);
+        assert_eq!(cfg.material.surface_blur_px, 48);
         assert_eq!(cfg.material.blur_strategy, BlurStrategy::DecoupledBackdrop);
         assert_eq!(cfg.typography.mono_family, "Maple Mono");
         assert_eq!(cfg.wallpaper.opacity, 0.0);

@@ -1047,3 +1047,283 @@ describe('M1 Adversarial: applyHostGeometry()', () => {
     expect(host.style.getPropertyValue('--ap-font-size')).toBe('14px');
   });
 });
+
+describe('M1 Adversarial: HostAdapter Zone A CornerRadii, Welcome Fallback, Native Sidecars & Owned Exclusion', () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  it('samples per-corner CornerRadii accurately without bleeding 0px 12px 12px 0px onto left corners, clamped [0, 32] and finite on malformed styles', () => {
+    const shell = document.createElement('div');
+    shell.setAttribute('data-testid', 'workbench-shell');
+    mockRect(shell, { top: 0, left: 0, width: 1920, height: 1080 });
+
+    const vp = document.createElement('div');
+    vp.setAttribute('data-testid', 'conversation-view');
+    vp.style.borderRadius = '0px';
+    mockRect(vp, { top: 46, left: 257, width: 902, height: 1001 });
+
+    const sidecar = document.createElement('div');
+    sidecar.setAttribute('data-testid', 'auxiliary-bar');
+    sidecar.style.borderRadius = '0px 12px 12px 0px';
+    mockRect(sidecar, { top: 46, left: 1159, width: 628, height: 1001 });
+
+    shell.append(vp, sidecar);
+    document.body.appendChild(shell);
+
+    const adapter = new HostAdapter(document);
+    const bounds = adapter.measureZoneABounds();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.rects).toHaveLength(2);
+    expect(bounds!.rectRadii).toEqual([
+      { tl: 0, tr: 0, br: 0, bl: 0 },
+      { tl: 0, tr: 12, br: 12, bl: 0 },
+    ]);
+
+    // Test shorthand fallback (empty individual corner strings) + clamping + malformed tokens
+    const origGetComputedStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element) => {
+      if (el === sidecar) {
+        return {
+          display: 'block',
+          visibility: 'visible',
+          opacity: '1',
+          borderTopLeftRadius: '',
+          borderTopRightRadius: '',
+          borderBottomRightRadius: '',
+          borderBottomLeftRadius: '',
+          borderRadius: '0px 48px 18px 0px',
+        } as unknown as CSSStyleDeclaration;
+      }
+      if (el === vp) {
+        return {
+          display: 'block',
+          visibility: 'visible',
+          opacity: '1',
+          borderTopLeftRadius: 'NaNpx',
+          borderTopRightRadius: 'Infinitypx',
+          borderBottomRightRadius: '-10px',
+          borderBottomLeftRadius: '50%',
+          borderRadius: '',
+        } as unknown as CSSStyleDeclaration;
+      }
+      return origGetComputedStyle(el);
+    });
+
+    const clampedBounds = adapter.measureZoneABounds();
+    expect(clampedBounds).not.toBeNull();
+    expect(clampedBounds!.rectRadii).toBeDefined();
+    for (const r of clampedBounds!.rectRadii!) {
+      for (const v of [r.tl, r.tr, r.br, r.bl]) {
+        expect(Number.isFinite(v)).toBe(true);
+        expect(v).toBeGreaterThanOrEqual(0);
+        expect(v).toBeLessThanOrEqual(32);
+      }
+    }
+    // Sidecar shorthand '0px 48px 18px 0px' clamps 48 -> 32 while keeping tl/bl at 0
+    expect(clampedBounds!.rectRadii![1]).toEqual({ tl: 0, tr: 32, br: 18, bl: 0 });
+  });
+
+  it('resolves visible .agy-sheet main body below titlebar as Zone A on Welcome / New Conversation when conversation-view is absent', () => {
+    const sheet = document.createElement('div');
+    sheet.className = 'agy-sheet';
+    mockRect(sheet, { top: 0, left: 257, width: 1530, height: 1047 });
+
+    const header = document.createElement('header');
+    mockRect(header, { top: 0, left: 257, width: 1530, height: 46 });
+
+    const welcomeBody = document.createElement('div');
+    welcomeBody.style.borderRadius = '12px';
+    mockRect(welcomeBody, { top: 46, left: 257, width: 1530, height: 1001 });
+
+    const welcomeHero = document.createElement('div');
+    mockRect(welcomeHero, { top: 180, left: 500, width: 800, height: 400 });
+    welcomeBody.appendChild(welcomeHero);
+
+    sheet.append(header, welcomeBody);
+    document.body.appendChild(sheet);
+
+    const adapter = new HostAdapter(document);
+    expect(adapter.getSlot('conversationViewport')).toBeNull();
+
+    const bounds = adapter.measureZoneABounds();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.rects).toEqual([{ top: 46, left: 257, width: 1530, height: 1001 }]);
+    expect(bounds!.rectRadii).toEqual([{ tl: 12, tr: 12, br: 12, bl: 12 }]);
+    expect(bounds!.wellElements).toEqual([welcomeBody]);
+
+    // Hidden or undersized .agy-sheet must fall back cleanly to null
+    sheet.style.display = 'none';
+    expect(adapter.measureZoneABounds()).toBeNull();
+
+    sheet.style.display = '';
+    mockRect(sheet, { top: 0, left: 257, width: 180, height: 1047 });
+    expect(adapter.measureZoneABounds()).toBeNull();
+  });
+
+  it('includes visible native React right-sidecar panes in aux-pane-split and excludes offscreen/clipped/zero-sized sidecars', () => {
+    const sheet = document.createElement('div');
+    sheet.className = 'agy-sheet';
+    mockRect(sheet, { top: 0, left: 257, width: 1530, height: 1047 }); // right edge = 1787
+
+    const split = document.createElement('div');
+    split.setAttribute('data-testid', 'aux-pane-split');
+    mockRect(split, { top: 0, left: 257, width: 1530, height: 1047 });
+
+    // Column 0: Welcome main pane (no conversation-view)
+    const leftCol = document.createElement('div');
+    mockRect(leftCol, { top: 0, left: 257, width: 902, height: 1047 });
+    const leftBody = document.createElement('div');
+    leftBody.style.borderRadius = '0px';
+    mockRect(leftBody, { top: 46, left: 257, width: 902, height: 1001 });
+    leftCol.appendChild(leftBody);
+
+    // Column 1: Native React right-sidecar tab (e.g., Review / Terminal / File Viewer, NO iframe)
+    const rightCol = document.createElement('div');
+    mockRect(rightCol, { top: 0, left: 1159, width: 628, height: 1047 });
+    const rightHeader = document.createElement('header');
+    mockRect(rightHeader, { top: 0, left: 1159, width: 628, height: 46 });
+    const rightBody = document.createElement('div');
+    rightBody.style.borderRadius = '0px 12px 12px 0px';
+    mockRect(rightBody, { top: 46, left: 1159, width: 628, height: 1001 });
+    rightCol.append(rightHeader, rightBody);
+
+    // Stale closed/offscreen iframe slot that should ONLY count when rightCol is visible onscreen
+    const staleIframeSlot = document.createElement('div');
+    staleIframeSlot.setAttribute('data-testid', 'sidecar-iframe-slot');
+    mockRect(staleIframeSlot, { top: 46, left: 1159, width: 628, height: 1001 });
+
+    split.append(leftCol, rightCol);
+    sheet.append(split, staleIframeSlot);
+    document.body.appendChild(sheet);
+
+    const adapter = new HostAdapter(document);
+    const activeBounds = adapter.measureZoneABounds();
+    expect(activeBounds).not.toBeNull();
+    expect(activeBounds!.rects).toEqual([
+      { top: 46, left: 257, width: 902, height: 1001 },
+      { top: 46, left: 1159, width: 628, height: 1001 },
+    ]);
+    expect(activeBounds!.rectRadii).toEqual([
+      { tl: 0, tr: 0, br: 0, bl: 0 },
+      { tl: 0, tr: 12, br: 12, bl: 0 },
+    ]);
+
+    // 1. Slid offscreen beyond .agy-sheet right edge (left >= 1787 - 4) -> excluded (along with stale slot)
+    mockRect(rightCol, { top: 0, left: 1790, width: 628, height: 1047 });
+    mockRect(rightBody, { top: 46, left: 1790, width: 628, height: 1001 });
+    const offscreenBounds = adapter.measureZoneABounds();
+    expect(offscreenBounds).not.toBeNull();
+    expect(offscreenBounds!.rects).toEqual([{ top: 46, left: 257, width: 902, height: 1001 }]);
+
+    // 2. Clipped past left viewport boundary (left + width <= 4) -> excluded
+    mockRect(rightCol, { top: 0, left: -700, width: 628, height: 1047 });
+    const leftClipped = adapter.measureZoneABounds();
+    expect(leftClipped!.rects).toEqual([{ top: 46, left: 257, width: 902, height: 1001 }]);
+
+    // 3. Zero-sized -> excluded
+    mockRect(rightCol, { top: 0, left: 1159, width: 0, height: 1047 });
+    const zeroSized = adapter.measureZoneABounds();
+    expect(zeroSized!.rects).toEqual([{ top: 46, left: 257, width: 902, height: 1001 }]);
+
+    // 4. Hidden -> excluded
+    mockRect(rightCol, { top: 0, left: 1159, width: 628, height: 1047 });
+    rightCol.style.display = 'none';
+    const hiddenRight = adapter.measureZoneABounds();
+    expect(hiddenRight!.rects).toEqual([{ top: 46, left: 257, width: 902, height: 1001 }]);
+  });
+
+  it('never returns Apogee-owned elements from ANY slot, anchor, backdrop, chrome-patch, scrim, or surface-card collector', () => {
+    const ownedSpecs: Array<{ id?: string; attr?: boolean }> = [
+      { attr: true },
+      { id: 'apogee-stage-root' },
+      { id: 'apogee-bg-stage' },
+      { id: 'apogee-plane-well' },
+      { id: 'apogee-plane-shell' },
+      { id: 'apogee-console-root' },
+    ];
+
+    const ownedNodes: HTMLElement[] = [];
+    const sidebar = document.createElement('aside');
+    sidebar.setAttribute('data-testid', 'sidebar-split');
+    mockRect(sidebar, { top: 46, left: 0, width: 257, height: 900 });
+
+    const viewport = document.createElement('div');
+    viewport.setAttribute('data-testid', 'conversation-view');
+    mockRect(viewport, { top: 46, left: 257, width: 900, height: 900 });
+
+    for (const spec of ownedSpecs) {
+      const wrap = document.createElement('div');
+      if (spec.id) wrap.id = spec.id;
+      if (spec.attr) wrap.setAttribute('data-apogee-owned', '1');
+      wrap.setAttribute('data-testid', 'workbench-shell');
+      wrap.style.backgroundColor = 'rgb(12, 13, 18)';
+      mockRect(wrap, { top: 0, left: 0, width: 1440, height: 900 });
+
+      const fakeToolbar = document.createElement('div');
+      fakeToolbar.setAttribute('data-testid', 'pane-titlebar-toolbar');
+      const fakeMore = document.createElement('button');
+      fakeMore.setAttribute('data-testid', 'titlebar-more-actions');
+      fakeToolbar.appendChild(fakeMore);
+
+      const fakeChromePatch = document.createElement('div');
+      fakeChromePatch.className = 'bg-sidebar';
+      fakeChromePatch.setAttribute('data-testid', 'project-header');
+      fakeChromePatch.style.backgroundColor = 'rgb(20, 22, 28)';
+
+      const fakeMaxBtn = document.createElement('button');
+      fakeMaxBtn.setAttribute('data-testid', 'toggle-maximize-pane');
+      const fakeMaxWrap = document.createElement('div');
+      fakeMaxWrap.style.backgroundColor = 'rgb(20, 22, 28)';
+      fakeMaxWrap.appendChild(fakeMaxBtn);
+
+      const fakeCard = document.createElement('div');
+      fakeCard.className = 'surface-composer-card o2-card';
+      fakeCard.setAttribute('data-testid', 'message-card');
+
+      const fakeScrim = document.createElement('div');
+      fakeScrim.style.pointerEvents = 'none';
+      fakeScrim.style.position = 'absolute';
+      fakeScrim.style.backgroundImage = 'linear-gradient(transparent, #000)';
+      mockRect(fakeScrim, { top: 800, left: 257, width: 900, height: 48 });
+
+      wrap.append(fakeToolbar, fakeChromePatch, fakeMaxWrap, fakeCard, fakeScrim);
+      document.body.appendChild(wrap);
+      ownedNodes.push(wrap, fakeToolbar, fakeMore, fakeChromePatch, fakeMaxWrap, fakeMaxBtn, fakeCard, fakeScrim);
+    }
+
+    // Real host elements placed AFTER owned traps
+    const realToolbar = document.createElement('div');
+    realToolbar.setAttribute('data-testid', 'pane-titlebar-toolbar');
+    const realMore = document.createElement('button');
+    realMore.setAttribute('data-testid', 'titlebar-more-actions');
+    realToolbar.appendChild(realMore);
+
+    document.body.append(sidebar, viewport, realToolbar);
+
+    const adapter = new HostAdapter(document);
+    expect(adapter.getTitleBarActionAnchor()).toBe(realToolbar);
+    expect(ownedNodes).not.toContain(adapter.getSlot('shell'));
+
+    const backdrops = adapter.collectOpaqueBackdropContainers();
+    const chromePatches = adapter.collectOpaqueChromePatches();
+    const scrims = adapter.collectStageScrimOverlays();
+    const cardsPrimary = adapter.collectElevatedSurfaceCards('primary');
+    const cardsSub = adapter.collectElevatedSurfaceCards('sub-panel');
+    const zoneA = adapter.measureZoneABounds();
+
+    for (const owned of ownedNodes) {
+      expect(backdrops).not.toContain(owned);
+      expect(chromePatches).not.toContain(owned);
+      expect(scrims).not.toContain(owned);
+      expect(cardsPrimary).not.toContain(owned);
+      expect(cardsSub).not.toContain(owned);
+      expect(zoneA?.wellElements ?? []).not.toContain(owned);
+    }
+  });
+});

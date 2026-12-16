@@ -3,7 +3,7 @@
 > [English](./DESIGN_SYSTEM.md) | **简体中文**
 >
 > **美学方向：原生几何继承 + 高级光学与材质重塑（Native Geometry Inheritance + Elevated Optics & Materiality）**
-> 尽可能不破坏 Antigravity 原生几何规范（圆角、尺寸、内边距、布局节奏），专注于重塑 **配色（Palette）**、**全窗背景（Stage）**、**双区材质（Material）**、**表面质感（Finish）** 与 **排版字体（Typography）** —— 日常 90% 静默克制，关键交互 10% 给予惊喜。
+> 尽可能不破坏 Antigravity 原生几何规范（圆角、尺寸、内边距、布局节奏），专注于重塑 **配色（Palette）**、**全窗背景（Stage）**、**三层材质（Material）**、**表面质感（Finish）** 与 **排版字体（Typography）** —— 日常 90% 静默克制，关键交互 10% 给予惊喜。
 >
 > **实现状态说明**：本文档是 Milestones 1–3 的**权威目标视觉规范**。各章节均标注 `[Implemented]` 或 `[Planned M1/M2/M3]`，避免将目标规划误认为当前 Milestone 0 骨架代码现状。
 
@@ -14,31 +14,34 @@
 1. **原生几何继承（不破坏宿主几何）**
    - Apogee **绝不**强行压平、扭曲或破坏 Antigravity 的原生几何体系（圆角、控件高度、间距阶梯、内凹转角与布局流）。
    - 所有由 Apogee 注入的扩展 UI（`Apogee Console`、`Effort Slider`、`Telemetry HUD`、`Omni Viewer` 等）**必须完全对齐 Antigravity 自身的几何规范**（面板/卡片/按钮圆角、字号阶梯、控件高度、留白节奏），通过 `HostAdapter` 采样宿主 Token 并配合实机校准静态兜底，让插件如同原厂内置功能。
+   - **原生嵌入式标题栏触发按钮**：`Apogee Console` 将单字母 `A` 图标按钮（`-webkit-app-region: no-drag`，对齐宿主原生 `28×28px` 圆形标题栏按钮样式）直接嵌入 Antigravity 标题栏右侧操作组（紧邻 `⋮` / Overview 开关最右侧，并在新建对话页面持久化保持），而 Console 抽屉面板本身仍完整隔离在 Shadow DOM 内。
 2. **90% 静默克制 + 10% 交互微惊喜**
    - **90% 克制耐看**：低彩度中性表面、清晰的视觉层级、严格守住 WCAG 2.1 AA/AAA 文本对比度；拒绝霓虹跑马灯、彩虹发光双边框以及干扰阅读的常驻粒子特效。
    - **10% 高光触点**：将精致与仪式感集中在用户**主动操作瞬间** —— 例如 **推理深度（Reasoning Effort）阻尼档位滑块** 的物理弹簧刻度、短弧 OKLCH 渐变指示与拉至最高档（Max/Ultrathink）时的短暂克制光感回弹；以及 `Smooth Caret`、轻柔 `Streaming Ink Fade` 和在生成时自动打盹（`0 FPS`）的可选像素伴侣。
 3. **四大光学控制维度**
    - **配色（Palette）**：内置低疲劳精选深/浅色板，以及基于当前背景自动感知提取的自适应 OKLCH 配色。
    - **背景（Stage）**：贯穿全窗的背景媒体与程序化光学画布，统一受 `PerfGovernor` 调度治理。
-   - **材质（Material）**：几何互斥的双区独立不透明度与模糊度控制，将内凹内容深池与外部框架壳体拉出清晰景深对比。
+   - **材质（Material）**：三层独立不透明度与模糊度层级 —— 以几何互斥背板区分内凹内容深池（Zone A）与外部壳体框架（Zone B），并在其上以统一的高层表面与卡片玻璃材质（Zone C）承托浮层组件。
    - **质感（Finish）**：有界、低开销的表面细节精修 —— `1px` 顶部/内边缘折射微高光（深色 `rgba(255,255,255,0.06)` / 浅色 `rgba(255,255,255,0.55)`）、可选静态微颗粒纹理（不透明度 `<= 2%`，零运行时 GPU 重绘）以及透底场景下克制的单阶层次对比。
 
 ---
 
-## 2. 双区材质对比模型 `[Planned M1]`
+## 2. 三层材质模型 `[M1 — 扩展自双区材质]`
 
-**全窗背景舞台（Plane 0 / Stage）** 完整打通整个窗口（`100vw × 100vh`）。在其之上，依据 Antigravity 原生界面布局自然划分为**两类几何互斥、可分别调节材质参数的区域**，用于自由构建前后景对比：
+**全窗背景舞台（Plane 0 / Stage）** 完整打通整个窗口（`100vw × 100vh`）。在其之上，Antigravity 界面划分为**三层独立可调的材质层级** —— 两块几何互斥的 Plane-1 背板（**Zone A** 与 **Zone B**）外加一层统一的 Plane-2 高层表面材质（**Zone C**），为保持向后兼容统一存储于 `DualZoneMaterialConfig`（`theme.material`）：
 
-| 材质分区 | 覆盖界面区域 | AGY 原生深色基线 | 独立可调参数 |
+| 材质分区 / 层级 | 覆盖界面区域 | AGY 原生深色基线 | 独立可调参数 |
 | :--- | :--- | :--- | :--- |
-| **Zone A — 内容深池区（Canvas Well）** | 内凹主内容区域：主对话阅读视口 + 右侧副面板（`Review`、`Open File`、`Terminal`、`Browser`、`Plugins`、`Background Tasks`）；支持单矩形或 L 型多矩形联合区域 | 原生深色模式下的纯黑内凹区域（保留原生内凹圆角） | `wellOpacity`（`0.0`–`1.0`）+ `wellBlurPx`（`0px`–`48px`） |
-| **Zone B — 壳体框架区（Chrome Shell）** | 外部结构壳体：左侧导航边栏、顶部标题栏与停靠式底部输入框托盘 | 原生深色模式下的炭灰外框区域 | `shellOpacity`（`0.0`–`1.0`）+ `shellBlurPx`（`0px`–`48px`） |
+| **Zone A — 内容深池区（Canvas Well）** | 内凹主内容区域：主对话视口（含输入框停靠围栏与 Welcome / 新建对话画布）及右侧副面板（同时覆盖 Swarm UI 等插件 `sub-panel` iframe 与 `Review`、`Open File`、`Terminal`、`Browser`、`Plugins`、`Background Tasks`、子代理视图等原生 React 副标签页）；支持单矩形或相邻多矩形无缝拼接 | 原生深色模式下的纯黑内凹区域（保留四角独立原生外圆角） | `wellOpacity`（`0.0`–`1.0`）+ `wellBlurPx`（`0px`–`48px`） |
+| **Zone B — 壳体框架区（Chrome Shell）** | 外部结构壳体：顶部标题栏、左侧导航边栏与外框轨道（同步透底化 `bg-sidebar` 吸顶栏、`shell-canvas` 按钮条等宿主不透明壳体色块，确保毛玻璃连续无缝） | 原生深色模式下的炭灰外框区域 | `shellOpacity`（`0.0`–`1.0`）+ `shellBlurPx`（`0px`–`48px`） |
+| **Zone C — 高层表面与卡片区（Elevated Surfaces & Cards）** | Plane 2 及同步至 `sub-panel` 样式表的浮层 UI 表面：Prompt 输入框卡片、Swarm UI 总览/线程卡片、侧边栏高亮胶囊按钮与活跃行、用户消息气泡与紧凑卡片、弹出层/模态框以及 Apogee Console 侧栏 | 抬升色调卡片与浮动交互表面 | `surfaceOpacity`（`0.0`–`1.0`，默认 `0.72`）+ `surfaceBlurPx`（`0px`–`48px`，默认 `12px`） |
 
 ### 渲染物理与透底材质纪律
-- **几何互斥背板（零双重模糊）**：`#apogee-plane-shell`（Zone B）与 `#apogee-plane-well`（Zone A）**严禁重叠**。`#apogee-plane-shell` 必须通过 `clip-path: path(evenodd, ...)` 或 SVG 反向遮罩精确抠除 Zone A 几何区域（含其原生内凹圆角），从而保证 `wellBlurPx < shellBlurPx` 与 `wellOpacity < shellOpacity` 100% 独立生效。针对 Windows 非整数 DPI 缩放（`125%`/`150%`/`175%`）下的抗锯齿边缘细缝，采用 `0.5px` 微量补偿或借助宿主 `1px` 发丝线压边遮缝。
-- **浮动 Prompt 输入框处理**：若 Prompt 输入框**悬浮**于滚动对话视口底部上方（位于 Plane 2 内部）而非停靠于 Zone A 外部，则**不得**依赖位于滚动文字之后的 Plane 1 背板（否则聊天记录会穿插进输入框背后）；此时悬浮输入框在 Plane 2 渲染自身的有界半透明/磨砂表面并复用 Zone B 材质参数。
-- **零卡顿模糊与降级规则**：
-  - **严禁**将实时 `backdrop-filter` 直接挂在高频滚动的对话容器或单条消息气泡上。
+- **几何互斥 Plane-1 背板与相邻边无缝拼接（零双重模糊、零幽灵内凹圆角）**：`#apogee-plane-shell`（Zone B）与 `#apogee-plane-well`（Zone A）**严禁重叠**。`#apogee-plane-shell` 必须通过 `clip-path: path(evenodd, ...)` 或 SVG 反向遮罩精确抠除 Zone A 几何区域，从而保证 `wellBlurPx < shellBlurPx` 与 `wellOpacity < shellOpacity` 100% 独立生效。每个 Zone A 面板采样其真实的**四角独立原生圆角**（`tl`/`tr`/`br`/`bl`）；彼此贴合的相邻 Zone A 面板（如主对话视口与右侧副面板）沿公共接缝无缝合并（并将任何紧贴的内接缝圆角归零），使真实外角严格保留 Antigravity 原生圆角且**零幽灵内凹接缝圆角**。针对 Windows 非整数 DPI 缩放（`125%`/`150%`/`175%`）下的抗锯齿边缘细缝，采用 `0.5px` 微量补偿或借助宿主 `1px` 发丝线压边遮缝。
+- **无缝 Zone B 壳体与统一 Zone C 高层表面**：舞台激活期间，对不透明宿主结构色块（`bg-sidebar` 吸顶/项目标题栏、`shell-canvas` 标题栏按钮条）执行透底化，保证 Zone B 磨砂玻璃贯通整个侧边栏与标题栏。Plane 2 内的浮动高层表面 —— 包括悬浮在 Zone A 输入框围栏上的 Prompt 输入框卡片（不依赖滚动文字背后的 Plane 1，避免对话文本穿透）、Swarm UI 总览/线程卡片（`sub-panel`）、侧边栏高亮胶囊/活跃行、用户消息气泡、弹窗/模态框以及 Apogee Console 侧栏 —— 统一受 Zone C 材质（`surfaceOpacity` + `surfaceBlurPx`，向后兼容地存储在 `DualZoneMaterialConfig` / `theme.material`，默认值 `0.72` / `12`）驱动。
+- **零卡顿模糊、反嵌套与有界气泡模糊策略**：
+  - **严禁滚动容器与海量列表模糊**：**严禁**将实时 `backdrop-filter` 挂在高频滚动的对话容器或包含数十条元素的完整列表上。
+  - **反嵌套与有界气泡模糊规则（Anti-Nesting & Budgeted Bubble Blur）**：在 Antigravity 中，助手回复平铺绘制于 Zone A 上，仅极少数可见元素（通常为 1–4 个用户气泡或紧凑卡片）承载 Zone C 卡片表面。**仅当** Plane 1（`#apogee-plane-well`）避免嵌套实时 `backdrop-filter` 时（即 `wellBlurPx === 0` 彻底移除 `#apogee-plane-well` 的 `backdrop-filter: none`，或由 Milestone 2 预烘焙/降采样模糊处理 Plane 1），才允许对 Zone C 卡片与用户气泡启用实时 `surfaceBlurPx`；在 `BlurStrategy::Flat` 或 `surfaceBlurPx === 0` 下，Zone C 表面不施加 `backdrop-filter`，优雅退化为纯 `surfaceOpacity` 半透明色罩。
   - `#apogee-plane-shell` 与 `#apogee-plane-well` 作为 `#apogee-bg-stage` 的直接兄弟节点挂载，中间不得隔着带 `contain: paint` / `isolation: isolate` 的 Backdrop-Root 包裹容器；其视口坐标经由 `DomEventHub`（`ResizeObserver` + rAF `getBoundingClientRect()` + `window.resize`）同步。
   - 若宿主更新导致 Zone A 槽位暂时失配，自动优雅降级为全窗单层 Zone B 平面，绝不渲染错位镂空。
   - 模糊策略：静态图支持单次预烘焙；动态背景源采用**渲染器内 GPU-to-GPU 降采样 `<canvas>` 模糊**（如 `160×90` `drawImage()`，零 CPU `getImageData` 回读 + CSS `filter: blur()`）、实机基准验证的 **`decoupled-backdrop`** 或 **`flat`**（`0px` 模糊）。

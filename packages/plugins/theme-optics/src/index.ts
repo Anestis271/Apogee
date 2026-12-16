@@ -1,6 +1,7 @@
 import type {
   ApogeePlugin,
   BoxRect,
+  CornerRadii,
   HostSlotId,
   PluginContext,
   ZoneABounds,
@@ -172,70 +173,347 @@ function fmt(n: number): number {
   return Number(n.toFixed(2));
 }
 
-function roundedRectSubpath(rect: BoxRect, radiusPx: number): string {
+interface MutableCornerRadii {
+  tl: number;
+  tr: number;
+  br: number;
+  bl: number;
+}
+
+interface ZoneARectWithRadii {
+  rect: BoxRect;
+  radii: MutableCornerRadii;
+}
+
+function uniformRadii(r: number): MutableCornerRadii {
+  const v = Math.max(0, r);
+  return { tl: v, tr: v, br: v, bl: v };
+}
+
+function roundedRectSubpath(rect: BoxRect, radii: CornerRadii): string {
   const x = fmt(rect.left);
   const y = fmt(rect.top);
   const w = fmt(rect.width);
   const h = fmt(rect.height);
-  const r = fmt(Math.max(0, Math.min(radiusPx, w / 2, h / 2)));
 
-  if (r <= 0) {
-    return `M ${x} ${y} H ${fmt(x + w)} V ${fmt(y + h)} H ${x} Z`;
-  }
-  const x1 = fmt(x + r);
-  const x2 = fmt(x + w - r);
+  let tl = Math.max(0, radii.tl);
+  let tr = Math.max(0, radii.tr);
+  let br = Math.max(0, radii.br);
+  let bl = Math.max(0, radii.bl);
+
+  // CSS border-radius proportional scaling so adjacent arcs never overlap.
+  const scale = Math.min(
+    1,
+    tl + tr > 0 ? w / (tl + tr) : 1,
+    bl + br > 0 ? w / (bl + br) : 1,
+    tl + bl > 0 ? h / (tl + bl) : 1,
+    tr + br > 0 ? h / (tr + br) : 1
+  );
+  tl = fmt(tl * scale);
+  tr = fmt(tr * scale);
+  br = fmt(br * scale);
+  bl = fmt(bl * scale);
+
   const xEnd = fmt(x + w);
-  const y1 = fmt(y + r);
-  const y2 = fmt(y + h - r);
   const yEnd = fmt(y + h);
-  return `M ${x1} ${y} H ${x2} A ${r} ${r} 0 0 1 ${xEnd} ${y1} V ${y2} A ${r} ${r} 0 0 1 ${x2} ${yEnd} H ${x1} A ${r} ${r} 0 0 1 ${x} ${y2} V ${y1} A ${r} ${r} 0 0 1 ${x1} ${y} Z`;
+
+  if (tl <= 0 && tr <= 0 && br <= 0 && bl <= 0) {
+    return `M ${x} ${y} H ${xEnd} V ${yEnd} H ${x} Z`;
+  }
+
+  const parts: string[] = [`M ${fmt(x + tl)} ${y}`];
+  parts.push(`H ${fmt(xEnd - tr)}`);
+  if (tr > 0) parts.push(`A ${tr} ${tr} 0 0 1 ${xEnd} ${fmt(y + tr)}`);
+  parts.push(`V ${fmt(yEnd - br)}`);
+  if (br > 0) parts.push(`A ${br} ${br} 0 0 1 ${fmt(xEnd - br)} ${yEnd}`);
+  parts.push(`H ${fmt(x + bl)}`);
+  if (bl > 0) parts.push(`A ${bl} ${bl} 0 0 1 ${x} ${fmt(yEnd - bl)}`);
+  parts.push(`V ${fmt(y + tl)}`);
+  if (tl > 0) parts.push(`A ${tl} ${tl} 0 0 1 ${fmt(x + tl)} ${y}`);
+  parts.push('Z');
+  return parts.join(' ');
 }
 
-function trimRectAgainst(a: BoxRect, b: BoxRect): BoxRect | null {
-  const overlapX = Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left);
-  const overlapY = Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top);
+function trimRectWithRadiiAgainst(
+  a: BoxRect,
+  b: ZoneARectWithRadii
+): ZoneARectWithRadii | null {
+  const overlapX = Math.min(a.left + a.width, b.rect.left + b.rect.width) - Math.max(a.left, b.rect.left);
+  const overlapY = Math.min(a.top + a.height, b.rect.top + b.rect.height) - Math.max(a.top, b.rect.top);
   if (overlapX <= 0 || overlapY <= 0) {
     return b;
   }
 
-  // Trim the narrower overlap axis from rect `b` so the two rects remain disjoint.
+  // Trim the narrower overlap axis from `b` so the two rects remain disjoint,
+  // zeroing corners on the newly trimmed inner seam edge.
   if (overlapX <= overlapY) {
-    if (b.left >= a.left) {
+    if (b.rect.left >= a.left) {
       const nextLeft = a.left + a.width;
-      const nextWidth = b.left + b.width - nextLeft;
-      return nextWidth > 0.5 ? { ...b, left: nextLeft, width: nextWidth } : null;
+      const nextWidth = b.rect.left + b.rect.width - nextLeft;
+      return nextWidth > 0.5
+        ? {
+            rect: { ...b.rect, left: nextLeft, width: nextWidth },
+            radii: { ...b.radii, tl: 0, bl: 0 },
+          }
+        : null;
     }
-    const nextWidth = a.left - b.left;
-    return nextWidth > 0.5 ? { ...b, width: nextWidth } : null;
+    const nextWidth = a.left - b.rect.left;
+    return nextWidth > 0.5
+      ? {
+          rect: { ...b.rect, width: nextWidth },
+          radii: { ...b.radii, tr: 0, br: 0 },
+        }
+      : null;
   }
 
-  if (b.top >= a.top) {
+  if (b.rect.top >= a.top) {
     const nextTop = a.top + a.height;
-    const nextHeight = b.top + b.height - nextTop;
-    return nextHeight > 0.5 ? { ...b, top: nextTop, height: nextHeight } : null;
+    const nextHeight = b.rect.top + b.rect.height - nextTop;
+    return nextHeight > 0.5
+      ? {
+          rect: { ...b.rect, top: nextTop, height: nextHeight },
+          radii: { ...b.radii, tl: 0, tr: 0 },
+        }
+      : null;
   }
-  const nextHeight = a.top - b.top;
-  return nextHeight > 0.5 ? { ...b, height: nextHeight } : null;
+  const nextHeight = a.top - b.rect.top;
+  return nextHeight > 0.5
+    ? {
+        rect: { ...b.rect, height: nextHeight },
+        radii: { ...b.radii, bl: 0, br: 0 },
+      }
+    : null;
+}
+
+const SEAM_EPS = 2;
+
+function tryMergeFlushPair(
+  a: ZoneARectWithRadii,
+  b: ZoneARectWithRadii
+): ZoneARectWithRadii | null {
+  // Horizontal merge: matching top & height within SEAM_EPS and touching vertical edge.
+  if (
+    Math.abs(a.rect.top - b.rect.top) <= SEAM_EPS &&
+    Math.abs(a.rect.height - b.rect.height) <= SEAM_EPS
+  ) {
+    if (Math.abs(a.rect.left + a.rect.width - b.rect.left) <= SEAM_EPS) {
+      const top = Math.min(a.rect.top, b.rect.top);
+      const bottom = Math.max(a.rect.top + a.rect.height, b.rect.top + b.rect.height);
+      return {
+        rect: {
+          left: a.rect.left,
+          top,
+          width: b.rect.left + b.rect.width - a.rect.left,
+          height: bottom - top,
+        },
+        radii: { tl: a.radii.tl, bl: a.radii.bl, tr: b.radii.tr, br: b.radii.br },
+      };
+    }
+    if (Math.abs(b.rect.left + b.rect.width - a.rect.left) <= SEAM_EPS) {
+      const top = Math.min(a.rect.top, b.rect.top);
+      const bottom = Math.max(a.rect.top + a.rect.height, b.rect.top + b.rect.height);
+      return {
+        rect: {
+          left: b.rect.left,
+          top,
+          width: a.rect.left + a.rect.width - b.rect.left,
+          height: bottom - top,
+        },
+        radii: { tl: b.radii.tl, bl: b.radii.bl, tr: a.radii.tr, br: a.radii.br },
+      };
+    }
+  }
+
+  // Vertical merge: matching left & width within SEAM_EPS and touching horizontal edge.
+  if (
+    Math.abs(a.rect.left - b.rect.left) <= SEAM_EPS &&
+    Math.abs(a.rect.width - b.rect.width) <= SEAM_EPS
+  ) {
+    if (Math.abs(a.rect.top + a.rect.height - b.rect.top) <= SEAM_EPS) {
+      const left = Math.min(a.rect.left, b.rect.left);
+      const right = Math.max(a.rect.left + a.rect.width, b.rect.left + b.rect.width);
+      return {
+        rect: {
+          left,
+          top: a.rect.top,
+          width: right - left,
+          height: b.rect.top + b.rect.height - a.rect.top,
+        },
+        radii: { tl: a.radii.tl, tr: a.radii.tr, br: b.radii.br, bl: b.radii.bl },
+      };
+    }
+    if (Math.abs(b.rect.top + b.rect.height - a.rect.top) <= SEAM_EPS) {
+      const left = Math.min(a.rect.left, b.rect.left);
+      const right = Math.max(a.rect.left + a.rect.width, b.rect.left + b.rect.width);
+      return {
+        rect: {
+          left,
+          top: b.rect.top,
+          width: right - left,
+          height: a.rect.top + a.rect.height - b.rect.top,
+        },
+        radii: { tl: b.radii.tl, tr: b.radii.tr, br: a.radii.br, bl: a.radii.bl },
+      };
+    }
+  }
+
+  return null;
+}
+
+function zeroTouchingSeamCorners(items: ZoneARectWithRadii[]): void {
+  for (let i = 0; i < items.length; i += 1) {
+    for (let j = i + 1; j < items.length; j += 1) {
+      const a = items[i];
+      const b = items[j];
+
+      const overlapY =
+        Math.min(a.rect.top + a.rect.height, b.rect.top + b.rect.height) -
+        Math.max(a.rect.top, b.rect.top);
+      if (overlapY > SEAM_EPS) {
+        if (Math.abs(a.rect.left + a.rect.width - b.rect.left) <= SEAM_EPS) {
+          if (a.rect.top >= b.rect.top - SEAM_EPS && a.rect.top <= b.rect.top + b.rect.height + SEAM_EPS) {
+            a.radii.tr = 0;
+          }
+          if (
+            a.rect.top + a.rect.height >= b.rect.top - SEAM_EPS &&
+            a.rect.top + a.rect.height <= b.rect.top + b.rect.height + SEAM_EPS
+          ) {
+            a.radii.br = 0;
+          }
+          if (b.rect.top >= a.rect.top - SEAM_EPS && b.rect.top <= a.rect.top + a.rect.height + SEAM_EPS) {
+            b.radii.tl = 0;
+          }
+          if (
+            b.rect.top + b.rect.height >= a.rect.top - SEAM_EPS &&
+            b.rect.top + b.rect.height <= a.rect.top + a.rect.height + SEAM_EPS
+          ) {
+            b.radii.bl = 0;
+          }
+        } else if (Math.abs(b.rect.left + b.rect.width - a.rect.left) <= SEAM_EPS) {
+          if (b.rect.top >= a.rect.top - SEAM_EPS && b.rect.top <= a.rect.top + a.rect.height + SEAM_EPS) {
+            b.radii.tr = 0;
+          }
+          if (
+            b.rect.top + b.rect.height >= a.rect.top - SEAM_EPS &&
+            b.rect.top + b.rect.height <= a.rect.top + a.rect.height + SEAM_EPS
+          ) {
+            b.radii.br = 0;
+          }
+          if (a.rect.top >= b.rect.top - SEAM_EPS && a.rect.top <= b.rect.top + b.rect.height + SEAM_EPS) {
+            a.radii.tl = 0;
+          }
+          if (
+            a.rect.top + a.rect.height >= b.rect.top - SEAM_EPS &&
+            a.rect.top + a.rect.height <= b.rect.top + b.rect.height + SEAM_EPS
+          ) {
+            a.radii.bl = 0;
+          }
+        }
+      }
+
+      const overlapX =
+        Math.min(a.rect.left + a.rect.width, b.rect.left + b.rect.width) -
+        Math.max(a.rect.left, b.rect.left);
+      if (overlapX > SEAM_EPS) {
+        if (Math.abs(a.rect.top + a.rect.height - b.rect.top) <= SEAM_EPS) {
+          if (a.rect.left >= b.rect.left - SEAM_EPS && a.rect.left <= b.rect.left + b.rect.width + SEAM_EPS) {
+            a.radii.bl = 0;
+          }
+          if (
+            a.rect.left + a.rect.width >= b.rect.left - SEAM_EPS &&
+            a.rect.left + a.rect.width <= b.rect.left + b.rect.width + SEAM_EPS
+          ) {
+            a.radii.br = 0;
+          }
+          if (b.rect.left >= a.rect.left - SEAM_EPS && b.rect.left <= a.rect.left + a.rect.width + SEAM_EPS) {
+            b.radii.tl = 0;
+          }
+          if (
+            b.rect.left + b.rect.width >= a.rect.left - SEAM_EPS &&
+            b.rect.left + b.rect.width <= a.rect.left + a.rect.width + SEAM_EPS
+          ) {
+            b.radii.tr = 0;
+          }
+        } else if (Math.abs(b.rect.top + b.rect.height - a.rect.top) <= SEAM_EPS) {
+          if (b.rect.left >= a.rect.left - SEAM_EPS && b.rect.left <= a.rect.left + a.rect.width + SEAM_EPS) {
+            b.radii.bl = 0;
+          }
+          if (
+            b.rect.left + b.rect.width >= a.rect.left - SEAM_EPS &&
+            b.rect.left + b.rect.width <= a.rect.left + a.rect.width + SEAM_EPS
+          ) {
+            b.radii.br = 0;
+          }
+          if (a.rect.left >= b.rect.left - SEAM_EPS && a.rect.left <= b.rect.left + b.rect.width + SEAM_EPS) {
+            a.radii.tl = 0;
+          }
+          if (
+            a.rect.left + a.rect.width >= b.rect.left - SEAM_EPS &&
+            a.rect.left + a.rect.width <= b.rect.left + b.rect.width + SEAM_EPS
+          ) {
+            a.radii.tr = 0;
+          }
+        }
+      }
+    }
+  }
 }
 
 /**
- * Ensures multi-rect Zone A unions never self-overlap so `clip-path: path(evenodd, ...)`
- * cutouts on `#apogee-plane-shell` remain geometrically disjoint.
+ * Ensures multi-rect Zone A unions never self-overlap, merges flush adjacent panes into
+ * one seamless outer rect preserving native outer corners, and zeroes any remaining
+ * touching inner seam corners so concave notches never appear between panes.
  */
-function normalizeDisjointRects(rects: readonly BoxRect[]): BoxRect[] {
-  const valid = rects.filter((r) => r.width > 0.5 && r.height > 0.5);
+function normalizeDisjointRectsWithRadii(
+  rects: readonly BoxRect[],
+  rectRadii: readonly CornerRadii[] | undefined,
+  fallbackRadius: number
+): ZoneARectWithRadii[] {
+  const valid: ZoneARectWithRadii[] = [];
+  for (let i = 0; i < rects.length; i += 1) {
+    const r = rects[i];
+    if (r.width <= 0.5 || r.height <= 0.5) continue;
+    const srcRadii = rectRadii?.[i];
+    valid.push({
+      rect: r,
+      radii: srcRadii
+        ? { tl: srcRadii.tl, tr: srcRadii.tr, br: srcRadii.br, bl: srcRadii.bl }
+        : uniformRadii(fallbackRadius),
+    });
+  }
   if (valid.length <= 1) return valid;
 
-  const accepted: BoxRect[] = [valid[0]];
+  const accepted: ZoneARectWithRadii[] = [valid[0]];
   for (let i = 1; i < valid.length; i += 1) {
-    let candidate: BoxRect | null = valid[i];
+    let candidate: ZoneARectWithRadii | null = valid[i];
     for (const existing of accepted) {
       if (!candidate) break;
-      candidate = trimRectAgainst(existing, candidate);
+      candidate = trimRectWithRadiiAgainst(existing.rect, candidate);
     }
-    if (candidate && candidate.width > 0.5 && candidate.height > 0.5) {
+    if (candidate && candidate.rect.width > 0.5 && candidate.rect.height > 0.5) {
       accepted.push(candidate);
     }
+  }
+
+  // Merge flush horizontally/vertically adjacent panes (e.g. conversation + sidecar).
+  let merged = true;
+  while (merged && accepted.length > 1) {
+    merged = false;
+    for (let i = 0; i < accepted.length && !merged; i += 1) {
+      for (let j = i + 1; j < accepted.length; j += 1) {
+        const combined = tryMergeFlushPair(accepted[i], accepted[j]);
+        if (combined) {
+          accepted.splice(j, 1);
+          accepted[i] = combined;
+          merged = true;
+          break;
+        }
+      }
+    }
+  }
+
+  if (accepted.length > 1) {
+    zeroTouchingSeamCorners(accepted);
   }
   return accepted;
 }
@@ -333,6 +611,8 @@ const themeOpticsPlugin: ApogeePlugin = {
     const stampedSurfaces = new Set<HTMLElement>();
     const stampedStageClear = new Set<HTMLElement>();
     const stampedScrimClear = new Set<HTMLElement>();
+    const stampedChromeClear = new Set<HTMLElement>();
+    const stampedSurfaceCards = new Set<HTMLElement>();
     const mirroredDocs = new Set<Document>();
 
     let latestCfg: ApogeeConfig = ctx.getConfig();
@@ -345,9 +625,12 @@ const themeOpticsPlugin: ApogeePlugin = {
     let floatingComposerEl: HTMLElement | null = null;
     let observedWellEls: HTMLElement[] = [];
     let wellResizeAc: AbortController | null = null;
+    let observedLayoutRoots: HTMLElement[] = [];
+    let layoutObserverAc: AbortController | null = null;
     let observedStageEl: HTMLElement | null = null;
     let stageObserverAc: AbortController | null = null;
     let zoneSyncQueued = false;
+    let subPanelSyncQueued = false;
 
     let blurRafId = 0;
     let lastBlurDrawMs = 0;
@@ -649,6 +932,74 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const clearChromeClearMarkers = () => {
+      for (const el of stampedChromeClear) {
+        if (el.isConnected) {
+          el.removeAttribute('data-apogee-chrome-clear');
+        }
+      }
+      stampedChromeClear.clear();
+    };
+
+    const applyChromeClearMarkers = (targets: readonly HTMLElement[]) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
+        clearChromeClearMarkers();
+        return;
+      }
+      const nextSet = new Set(targets);
+      for (const prev of Array.from(stampedChromeClear)) {
+        if (!nextSet.has(prev)) {
+          if (prev.isConnected) {
+            prev.removeAttribute('data-apogee-chrome-clear');
+          }
+          stampedChromeClear.delete(prev);
+        }
+      }
+      for (const el of nextSet) {
+        if (el.getAttribute('data-apogee-chrome-clear') !== '1') {
+          el.setAttribute('data-apogee-chrome-clear', '1');
+        }
+        stampedChromeClear.add(el);
+      }
+    };
+
+    const clearSurfaceCardMarkers = () => {
+      for (const el of stampedSurfaceCards) {
+        if (el.isConnected) {
+          el.removeAttribute('data-apogee-surface-card');
+        }
+      }
+      stampedSurfaceCards.clear();
+    };
+
+    const applySurfaceCardMarkers = (targets: readonly HTMLElement[]) => {
+      if (signal.aborted || !latestCfg.wallpaper.enabled) {
+        clearSurfaceCardMarkers();
+        return;
+      }
+      const nextSet = new Set(targets);
+      for (const prev of Array.from(stampedSurfaceCards)) {
+        if (!nextSet.has(prev)) {
+          if (prev.isConnected) {
+            prev.removeAttribute('data-apogee-surface-card');
+          }
+          stampedSurfaceCards.delete(prev);
+        }
+      }
+      for (const el of nextSet) {
+        if (el.getAttribute('data-apogee-surface-card') !== '1') {
+          el.setAttribute('data-apogee-surface-card', '1');
+        }
+        stampedSurfaceCards.add(el);
+      }
+    };
+
+    const detachLayoutObservers = () => {
+      layoutObserverAc?.abort();
+      layoutObserverAc = null;
+      observedLayoutRoots = [];
+    };
+
     const removeDualZonePlanes = () => {
       stopBlurLoop();
       detachWellResizeObservers();
@@ -656,6 +1007,8 @@ const themeOpticsPlugin: ApogeePlugin = {
       clearFloatingComposer();
       clearStageBackdropMarkers();
       clearStageScrimMarkers();
+      clearChromeClearMarkers();
+      clearSurfaceCardMarkers();
       planeShell?.root.remove();
       planeWell?.root.remove();
       planeShell = null;
@@ -700,7 +1053,11 @@ const themeOpticsPlugin: ApogeePlugin = {
         planeShell.root.style.clipPath = 'none';
         clearFloatingComposer();
       } else {
-        const disjoint = normalizeDisjointRects(bounds.rects);
+        const disjoint = normalizeDisjointRectsWithRadii(
+          bounds.rects,
+          bounds.rectRadii,
+          bounds.insetRadiusPx
+        );
         if (disjoint.length === 0) {
           planeWell.root.style.display = 'none';
           planeWell.root.style.clipPath = '';
@@ -709,7 +1066,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         } else {
           const outerPath = `M 0 0 H ${fmt(vw)} V ${fmt(vh)} H 0 Z`;
           const wellSubpaths = disjoint
-            .map((rect) => roundedRectSubpath(rect, bounds.insetRadiusPx))
+            .map((entry) => roundedRectSubpath(entry.rect, entry.radii))
             .join(' ');
 
           planeShell.root.style.clipPath = `path(evenodd, "${outerPath} ${wellSubpaths}")`;
@@ -756,6 +1113,65 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const bindLayoutObservers = () => {
+      if (ctx.surfaceRole !== 'primary' || signal.aborted) return;
+      const roots = ctx.host.getLayoutObservationRoots();
+      if (sameElementList(observedLayoutRoots, roots)) return;
+      detachLayoutObservers();
+      if (roots.length === 0) return;
+
+      const ac = new AbortController();
+      layoutObserverAc = ac;
+      observedLayoutRoots = [...roots];
+
+      for (const rootEl of roots) {
+        ctx.domHub.observeMutations(
+          rootEl,
+          {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['data-selected', 'data-active', 'aria-current', 'aria-selected', 'hidden', 'data-state'],
+          },
+          (records) => {
+            if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+            let relevant = false;
+            let hasChildList = false;
+            for (const rec of records) {
+              if (rec.target instanceof HTMLElement && rec.target.closest('[data-apogee-owned="1"]')) {
+                continue;
+              }
+              if (ctx.host.isStreamingTextMutationTarget(rec.target)) continue;
+              relevant = true;
+              if (rec.type === 'childList') hasChildList = true;
+            }
+            if (!relevant) return;
+            if (hasChildList) ctx.host.invalidateCache();
+            scheduleZoneASync();
+          },
+          ac.signal
+        );
+      }
+    };
+
+    const scheduleSubPanelSync = () => {
+      if (signal.aborted || ctx.surfaceRole !== 'sub-panel' || !latestCfg.wallpaper.enabled) return;
+      if (subPanelSyncQueued) return;
+      subPanelSyncQueued = true;
+
+      ctx.domHub.scheduleRead(() => {
+        subPanelSyncQueued = false;
+        if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+        const clearTargets = ctx.host.collectOpaqueBackdropContainers();
+        const surfaceCards = ctx.host.collectElevatedSurfaceCards('sub-panel');
+        ctx.domHub.scheduleWrite(() => {
+          if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+          applyStageBackdropMarkers(clearTargets);
+          applySurfaceCardMarkers(surfaceCards);
+        });
+      });
+    };
+
     const scheduleZoneASync = () => {
       if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) return;
       if (zoneSyncQueued) return;
@@ -768,10 +1184,13 @@ const themeOpticsPlugin: ApogeePlugin = {
         const bounds = ctx.host.measureZoneABounds();
         const clearTargets = ctx.host.collectOpaqueBackdropContainers();
         const scrimTargets = ctx.host.collectStageScrimOverlays();
+        const chromeTargets = ctx.host.collectOpaqueChromePatches();
+        const surfaceCards = ctx.host.collectElevatedSurfaceCards('primary');
         const vw = Math.max(window.innerWidth || 0, doc.documentElement.clientWidth || 0);
         const vh = Math.max(window.innerHeight || 0, doc.documentElement.clientHeight || 0);
 
         bindWellResizeObservers(bounds?.wellElements ?? []);
+        bindLayoutObservers();
 
         ctx.domHub.scheduleWrite(() => {
           if (signal.aborted || !latestCfg.wallpaper.enabled) return;
@@ -779,6 +1198,8 @@ const themeOpticsPlugin: ApogeePlugin = {
           applyZoneAGeometry(bounds, vw, vh);
           applyStageBackdropMarkers(clearTargets);
           applyStageScrimMarkers(scrimTargets);
+          applyChromeClearMarkers(chromeTargets);
+          applySurfaceCardMarkers(surfaceCards);
         });
       });
     };
@@ -825,6 +1246,24 @@ const themeOpticsPlugin: ApogeePlugin = {
         root.removeAttribute('data-apogee-ambient-paused');
       }
 
+      if (cfg.material.wellBlurPx === 0) {
+        root.setAttribute('data-apogee-well-blur-zero', '1');
+      } else {
+        root.removeAttribute('data-apogee-well-blur-zero');
+      }
+
+      if (cfg.material.shellBlurPx === 0) {
+        root.setAttribute('data-apogee-shell-blur-zero', '1');
+      } else {
+        root.removeAttribute('data-apogee-shell-blur-zero');
+      }
+
+      if (cfg.material.surfaceBlurPx > 0 && cfg.material.blurStrategy !== 'flat') {
+        root.setAttribute('data-apogee-surface-blur-active', '1');
+      } else {
+        root.removeAttribute('data-apogee-surface-blur-active');
+      }
+
       // Apply or clear discrete OKLCH adaptive tokens (never animated via @property).
       if (resolved.kind === 'adaptive') {
         const t = resolved.tokens;
@@ -850,11 +1289,13 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
       }
 
-      // Dual-zone materiality custom properties
+      // Three-tier materiality custom properties
       root.style.setProperty('--apogee-well-opacity', String(cfg.material.wellOpacity));
       root.style.setProperty('--apogee-well-blur', `${cfg.material.wellBlurPx}px`);
       root.style.setProperty('--apogee-shell-opacity', String(cfg.material.shellOpacity));
       root.style.setProperty('--apogee-shell-blur', `${cfg.material.shellBlurPx}px`);
+      root.style.setProperty('--apogee-surface-opacity', String(cfg.material.surfaceOpacity));
+      root.style.setProperty('--apogee-surface-blur', `${cfg.material.surfaceBlurPx}px`);
 
       // Platform-aware VF typography custom properties
       root.style.setProperty(
@@ -877,6 +1318,9 @@ const themeOpticsPlugin: ApogeePlugin = {
       root.removeAttribute('data-apogee-stage-active');
       root.removeAttribute('data-apogee-stage-passthrough');
       root.removeAttribute('data-apogee-blur-strategy');
+      root.removeAttribute('data-apogee-well-blur-zero');
+      root.removeAttribute('data-apogee-shell-blur-zero');
+      root.removeAttribute('data-apogee-surface-blur-active');
       for (const prop of ADAPTIVE_CSS_PROPS) {
         root.style.removeProperty(prop);
       }
@@ -884,6 +1328,8 @@ const themeOpticsPlugin: ApogeePlugin = {
       root.style.removeProperty('--apogee-well-blur');
       root.style.removeProperty('--apogee-shell-opacity');
       root.style.removeProperty('--apogee-shell-blur');
+      root.style.removeProperty('--apogee-surface-opacity');
+      root.style.removeProperty('--apogee-surface-blur');
       root.style.removeProperty('--apogee-font-sans');
       root.style.removeProperty('--apogee-font-mono');
     };
@@ -920,6 +1366,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         } else if (ctx.surfaceRole === 'sub-panel' && cfg.wallpaper.enabled) {
           removeDualZonePlanes();
           applyStageBackdropMarkers(ctx.host.collectOpaqueBackdropContainers());
+          applySurfaceCardMarkers(ctx.host.collectElevatedSurfaceCards('sub-panel'));
         } else {
           removeDualZonePlanes();
         }
@@ -983,7 +1430,19 @@ const themeOpticsPlugin: ApogeePlugin = {
     }
 
     if (ctx.surfaceRole === 'primary') {
+      bindLayoutObservers();
       window.addEventListener('resize', () => scheduleZoneASync(), { passive: true, signal });
+    } else if (ctx.surfaceRole === 'sub-panel' && doc.body) {
+      ctx.domHub.observeMutations(
+        doc.body,
+        { childList: true, subtree: true },
+        () => {
+          if (latestCfg.wallpaper.enabled) {
+            scheduleSubPanelSync();
+          }
+        },
+        signal
+      );
     }
 
     this.onConfig = (nextCfg) => {
@@ -1021,6 +1480,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         this.onWallpaperStatus = undefined;
         this.onAdaptivePalette = undefined;
 
+        detachLayoutObservers();
         removeDualZonePlanes();
         clearRootTokens(doc);
 

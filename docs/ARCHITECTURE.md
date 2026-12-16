@@ -22,7 +22,7 @@
    - **Zero** `new MutationObserver` outside `packages/kernel/src/dom-hub.ts`.
    - **Zero** unsafe HTML write sinks (`innerHTML` / `outerHTML` / `insertAdjacentHTML`) in production `packages/` (Trusted Types & XSS safety).
 6. **Zero Visual Performance Contamination**:
-   - Never apply live `backdrop-filter` directly onto scrolling conversation lists or chat bubbles.
+   - Never apply live `backdrop-filter` onto scrolling conversation containers or full lists of dozens of elements. Live `surfaceBlurPx` on the small visible subset of Zone C elevated cards / user chat bubbles (typically 1–4 items while assistant replies stay flat on Zone A) is permitted ONLY under the **Anti-Nesting & Budgeted Bubble Blur** rule (when Plane 1 `#apogee-plane-well` avoids nested live `backdrop-filter` via `wellBlurPx === 0` removing Plane 1 blur or Milestone 2 pre-baked/downsampled Plane 1 blur) and MUST degrade to pure `surfaceOpacity` tint under `BlurStrategy::Flat` or `surfaceBlurPx === 0`.
    - Never read video/canvas pixels on the renderer main thread (`getImageData` strictly forbidden) or animate `:root` CSS vars on a high-frequency timer.
    - Dynamic stages (video, WE, ambient glow, character sea ripple) and mascot drop to `0 FPS` whenever `PerfGovernor` enters `streaming`, `scrolling`, `blurred`, or `hidden` (enabled by default; see §4 for override semantics).
 
@@ -118,7 +118,7 @@ Every attached target tracks its `CdpSession`, optional flat `sessionId`, and `P
 All Rust structs derive `Serialize`, `Deserialize`, and `ts_rs::TS` (`cargo test -p apogee-protocol export_bindings` → `packages/generated-types`):
 - **Client → Daemon (`ClientMessage`) `[Implemented]`**: `hello { window_id, kernel_version, surface_role? }`, `get_config`, `patch_config { patch }`, `activity_changed { state }`, `wallpaper_command { command }`, `request_diff { request_id, repo_root, file_path, base_text }`, `ping { seq }`.
 - **Daemon → Client (`ServerMessage`) `[Implemented]`**: `welcome`, `config_updated`, `wallpaper_state`, `telemetry_snapshot`, `diff_result`, `pong`, `error`, `shutdown { reason }`.
-- **Planned Protocol Extensions `[Planned M1/M2]`**: `DualZoneMaterialConfig` (`wellOpacity`, `wellBlurPx`, `shellOpacity`, `shellBlurPx`, `blurStrategy`), extended `StageSource` (`OnboardingAmbientGlow`, `CharacterSeaRipple`), `PaletteId::Auto`, `AdaptivePalette { dark, light }` pushed via `ServerMessage::AdaptivePaletteUpdated`, and typography preferences.
+- **Protocol Extensions `[M1/M2]`**: `DualZoneMaterialConfig` (`theme.material`: `wellOpacity`, `wellBlurPx`, `shellOpacity`, `shellBlurPx`, plus backward-compatible Zone C `surfaceOpacity` defaulting to `0.72` and `surfaceBlurPx` defaulting to `12`, and `blurStrategy`), extended `StageSource` (`OnboardingAmbientGlow`, `CharacterSeaRipple`), `PaletteId::Auto`, `AdaptivePalette { dark, light }` pushed via `ServerMessage::AdaptivePaletteUpdated`, and typography preferences.
 - **Schema Evolution Contract `[Planned M1]`**: Config structs MUST use `#[serde(default)]` at every level and explicit `schema_version` migration hooks in `load_or_default_config()` so upgrading `schema_version` (e.g., `1 → 2`) migrates valid user settings instead of silently resetting `config.json`.
 
 ---
@@ -157,24 +157,24 @@ All Rust structs derive `Serialize`, `Deserialize`, and `ts_rs::TS` (`cargo test
 
 ---
 
-## 5. Full-Bleed Stage, Dual-Zone Decoupled Materiality & Adaptive Color `[Planned M1/M2]`
+## 5. Full-Bleed Stage, Three-Tier Decoupled Materiality & Adaptive Color `[M1/M2]`
 
-To support **independent opacity and blur on BOTH Zone A (Canvas Well) and Zone B (Chrome Shell)** over a full-bleed animated Stage without scroll or streaming lag, Apogee uses **Geometrically Mutually Exclusive Decoupled Backdrops**:
+To support **independent opacity and blur across Zone A (Canvas Well), Zone B (Chrome Shell), and Zone C (Elevated Surfaces & Cards)** over a full-bleed animated Stage without scroll or streaming lag, Apogee pairs **Geometrically Mutually Exclusive Plane-1 Decoupled Backdrops** with **Anti-Nested, Budgeted Plane-2 Zone C Surfaces**:
 
 1. **Plane 0 — Full-Bleed Stage (`#apogee-bg-stage`)**:
    - `position: fixed; inset: 0; pointer-events: none; contain: strict; isolation: isolate; transform: translateZ(0)`.
    - Hosts one active Stage source: `StaticImage`, `VideoLoop` (`<video>` hardware decode), `WallpaperEngine` (Video/Baked/Live), clean-room **Onboarding Ambient Glow**, or clean-room **Character Sea Ripple** (`OffscreenCanvas` worker).
-2. **Plane 1 — Mutually Exclusive Dual-Zone Backdrops (`pointer-events: none`)**:
+2. **Plane 1 — Mutually Exclusive Zone A & Zone B Backdrops (`pointer-events: none`)**:
    - Direct siblings of `#apogee-bg-stage` (NO shared `contain: paint`/`isolation: isolate` wrapper that would sever `backdrop-filter` from Plane 0).
-   - **Zone B Backdrop (`#apogee-plane-shell`)**: Covers the outer chrome frame with a precise geometric cutout (`clip-path: path(evenodd, ...)` or inverse SVG mask) excluding Zone A's live rect(s) and native inset corner radii; independently applies `shellOpacity` and `shellBlurPx`.
-   - **Zone A Backdrop (`#apogee-plane-well`)**: Covers only the recessed content well (single rect or L-shaped multi-rect union), matching live viewport coordinates via `DomEventHub` (`ResizeObserver` + rAF `getBoundingClientRect()` + `window.resize`); independently applies `wellOpacity` and `wellBlurPx`. If Zone A slots fail to match, cleanly falls back to a full-window Zone B plane.
+   - **Zone B Backdrop (`#apogee-plane-shell`)**: Covers the outer chrome shell (top titlebar, left sidebar, chrome rails) with a precise geometric cutout (`clip-path: path(evenodd, ...)` or inverse SVG mask) excluding Zone A's live rect(s) and outer per-corner radii; independently applies `shellOpacity` and `shellBlurPx`.
+   - **Zone A Backdrop (`#apogee-plane-well`)**: Covers the primary conversation viewport (including composer dock surround & Welcome/New Conversation sheet) and right-sidecar panes (both plugin `sub-panel` iframes such as Swarm UI and native React sidecar tabs), tracking live viewport coordinates and **per-corner native radii** via `DomEventHub` + `HostAdapter`, seamlessly merging flush adjacent Zone A panes along shared edges (**zero phantom inner seam corners**), and independently applying `wellOpacity` and `wellBlurPx`. When `wellBlurPx === 0` or `blurStrategy === 'flat'`, `#apogee-plane-well` removes `backdrop-filter` completely (`backdrop-filter: none`) so Plane-2 Zone C surfaces never nest live blur passes. If Zone A slots fail to match, cleanly falls back to a full-window Zone B plane.
    - **Three Material Blur Strategies**:
      - `gpu-downsampled-blur` *(Default for dynamic stages)*: For static images, one-shot Rust pre-blur; for dynamic Video / WE / Glow / Ripple stages, a lightweight renderer-side GPU-to-GPU downsampled `<canvas>` (`~160×90`, `drawImage()` with zero CPU `getImageData` readbacks) blurred via cheap CSS `filter: blur()` and clipped per zone — completely avoiding cross-process frame-timestamp desync and live 4K `backdrop-filter` readback overhead.
-     - `decoupled-backdrop` *(Opt-in on dGPU / Apple Silicon)*: Applies `backdrop-filter` strictly to the two **static non-scrolling backdrop siblings** behind the UI (never onto scrolling chat containers). Must be benchmarked on live Antigravity via Chromium Perfetto / Layer Borders.
-     - `flat`: Pure tinted translucent/opaque surfaces (`blur = 0px`).
-3. **Plane 2 — Interactive Host UI**:
-   - Preserves Antigravity's native geometry verbatim while transparentizing target zone fills. Stacking order between Planes 0/1 and Plane 2 is anchored to Antigravity's real root container during Milestone 1 without trapping host modals/tooltips in conflicting stacking contexts.
-   - **Floating Prompt Composer**: If floating over scrolling chat content inside Plane 2, renders its own bounded Plane-2 translucent/frosted surface inheriting Zone B tokens rather than relying on Plane 1 behind chat text.
+     - `decoupled-backdrop` *(Opt-in on dGPU / Apple Silicon)*: Applies `backdrop-filter` to the two static non-scrolling Plane-1 backdrop siblings and (strictly without nested Plane-1 blur) to budgeted Plane-2 Zone C surfaces, never onto scrolling chat containers or large lists. Must be benchmarked on live Antigravity via Chromium Perfetto / Layer Borders.
+     - `flat`: Pure tinted translucent/opaque surfaces (`blur = 0px`), cleanly degrading Zone C surfaces to pure `surfaceOpacity` translucent tint.
+3. **Plane 2 — Interactive Host UI & Zone C Elevated Surfaces**:
+   - Preserves Antigravity's native geometry verbatim while transparentizing Zone A target fills (including Welcome/New Conversation views and native React sidecar tabs) and structural Zone B host chrome patches (`bg-sidebar` sticky headers, `shell-canvas` button strips) so Zone B frosted glass remains seamless. Stacking order between Planes 0/1 and Plane 2 is anchored to Antigravity's real root container without trapping host modals/tooltips in conflicting stacking contexts.
+   - **Zone C — Elevated Surfaces & Cards (`surfaceOpacity` + `surfaceBlurPx`)**: Floating elevated UI surfaces (Prompt Composer card floating over the Zone A composer dock surround, Swarm UI overview/thread cards mirrored into `sub-panel`, sidebar prominent pills & active rows, user chat bubbles, popovers/modals, and Apogee Console rail) unify under `surfaceOpacity` (default `0.72`) and `surfaceBlurPx` (default `12`) in `DualZoneMaterialConfig` (`theme.material`). Enforces the **Anti-Nesting & Budgeted Bubble Blur** rule: assistant replies remain flat on Zone A, scrolling containers and mass lists never receive `backdrop-filter`, and live `surfaceBlurPx` on the small visible subset (typically 1–4 user bubbles / compact cards) is permitted ONLY when Plane 1 (`#apogee-plane-well`) has no live `backdrop-filter` (`wellBlurPx === 0` or Milestone 2 pre-baked/downsampled blur), degrading cleanly to pure `surfaceOpacity` tint under `BlurStrategy::Flat` or `surfaceBlurPx === 0`.
 
 ### 5.1 Out-of-Process Media & OKLCH Worker (`apogee-wallpaper`) `[Stub -> M2]`
 Implemented behind a unified Rust `WallpaperProvider` trait:
@@ -189,12 +189,13 @@ Implemented behind a unified Rust `WallpaperProvider` trait:
 
 ## 6. Decoupling Contracts for Major Subsystems
 
-1. **`HostAdapter` (`packages/kernel/src/host-adapter.ts`) `[Implemented; Geom Mirror M1]`**: Single Source of Truth for all Antigravity DOM selectors (16 workbench + Swarm UI slots), Apogee-owned element exclusion (`[data-apogee-owned="1"]`), same-origin `<iframe>` discovery, live diagnostics (`inspectDiagnostics()`), and `[Planned M1]` native geometry/font token mirroring (sampling computed radii/font sizes from matched host slots and publishing `--ap-host-*` custom properties onto Shadow DOM hosts).
+1. **`HostAdapter` (`packages/kernel/src/host-adapter.ts`) `[Implemented]`**: Single Source of Truth for all Antigravity DOM selectors (workbench, Welcome/New Conversation, native React & `sub-panel` iframe sidecars, Swarm UI, titlebar action anchor, structural chrome patches, and Zone C surface targets), Apogee-owned element exclusion (`[data-apogee-owned="1"]`), per-corner Zone A bounds/radii sampling, same-origin `<iframe>` discovery, live diagnostics (`inspectDiagnostics()`), and native geometry/font token mirroring (publishing `--ap-host-*` custom properties onto Shadow DOM hosts).
 2. **`DomEventHub` (`packages/kernel/src/dom-hub.ts`) `[Implemented]`**: Single `ResizeObserver` backed by rAF-batched `getBoundingClientRect()` (returning true viewport `top`/`left`/`width`/`height`, refreshed on `window.resize`), merged-option scoped `MutationObserver` slots per container (preserving `attributeOldValue`/`characterDataOldValue`/`attributeFilter` and cleanly re-attaching on option widening), and two-phase `read()` → `write()` rAF batching.
 3. **Typography & External Local Fonts (`theme-optics` + `/fonts/*`) `[Planned M1/M2]`**: Prefers **`Maple Mono`** for monospace/telemetry (`tabular-nums`), pairs **`Noto Sans SC` (VF preferred)** after `Google Sans` on Windows/Linux while preserving native **`PingFang SC`** on macOS, reserves `Noto Serif SC` (VF), `Instrument Serif`, and `Crimson Pro` (VF), and serves optional local font bundles from `~/.config/apogee/fonts/` via streaming `/fonts/*` + JS `FontFace` API (never embedding 10–30 MB CJK fonts in `rust-embed`).
 4. **Mascot (`packages/plugins/mascot`) `[Stub -> M3]`**: Isolated `OffscreenCanvas` worker / `<canvas>` anchored above the composer via `DomEventHub` viewport rects; `0 FPS` pause when busy.
 5. **Host Localization (`packages/plugins/host-i18n`) `[Stub -> M3]`**: Active-locale dictionary, `O(1)` V8 `Map` exact lookups + prefix-bucketed template matcher, container pruning skipping chat bodies/code/Monaco/all editable inputs (`[contenteditable]:not([contenteditable="false"])`), `WeakMap` lossless restore, runs on both `Primary` and `SubPanel` (Swarm UI) targets.
 6. **Passive Local Telemetry (`crates/apogee-telemetry`) `[Stub -> M3]`**: Strictly read-only local data collection (read-only snapshot of local host state/logs or passive DOM readout via `HostAdapter` — never opening host SQLite for write and never using `Network.*` CDP).
+7. **Native-Embedded Titlebar Trigger & Console Drawer (`packages/plugins/console`) `[Implemented]`**: Embeds a single-letter `A` icon button (`-webkit-app-region: no-drag`, native `28×28px` circular button style) into Antigravity's titlebar action group (rightmost beside `⋮` / Overview toggle, persisting on New Conversation via `HostAdapter` anchor lookup and `DomEventHub` re-attachment, with a `no-drag` fixed fallback only if the anchor is absent), while the Console drawer itself remains isolated inside Shadow DOM and removes all injected nodes cleanly on teardown.
 
 ---
 
@@ -202,11 +203,11 @@ Implemented behind a unified Rust `WallpaperProvider` trait:
 
 | Category | Implementation Status | Architecture Owner |
 | :--- | :--- | :--- |
-| Native-Geometry Themes, Dual-Zone Materiality & VF Typography | **Scaffolded (M1 Migration)** | `plugins/theme-optics` + `ui-kit` |
+| Native-Geometry Themes, Three-Tier Materiality & VF Typography | **Implemented (M1 Calibrated)** | `plugins/theme-optics` + `ui-kit` |
 | Full-Bleed Stage (Static/Video/WE/Onboarding Glow/Char Sea Ripple) + OKLCH Adaptive Colors | **Stub (M2 Implementation)** | `apogee-wallpaper` + `plugins/wallpaper` |
 | Pixel Companions / Mascot Stacking | **Stub (M3 Sprite/Worker)** | `plugins/mascot` |
 | Host & Swarm Localization (汉化 / i18n) | **Stub (M3 Full Dict)** | `plugins/host-i18n` |
-| Apogee Control Center (`Alt+Shift+A`) | **Implemented (M1 Geom Polish)** | `plugins/console` |
+| Apogee Control Center (`Alt+Shift+A` & Titlebar `A` Trigger) | **Implemented (M1 Native Trigger)** | `plugins/console` |
 | Quota & Context Telemetry HUD + Home Dashboard | **Stub Backend (M3 Frontend)** | `apogee-telemetry` + `plugins/telemetry-hud` |
 | Reasoning Effort Detent Slider (Tactile Micro-Surprise) | **Planned (M3)** | `plugins/effort-slider` |
 | Workbench Suite (Rust `similar`+`gix` Diff, Omni Viewer, Chat Mode, Code Fold, `/btw`, Drafts, Partitions) | **Diff Core Ready (M3)** | `apogee-git` + `plugins/{workbench,omni-viewer,chat-mode}` |
@@ -218,8 +219,8 @@ Implemented behind a unified Rust `WallpaperProvider` trait:
 
 ## 8. Implementation Milestones
 
-1. **Milestone 1 — Live Antigravity Attach, Native Geometry & Dual-Zone Materiality**:
-   - Upgrade `apogee-protocol` (`schema_version: 2` with backwards-compatible field defaults, `DualZoneMaterialConfig`, `StageSource`, `PaletteId::Auto`, `AdaptivePalette`) and migrate `theme-optics` + `ui-kit` to Native Geometry Inheritance, mutually exclusive Dual-Zone Backdrops (`clip-path` cutout), and `Maple Mono` + `Noto Sans SC` / macOS `PingFang SC` typography.
+1. **Milestone 1 — Live Antigravity Attach, Native Geometry & Three-Tier Materiality**:
+   - Upgrade `apogee-protocol` (`schema_version: 2` with backwards-compatible field defaults, `DualZoneMaterialConfig` extended with Zone C `surfaceOpacity`/`surfaceBlurPx`, `StageSource`, `PaletteId::Auto`, `AdaptivePalette`) and migrate `theme-optics` + `ui-kit` to Native Geometry Inheritance, Three-Tier Materiality (mutually exclusive Zone A/B backdrops with per-corner radii & seamless adjacent-pane edge merging, seamless Zone B chrome-patch clearing, and unified Zone C elevated surfaces), native-embedded `A` titlebar trigger, and `Maple Mono` + `Noto Sans SC` / macOS `PingFang SC` typography.
    - Add multi-window `PerfGovernor` aggregation in `apogee-daemon` and external `/fonts/*` streaming route.
    - Live-attach `apogee-daemon` against Antigravity (`APOGEE_ASSETS_DIR` hot-reload), inspect real DOM slots, stacking contexts, and Swarm UI target topology (reviewing `Target.setAutoAttach` + direct CSS push contingency only if live inspection demands it), calibrate `HostAdapter` + geometry token mirroring, and benchmark `gpu-downsampled-blur` vs `decoupled-backdrop`.
 2. **Milestone 2 — Stage Engine, Wallpaper Engine & Pure-Rust OKLCH Adaptive Palette**:

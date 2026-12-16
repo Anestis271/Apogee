@@ -58,6 +58,17 @@ fn assert_config_invariants(cfg: &ApogeeConfig) {
         cfg.material.shell_blur_px
     );
     assert!(
+        cfg.material.surface_opacity.is_finite()
+            && (0.0..=1.0).contains(&cfg.material.surface_opacity),
+        "surface_opacity out of [0, 1]: {}",
+        cfg.material.surface_opacity
+    );
+    assert!(
+        cfg.material.surface_blur_px <= 48,
+        "surface_blur_px > 48: {}",
+        cfg.material.surface_blur_px
+    );
+    assert!(
         !cfg.typography.mono_family.trim().is_empty(),
         "mono_family must not be blank"
     );
@@ -307,6 +318,8 @@ fn migrate_v2_config_is_never_overwritten_by_legacy_fields() {
     assert_eq!(cfg.material.well_blur_px, 4);
     assert!((cfg.material.shell_opacity - 0.64).abs() < 1e-6);
     assert_eq!(cfg.material.shell_blur_px, 12);
+    assert!((cfg.material.surface_opacity - 0.72).abs() < 1e-6);
+    assert_eq!(cfg.material.surface_blur_px, 12);
     assert_eq!(cfg.material.blur_strategy, BlurStrategy::GpuDownsampledBlur);
 
     // Even when `material` is completely omitted in a v2 config, legacy fields MUST NOT hijack defaults
@@ -538,6 +551,8 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
             well_blur_px: u8::MAX,
             shell_opacity: f32::INFINITY,
             shell_blur_px: 49,
+            surface_opacity: f32::NAN,
+            surface_blur_px: 99,
             blur_strategy: BlurStrategy::Flat,
         }),
         typography: Some(TypographyConfig {
@@ -567,6 +582,11 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
     assert_eq!(cfg.material.well_blur_px, 48);
     assert_eq!(cfg.material.shell_opacity, 1.0);
     assert_eq!(cfg.material.shell_blur_px, 48);
+    assert_eq!(
+        cfg.material.surface_opacity,
+        DualZoneMaterialConfig::default().surface_opacity
+    );
+    assert_eq!(cfg.material.surface_blur_px, 48);
     assert_eq!(cfg.typography.mono_family, "Maple Mono");
     assert_eq!(cfg.wallpaper.opacity, 0.0);
     assert_eq!(cfg.wallpaper.blur_px, 48);
@@ -583,6 +603,8 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
             well_blur_px: 0,
             shell_opacity: f32::NAN,
             shell_blur_px: 48,
+            surface_opacity: -5.0,
+            surface_blur_px: 0,
             blur_strategy: BlurStrategy::DecoupledBackdrop,
         }),
         typography: Some(TypographyConfig {
@@ -608,6 +630,8 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
         DualZoneMaterialConfig::default().shell_opacity
     );
     assert_eq!(cfg.material.shell_blur_px, 48);
+    assert_eq!(cfg.material.surface_opacity, 0.0);
+    assert_eq!(cfg.material.surface_blur_px, 0);
     assert_eq!(cfg.typography.mono_family, "Maple Mono NF CN");
     assert_eq!(cfg.wallpaper.opacity, WallpaperConfig::default().opacity);
     assert_eq!(cfg.wallpaper.blur_px, 0);
@@ -734,4 +758,128 @@ fn serde_roundtrips_for_m1_enums_unions_and_adaptive_palette_message() {
 
     // ActivityState::Idle must NOT suspend ambient by default (spec §4)
     assert!(!ActivityState::Idle.should_suspend_ambient());
+}
+
+#[test]
+fn surface_opacity_and_blur_defaults_and_v2_backward_compat() {
+    let def_mat = DualZoneMaterialConfig::default();
+    assert!((def_mat.surface_opacity - 0.72).abs() < 1e-6);
+    assert_eq!(def_mat.surface_blur_px, 12);
+
+    // Direct deserialization of partial DualZoneMaterialConfig omitting surfaceOpacity & surfaceBlurPx
+    let partial_mat: DualZoneMaterialConfig =
+        serde_json::from_str(r#"{"wellOpacity": 0.5, "shellBlurPx": 16}"#)
+            .expect("partial DualZoneMaterialConfig should deserialize with defaults");
+    assert!((partial_mat.well_opacity - 0.5).abs() < 1e-6);
+    assert_eq!(partial_mat.shell_blur_px, 16);
+    assert!((partial_mat.surface_opacity - 0.72).abs() < 1e-6);
+    assert_eq!(partial_mat.surface_blur_px, 12);
+
+    // Existing schemaVersion: 2 JSON omitting surfaceOpacity only
+    let v2_only_blur = r#"{
+        "schemaVersion": 2,
+        "material": {
+            "wellOpacity": 0.80,
+            "wellBlurPx": 6,
+            "shellOpacity": 0.70,
+            "shellBlurPx": 18,
+            "surfaceBlurPx": 20,
+            "blurStrategy": "decoupled-backdrop"
+        }
+    }"#;
+    let cfg_only_blur = migrate_config_json(v2_only_blur);
+    assert_config_invariants(&cfg_only_blur);
+    assert!((cfg_only_blur.material.surface_opacity - 0.72).abs() < 1e-6);
+    assert_eq!(cfg_only_blur.material.surface_blur_px, 20);
+    assert_eq!(
+        cfg_only_blur.material.blur_strategy,
+        BlurStrategy::DecoupledBackdrop
+    );
+
+    // Existing schemaVersion: 2 JSON omitting surfaceBlurPx only
+    let v2_only_opacity = r#"{
+        "schemaVersion": 2,
+        "material": {
+            "wellOpacity": 0.80,
+            "wellBlurPx": 6,
+            "shellOpacity": 0.70,
+            "shellBlurPx": 18,
+            "surfaceOpacity": 0.45,
+            "blurStrategy": "flat"
+        }
+    }"#;
+    let cfg_only_opacity = migrate_config_json(v2_only_opacity);
+    assert_config_invariants(&cfg_only_opacity);
+    assert!((cfg_only_opacity.material.surface_opacity - 0.45).abs() < 1e-6);
+    assert_eq!(cfg_only_opacity.material.surface_blur_px, 12);
+    assert_eq!(cfg_only_opacity.material.blur_strategy, BlurStrategy::Flat);
+
+    // schemaVersion: 1 JSON omitting material receives Zone C defaults cleanly
+    let v1_json = r#"{
+        "schemaVersion": 1,
+        "theme": { "canvasScrimOpacity": 0.50 },
+        "wallpaper": { "blurPx": 22 }
+    }"#;
+    let cfg_v1 = migrate_config_json(v1_json);
+    assert_config_invariants(&cfg_v1);
+    assert!((cfg_v1.material.surface_opacity - 0.72).abs() < 1e-6);
+    assert_eq!(cfg_v1.material.surface_blur_px, 12);
+}
+
+#[test]
+fn sanitize_and_migrate_adversarial_surface_material_bounds() {
+    // Direct ApogeeConfig::sanitize() on NaN, +Inf, -Inf, negative, > 1.0, and > 48
+    let mut cfg = ApogeeConfig::default();
+    cfg.material.surface_opacity = f32::NAN;
+    cfg.material.surface_blur_px = 255;
+    cfg.sanitize();
+    assert_config_invariants(&cfg);
+    assert!((cfg.material.surface_opacity - 0.72).abs() < 1e-6);
+    assert_eq!(cfg.material.surface_blur_px, 48);
+
+    cfg.material.surface_opacity = f32::INFINITY;
+    cfg.material.surface_blur_px = 49;
+    cfg.sanitize();
+    assert_config_invariants(&cfg);
+    assert_eq!(cfg.material.surface_opacity, 1.0);
+    assert_eq!(cfg.material.surface_blur_px, 48);
+
+    cfg.material.surface_opacity = f32::NEG_INFINITY;
+    cfg.material.surface_blur_px = 0;
+    cfg.sanitize();
+    assert_config_invariants(&cfg);
+    assert_eq!(cfg.material.surface_opacity, 0.0);
+    assert_eq!(cfg.material.surface_blur_px, 0);
+
+    cfg.material.surface_opacity = -0.001;
+    cfg.sanitize();
+    assert_eq!(cfg.material.surface_opacity, 0.0);
+
+    cfg.material.surface_opacity = 1.001;
+    cfg.sanitize();
+    assert_eq!(cfg.material.surface_opacity, 1.0);
+
+    // JSON migration with extreme / negative / float / overflow surfaceOpacity & surfaceBlurPx
+    let cases = [
+        (r#"{"schemaVersion":2,"material":{"wellOpacity":0.5,"surfaceOpacity":-99.5,"surfaceBlurPx":255}}"#, 0.0_f32, 48_u8),
+        (r#"{"schemaVersion":2,"material":{"wellOpacity":0.5,"surfaceOpacity":99.5,"surfaceBlurPx":100000}}"#, 1.0_f32, 48_u8),
+        (r#"{"schemaVersion":2,"material":{"wellOpacity":0.5,"surfaceOpacity":-1e308,"surfaceBlurPx":-15}}"#, 0.0_f32, 0_u8),
+        (r#"{"schemaVersion":2,"material":{"wellOpacity":0.5,"surfaceOpacity":1e308,"surfaceBlurPx":48.7}}"#, 1.0_f32, 48_u8),
+        (r#"{"schemaVersion":2,"material":{"wellOpacity":0.5,"surfaceOpacity":0.0,"surfaceBlurPx":1e30}}"#, 0.0_f32, 48_u8),
+    ];
+
+    for (raw, expected_opacity, expected_blur) in cases {
+        let migrated = migrate_config_json(raw);
+        assert_config_invariants(&migrated);
+        assert!((migrated.material.well_opacity - 0.5).abs() < 1e-6);
+        assert!(
+            (migrated.material.surface_opacity - expected_opacity).abs() < 1e-6,
+            "unexpected surface_opacity for {raw}: got {}",
+            migrated.material.surface_opacity
+        );
+        assert_eq!(
+            migrated.material.surface_blur_px, expected_blur,
+            "unexpected surface_blur_px for {raw}"
+        );
+    }
 }

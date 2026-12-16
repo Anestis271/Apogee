@@ -28,11 +28,18 @@
   --apogee-gradient-start: #5b8cff;
   --apogee-gradient-end: #7ca4ff;
 
-  /* Dual-Zone Materiality defaults (overridden dynamically from DualZoneMaterialConfig) */
+  /* Three-Tier Materiality defaults (overridden dynamically from DualZoneMaterialConfig) */
   --apogee-well-opacity: 0.86;
   --apogee-well-blur: 8px;
   --apogee-shell-opacity: 0.78;
   --apogee-shell-blur: 20px;
+  --apogee-surface-opacity: 0.72;
+  --apogee-surface-blur: 12px;
+  --apogee-surface-bg: color-mix(
+    in srgb,
+    var(--apogee-bg-elevated) calc(var(--apogee-surface-opacity) * 100%),
+    transparent
+  );
 
   /* Platform-aware VF Typography defaults (overridden dynamically from TypographyConfig) */
   --apogee-font-sans: 'Google Sans', 'Google Sans Text', 'Noto Sans SC', 'Noto Sans CJK SC', system-ui, sans-serif;
@@ -157,6 +164,19 @@
   color: var(--apogee-ink);
 }
 
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1'] {
+  --background: transparent !important;
+  --sw-bg: transparent !important;
+  --card: var(--apogee-surface-bg) !important;
+  --sw-card: var(--apogee-surface-bg) !important;
+  --popover: var(--apogee-surface-bg) !important;
+  --sw-muted: color-mix(
+    in srgb,
+    var(--apogee-bg-elevated) calc(var(--apogee-surface-opacity) * 75%),
+    transparent
+  ) !important;
+}
+
 :root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1'],
 :root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1'] body,
 :root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1'] [data-apogee-stage-clear='1'] {
@@ -257,8 +277,19 @@
   backdrop-filter: blur(var(--apogee-shell-blur)) saturate(1.12);
 }
 
+:root[data-apogee-active='1'][data-apogee-blur-strategy='decoupled-backdrop'][data-apogee-shell-blur-zero='1']
+  #apogee-plane-shell {
+  backdrop-filter: none;
+}
+
 :root[data-apogee-active='1'][data-apogee-blur-strategy='decoupled-backdrop'] #apogee-plane-well {
   backdrop-filter: blur(var(--apogee-well-blur)) saturate(1.06);
+}
+
+/* Anti-nesting optimization: wellBlurPx === 0 removes Plane-1 well backdrop-filter completely */
+:root[data-apogee-active='1'][data-apogee-blur-strategy='decoupled-backdrop'][data-apogee-well-blur-zero='1']
+  #apogee-plane-well {
+  backdrop-filter: none;
 }
 
 /* BlurStrategy: flat (0px blur, pure tinted translucent/opaque surfaces) */
@@ -300,9 +331,14 @@
 }
 
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-stage-clear='1'],
-:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-scrim-clear='1'] {
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-scrim-clear='1'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-chrome-clear='1'] {
   background-color: transparent !important;
   background-image: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] button[data-apogee-chrome-clear='1']:hover {
+  background-color: var(--apogee-accent-soft) !important;
 }
 
 /* Non-stage solid palette surfaces (preserving all native host radii & layout geometry) */
@@ -337,27 +373,64 @@
 }
 
 /*
+ * Zone C (Tier-3): Unified Elevated Surfaces & Cards
+ * Applies unified surfaceOpacity & surfaceBlurPx across composer card, sidebar prominent pills,
+ * user chat bubbles, collapsed tool/artifact cards, Swarm UI cards, and popovers.
+ * Never applied to scrolling containers; omits backdrop-filter when surfaceBlurPx === 0 or flat.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-surface-card='1'],
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1'] [data-apogee-surface-card='1'] {
+  background-color: var(--apogee-surface-bg) !important;
+  box-shadow:
+    inset 0 1px 0 var(--apogee-top-sheen),
+    0 0 0 1px var(--apogee-hairline);
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-surface-blur-active='1']
+  [data-apogee-surface-card='1'],
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1'][data-apogee-surface-blur-active='1']
+  [data-apogee-surface-card='1'] {
+  backdrop-filter: blur(var(--apogee-surface-blur)) saturate(1.08);
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-surface-blur-active='1'])
+  [data-apogee-surface-card='1'],
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1']:not([data-apogee-surface-blur-active='1'])
+  [data-apogee-surface-card='1'] {
+  backdrop-filter: none;
+}
+
+/*
  * Bounded Plane-2 Floating Composer Surface.
- * When composer floats over scrolling Zone A text, it renders its own bounded surface
- * inheriting Zone B tokens without altering native radii or letting chat text bleed through.
+ * When composer floats over scrolling Zone A text, it renders its own bounded Tier-3 surface
+ * without altering native radii or letting chat text bleed through.
  */
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-floating-composer='1'] {
-  background-color: color-mix(
-    in srgb,
-    var(--apogee-zone-b) calc(var(--apogee-shell-opacity) * 100%),
-    transparent
-  ) !important;
-  box-shadow: inset 0 1px 0 var(--apogee-top-sheen);
+  background-color: var(--apogee-surface-bg) !important;
+  box-shadow:
+    inset 0 1px 0 var(--apogee-top-sheen),
+    0 0 0 1px var(--apogee-hairline-strong);
 }
 
-:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-blur-strategy='flat'])
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-surface-blur-active='1']
   [data-apogee-floating-composer='1'] {
-  backdrop-filter: blur(var(--apogee-shell-blur)) saturate(1.12);
+  backdrop-filter: blur(var(--apogee-surface-blur)) saturate(1.08);
 }
 
-:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-blur-strategy='flat']
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-surface-blur-active='1'])
   [data-apogee-floating-composer='1'] {
   backdrop-filter: none;
+}
+
+/* Prevent nested double-blur when a Tier-3 card or composer card sits inside an outer Tier-3 shell */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-surface-card='1']
+  [data-apogee-surface-card='1'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-surface-card='1']
+  [data-apogee-floating-composer='1'] {
+  backdrop-filter: none !important;
+  background-color: color-mix(in srgb, var(--apogee-bg-elevated) 24%, transparent) !important;
 }
 
 /* Motion discipline */

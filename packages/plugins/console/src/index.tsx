@@ -120,9 +120,66 @@ function clearAdaptiveHostTokens(hostEl: HTMLElement): void {
   }
 }
 
+const TRIGGER_STYLE_ID = 'apogee-console-trigger-css';
+
+const EMBEDDED_TRIGGER_CSS = `
+[data-apogee-trigger='1'] {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  margin: 0 0 0 4px;
+  padding: 0;
+  border: none;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--secondary-foreground, var(--apogee-ink-muted, #bcbdc6));
+  font-family: var(--apogee-font-sans, system-ui, sans-serif);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0;
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+[data-apogee-trigger='1']:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  color: var(--foreground, var(--apogee-ink, #ffffff));
+}
+[data-apogee-trigger='1'][aria-expanded='true'] {
+  background: var(--apogee-accent-soft, rgba(91, 140, 255, 0.16));
+  color: var(--apogee-accent, #5b8cff);
+}
+[data-apogee-trigger='1']:focus-visible {
+  outline: 2px solid var(--apogee-accent, #5b8cff);
+  outline-offset: 1px;
+}
+`.trim();
+
+function ensureTriggerStyle(): HTMLStyleElement {
+  let styleEl = document.getElementById(TRIGGER_STYLE_ID) as HTMLStyleElement | null;
+  if (!styleEl) {
+    styleEl = document.createElement('style');
+    styleEl.id = TRIGGER_STYLE_ID;
+    styleEl.setAttribute('data-apogee-owned', '1');
+    styleEl.textContent = EMBEDDED_TRIGGER_CSS;
+    (document.head ?? document.documentElement).appendChild(styleEl);
+  }
+  return styleEl;
+}
+
 /**
  * Apogee Console (远地点控制中心) — Native-geometry-mirrored inspector rail
- * rendered inside Shadow DOM.
+ * rendered inside Shadow DOM, triggered by a native-embedded `A` titlebar button.
  */
 const consolePlugin: ApogeePlugin = {
   id: 'console',
@@ -130,6 +187,7 @@ const consolePlugin: ApogeePlugin = {
 
   mount(ctx: PluginContext, signal: AbortSignal): void {
     const [open, setOpen] = createSignal(false);
+    const [embeddedTriggerActive, setEmbeddedTriggerActive] = createSignal(false);
     const [tab, setTab] = createSignal<TabId>('appearance');
     const [cfg, setCfg] = createSignal<ApogeeConfig>(ctx.getConfig());
     const [mediaPathDraft, setMediaPathDraft] = createSignal<string>(
@@ -143,8 +201,116 @@ const consolePlugin: ApogeePlugin = {
       ctx.host.measureZoneABounds()
     );
 
+    const triggerStyleEl = ensureTriggerStyle();
+    const embeddedBtn = document.createElement('button');
+    embeddedBtn.type = 'button';
+    embeddedBtn.setAttribute('data-apogee-owned', '1');
+    embeddedBtn.setAttribute('data-apogee-trigger', '1');
+    embeddedBtn.setAttribute('aria-label', 'Apogee Console');
+    embeddedBtn.setAttribute('aria-expanded', 'false');
+    embeddedBtn.title = 'Apogee Console (Alt+Shift+A)';
+    embeddedBtn.textContent = 'A';
+
     let hostEl: HTMLElement | null = null;
     let latestAdaptive: AdaptivePalette | null = ctx.getAdaptivePalette();
+    let triggerSyncQueued = false;
+    let observedTriggerRoots: HTMLElement[] = [];
+    let triggerObserverAc: AbortController | null = null;
+
+    const setConsoleOpen = (nextOrUpdater: boolean | ((prev: boolean) => boolean)) => {
+      setOpen((prev) => {
+        const next = typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
+        embeddedBtn.setAttribute('aria-expanded', next ? 'true' : 'false');
+        if (next) syncGeometry();
+        return next;
+      });
+    };
+
+    embeddedBtn.addEventListener(
+      'click',
+      (e) => {
+        e.stopPropagation();
+        setConsoleOpen((v) => !v);
+      },
+      { signal }
+    );
+
+    const detachTriggerObservers = () => {
+      triggerObserverAc?.abort();
+      triggerObserverAc = null;
+      observedTriggerRoots = [];
+    };
+
+    const syncEmbeddedTrigger = () => {
+      if (signal.aborted || triggerSyncQueued) return;
+      triggerSyncQueued = true;
+      ctx.domHub.scheduleRead(() => {
+        triggerSyncQueued = false;
+        if (signal.aborted) return;
+        const anchor = ctx.host.getTitleBarActionAnchor();
+        const roots = [...ctx.host.getLayoutObservationRoots()];
+        const anchorParent = anchor?.parentElement;
+        const shellEl = ctx.host.getSlot('shell');
+        if (
+          anchorParent &&
+          anchorParent !== document.body &&
+          anchorParent !== document.documentElement &&
+          anchorParent !== shellEl &&
+          !roots.some((r) => r === anchorParent || r.contains(anchorParent))
+        ) {
+          roots.push(anchorParent);
+        }
+        const rootsChanged =
+          roots.length !== observedTriggerRoots.length ||
+          roots.some((r, idx) => r !== observedTriggerRoots[idx]);
+
+        if (rootsChanged) {
+          detachTriggerObservers();
+          if (roots.length > 0 && !signal.aborted) {
+            const ac = new AbortController();
+            triggerObserverAc = ac;
+            observedTriggerRoots = [...roots];
+            for (const rootEl of roots) {
+              ctx.domHub.observeMutations(
+                rootEl,
+                { childList: true, subtree: true },
+                (records) => {
+                  if (signal.aborted) return;
+                  for (const rec of records) {
+                    if (
+                      rec.target instanceof HTMLElement &&
+                      rec.target.closest('[data-apogee-owned="1"]')
+                    ) {
+                      continue;
+                    }
+                    if (ctx.host.isStreamingTextMutationTarget(rec.target)) continue;
+                    syncEmbeddedTrigger();
+                    break;
+                  }
+                },
+                ac.signal
+              );
+            }
+          }
+        }
+
+        ctx.domHub.scheduleWrite(() => {
+          if (signal.aborted) return;
+          if (anchor && anchor.isConnected) {
+            if (embeddedBtn.parentElement !== anchor || anchor.lastElementChild !== embeddedBtn) {
+              anchor.appendChild(embeddedBtn);
+            }
+            embeddedBtn.setAttribute('aria-expanded', open() ? 'true' : 'false');
+            setEmbeddedTriggerActive(true);
+          } else {
+            if (embeddedBtn.isConnected) {
+              embeddedBtn.remove();
+            }
+            setEmbeddedTriggerActive(false);
+          }
+        });
+      });
+    };
 
     const syncGeometry = () => {
       if (!hostEl || signal.aborted) return;
@@ -180,6 +346,18 @@ const consolePlugin: ApogeePlugin = {
       const chosen = nextCfg.theme.palette;
 
       hostEl.style.setProperty('--ap-font-mono', buildConsoleMonoStack(nextCfg.typography.monoFamily));
+      hostEl.style.setProperty('--ap-surface-opacity', String(nextCfg.material.surfaceOpacity));
+      hostEl.style.setProperty('--ap-surface-blur', `${nextCfg.material.surfaceBlurPx}px`);
+      if (nextCfg.wallpaper.enabled) {
+        hostEl.setAttribute('data-stage-active', '1');
+      } else {
+        hostEl.removeAttribute('data-stage-active');
+      }
+      if (nextCfg.material.surfaceBlurPx > 0 && nextCfg.material.blurStrategy !== 'flat') {
+        hostEl.setAttribute('data-surface-blur-active', '1');
+      } else {
+        hostEl.removeAttribute('data-surface-blur-active');
+      }
 
       if (chosen === 'auto') {
         if (latestAdaptive) {
@@ -220,6 +398,7 @@ const consolePlugin: ApogeePlugin = {
       setDiag(ctx.getDiagnostics());
       syncPaletteAttr(nextCfg);
       syncGeometry();
+      syncEmbeddedTrigger();
     };
 
     ctx.onStateChange(syncAll, signal);
@@ -227,17 +406,20 @@ const consolePlugin: ApogeePlugin = {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && e.shiftKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
-        setOpen((v) => {
-          const next = !v;
-          if (next) syncGeometry();
-          return next;
-        });
+        setConsoleOpen((v) => !v);
       } else if (e.key === 'Escape' && open()) {
-        setOpen(false);
+        setConsoleOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown, { signal });
-    window.addEventListener('resize', syncGeometry, { passive: true, signal });
+    window.addEventListener(
+      'resize',
+      () => {
+        syncGeometry();
+        syncEmbeddedTrigger();
+      },
+      { passive: true, signal }
+    );
 
     hostEl = mountShadowSolid(
       'apogee-console-host',
@@ -268,17 +450,15 @@ const consolePlugin: ApogeePlugin = {
 
         return (
           <>
-            <Show when={!open()}>
+            <Show when={!embeddedTriggerActive() && !open()}>
               <button
                 type="button"
                 class="ap-trigger"
-                onClick={() => {
-                  syncGeometry();
-                  setOpen(true);
-                }}
-                title="Alt+Shift+A"
+                aria-label="Apogee Console"
+                onClick={() => setConsoleOpen(true)}
+                title="Apogee Console (Alt+Shift+A)"
               >
-                <span>APOGEE</span>
+                <span>A</span>
               </button>
             </Show>
 
@@ -289,7 +469,7 @@ const consolePlugin: ApogeePlugin = {
                     <span class="ap-brand-title">Apogee</span>
                     <span class="ap-brand-cn">远地点</span>
                   </div>
-                  <button type="button" class="ap-close" onClick={() => setOpen(false)}>
+                  <button type="button" class="ap-close" onClick={() => setConsoleOpen(false)}>
                     ESC
                   </button>
                 </header>
@@ -337,6 +517,102 @@ const consolePlugin: ApogeePlugin = {
                           checked={c().theme.followHostScheme}
                           onChange={(followHostScheme) =>
                             ctx.patchConfig({ theme: { ...c().theme, followHostScheme } })
+                          }
+                        />
+                      </HairlineSection>
+
+                      <HairlineSection title="Three-Tier Materiality">
+                        <Segmented
+                          options={BLUR_STRATEGIES}
+                          value={c().material.blurStrategy}
+                          onChange={(blurStrategy) =>
+                            ctx.patchConfig({
+                              material: { ...c().material, blurStrategy },
+                            })
+                          }
+                        />
+
+                        <div class="ap-subhead">Zone A — Canvas Well</div>
+                        <RangeRow
+                          title="Well Opacity"
+                          valueLabel={`${Math.round(c().material.wellOpacity * 100)}%`}
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          value={c().material.wellOpacity}
+                          onChange={(wellOpacity) =>
+                            ctx.patchConfig({
+                              material: { ...c().material, wellOpacity },
+                            })
+                          }
+                        />
+                        <RangeRow
+                          title="Well Blur"
+                          valueLabel={`${c().material.wellBlurPx}px`}
+                          min={0}
+                          max={48}
+                          step={1}
+                          value={c().material.wellBlurPx}
+                          onChange={(wellBlurPx) =>
+                            ctx.patchConfig({
+                              material: { ...c().material, wellBlurPx },
+                            })
+                          }
+                        />
+
+                        <div class="ap-subhead">Zone B — Chrome Shell</div>
+                        <RangeRow
+                          title="Shell Opacity"
+                          valueLabel={`${Math.round(c().material.shellOpacity * 100)}%`}
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          value={c().material.shellOpacity}
+                          onChange={(shellOpacity) =>
+                            ctx.patchConfig({
+                              material: { ...c().material, shellOpacity },
+                            })
+                          }
+                        />
+                        <RangeRow
+                          title="Shell Blur"
+                          valueLabel={`${c().material.shellBlurPx}px`}
+                          min={0}
+                          max={48}
+                          step={1}
+                          value={c().material.shellBlurPx}
+                          onChange={(shellBlurPx) =>
+                            ctx.patchConfig({
+                              material: { ...c().material, shellBlurPx },
+                            })
+                          }
+                        />
+
+                        <div class="ap-subhead">Zone C — Elevated Surfaces</div>
+                        <RangeRow
+                          title="Surface Opacity"
+                          valueLabel={`${Math.round(c().material.surfaceOpacity * 100)}%`}
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          value={c().material.surfaceOpacity}
+                          onChange={(surfaceOpacity) =>
+                            ctx.patchConfig({
+                              material: { ...c().material, surfaceOpacity },
+                            })
+                          }
+                        />
+                        <RangeRow
+                          title="Surface Blur"
+                          valueLabel={`${c().material.surfaceBlurPx}px`}
+                          min={0}
+                          max={48}
+                          step={1}
+                          value={c().material.surfaceBlurPx}
+                          onChange={(surfaceBlurPx) =>
+                            ctx.patchConfig({
+                              material: { ...c().material, surfaceBlurPx },
+                            })
                           }
                         />
                       </HairlineSection>
@@ -518,74 +794,6 @@ const consolePlugin: ApogeePlugin = {
                         />
                       </HairlineSection>
 
-                      <HairlineSection title="Dual-Zone Materiality">
-                        <Segmented
-                          options={BLUR_STRATEGIES}
-                          value={c().material.blurStrategy}
-                          onChange={(blurStrategy) =>
-                            ctx.patchConfig({
-                              material: { ...c().material, blurStrategy },
-                            })
-                          }
-                        />
-
-                        <div class="ap-subhead">Zone A — Canvas Well</div>
-                        <RangeRow
-                          title="Well Opacity"
-                          valueLabel={`${Math.round(c().material.wellOpacity * 100)}%`}
-                          min={0}
-                          max={1}
-                          step={0.02}
-                          value={c().material.wellOpacity}
-                          onChange={(wellOpacity) =>
-                            ctx.patchConfig({
-                              material: { ...c().material, wellOpacity },
-                            })
-                          }
-                        />
-                        <RangeRow
-                          title="Well Blur"
-                          valueLabel={`${c().material.wellBlurPx}px`}
-                          min={0}
-                          max={48}
-                          step={1}
-                          value={c().material.wellBlurPx}
-                          onChange={(wellBlurPx) =>
-                            ctx.patchConfig({
-                              material: { ...c().material, wellBlurPx },
-                            })
-                          }
-                        />
-
-                        <div class="ap-subhead">Zone B — Chrome Shell</div>
-                        <RangeRow
-                          title="Shell Opacity"
-                          valueLabel={`${Math.round(c().material.shellOpacity * 100)}%`}
-                          min={0}
-                          max={1}
-                          step={0.02}
-                          value={c().material.shellOpacity}
-                          onChange={(shellOpacity) =>
-                            ctx.patchConfig({
-                              material: { ...c().material, shellOpacity },
-                            })
-                          }
-                        />
-                        <RangeRow
-                          title="Shell Blur"
-                          valueLabel={`${c().material.shellBlurPx}px`}
-                          min={0}
-                          max={48}
-                          step={1}
-                          value={c().material.shellBlurPx}
-                          onChange={(shellBlurPx) =>
-                            ctx.patchConfig({
-                              material: { ...c().material, shellBlurPx },
-                            })
-                          }
-                        />
-                      </HairlineSection>
-
                       <HairlineSection title="Companion Rig">
                         <ToggleRow
                           title="Pixel Mascot"
@@ -735,6 +943,7 @@ const consolePlugin: ApogeePlugin = {
 
     syncPaletteAttr(ctx.getConfig());
     syncGeometry();
+    syncEmbeddedTrigger();
     ctx.domHub.observeMutations(
       document.documentElement,
       { attributes: true, attributeFilter: ['class', 'data-theme', 'data-apogee-palette'] },
@@ -748,6 +957,12 @@ const consolePlugin: ApogeePlugin = {
         () => syncPaletteAttr(ctx.getConfig()),
         signal
       );
+      ctx.domHub.observeMutations(
+        document.body,
+        { childList: true, subtree: false },
+        () => syncEmbeddedTrigger(),
+        signal
+      );
     }
 
     this.onConfig = (nextCfg) => {
@@ -756,12 +971,13 @@ const consolePlugin: ApogeePlugin = {
       setCfg(nextCfg);
       setMediaPathDraft(extractMediaPath(nextCfg.wallpaper.source));
       syncGeometry();
+      syncEmbeddedTrigger();
     };
     this.onAdaptivePalette = (palette) => {
       if (signal.aborted) return;
       latestAdaptive = palette;
       syncPaletteAttr(ctx.getConfig());
-    syncGeometry();
+      syncGeometry();
     };
 
     signal.addEventListener(
@@ -769,6 +985,9 @@ const consolePlugin: ApogeePlugin = {
       () => {
         this.onConfig = undefined;
         this.onAdaptivePalette = undefined;
+        detachTriggerObservers();
+        embeddedBtn.remove();
+        triggerStyleEl.remove();
         hostEl = null;
       },
       { once: true }

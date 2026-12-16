@@ -53,6 +53,8 @@ function makeDefaultConfig(overrides?: {
       wellBlurPx: 8,
       shellOpacity: 0.78,
       shellBlurPx: 20,
+      surfaceOpacity: 0.72,
+      surfaceBlurPx: 12,
       blurStrategy: 'gpu-downsampled-blur',
       ...overrides?.material,
     },
@@ -672,7 +674,8 @@ describe('M1 Adversarial: theme-optics & wallpaper invariants', () => {
         const isAllowedTarget =
           selector.includes('#apogee-plane-shell') ||
           selector.includes('#apogee-plane-well') ||
-          selector.includes("[data-apogee-floating-composer='1']");
+          selector.includes("[data-apogee-floating-composer='1']") ||
+          selector.includes("[data-apogee-surface-card='1']");
         expect(
           isAllowedTarget,
           `disallowed selector received live backdrop-filter blur: ${selector}`
@@ -1183,5 +1186,242 @@ describe('M1 Adversarial: theme-optics & wallpaper invariants', () => {
         expect(built).toMatch(/backdrop-filter:\s*blur\(var\(--apogee-well-blur\)\)/i);
       }
     }
+  });
+
+  // 8. Seamless Adjacent Zone A Merging, Seam Zeroing & Anti-Nesting Tier-3 Invariants
+  it('8a. merges flush side-by-side Zone A panes seamlessly with zero arc notches at shared seam x=1159 and preserves outer [0,12,12,0] radii', () => {
+    setViewportSize(1920, 1080);
+
+    const shell = document.createElement('div');
+    shell.setAttribute('data-testid', 'workbench-shell');
+    mockRect(shell, { top: 0, left: 0, width: 1920, height: 1080 });
+
+    const viewport = document.createElement('div');
+    viewport.setAttribute('data-testid', 'conversation-view');
+    viewport.style.borderRadius = '0px';
+    mockRect(viewport, { top: 46, left: 257, width: 902, height: 1001 });
+
+    const sidecar = document.createElement('div');
+    sidecar.setAttribute('data-testid', 'auxiliary-bar');
+    sidecar.style.borderRadius = '0px 12px 12px 0px';
+    mockRect(sidecar, { top: 46, left: 1159, width: 628, height: 1001 });
+
+    shell.append(viewport, sidecar);
+    document.body.appendChild(shell);
+
+    const cfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+    });
+    const h = trackHarness({ config: cfg });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    const shellPlane = document.getElementById(PLANE_SHELL_ID)!;
+    const wellPlane = document.getElementById(PLANE_WELL_ID)!;
+    expect(shellPlane).not.toBeNull();
+    expect(wellPlane).not.toBeNull();
+
+    // Flush adjacent rects [257,46,902,1001] + [1159,46,628,1001] MUST merge into 1 rect [257,46,1530,1001]
+    const wellClip = wellPlane.style.clipPath;
+    const shellClip = shellPlane.style.clipPath;
+    expect((wellClip.match(/\bM /g) ?? []).length).toBe(1);
+    expect((shellClip.match(/\bM /g) ?? []).length).toBe(2);
+
+    // Zero seam coordinates or arc notches at x = 1159
+    expect(wellClip).not.toContain('1159');
+    expect(shellClip).not.toContain('1159');
+
+    // Outer [0, 12, 12, 0] preserved: tr=12, br=12 at right edge 1787 (= 257 + 1530), left edge 257 sharp
+    expect(wellClip).toContain('M 257 46 H 1775 A 12 12 0 0 1 1787 58 V 1035 A 12 12 0 0 1 1775 1047 H 257 V 46 Z');
+  });
+
+  it('8b. zeroes touching inner-seam corners on non-merged L-shaped Zone A rects (horizontal and vertical)', () => {
+    setViewportSize(1920, 1080);
+
+    const shell = document.createElement('div');
+    shell.setAttribute('data-testid', 'workbench-shell');
+    mockRect(shell, { top: 0, left: 0, width: 1920, height: 1080 });
+
+    const viewport = document.createElement('div');
+    viewport.setAttribute('data-testid', 'conversation-view');
+    viewport.style.borderRadius = '12px';
+    mockRect(viewport, { top: 46, left: 257, width: 902, height: 1001 }); // right=1159, bottom=1047
+
+    // Touching L-shaped sidecar: same left=1159, shorter height=700 -> cannot merge, must zero shared seam corners
+    const sidecar = document.createElement('div');
+    sidecar.setAttribute('data-testid', 'auxiliary-bar');
+    sidecar.style.borderRadius = '12px';
+    mockRect(sidecar, { top: 46, left: 1159, width: 628, height: 700 }); // bottom=746
+
+    shell.append(viewport, sidecar);
+    document.body.appendChild(shell);
+
+    const cfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+    });
+    const h = trackHarness({ config: cfg });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    const wellClip = document.getElementById(PLANE_WELL_ID)!.style.clipPath;
+    // Remains 2 disjoint subpaths
+    expect((wellClip.match(/\bM /g) ?? []).length).toBe(2);
+    // Viewport: tl=12, tr=0 (seam), br=12, bl=12 -> 3 arcs; Sidecar: tl=0 (seam), tr=12, br=12, bl=0 (seam) -> 2 arcs
+    expect((wellClip.match(/\bA 12 12\b/g) ?? []).length).toBe(5);
+    // No arc starts/ends near (1159, 46) or (1159, 746) — shared vertical seam stays flush
+    expect(wellClip).toContain('H 1159 V 1035');
+    expect(wellClip).toContain('M 1159 46 H 1775');
+    expect(wellClip).toContain('H 1159 V 46 Z');
+
+    // Vertical touching L-shaped rects (different widths stacked flush vertically at y=600)
+    viewport.style.borderRadius = '12px';
+    sidecar.style.borderRadius = '12px';
+    mockRect(viewport, { top: 46, left: 257, width: 902, height: 554 }); // bottom=600
+    mockRect(sidecar, { top: 600, left: 257, width: 600, height: 400 }); // right=857
+    window.dispatchEvent(new Event('resize'));
+    raf!.flushAll();
+
+    const vertClip = document.getElementById(PLANE_WELL_ID)!.style.clipPath;
+    expect((vertClip.match(/\bM /g) ?? []).length).toBe(2);
+    // Viewport: bl=0 (touching sidecar), br=12 (extends past sidecar); Sidecar: tl=0, tr=0 -> 3 + 2 = 5 arcs
+    expect((vertClip.match(/\bA 12 12\b/g) ?? []).length).toBe(5);
+    expect(vertClip).toContain('H 257 V 58'); // viewport bl=0 straight to x=257
+    expect(vertClip).toContain('M 257 600 H 857 V 988'); // sidecar tl=0, tr=0 straight top edge
+  });
+
+  it('8c. publishes Tier-3 surface vars in primary & sub-panel, disables well/Tier-3 backdrop-filter on zero/flat blur, and leaves zero residue on disable/abort', () => {
+    const dom = mountHostWorkbenchDom();
+    mockRect(dom.viewport, { top: 40, left: 240, width: 700, height: 760 });
+    mockRect(dom.auxBar, { top: 0, left: 0, width: 0, height: 0 });
+    mockRect(dom.composer, { top: 680, left: 260, width: 660, height: 100 });
+    dom.shell.style.backgroundColor = 'rgb(18, 20, 26)';
+    mockRect(dom.shell, { top: 0, left: 0, width: 1440, height: 900 });
+
+    // Chrome patch + scrim + surface card
+    const chromePatch = document.createElement('div');
+    chromePatch.className = 'bg-sidebar';
+    chromePatch.style.backgroundColor = 'rgb(20, 22, 28)';
+    dom.sidebar.appendChild(chromePatch);
+
+    const scrim = document.createElement('div');
+    scrim.style.pointerEvents = 'none';
+    scrim.style.position = 'absolute';
+    scrim.style.backgroundImage = 'linear-gradient(transparent, #090a0d)';
+    mockRect(scrim, { top: 640, left: 240, width: 700, height: 48 });
+    dom.viewport.appendChild(scrim);
+
+    const subDoc = document.implementation.createHTMLDocument('subpanel-tier3');
+
+    // 1. Primary with wellBlurPx=0, surfaceOpacity=0.68, surfaceBlurPx=14, decoupled-backdrop
+    const cfgAntiNest = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      material: {
+        wellBlurPx: 0,
+        shellBlurPx: 20,
+        surfaceOpacity: 0.68,
+        surfaceBlurPx: 14,
+        blurStrategy: 'decoupled-backdrop',
+      },
+    });
+    const h = trackHarness({ config: cfgAntiNest, sameOriginFrames: [subDoc] });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    const root = document.documentElement;
+    expect(root.style.getPropertyValue('--apogee-surface-opacity')).toBe('0.68');
+    expect(root.style.getPropertyValue('--apogee-surface-blur')).toBe('14px');
+    expect(root.getAttribute('data-apogee-well-blur-zero')).toBe('1');
+    expect(root.getAttribute('data-apogee-surface-blur-active')).toBe('1');
+    expect(subDoc.documentElement.style.getPropertyValue('--apogee-surface-opacity')).toBe('0.68');
+    expect(subDoc.documentElement.style.getPropertyValue('--apogee-surface-blur')).toBe('14px');
+    expect(chromePatch.getAttribute('data-apogee-chrome-clear')).toBe('1');
+    expect(scrim.getAttribute('data-apogee-scrim-clear')).toBe('1');
+    expect(dom.card.getAttribute('data-apogee-surface-card')).toBe('1');
+
+    const wellBlurLayer = document
+      .getElementById(PLANE_WELL_ID)!
+      .querySelector('.apogee-plane-blur-layer')!;
+    expect(wellBlurLayer.getAttribute('data-active')).toBeNull();
+
+    // 2. surfaceBlurPx === 0 removes data-apogee-surface-blur-active
+    const cfgZeroSurfaceBlur = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      material: {
+        wellBlurPx: 0,
+        surfaceOpacity: 0.55,
+        surfaceBlurPx: 0,
+        blurStrategy: 'decoupled-backdrop',
+      },
+    });
+    h.setConfig(cfgZeroSurfaceBlur);
+    themeOpticsPlugin.onConfig?.(cfgZeroSurfaceBlur);
+    raf!.flushAll();
+    expect(root.getAttribute('data-apogee-surface-blur-active')).toBeNull();
+    expect(root.style.getPropertyValue('--apogee-surface-opacity')).toBe('0.55');
+    expect(root.style.getPropertyValue('--apogee-surface-blur')).toBe('0px');
+
+    // 3. blurStrategy === 'flat' removes data-apogee-surface-blur-active even if surfaceBlurPx > 0
+    const cfgFlat = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      material: {
+        wellBlurPx: 8,
+        shellBlurPx: 20,
+        surfaceOpacity: 0.72,
+        surfaceBlurPx: 16,
+        blurStrategy: 'flat',
+      },
+    });
+    h.setConfig(cfgFlat);
+    themeOpticsPlugin.onConfig?.(cfgFlat);
+    raf!.flushAll();
+    expect(root.getAttribute('data-apogee-blur-strategy')).toBe('flat');
+    expect(root.getAttribute('data-apogee-surface-blur-active')).toBeNull();
+
+    // Static CSS checks: wellBlurZero & flat disable Plane-1 backdrop-filter (`none`),
+    // and Tier-3 backdrop-filter blur(...) ONLY exists behind [data-apogee-surface-blur-active='1'].
+    const css = stripCssComments(REAL_THEME_CSS);
+    expect(css).toMatch(
+      /:root\[data-apogee-active='1'\]\[data-apogee-blur-strategy='decoupled-backdrop'\]\[data-apogee-well-blur-zero='1'\]\s*#apogee-plane-well\s*\{\s*backdrop-filter:\s*none;/
+    );
+    expect(css).toMatch(
+      /:root\[data-apogee-active='1'\]\[data-apogee-blur-strategy='flat'\]\s*#apogee-plane-shell,\s*:root\[data-apogee-active='1'\]\[data-apogee-blur-strategy='flat'\]\s*#apogee-plane-well\s*\{\s*backdrop-filter:\s*none;/
+    );
+    expect(css).toMatch(
+      /:not\(\[data-apogee-surface-blur-active='1'\]\)\s*\[data-apogee-surface-card='1'\]\s*\{\s*backdrop-filter:\s*none;/
+    );
+
+    // 4. Disable wallpaper -> all stage/chrome/scrim/surface-card/passthrough markers removed
+    const disabledCfg = makeDefaultConfig({ wallpaper: { enabled: false, source: { kind: 'none' } } });
+    h.setConfig(disabledCfg);
+    themeOpticsPlugin.onConfig?.(disabledCfg);
+    raf!.flushAll();
+    expect(document.querySelectorAll('[data-apogee-stage-clear]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-apogee-chrome-clear]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-apogee-scrim-clear]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-apogee-surface-card]')).toHaveLength(0);
+    expect(subDoc.documentElement.getAttribute('data-apogee-stage-passthrough')).toBeNull();
+
+    // 5. Sub-panel mount publishes --apogee-surface-opacity & --apogee-surface-blur, and abort clears all
+    ac.abort();
+    const hSub = trackHarness({ config: cfgAntiNest, surfaceRole: 'sub-panel' });
+    const acSub = trackAc();
+    themeOpticsPlugin.mount(hSub.ctx, acSub.signal);
+    raf!.flushAll();
+    expect(root.getAttribute('data-apogee-surface-role')).toBe('sub-panel');
+    expect(root.style.getPropertyValue('--apogee-surface-opacity')).toBe('0.68');
+    expect(root.style.getPropertyValue('--apogee-surface-blur')).toBe('14px');
+
+    acSub.abort();
+    expect(root.style.getPropertyValue('--apogee-surface-opacity')).toBe('');
+    expect(root.style.getPropertyValue('--apogee-surface-blur')).toBe('');
+    expect(
+      Array.from(root.attributes).filter((a) => a.name.startsWith('data-apogee-'))
+    ).toEqual([]);
   });
 });

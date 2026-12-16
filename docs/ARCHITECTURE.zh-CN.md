@@ -22,7 +22,7 @@
    - **零**野生 `new MutationObserver`（仅允许出现在 `packages/kernel/src/dom-hub.ts`）。
    - **零**不安全 HTML 写入槽（`innerHTML` / `outerHTML` / `insertAdjacentHTML`，满足 Trusted Types 与 XSS 安全约束）。
 6. **零视觉性能污染**：
-   - 严禁将实时 `backdrop-filter` 直接挂在高频滚动的对话容器或聊天消息气泡上。
+   - 严禁将实时 `backdrop-filter` 挂在高频滚动的对话容器或包含数十条元素的完整列表上。对极少数可见的 Zone C 高层卡片与用户消息气泡（通常 1–4 项，助手回复平铺在 Zone A 上）启用实时 `surfaceBlurPx` 仅允许在满足**反嵌套与有界气泡模糊规则**时生效（即 Plane 1 `#apogee-plane-well` 通过 `wellBlurPx === 0` 移除自身 `backdrop-filter` 或由 Milestone 2 预烘焙/降采样模糊处理 Plane 1，避免双重实时模糊嵌套），且在 `BlurStrategy::Flat` 或 `surfaceBlurPx === 0` 下必须退化为纯 `surfaceOpacity` 半透明色罩。
    - 严禁在渲染主线程读取视频/画布像素（禁用 `getImageData`），严禁高频定时动画修改 `:root` CSS 变量。
    - 动态背景（视频、WE、引导页光效、字符海波纹）与像素伴侣默认在 `PerfGovernor` 进入 `streaming`、`scrolling`、`blurred` 或 `hidden` 时降至 `0 FPS`（覆盖开关语义见 §4）。
 
@@ -117,7 +117,7 @@ CDP 调用永久限定在以下 **精确 8 个方法**内：
 所有 Rust 结构体均派生 `Serialize`、`Deserialize` 与 `ts_rs::TS`（`cargo test -p apogee-protocol export_bindings` → `packages/generated-types`）：
 - **客户端 → 守护进程（`ClientMessage`）`[Implemented]`**：`hello { window_id, kernel_version, surface_role? }`、`get_config`、`patch_config { patch }`、`activity_changed { state }`、`wallpaper_command { command }`、`request_diff { request_id, repo_root, file_path, base_text }`、`ping { seq }`。
 - **守护进程 → 客户端（`ServerMessage`）`[Implemented]`**：`welcome`、`config_updated`、`wallpaper_state`、`telemetry_snapshot`、`diff_result`、`pong`、`error`、`shutdown { reason }`。
-- **规划扩展 `[Planned M1/M2]`**：`DualZoneMaterialConfig`（`wellOpacity`、`wellBlurPx`、`shellOpacity`、`shellBlurPx`、`blurStrategy`）、扩展 `StageSource`（`OnboardingAmbientGlow`、`CharacterSeaRipple`）、`PaletteId::Auto`、`AdaptivePalette { dark, light }`（经 `ServerMessage::AdaptivePaletteUpdated` 推送）与字体偏好配置。
+- **协议扩展 `[M1/M2]`**：`DualZoneMaterialConfig`（`theme.material`：`wellOpacity`、`wellBlurPx`、`shellOpacity`、`shellBlurPx`，外加向后兼容的 Zone C 参数 `surfaceOpacity` 默认 `0.72` 与 `surfaceBlurPx` 默认 `12`，以及 `blurStrategy`）、扩展 `StageSource`（`OnboardingAmbientGlow`、`CharacterSeaRipple`）、`PaletteId::Auto`、`AdaptivePalette { dark, light }`（经 `ServerMessage::AdaptivePaletteUpdated` 推送）与字体偏好配置。
 - **Schema 迁移契约 `[Planned M1]`**：配置结构每层必须标注 `#[serde(default)]`，并在 `load_or_default_config()` 中提供 `schema_version` 迁移逻辑（如 `1 → 2`），确保版本升级平滑迁移而非静默清空用户配置。
 
 ---
@@ -156,24 +156,24 @@ CDP 调用永久限定在以下 **精确 8 个方法**内：
 
 ---
 
-## 5. 全窗 Stage、双区几何互斥背板与自适应取色 `[Planned M1/M2]`
+## 5. 全窗 Stage、三层解耦材质与自适应取色 `[M1/M2]`
 
-为同时支持**Zone A（内容深池区）与 Zone B（壳体框架区）各自独立调节不透明度与模糊半径**，又保证滚动与高速流式输出零掉帧，Apogee 采用 **几何互斥的解耦静态背板架构**：
+为同时支持 **Zone A（内容深池区）、Zone B（壳体框架区）与 Zone C（高层表面与卡片区）各自独立调节不透明度与模糊半径**，又保证滚动与高速流式输出零掉帧，Apogee 将 **Plane-1 几何互斥解耦背板** 与 **Plane-2 反嵌套有界 Zone C 表面** 结合：
 
 1. **Plane 0 — 全窗背景舞台（`#apogee-bg-stage`）**：
    - `position: fixed; inset: 0; pointer-events: none; contain: strict; isolation: isolate; transform: translateZ(0)`。
    - 承载 6 类 Stage 源之一：`StaticImage`、`VideoLoop`（`<video>` 硬件解码）、`WallpaperEngine`（视频/烘焙/实时）、净室**原生引导页光效**、或净室**字符海波纹**（`OffscreenCanvas` Worker）。
-2. **Plane 1 — 几何互斥双区背板（`pointer-events: none`）**：
+2. **Plane 1 — 几何互斥 Zone A / Zone B 背板（`pointer-events: none`）**：
    - 作为 `#apogee-bg-stage` 的直接兄弟节点（严禁外层包裹 `contain: paint`/`isolation: isolate` 切断 `backdrop-filter` 采样）。
-   - **Zone B 壳体背板（`#apogee-plane-shell`）**：覆盖外部壳体，并通过 `clip-path: path(evenodd, ...)` 或 SVG 反向遮罩精确抠除 Zone A 实时区域与原生内凹圆角，独立应用 `shellOpacity` 与 `shellBlurPx`。
-   - **Zone A 内容深池背板（`#apogee-plane-well`）**：仅覆盖内凹内容深池（单矩形或 L 型联合区域），通过 `DomEventHub`（`ResizeObserver` + rAF `getBoundingClientRect()` + `window.resize`）实时对齐视口坐标，独立应用 `wellOpacity` 与 `wellBlurPx`。若 Zone A 槽位失配，自动降级为全窗单层 Zone B。
+   - **Zone B 壳体背板（`#apogee-plane-shell`）**：覆盖外部壳体（顶部标题栏、左侧边栏、外框轨道），并通过 `clip-path: path(evenodd, ...)` 或 SVG 反向遮罩精确抠除 Zone A 实时区域与外轮廓四角圆角，独立应用 `shellOpacity` 与 `shellBlurPx`。
+   - **Zone A 内容深池背板（`#apogee-plane-well`）**：覆盖主对话视口（含输入框停靠围栏与 Welcome / 新建对话画布）及右侧副面板（同时覆盖 Swarm UI 等插件 `sub-panel` iframe 与原生 React 副标签页），经由 `DomEventHub` + `HostAdapter` 实时同步视口坐标与**四角独立原生圆角**，并将贴合的相邻 Zone A 面板沿公共边无缝合并（**零幽灵内凹接缝圆角**），独立应用 `wellOpacity` 与 `wellBlurPx`。当 `wellBlurPx === 0` 或 `blurStrategy === 'flat'` 时彻底移除 `#apogee-plane-well` 的 `backdrop-filter`（`backdrop-filter: none`），确保 Plane-2 Zone C 表面不触发实时模糊嵌套。若 Zone A 槽位失配，自动降级为全窗单层 Zone B。
    - **三种材质模糊策略**：
      - `gpu-downsampled-blur` *（动态 Stage 默认）*：静态图由 Rust 单次预模糊；动态 Video / WE / 光效 / 波纹由渲染器内轻量 GPU-to-GPU 降采样 `<canvas>`（`~160×90` `drawImage()`，零 CPU `getImageData` 回读）经低成本 CSS `filter: blur()` 按区裁剪渲染 —— 彻底避免跨进程视频帧失步与 4K 实时 `backdrop-filter` 带宽开销。
-     - `decoupled-backdrop` *（独显 / Apple Silicon 可选）*：仅作用于两块**完全静止、不参与文本排版的背景兄弟层**（严禁挂在滚动聊天容器上），需在真机 Antigravity 上经 Chromium Perfetto / Layer Borders 实测验证。
-     - `flat`：纯色/纯半透明层次（`blur = 0px`）。
-3. **Plane 2 — 原生交互宿主 UI**：
-   - 完整保留 Antigravity 原生几何，仅透底化目标区域背景；Plane 0/1 与 Plane 2 的层叠锚点在 Milestone 1 真机校准，避免引发宿主弹窗/Tooltip 层叠上下文冲突。
-   - **浮动 Prompt 输入框**：若悬浮于 Plane 2 滚动聊天内容之上，在 Plane 2 自身渲染有界半透明/磨砂底色并继承 Zone B 参数，防止聊天文字穿透。
+     - `decoupled-backdrop` *（独显 / Apple Silicon 可选）*：作用于两块静止不参与排版的 Plane-1 背景兄弟层，并在严格无 Plane-1 模糊嵌套前提下作用于有界的 Plane-2 Zone C 表面（严禁挂在滚动聊天容器或长列表上），需在真机 Antigravity 上经 Chromium Perfetto / Layer Borders 实测验证。
+     - `flat`：纯色/纯半透明层次（`blur = 0px`），Zone C 表面优雅退化为纯 `surfaceOpacity` 半透明色罩。
+3. **Plane 2 — 原生交互宿主 UI 与 Zone C 高层表面**：
+   - 完整保留 Antigravity 原生几何，仅透底化 Zone A 目标区域（含 Welcome / 新建对话视图与原生 React 副面板）以及 Zone B 宿主结构色块（`bg-sidebar` 吸顶栏、`shell-canvas` 按钮条），确保 Zone B 毛玻璃连续无缝；Plane 0/1 与 Plane 2 的层叠锚点对齐 Antigravity 真实根容器，避免引发宿主弹窗/Tooltip 层叠上下文冲突。
+   - **Zone C — 高层表面与卡片（`surfaceOpacity` + `surfaceBlurPx`）**：Plane 2 内的浮动高层表面（悬浮于 Zone A 输入框围栏上的 Prompt 输入框卡片、同步至 `sub-panel` 的 Swarm UI 总览/线程卡片、侧边栏高亮胶囊按钮与活跃行、用户消息气泡、弹出层/模态框以及 Apogee Console 侧栏）统一采用 `DualZoneMaterialConfig`（`theme.material`）中的 `surfaceOpacity`（默认 `0.72`）与 `surfaceBlurPx`（默认 `12`）。严格执行**反嵌套与有界气泡模糊规则**：助手回复平铺在 Zone A 上，滚动容器与海量列表禁用 `backdrop-filter`，极少数可见用户气泡/紧凑卡片（通常 1–4 项）仅当 Plane 1（`#apogee-plane-well`）未启用实时 `backdrop-filter`（`wellBlurPx === 0` 或 Milestone 2 预烘焙/降采样模糊）时启用实时 `surfaceBlurPx`，在 `BlurStrategy::Flat` 或 `surfaceBlurPx === 0` 下干净退化为纯 `surfaceOpacity` 半透明色罩。
 
 ### 5.1 独立媒体与纯 Rust OKLCH 取色工人（`apogee-wallpaper`）`[Stub -> M2]`
 隐藏在统一的 Rust `WallpaperProvider` Trait 之后：
@@ -188,12 +188,13 @@ CDP 调用永久限定在以下 **精确 8 个方法**内：
 
 ## 6. 核心子系统解耦契约
 
-1. **`HostAdapter`（`packages/kernel/src/host-adapter.ts`）`[Implemented; 几何镜像 M1]`**：全仓唯一的 Antigravity DOM 选择器真源（16 个工作台与 Swarm UI 槽位）、Apogee 自有节点排除（`[data-apogee-owned="1"]`）、同源 `<iframe>` 发现、`inspectDiagnostics()` 实机诊断，以及 `[Planned M1]` 宿主原生几何/字体 Token 采样镜像（发布 `--ap-host-*` 供 Shadow DOM 继承）。
+1. **`HostAdapter`（`packages/kernel/src/host-adapter.ts`）`[Implemented]`**：全仓唯一的 Antigravity DOM 选择器真源（工作台、Welcome/新建对话、原生 React 与 `sub-panel` iframe 副面板、Swarm UI、标题栏操作锚点、结构性壳体色块与 Zone C 表面目标）、Apogee 自有节点排除（`[data-apogee-owned="1"]`）、Zone A 四角圆角与视口边界采样、同源 `<iframe>` 发现、`inspectDiagnostics()` 实机诊断，以及宿主原生几何/字体 Token 采样镜像（发布 `--ap-host-*` 供 Shadow DOM 继承）。
 2. **`DomEventHub`（`packages/kernel/src/dom-hub.ts`）`[Implemented]`**：全局唯一 `ResizeObserver` 结合 rAF 分批 `getBoundingClientRect()` 返回真实视口坐标（并监听 `window.resize`）、支持完整选项并集（保留 `attributeOldValue`/`characterDataOldValue`/`attributeFilter` 并在扩权时干净重挂）的容器级 `MutationObserver` 复用槽，以及单帧 `read()` → `write()` 分批调度。
 3. **排版与外置本地字体（`theme-optics` + `/fonts/*`）`[Planned M1/M2]`**：等宽与遥测首选 **`Maple Mono`**（强制 `tabular-nums`）；Win/Linux 在 `Google Sans` 后补充 **`Noto Sans SC`（优先 VF）**，macOS 保留系统原生 **`PingFang SC`**；预留 `Noto Serif SC`（VF）、`Instrument Serif` 与 `Crimson Pro`（VF）；可选本地字体包存放在 `~/.config/apogee/fonts/` 经流式 `/fonts/*` + JS `FontFace` API 加载（严禁 `rust-embed` 内嵌 10–30 MB CJK 字体）。
 4. **像素伴侣（`packages/plugins/mascot`）`[Stub -> M3]`**：独立 `OffscreenCanvas` Worker / `<canvas>` 通过 `DomEventHub` 视口坐标锚定输入框上方，繁忙/失焦 `0 FPS` 停帧。
 5. **宿主汉化（`packages/plugins/host-i18n`）`[Stub -> M3]`**：按活跃语言加载词典，`O(1)` 精确 `Map` + 前缀分桶模板匹配，容器剪枝跳过对话正文/代码块/Monaco/全部可编辑输入区（`[contenteditable]:not([contenteditable="false"])`），`WeakMap` 无损还原，支持主工作台与 `SubPanel`（Swarm UI）。
 6. **被动本地遥测（`crates/apogee-telemetry`）`[Stub -> M3]`**：严格只读本地采集（本地宿主状态/日志只读快照或经 `HostAdapter` 的被动 DOM 读取 —— 严禁写锁宿主 SQLite，严禁使用 `Network.*` CDP）。
+7. **原生嵌入式标题栏触发按钮与 Shadow DOM 控制台（`packages/plugins/console`）`[Implemented]`**：在 Antigravity 标题栏右侧操作组中嵌入单字母 `A` 图标按钮（`-webkit-app-region: no-drag`，对齐原生 `28×28px` 圆形按钮样式，位于 `⋮` / Overview 开关最右侧，并通过 `HostAdapter` 锚点定位与 `DomEventHub` 变更重挂在新建对话视图保持存在，仅在锚点缺失时降级为 `no-drag` 固定按钮）；Console 抽屉面板本身隔离在 Shadow DOM 内，并在卸载时零残留移除全部注入节点。
 
 ---
 
@@ -201,11 +202,11 @@ CDP 调用永久限定在以下 **精确 8 个方法**内：
 
 | 功能模块 | 实现状态 | 架构归属 |
 | :--- | :--- | :--- |
-| 原生几何主题、双区材质与 VF 字体栈 | **已搭架（M1 迁移）** | `plugins/theme-optics` + `ui-kit` |
+| 原生几何主题、三层材质与 VF 字体栈 | **已实现（M1 校准）** | `plugins/theme-optics` + `ui-kit` |
 | 全窗 Stage（静态/视频/WE/引导页光效/字符海波纹）+ OKLCH 自适应取色 | **空桩（M2 实现）** | `apogee-wallpaper` + `plugins/wallpaper` |
 | 像素伴侣 / 可堆叠桌面吉祥物 | **空桩（M3 精灵/Worker）** | `plugins/mascot` |
 | 宿主与 Swarm 汉化（i18n） | **空桩（M3 完整词典）** | `plugins/host-i18n` |
-| Apogee 控制中心（`Alt+Shift+A`） | **已实现（M1 几何精修）** | `plugins/console` |
+| Apogee 控制中心（`Alt+Shift+A` 与标题栏 `A` 按钮） | **已实现（M1 原生触发）** | `plugins/console` |
 | 额度与上下文遥测 HUD + Home Dashboard | **后端桩（M3 前端）** | `apogee-telemetry` + `plugins/telemetry-hud` |
 | 推理深度（Effort）阻尼滑块（交互微惊喜） | **规划中（M3）** | `plugins/effort-slider` |
 | 工作台套件（Rust `similar`+`gix` Diff、Omni 查看器、Chat Mode、代码折叠、`/btw`、草稿防丢、项目分区） | **Diff 核心就绪（M3）** | `apogee-git` + `plugins/{workbench,omni-viewer,chat-mode}` |
@@ -217,8 +218,8 @@ CDP 调用永久限定在以下 **精确 8 个方法**内：
 
 ## 8. 实施里程碑（Milestones 1–4）
 
-1. **Milestone 1 — Antigravity 实机挂载、原生几何对齐与双区材质落地**
-   - 升级 `apogee-protocol`（`schema_version: 2` 含向后兼容字段默认值、`DualZoneMaterialConfig`、`StageSource`、`PaletteId::Auto`、`AdaptivePalette`），将 `theme-optics` + `ui-kit` 迁移至原生几何继承、几何互斥双区背板（`clip-path` 挖空）与 `Maple Mono` + `Noto Sans SC` / macOS `PingFang SC` 字体栈。
+1. **Milestone 1 — Antigravity 实机挂载、原生几何对齐与三层材质落地**
+   - 升级 `apogee-protocol`（`schema_version: 2` 含向后兼容字段默认值、`DualZoneMaterialConfig` 扩展 Zone C `surfaceOpacity`/`surfaceBlurPx`、`StageSource`、`PaletteId::Auto`、`AdaptivePalette`），将 `theme-optics` + `ui-kit` 迁移至原生几何继承、三层材质（含四角独立圆角与相邻面板无缝拼接的几何互斥 Zone A/B 背板、无缝 Zone B 壳体色块透底化与统一 Zone C 高层表面）、原生嵌入式标题栏 `A` 触发按钮与 `Maple Mono` + `Noto Sans SC` / macOS `PingFang SC` 字体栈。
    - 在 `apogee-daemon` 中补齐多窗口 `PerfGovernor` 聚合仲裁与外置 `/fonts/*` 流式路由。
    - 实机挂载 `apogee-daemon`（`APOGEE_ASSETS_DIR` 热重载），摸底真实 DOM 槽位、层叠上下文与 Swarm UI 目标拓扑（仅当实机确需时评审启用 `Target.setAutoAttach` 与严格 CSP 直推 CSS 兜底），校准 `HostAdapter` + 几何 Token 镜像，并实测对比 `gpu-downsampled-blur` 与 `decoupled-backdrop` 性能。
 2. **Milestone 2 — Stage 引擎、Wallpaper Engine 与纯 Rust OKLCH 自适应色板**

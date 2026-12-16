@@ -19,6 +19,7 @@ import {
 } from './font-loader';
 import {
   HostAdapter,
+  type CornerRadii,
   type HostDiagnostics,
   type HostGeometryTokens,
   type HostRoleQuery,
@@ -33,6 +34,7 @@ import { RpcClient, type GatewayConfig } from './rpc-client';
 export type {
   ApogeePlugin,
   BoxRect,
+  CornerRadii,
   FontManifestItem,
   GatewayConfig,
   HostDiagnostics,

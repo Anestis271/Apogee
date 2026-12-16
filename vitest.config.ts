@@ -1,9 +1,11 @@
 import { resolve } from 'node:path';
+import solidPlugin from 'vite-plugin-solid';
 import { defineConfig } from 'vitest/config';
 
 const root = import.meta.dirname;
 
 export default defineConfig({
+  plugins: [solidPlugin()],
   resolve: {
     alias: {
       '@apogee/protocol': resolve(root, 'packages/generated-types/src/index.ts'),
