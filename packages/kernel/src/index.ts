@@ -8,15 +8,51 @@ import type {
   TelemetrySnapshot,
   WallpaperStatus,
 } from '@apogee/protocol';
-import { DomEventHub } from './dom-hub';
-import { HostAdapter, type HostDiagnostics, type HostSlotId } from './host-adapter';
+import { DomEventHub, type BoxRect } from './dom-hub';
+import {
+  LocalFontLoader,
+  isMacPlatform,
+  type FontManifestItem,
+  type LoadedFontRecord,
+  type LocalFontLoaderOptions,
+} from './font-loader';
+import {
+  HostAdapter,
+  type HostDiagnostics,
+  type HostGeometryTokens,
+  type HostRoleQuery,
+  type HostSlotId,
+  type ZoneABounds,
+} from './host-adapter';
 import { GatewayModuleLoader } from './module-loader';
 import { PerfGovernor } from './perf-governor';
 import { PluginRegistry, type ApogeePlugin, type PluginContext } from './plugin-registry';
 import { RpcClient, type GatewayConfig } from './rpc-client';
 
-export type { ApogeePlugin, PluginContext, GatewayConfig, HostDiagnostics, HostSlotId };
-export { DomEventHub, GatewayModuleLoader, HostAdapter, PerfGovernor, PluginRegistry, RpcClient };
+export type {
+  ApogeePlugin,
+  BoxRect,
+  FontManifestItem,
+  GatewayConfig,
+  HostDiagnostics,
+  HostGeometryTokens,
+  HostRoleQuery,
+  HostSlotId,
+  LoadedFontRecord,
+  LocalFontLoaderOptions,
+  PluginContext,
+  ZoneABounds,
+};
+export {
+  DomEventHub,
+  GatewayModuleLoader,
+  HostAdapter,
+  LocalFontLoader,
+  PerfGovernor,
+  PluginRegistry,
+  RpcClient,
+  isMacPlatform,
+};
 
 const DEFAULT_WALLPAPER_STATUS: WallpaperStatus = {
   workerRunning: false,
@@ -57,6 +93,7 @@ export function bootApogee(gateway: GatewayConfig): void {
   const surfaceRole: SurfaceRole = gateway.role === 'sub-panel' ? 'sub-panel' : 'primary';
   const host = new HostAdapter(document);
   const domHub = new DomEventHub();
+  const fontLoader = new LocalFontLoader(gateway);
   const perf = new PerfGovernor(host);
   const rpc = new RpcClient({ ...gateway, role: surfaceRole });
   const loader = new GatewayModuleLoader(gateway);
@@ -75,6 +112,7 @@ export function bootApogee(gateway: GatewayConfig): void {
   const ctx: PluginContext = {
     host,
     domHub,
+    fontLoader,
     perf,
     rpc,
     surfaceRole,
@@ -113,6 +151,7 @@ export function bootApogee(gateway: GatewayConfig): void {
     if (tornDown) return;
     tornDown = true;
     registry.disposeAll();
+    fontLoader.dispose();
     perf.dispose();
     domHub.dispose();
     rpc.dispose();
@@ -164,6 +203,10 @@ export function bootApogee(gateway: GatewayConfig): void {
         break;
     }
   });
+
+  if (surfaceRole === 'primary') {
+    void fontLoader.loadAll();
+  }
 
   rpc.connect();
 

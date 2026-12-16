@@ -10,6 +10,7 @@ import type {
   WallpaperStatus,
 } from '@apogee/protocol';
 import type { DomEventHub } from './dom-hub';
+import type { LocalFontLoader } from './font-loader';
 import type { HostAdapter, HostDiagnostics } from './host-adapter';
 import type { PerfGovernor } from './perf-governor';
 import type { RpcClient } from './rpc-client';
@@ -17,6 +18,7 @@ import type { RpcClient } from './rpc-client';
 export interface PluginContext {
   readonly host: HostAdapter;
   readonly domHub: DomEventHub;
+  readonly fontLoader: LocalFontLoader;
   readonly perf: PerfGovernor;
   readonly rpc: RpcClient;
   readonly surfaceRole: SurfaceRole;
