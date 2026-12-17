@@ -1,4 +1,4 @@
-use apogee_protocol::{ActivityState, WallpaperConfig, WallpaperStatus};
+use apogee_protocol::{ActivityState, AdaptivePalette, WallpaperConfig, WallpaperStatus};
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -7,17 +7,24 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::broadcast;
 use tracing::{info, warn};
 
+/// Events emitted by the out-of-process `apogee-wallpaper` worker over stdout JSON-lines.
+#[derive(Debug, Clone)]
+pub enum WorkerUpdate {
+    Status(WallpaperStatus),
+    AdaptivePalette(AdaptivePalette),
+}
+
 /// Supervises the physically isolated `apogee-wallpaper` OS child process.
 /// When wallpaper is disabled, no worker process exists (`0 B` RAM, `0%` CPU).
 pub struct WallpaperSupervisor {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     pub status: WallpaperStatus,
-    events_tx: broadcast::Sender<WallpaperStatus>,
+    events_tx: broadcast::Sender<WorkerUpdate>,
 }
 
 impl WallpaperSupervisor {
-    pub fn new(events_tx: broadcast::Sender<WallpaperStatus>) -> Self {
+    pub fn new(events_tx: broadcast::Sender<WorkerUpdate>) -> Self {
         Self {
             child: None,
             stdin: None,
@@ -42,6 +49,12 @@ impl WallpaperSupervisor {
             self.stop().await;
             return;
         }
+        if let Some(child) = self.child.as_mut()
+            && child.try_wait().ok().flatten().is_some()
+        {
+            self.child = None;
+            self.stdin = None;
+        }
         if self.child.is_none()
             && let Err(e) = self.spawn().await
         {
@@ -53,7 +66,7 @@ impl WallpaperSupervisor {
                 last_error: Some(e),
                 ..WallpaperStatus::default()
             };
-            let _ = self.events_tx.send(self.status.clone());
+            let _ = self.events_tx.send(WorkerUpdate::Status(self.status.clone()));
             return;
         }
         self.send_json(&json!({ "cmd": "configure", "config": cfg })).await;
@@ -86,6 +99,11 @@ impl WallpaperSupervisor {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        #[cfg(target_os = "windows")]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
 
         let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
         let stdin = child.stdin.take();
@@ -96,12 +114,27 @@ impl WallpaperSupervisor {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(out).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line)
-                        && val.get("event").and_then(|v| v.as_str()) == Some("state")
-                        && let Some(st_val) = val.get("status")
-                        && let Ok(status) = serde_json::from_value::<WallpaperStatus>(st_val.clone())
-                    {
-                        let _ = tx.send(status);
+                    let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) else {
+                        continue;
+                    };
+                    match val.get("event").and_then(|v| v.as_str()) {
+                        Some("state") => {
+                            if let Some(st_val) = val.get("status")
+                                && let Ok(status) =
+                                    serde_json::from_value::<WallpaperStatus>(st_val.clone())
+                            {
+                                let _ = tx.send(WorkerUpdate::Status(status));
+                            }
+                        }
+                        Some("adaptive_palette") => {
+                            if let Some(pal_val) = val.get("palette")
+                                && let Ok(palette) =
+                                    serde_json::from_value::<AdaptivePalette>(pal_val.clone())
+                            {
+                                let _ = tx.send(WorkerUpdate::AdaptivePalette(palette));
+                            }
+                        }
+                        _ => {}
                     }
                 }
             });
@@ -137,6 +170,6 @@ impl WallpaperSupervisor {
             let _ = child.kill().await;
         }
         self.status = WallpaperStatus::default();
-        let _ = self.events_tx.send(self.status.clone());
+        let _ = self.events_tx.send(WorkerUpdate::Status(self.status.clone()));
     }
 }

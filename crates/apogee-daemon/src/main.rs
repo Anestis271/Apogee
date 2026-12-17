@@ -13,8 +13,8 @@ use apogee_platform::{
     config_dir, current_rss_kb, fonts_dir, is_safe_media_path, platform_id, write_file_atomic,
 };
 use apogee_protocol::{
-    ApogeeConfig, ClientMessage, DaemonCapabilities, ServerMessage, SurfaceRole, WallpaperStatus,
-    migrate_config_json,
+    AdaptivePalette, ApogeeConfig, ClientMessage, DaemonCapabilities, ServerMessage, SurfaceRole,
+    WallpaperConfig, WallpaperSource, migrate_config_json,
 };
 use apogee_telemetry::TelemetryCollector;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, RwLock, broadcast, watch};
 use tracing::{info, warn};
-use worker::WallpaperSupervisor;
+use worker::{WallpaperSupervisor, WorkerUpdate};
 
 #[derive(Embed)]
 #[folder = "embedded-dist/"]
@@ -49,6 +49,7 @@ struct AppState {
     config_rev: AtomicU64,
     telemetry: Mutex<TelemetryCollector>,
     wallpaper: Mutex<WallpaperSupervisor>,
+    latest_adaptive_palette: RwLock<Option<AdaptivePalette>>,
     activity: Mutex<WindowActivityAggregator>,
     broadcast_tx: broadcast::Sender<ServerMessage>,
     dev_assets_dir: Option<PathBuf>,
@@ -66,6 +67,16 @@ fn resolve_fonts_dir() -> PathBuf {
                     .join("fonts")
             })
         })
+}
+
+fn has_extractable_media(cfg: &WallpaperConfig) -> bool {
+    cfg.enabled
+        && matches!(
+            cfg.source,
+            WallpaperSource::StaticImage { .. }
+                | WallpaperSource::VideoLoop { .. }
+                | WallpaperSource::WallpaperEngineBaked { .. }
+        )
 }
 
 async fn sync_aggregate_wallpaper_activity(state: &AppState) {
@@ -308,6 +319,11 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
                 let _ = direct_tx
                     .send(ServerMessage::TelemetrySnapshot { snapshot: snap })
                     .await;
+                if let Some(palette) = state.latest_adaptive_palette.read().await.clone() {
+                    let _ = direct_tx
+                        .send(ServerMessage::AdaptivePaletteUpdated { palette })
+                        .await;
+                }
             }
             ClientMessage::GetConfig => {
                 let cfg = state.config.read().await.clone();
@@ -320,6 +336,7 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
                     .await;
             }
             ClientMessage::PatchConfig { patch } => {
+                let wallpaper_patched = patch.wallpaper.is_some();
                 let (next_cfg, rev) = {
                     let mut guard = state.config.write().await;
                     guard.apply_patch(patch);
@@ -327,7 +344,10 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
                     let rev = state.config_rev.fetch_add(1, Ordering::Relaxed) + 1;
                     (guard.clone(), rev)
                 };
-                {
+                if wallpaper_patched {
+                    if !has_extractable_media(&next_cfg.wallpaper) {
+                        *state.latest_adaptive_palette.write().await = None;
+                    }
                     let mut wp = state.wallpaper.lock().await;
                     wp.sync_config(&next_cfg.wallpaper).await;
                     let effective = state
@@ -745,7 +765,7 @@ async fn main() {
         .join("config.json");
     let initial_cfg = load_or_default_config(&cfg_path);
     let (broadcast_tx, _) = broadcast::channel::<ServerMessage>(64);
-    let (wp_tx, mut wp_rx) = broadcast::channel::<WallpaperStatus>(16);
+    let (wp_tx, mut wp_rx) = broadcast::channel::<WorkerUpdate>(32);
 
     let mut supervisor = WallpaperSupervisor::new(wp_tx);
     supervisor.sync_config(&initial_cfg.wallpaper).await;
@@ -761,20 +781,40 @@ async fn main() {
         config_rev: AtomicU64::new(1),
         telemetry: Mutex::new(TelemetryCollector::new(512_000)),
         wallpaper: Mutex::new(supervisor),
+        latest_adaptive_palette: RwLock::new(None),
         activity: Mutex::new(WindowActivityAggregator::new()),
         broadcast_tx: broadcast_tx.clone(),
         dev_assets_dir,
         fonts_dir: local_fonts_dir,
     });
 
-    // Forward worker wallpaper status updates to all connected renderer windows.
+    // Forward worker wallpaper status & adaptive palette updates to all connected renderer windows.
     let state_wp = Arc::clone(&state);
     tokio::spawn(async move {
-        while let Ok(status) = wp_rx.recv().await {
-            state_wp.wallpaper.lock().await.status = status.clone();
-            let _ = state_wp
-                .broadcast_tx
-                .send(ServerMessage::WallpaperState { status });
+        loop {
+            match wp_rx.recv().await {
+                Ok(WorkerUpdate::Status(status)) => {
+                    state_wp.wallpaper.lock().await.status = status.clone();
+                    let _ = state_wp
+                        .broadcast_tx
+                        .send(ServerMessage::WallpaperState { status });
+                }
+                Ok(WorkerUpdate::AdaptivePalette(palette)) => {
+                    let should_broadcast = {
+                        let mut guard = state_wp.latest_adaptive_palette.write().await;
+                        let changed = guard.as_ref() != Some(&palette);
+                        *guard = Some(palette.clone());
+                        changed
+                    };
+                    if should_broadcast {
+                        let _ = state_wp
+                            .broadcast_tx
+                            .send(ServerMessage::AdaptivePaletteUpdated { palette });
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
         }
     });
 

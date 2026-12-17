@@ -1,0 +1,2712 @@
+import {
+  DEFAULT_POINT_LIGHT_CONFIG,
+  POINT_LIGHT_PRESETS,
+  clonePointLightConfig,
+  isPointLightPresetName,
+  mergePointLightConfig,
+  type PointLightColorStop,
+  type PointLightEngineOptions,
+  type PointLightOccluderRect,
+  type PointLightPresetName,
+  type PointLightStats,
+  type SoftGlassExcludeRect,
+  type SoftGlassPointLightConfig,
+  type SoftGlassShape,
+} from './types';
+import {
+  computeEffectiveBevelWidth,
+  computeSquircleCornerSpan,
+  getPointLightNormalBuffer,
+  resolveHollowGeometry,
+  resolveLPanelGeometry,
+  serializeExcludeRectsKey,
+  serializeShapeKey,
+} from './sdf-maps';
+
+export const DEFAULT_POINT_LIGHT_DODGE_Z_INDEX = 2147483009;
+export const DEFAULT_POINT_LIGHT_OVERLAY_Z_INDEX = 2147483010;
+
+const MAX_ANALYTICAL_EXCLUDE_RECTS = 4;
+
+export interface PointLightSurfaceDescriptor {
+  element: HTMLElement;
+  enabled: boolean;
+  culledByViewport: boolean;
+  localWidth: number;
+  localHeight: number;
+  quantizedWidth: number;
+  quantizedHeight: number;
+  cornerRadius: number;
+  squircleExponent: number;
+  bevelWidth: number;
+  shape?: SoftGlassShape;
+  excludeRects?: SoftGlassExcludeRect[];
+}
+
+interface ScreenBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+interface StackingPathEntry {
+  el: Element;
+  z: number;
+}
+
+interface SurfaceTextureEntry {
+  texture: WebGLTexture;
+  normalKey: string;
+}
+
+interface ManagedLightSurface {
+  readonly element: HTMLElement;
+  descriptor: PointLightSurfaceDescriptor;
+  normalKey: string;
+  sdfRangePx: number;
+  zeroLevel: number;
+  ancestorsDirty: boolean;
+  geometryDirty: boolean;
+  clipAncestors: HTMLElement[];
+  stackingPath: StackingPathEntry[];
+  rectLeft: number;
+  rectTop: number;
+  rectWidth: number;
+  rectHeight: number;
+  clipLeft: number;
+  clipTop: number;
+  clipRight: number;
+  clipBottom: number;
+}
+
+interface UniformLocations {
+  uNormalTex: WebGLUniformLocation | null;
+  uLutTex: WebGLUniformLocation | null;
+  uQuadRect: WebGLUniformLocation | null;
+  uViewportSize: WebGLUniformLocation | null;
+  uLightPos: WebGLUniformLocation | null;
+  uLightZ: WebGLUniformLocation | null;
+  uLightRadius: WebGLUniformLocation | null;
+  uIntensity: WebGLUniformLocation | null;
+  uBevelSpecular: WebGLUniformLocation | null;
+  uRoughness: WebGLUniformLocation | null;
+  uFrostedScatter: WebGLUniformLocation | null;
+  uRimWidth: WebGLUniformLocation | null;
+  uCollimation: WebGLUniformLocation | null;
+  uOrthogonalDim: WebGLUniformLocation | null;
+  uVolumetricDodge: WebGLUniformLocation | null;
+  uSdfRangePx: WebGLUniformLocation | null;
+  uZeroLevel: WebGLUniformLocation | null;
+  uSectorRotRad: WebGLUniformLocation | null;
+  uRenderRole: WebGLUniformLocation | null;
+  uShapeKind: WebGLUniformLocation | null;
+  uShapeParams0: WebGLUniformLocation | null;
+  uShapeParams1: WebGLUniformLocation | null;
+  uShapeFlip: WebGLUniformLocation | null;
+  uExcludeCount: WebGLUniformLocation | null;
+  uExcludeRects: WebGLUniformLocation | null;
+  uExcludeRadii: WebGLUniformLocation | null;
+}
+
+interface WebGL2LayerState {
+  canvas: HTMLCanvasElement;
+  gl: WebGL2RenderingContext;
+  program: WebGLProgram;
+  vao: WebGLVertexArrayObject;
+  quadBuffer: WebGLBuffer;
+  lutTexture: WebGLTexture;
+  uniforms: UniformLocations;
+  surfaceTextures: Map<HTMLElement, SurfaceTextureEntry>;
+  lutDirty: boolean;
+  cleared: boolean;
+}
+
+const LUT_WIDTH = 256;
+const LUT_HEIGHT = 16;
+const MAX_OVERLAY_DPR = 1.5;
+
+const VERTEX_SHADER_SRC = `#version 300 es
+in vec2 aUv;
+out vec2 vCssUv;
+out vec2 vWorldPos;
+
+uniform vec4 uQuadRect;
+uniform vec2 uViewportSize;
+
+void main() {
+  vec2 worldPos = uQuadRect.xy + aUv * uQuadRect.zw;
+  vec2 ndc = vec2(
+    (worldPos.x / max(1.0, uViewportSize.x)) * 2.0 - 1.0,
+    1.0 - (worldPos.y / max(1.0, uViewportSize.y)) * 2.0
+  );
+  vCssUv = aUv;
+  vWorldPos = worldPos;
+  gl_Position = vec4(ndc, 0.0, 1.0);
+}
+`;
+
+/**
+ * Soft Glass Virtual Point Light Shader (Valve-SDF Hairline Rim +
+ * Analytical Non-Convex CSG SDF for 4K Alias-Free `l-panel` & `hollow-rect` +
+ * Collimated Corner Wrap + Color-Dodge Volumetric Interior Glow + Orthogonal Rim Dim):
+ *
+ * uRenderRole:
+ * - 0 (normal canvas):           razor-sharp hairline specular rim + neutral white scatter floor
+ *                                in RGB (additive) & orthogonal rim contrast attenuation in Alpha.
+ * - 1 (dodge canvas):            vibrant self-illuminating glass interior volumetric scatter &
+ *                                color-preserving rim halo for CSS mix-blend-mode: color-dodge.
+ * - 2 (normal canvas occlusion): upper-card SDF occlusion pass suppressing lower-card highlights.
+ *
+ * uShapeKind:
+ * - 0: Valve-SDF RGBA8 texture (`rect` and fallback shapes)
+ * - 1: Analytical `hollow-rect` evaluated directly at native CSS pixel coordinates
+ * - 2: Analytical `l-panel` evaluated directly at native CSS pixel coordinates
+ */
+const FRAGMENT_SHADER_SRC = `#version 300 es
+precision highp float;
+
+in vec2 vCssUv;
+in vec2 vWorldPos;
+out vec4 outColor;
+
+uniform sampler2D uNormalTex;
+uniform sampler2D uLutTex;
+uniform vec4 uQuadRect;
+uniform vec2 uLightPos;
+uniform float uLightZ;
+uniform float uLightRadius;
+uniform float uIntensity;
+uniform float uBevelSpecular;
+uniform float uRoughness;
+uniform float uFrostedScatter;
+uniform float uRimWidth;
+uniform float uCollimation;
+uniform float uOrthogonalDim;
+uniform float uVolumetricDodge;
+uniform float uSdfRangePx;
+uniform float uZeroLevel;
+uniform float uSectorRotRad;
+uniform int uRenderRole;
+
+uniform int uShapeKind;
+uniform vec4 uShapeParams0;
+uniform vec4 uShapeParams1;
+uniform vec2 uShapeFlip;
+uniform int uExcludeCount;
+uniform vec4 uExcludeRects[4];
+uniform float uExcludeRadii[4];
+
+struct SdfRes {
+  float dist;
+  vec2 n;
+};
+
+float safePow(float x, float e) {
+  return x <= 1e-7 ? 0.0 : pow(x, e);
+}
+
+SdfRes evalSquircleSdf(vec2 p, vec2 size, float cornerSpan, float nExp) {
+  vec2 h = size * 0.5;
+  vec2 d = p - h;
+  vec2 a = abs(d);
+  vec2 s = vec2(d.x < 0.0 ? -1.0 : 1.0, d.y < 0.0 ? -1.0 : 1.0);
+
+  if (cornerSpan <= 0.25) {
+    vec2 e = a - h;
+    if (e.x > 0.0 && e.y > 0.0) {
+      float len = length(e);
+      return SdfRes(len, s * (e / max(1e-6, len)));
+    }
+    if (e.x > e.y) {
+      return SdfRes(e.x, vec2(s.x, 0.0));
+    }
+    return SdfRes(e.y, vec2(0.0, s.y));
+  }
+
+  vec2 b = max(vec2(0.0), h - vec2(cornerSpan));
+  vec2 q = a - b;
+
+  if (q.x > 0.0 && q.y > 0.0) {
+    float n = clamp(nExp, 2.0, 8.0);
+    if (n <= 2.001) {
+      float len = length(q);
+      float invLen = len > 1e-6 ? 1.0 / len : 0.0;
+      return SdfRes(len - cornerSpan, s * q * invLen);
+    }
+    float qMax = max(q.x, q.y);
+    if (qMax <= 1e-6) {
+      return SdfRes(-cornerSpan, s * vec2(0.70710678));
+    }
+    vec2 qn = q / qMax;
+    float sum = safePow(qn.x, n) + safePow(qn.y, n);
+    float lp = qMax * pow(max(1e-12, sum), 1.0 / n);
+    vec2 g = vec2(safePow(q.x / lp, n - 1.0), safePow(q.y / lp, n - 1.0));
+    float gradLen = length(g);
+    float invGrad = gradLen > 1e-6 ? 1.0 / gradLen : 1.0;
+    return SdfRes((lp - cornerSpan) * invGrad, s * g * invGrad);
+  }
+
+  if (q.x > 0.0) {
+    return SdfRes(q.x - cornerSpan, vec2(s.x, 0.0));
+  }
+  if (q.y > 0.0) {
+    return SdfRes(q.y - cornerSpan, vec2(0.0, s.y));
+  }
+  if (q.x > q.y) {
+    return SdfRes(q.x - cornerSpan, vec2(s.x, 0.0));
+  }
+  return SdfRes(q.y - cornerSpan, vec2(0.0, s.y));
+}
+
+SdfRes blendInteriorIntersection(SdfRes a, SdfRes b) {
+  float dist = max(a.dist, b.dist);
+  if (a.dist < -1.0 && b.dist < -1.0 && abs(a.dist - b.dist) < 2.5) {
+    float t = clamp(0.5 + 0.5 * ((b.dist - a.dist) / 2.5), 0.0, 1.0);
+    float sm = t * t * (3.0 - 2.0 * t);
+    vec2 m = mix(a.n, b.n, sm);
+    float len = length(m);
+    if (len > 1e-4) {
+      return SdfRes(dist, m / len);
+    }
+  }
+  if (b.dist >= a.dist) {
+    return b;
+  }
+  return a;
+}
+
+SdfRes evalHollowRectSdf(vec2 p, vec2 size) {
+  float outSpan = uShapeParams1.x;
+  float inSpan = uShapeParams1.y;
+  float nExp = uShapeParams1.z;
+  vec2 holeOrigin = uShapeParams0.xy;
+  vec2 holeSize = uShapeParams0.zw;
+
+  SdfRes dOut = evalSquircleSdf(p, size, outSpan, nExp);
+  SdfRes dHoleRaw = evalSquircleSdf(p - holeOrigin, holeSize, inSpan, nExp);
+  SdfRes dInner = SdfRes(-dHoleRaw.dist, -dHoleRaw.n);
+  return blendInteriorIntersection(dOut, dInner);
+}
+
+SdfRes evalLPanelSdf(vec2 p, vec2 size) {
+  float armW = uShapeParams0.x;
+  float armH = uShapeParams0.y;
+  float notchH = uShapeParams0.z;
+  float rIn = uShapeParams0.w;
+  float armCornerSpan = uShapeParams1.x;
+  float n = clamp(uShapeParams1.z, 2.0, 8.0);
+
+  float u = uShapeFlip.x > 0.5 ? (size.x - p.x) : p.x;
+  float v = uShapeFlip.y > 0.5 ? (size.y - p.y) : p.y;
+  float cu = armW + rIn;
+  float cv = notchH - rIn;
+
+  SdfRes canonical;
+  if (rIn > 0.25 && u <= cu && v >= cv) {
+    SdfRes dOuterLB = evalSquircleSdf(
+      vec2(u, v + size.y),
+      size * 2.0,
+      armCornerSpan,
+      n
+    );
+    float du = max(0.0, cu - u);
+    float dv = max(0.0, v - cv);
+    SdfRes dFillet;
+
+    if (n <= 2.001) {
+      float len = length(vec2(du, dv));
+      if (len <= 1e-6) {
+        dFillet = SdfRes(rIn, vec2(0.70710678, -0.70710678));
+      } else {
+        dFillet = SdfRes(rIn - len, vec2(du / len, -dv / len));
+      }
+    } else {
+      float dMax = max(du, dv);
+      if (dMax <= 1e-6) {
+        dFillet = SdfRes(rIn, vec2(0.70710678, -0.70710678));
+      } else {
+        float sum = safePow(du / dMax, n) + safePow(dv / dMax, n);
+        float lp = dMax * pow(max(1e-12, sum), 1.0 / n);
+        float gx = safePow(du / lp, n - 1.0);
+        float gy = -safePow(dv / lp, n - 1.0);
+        float gradLen = length(vec2(gx, gy));
+        float invGrad = gradLen > 1e-6 ? 1.0 / gradLen : 1.0;
+        dFillet = SdfRes((rIn - lp) * invGrad, vec2(gx * invGrad, gy * invGrad));
+      }
+    }
+
+    canonical = blendInteriorIntersection(dOuterLB, dFillet);
+  } else {
+    SdfRes dVert = evalSquircleSdf(vec2(u, v), vec2(armW, size.y), armCornerSpan, n);
+    SdfRes dHoriz = evalSquircleSdf(vec2(u, v - notchH), vec2(size.x, armH), armCornerSpan, n);
+    if (dVert.dist <= dHoriz.dist) {
+      canonical = dVert;
+    } else {
+      canonical = dHoriz;
+    }
+  }
+
+  vec2 outN = vec2(
+    uShapeFlip.x > 0.5 ? -canonical.n.x : canonical.n.x,
+    uShapeFlip.y > 0.5 ? -canonical.n.y : canonical.n.y
+  );
+  return SdfRes(canonical.dist, outN);
+}
+
+void main() {
+  float depth;
+  vec2 Nout;
+  float edgeMask;
+  float chamferSheen;
+
+  if (uShapeKind == 0) {
+    vec4 sampleN = texture(uNormalTex, vCssUv);
+    depth = (sampleN.a - uZeroLevel) * (2.0 * uSdfRangePx);
+    vec2 n2d = (sampleN.rg * 255.0 - 127.5) / 127.5;
+    float nLen = length(n2d);
+    // edgeMask suppresses any spurious rim on interior excludeRect cutouts (where nLen == 0)
+    edgeMask = smoothstep(0.25, 0.75, nLen);
+    Nout = nLen > 0.05 ? (n2d / nLen) : vec2(0.0);
+    chamferSheen = sampleN.b;
+  } else {
+    vec2 localSize = max(vec2(1.0), uQuadRect.zw);
+    vec2 localPos = vCssUv * localSize;
+    SdfRes res;
+    if (uShapeKind == 1) {
+      res = evalHollowRectSdf(localPos, localSize);
+    } else {
+      res = evalLPanelSdf(localPos, localSize);
+    }
+
+    float glassDepth = -res.dist;
+    depth = glassDepth;
+    bool nearExclude = false;
+
+    if (uExcludeCount > 0 && glassDepth > -2.0) {
+      for (int i = 0; i < 4; i++) {
+        if (i >= uExcludeCount) {
+          break;
+        }
+        vec4 ex = uExcludeRects[i];
+        vec2 exSize = max(vec2(1.0), ex.zw);
+        float exSpan = min(max(0.0, uExcludeRadii[i]), min(exSize.x, exSize.y) * 0.5);
+        SdfRes dEx = evalSquircleSdf(localPos - ex.xy, exSize, exSpan, 2.0);
+        if (dEx.dist < depth) {
+          depth = dEx.dist;
+        }
+        if (dEx.dist < 2.0) {
+          nearExclude = true;
+        }
+      }
+    }
+
+    float nLen = length(res.n);
+    Nout = (!nearExclude && nLen > 1e-4) ? (res.n / nLen) : vec2(0.0);
+    edgeMask = (!nearExclude && nLen > 1e-4) ? 1.0 : 0.0;
+    float bevel = uShapeParams1.w;
+    float chamferDecay = max(4.0, bevel * 0.42);
+    chamferSheen = (!nearExclude && glassDepth >= -1.5 && bevel > 0.1)
+      ? exp(-max(0.0, glassDepth) / chamferDecay)
+      : 0.0;
+  }
+
+  // Exact 0.85px Valve-SDF AA boundary matching <filter> final clip (strict 0.000 at depth <= -0.425px)
+  float cleanMask = clamp(depth / 0.85 + 0.5, 0.0, 1.0);
+  if (cleanMask <= 0.001) {
+    outColor = vec4(0.0);
+    return;
+  }
+
+  // Pass 2: Upper-card SDF occlusion on normal canvas (preserves dst.a === 0 outside overlap)
+  if (uRenderRole == 2) {
+    outColor = vec4(0.0, 0.0, 0.0, cleanMask * 0.96);
+    return;
+  }
+
+  if (uIntensity <= 0.0005) {
+    outColor = vec4(0.0);
+    return;
+  }
+
+  vec2 toLight2D = uLightPos - vWorldPos;
+  float dist2D = length(toLight2D);
+  float maxRange = uLightRadius * 1.45;
+  if (dist2D >= maxRange) {
+    // On color-dodge canvas, emit zero-dodge opaque coverage so an unlit upper card still cleanly
+    // occludes any lit lower card beneath it (color-dodge with src=0 is exact identity: dst).
+    outColor = uRenderRole == 1 ? vec4(0.0, 0.0, 0.0, cleanMask) : vec4(0.0);
+    return;
+  }
+
+  // 3D zHeight-stabilized distance prevents overexposure directly under cursor while matching
+  // Soft Glass smooth wide radial falloff when light approaches from outside the glass edge.
+  float dist3D = sqrt(dist2D * dist2D + uLightZ * uLightZ);
+  float rEff = max(0.0, dist3D - uLightZ * 0.55);
+
+  // 1. Silky volumetric frosted interior radiance
+  float uInt = clamp(1.0 - rEff / max(1.0, uLightRadius * 0.78), 0.0, 1.0);
+  float intEnv = pow(uInt, 2.65) * uFrostedScatter;
+
+  // 2. Collimated directional rim vector:
+  //    - Convex rect cards: cardCenter -> lightPos collimates light across the entire facing edge
+  //      and wraps gracefully around both adjacent squircle corners.
+  //    - Non-convex frames (l-panel / hollow-rect): host sets uCollimation = 0.0 so pure local
+  //      rays illuminate the entire sidebar inner edge, titlebar bottom edge, and 270-deg fillet!
+  vec2 cardCenter = uQuadRect.xy + uQuadRect.zw * 0.5;
+  vec2 cToLight = uLightPos - cardCenter;
+  vec2 effDir2D = toLight2D + uCollimation * cToLight;
+  float effLen = length(effDir2D);
+  vec2 uEff = effLen > 1e-4 ? (effDir2D / effLen) : vec2(0.0);
+
+  float ndotl = dot(Nout, uEff);
+
+  // 3. Razor-sharp outer hairline rim profile (peaks flush at depth ~ 0.45px)
+  float peakD = 0.45;
+  float sigOut = max(0.60, uRimWidth * 0.40);
+  float sigIn = max(0.80, uRimWidth * 0.62);
+  float rimSig = depth < peakD ? sigOut : sigIn;
+  float rimHairline = exp(-0.5 * pow((depth - peakD) / rimSig, 2.0)) * edgeMask;
+  // Subtle secondary inner glass chamfer transition bridging hairline into interior
+  float rimProfile = rimHairline + chamferSheen * edgeMask * 0.075 * clamp(uRimWidth / 2.2, 0.35, 1.35);
+
+  // Smooth corner wrap controlled by roughness (higher roughness -> broader wrap over 45-deg corners)
+  float rClamp = clamp(uRoughness, 0.04, 0.85);
+  float wrap = mix(0.02, 0.30, rClamp);
+  float wrapExp = mix(2.15, 1.05, rClamp);
+  float rimFacing = pow(clamp((ndotl + wrap) / (1.0 + wrap), 0.0, 1.0), wrapExp);
+
+  float uRim = clamp(1.0 - rEff / max(1.0, uLightRadius * 1.28), 0.0, 1.0);
+  float rimDist = pow(uRim, 1.20);
+
+  // Faint opposing-edge dipole reflection (+2.5% physical glass internal bounce)
+  float rimOpp =
+    pow(max(0.0, -ndotl), 2.5) *
+    0.025 *
+    clamp(1.0 - dist2D / max(1.0, uLightRadius * 1.45), 0.0, 1.0);
+
+  float rimEnergy = rimProfile * (rimFacing * rimDist * 0.56 * uBevelSpecular + rimOpp * min(1.0, uBevelSpecular)) * uIntensity;
+
+  // 2D angular-convolved LUT lookup:
+  // U = azimuth angle (GL_REPEAT), V = radial elevation from light center (GL_CLAMP_TO_EDGE).
+  // At dist2D -> 0, V aligns with row 0 center (exact 360-deg linear DC mean), mathematically
+  // eliminating the polar atan() pinwheel singularity while blooming smoothly into crisp sectors.
+  float angle = atan(-toLight2D.y, -toLight2D.x) - uSectorRotRad;
+  float lutU = fract(angle * 0.15915494309);
+  float zCore = max(16.0, uLightZ * 1.15);
+  float sinElev = dist2D / sqrt(dist2D * dist2D + zCore * zCore);
+  float lutV = mix(0.5 / 16.0, 15.5 / 16.0, pow(sinElev, 0.92));
+  vec3 lightColor = texture(uLutTex, vec2(lutU, lutV)).rgb;
+
+  // Static spatial Triangular-PDF Interleaved Gradient Noise (+/-0.5 LSB, 0 inter-frame flicker)
+  // eliminates 8-bit concentric banding in wide low-intensity radial glows.
+  float ign1 = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float ign2 = fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(17.0, 31.0), vec2(0.06711056, 0.00583715))));
+  float tpdfDither = (ign1 + ign2 - 1.0) * (0.65 / 255.0);
+
+  // Layer 1 (mix-blend-mode: color-dodge):
+  // Vibrant self-illuminating glass transmittance with C-infinity soft-shoulder compression
+  // (keeps intensity=1.0 calibrated response ~1:1 while avoiding hard flat-top clipping at 3.0).
+  if (uRenderRole == 1) {
+    float rawDodge = (intEnv * 0.58 * uIntensity + rimEnergy * 0.26) * uVolumetricDodge;
+    float dodgeCap = 0.74;
+    float dodgeAmt = rawDodge / sqrt(1.0 + (rawDodge * rawDodge) / (dodgeCap * dodgeCap));
+    vec3 dodgeRaw = lightColor * dodgeAmt;
+    float ditherGate = step(0.001, dodgeAmt);
+    vec3 dodgeRgb = clamp(dodgeRaw + vec3(tpdfDither * ditherGate), 0.0, 0.78);
+    outColor = vec4(dodgeRgb * cleanMask, cleanMask);
+    return;
+  }
+
+  // Layer 2 (mix-blend-mode: normal premultiplied):
+  // RGB = pure hardware-additive crystalline hairline specular + subtle white sheen floor
+  // A   = orthogonal rim contrast darkening on edges perpendicular to an off-center side light
+  vec3 rimTint = mix(lightColor, vec3(1.0, 0.996, 0.985), 0.24);
+  float whiteFloor = mix(0.30, 0.065, uVolumetricDodge);
+  vec3 addRaw = rimTint * (rimEnergy * 0.78) + lightColor * (intEnv * whiteFloor * uIntensity);
+  float addPeak = max(addRaw.r, max(addRaw.g, addRaw.b));
+  float addCap = 0.98;
+  float addScale = addPeak > 1e-4 ? (1.0 / sqrt(1.0 + (addPeak * addPeak) / (addCap * addCap))) : 1.0;
+  vec3 addSoft = addRaw * addScale;
+  float addGate = step(0.001, addPeak);
+  vec3 addRgb = clamp(addSoft + vec3(tpdfDither * addGate), 0.0, 1.0);
+
+  float halfSpan = max(16.0, min(uQuadRect.z, uQuadRect.w) * 0.5);
+  float cLen = length(cToLight);
+  float offCenter = uCollimation > 0.001 ? clamp(cLen / (halfSpan * 0.70), 0.0, 1.0) : 1.0;
+  vec2 cDir = uCollimation > 0.001 ? (cLen > 1e-4 ? (cToLight / cLen) : vec2(0.0)) : uEff;
+  float ndotlGlobal = dot(Nout, cDir);
+  float orthBell = exp(-0.5 * pow(ndotlGlobal / 0.34, 2.0)) * (1.0 - clamp(rimFacing * 2.2, 0.0, 1.0));
+  float uOrth = clamp(1.0 - dist2D / max(1.0, uLightRadius * 1.45), 0.0, 1.0);
+  float rimDim =
+    rimHairline *
+    orthBell *
+    pow(uOrth, 0.85) *
+    offCenter *
+    uOrthogonalDim *
+    clamp(uIntensity, 0.0, 1.4);
+
+  outColor = vec4(addRgb * cleanMask, clamp(rimDim * cleanMask, 0.0, 0.35));
+}
+`;
+
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+function parseHexColorRgb(hex: string): [number, number, number] {
+  const clean = hex.trim().replace(/^#/, '');
+  if (clean.length === 3) {
+    const r = Number.parseInt(clean[0] + clean[0], 16);
+    const g = Number.parseInt(clean[1] + clean[1], 16);
+    const b = Number.parseInt(clean[2] + clean[2], 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [r, g, b];
+    }
+  } else if (clean.length === 6) {
+    const r = Number.parseInt(clean.slice(0, 2), 16);
+    const g = Number.parseInt(clean.slice(2, 4), 16);
+    const b = Number.parseInt(clean.slice(4, 6), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [r, g, b];
+    }
+  }
+  return [255, 253, 247];
+}
+
+function srgbByteToLinear(b: number): number {
+  const x = clamp(b / 255, 0, 1);
+  return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgbByte(l: number): number {
+  const x = clamp(l, 0, 1);
+  const s = x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
+  return clamp(Math.round(s * 255), 0, 255);
+}
+
+function fillSolidLut2D(lut: Uint8Array, r: number, g: number, b: number): Uint8Array {
+  const total = LUT_WIDTH * LUT_HEIGHT;
+  for (let i = 0; i < total; i++) {
+    const p = i * 4;
+    lut[p] = r;
+    lut[p + 1] = g;
+    lut[p + 2] = b;
+    lut[p + 3] = 255;
+  }
+  return lut;
+}
+
+/**
+ * Builds a 256x16 RGBA8 2D angular-convolved color LUT in linear light space:
+ * - Row 0 (V=0, directly under light center): exact 360-deg linear DC mean across all U bins
+ *   (zero polar atan() singularity).
+ * - Rows 1..14: circular Gaussian angular blur smoothly narrowing from ~140 deg to ~5 deg.
+ * - Row 15 (V=1, outer radial sectors & rims): crisp interpolated 360-deg sectoral gradient.
+ */
+function buildColorLutBytes(
+  colorMode: 'sectoral' | 'solid',
+  solidColor: string,
+  sectorStops: ReadonlyArray<PointLightColorStop>
+): Uint8Array {
+  const lut = new Uint8Array(LUT_WIDTH * LUT_HEIGHT * 4);
+
+  if (colorMode === 'solid' || sectorStops.length === 0) {
+    const [r, g, b] = parseHexColorRgb(solidColor);
+    return fillSolidLut2D(lut, r, g, b);
+  }
+
+  const normalized = sectorStops
+    .map((s) => ({
+      angle: ((s.angleDeg % 360) + 360) % 360,
+      rgb: parseHexColorRgb(s.color),
+    }))
+    .sort((a, b) => a.angle - b.angle);
+
+  if (normalized.length === 1) {
+    const [r, g, b] = normalized[0].rgb;
+    return fillSolidLut2D(lut, r, g, b);
+  }
+
+  const linStops = normalized.map((s) => ({
+    angle: s.angle,
+    lin: [
+      srgbByteToLinear(s.rgb[0]),
+      srgbByteToLinear(s.rgb[1]),
+      srgbByteToLinear(s.rgb[2]),
+    ] as const,
+  }));
+
+  const baseLin = new Float32Array(LUT_WIDTH * 3);
+  let meanLinR = 0;
+  let meanLinG = 0;
+  let meanLinB = 0;
+
+  for (let i = 0; i < LUT_WIDTH; i++) {
+    const deg = ((i + 0.5) / LUT_WIDTH) * 360;
+    let prev = linStops[linStops.length - 1];
+    let next = linStops[0];
+    let prevAngle = prev.angle - 360;
+    let nextAngle = next.angle;
+
+    for (let k = 0; k < linStops.length; k++) {
+      if (deg >= linStops[k].angle) {
+        prev = linStops[k];
+        prevAngle = prev.angle;
+        if (k + 1 < linStops.length) {
+          next = linStops[k + 1];
+          nextAngle = next.angle;
+        } else {
+          next = linStops[0];
+          nextAngle = next.angle + 360;
+        }
+      }
+    }
+
+    const span = Math.max(1e-4, nextAngle - prevAngle);
+    const t = clamp((deg - prevAngle) / span, 0, 1);
+    const smooth = t * t * (3 - 2 * t);
+
+    const lr = prev.lin[0] * (1 - smooth) + next.lin[0] * smooth;
+    const lg = prev.lin[1] * (1 - smooth) + next.lin[1] * smooth;
+    const lb = prev.lin[2] * (1 - smooth) + next.lin[2] * smooth;
+
+    const bIdx = i * 3;
+    baseLin[bIdx] = lr;
+    baseLin[bIdx + 1] = lg;
+    baseLin[bIdx + 2] = lb;
+    meanLinR += lr;
+    meanLinG += lg;
+    meanLinB += lb;
+  }
+
+  const meanR = linearToSrgbByte(meanLinR / LUT_WIDTH);
+  const meanG = linearToSrgbByte(meanLinG / LUT_WIDTH);
+  const meanB = linearToSrgbByte(meanLinB / LUT_WIDTH);
+  const maskU = LUT_WIDTH - 1;
+
+  for (let row = 0; row < LUT_HEIGHT; row++) {
+    const rowByteOff = row * LUT_WIDTH * 4;
+    if (row === 0) {
+      for (let i = 0; i < LUT_WIDTH; i++) {
+        const p = rowByteOff + i * 4;
+        lut[p] = meanR;
+        lut[p + 1] = meanG;
+        lut[p + 2] = meanB;
+        lut[p + 3] = 255;
+      }
+      continue;
+    }
+
+    if (row === LUT_HEIGHT - 1) {
+      for (let i = 0; i < LUT_WIDTH; i++) {
+        const bIdx = i * 3;
+        const p = rowByteOff + i * 4;
+        lut[p] = linearToSrgbByte(baseLin[bIdx]);
+        lut[p + 1] = linearToSrgbByte(baseLin[bIdx + 1]);
+        lut[p + 2] = linearToSrgbByte(baseLin[bIdx + 2]);
+        lut[p + 3] = 255;
+      }
+      continue;
+    }
+
+    const v = row / (LUT_HEIGHT - 1);
+    const sigmaDeg = 140 * Math.pow(1 - v, 2.2) + 3.0;
+    const sigmaBins = (sigmaDeg / 360) * LUT_WIDTH;
+    const halfK = Math.min(LUT_WIDTH >> 1, Math.ceil(sigmaBins * 2.6));
+    const weights = new Float32Array(halfK * 2 + 1);
+    let wSum = 0;
+    for (let k = -halfK; k <= halfK; k++) {
+      const w = Math.exp(-0.5 * (k / sigmaBins) * (k / sigmaBins));
+      weights[k + halfK] = w;
+      wSum += w;
+    }
+    const invW = 1 / wSum;
+
+    for (let i = 0; i < LUT_WIDTH; i++) {
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      for (let k = -halfK; k <= halfK; k++) {
+        const j = (i + k + LUT_WIDTH) & maskU;
+        const bIdx = j * 3;
+        const w = weights[k + halfK];
+        sr += baseLin[bIdx] * w;
+        sg += baseLin[bIdx + 1] * w;
+        sb += baseLin[bIdx + 2] * w;
+      }
+      const p = rowByteOff + i * 4;
+      lut[p] = linearToSrgbByte(sr * invW);
+      lut[p + 1] = linearToSrgbByte(sg * invW);
+      lut[p + 2] = linearToSrgbByte(sb * invW);
+      lut[p + 3] = 255;
+    }
+  }
+
+  return lut;
+}
+
+function isClippingOverflow(val: string): boolean {
+  return val === 'auto' || val === 'scroll' || val === 'hidden' || val === 'clip';
+}
+
+function boxesOverlap(a: ScreenBox, b: ScreenBox): boolean {
+  return (
+    a.left < b.right - 0.5 &&
+    a.right > b.left + 0.5 &&
+    a.top < b.bottom - 0.5 &&
+    a.bottom > b.top + 0.5
+  );
+}
+
+function isEngineOptionsObject(
+  value: unknown
+): value is PointLightEngineOptions {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  return (
+    'config' in value ||
+    'dodgeZIndex' in value ||
+    'overlayZIndex' in value
+  );
+}
+
+/**
+ * Walks one step upward in the composed DOM tree, crossing `ShadowRoot` boundaries via `root.host`.
+ */
+function getComposedParentElement(node: Element): Element | null {
+  if (node.parentElement) {
+    return node.parentElement;
+  }
+  const parent = node.parentNode;
+  if (
+    parent &&
+    ((typeof ShadowRoot !== 'undefined' && parent instanceof ShadowRoot) ||
+      (parent.nodeType === 11 && 'host' in parent && Boolean((parent as ShadowRoot).host)))
+  ) {
+    return (parent as ShadowRoot).host;
+  }
+  return null;
+}
+
+function buildComposedChain(el: Element): Element[] {
+  const reversed: Element[] = [];
+  let cur: Element | null = el;
+  while (cur) {
+    reversed.push(cur);
+    cur = getComposedParentElement(cur);
+  }
+  reversed.reverse();
+  return reversed;
+}
+
+function compareComposedTreeOrder(a: Element, b: Element): number {
+  if (a === b) {
+    return 0;
+  }
+  const rootA = typeof a.getRootNode === 'function' ? a.getRootNode() : a.ownerDocument;
+  const rootB = typeof b.getRootNode === 'function' ? b.getRootNode() : b.ownerDocument;
+  if (rootA === rootB) {
+    const pos = a.compareDocumentPosition(b);
+    if (pos & 4) {
+      return -1;
+    }
+    if (pos & 2) {
+      return 1;
+    }
+  }
+
+  const chainA = buildComposedChain(a);
+  const chainB = buildComposedChain(b);
+  const minLen = Math.min(chainA.length, chainB.length);
+  let i = 0;
+  while (i < minLen && chainA[i] === chainB[i]) {
+    i += 1;
+  }
+  if (i === chainA.length) {
+    return -1;
+  }
+  if (i === chainB.length) {
+    return 1;
+  }
+
+  const branchA = chainA[i];
+  const branchB = chainB[i];
+  const bRootA =
+    typeof branchA.getRootNode === 'function' ? branchA.getRootNode() : branchA.ownerDocument;
+  const bRootB =
+    typeof branchB.getRootNode === 'function' ? branchB.getRootNode() : branchB.ownerDocument;
+  if (bRootA === bRootB) {
+    const pos = branchA.compareDocumentPosition(branchB);
+    if (pos & 4) {
+      return -1;
+    }
+    if (pos & 2) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+function isFixedContainingBlock(cs: CSSStyleDeclaration): boolean {
+  const transform = cs.transform;
+  if (transform && transform !== 'none') {
+    return true;
+  }
+  const filter = cs.filter;
+  if (filter && filter !== 'none') {
+    return true;
+  }
+  const perspective = cs.perspective;
+  if (perspective && perspective !== 'none') {
+    return true;
+  }
+  const contain = cs.getPropertyValue('contain');
+  if (
+    contain &&
+    (contain.includes('paint') ||
+      contain.includes('layout') ||
+      contain.includes('strict') ||
+      contain.includes('content'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function createsStackingContext(
+  el: Element,
+  cs: CSSStyleDeclaration,
+  parentCs: CSSStyleDeclaration | null,
+  hasIntZ: boolean,
+  docEl: Element | null
+): boolean {
+  if (el === docEl) {
+    return true;
+  }
+  const pos = cs.position;
+  if (pos === 'fixed' || pos === 'sticky') {
+    return true;
+  }
+  if (hasIntZ) {
+    if (pos && pos !== 'static') {
+      return true;
+    }
+    const parentDisplay = parentCs?.display ?? '';
+    if (parentDisplay.includes('flex') || parentDisplay.includes('grid')) {
+      return true;
+    }
+  }
+  const opacity = Number.parseFloat(cs.opacity);
+  if (Number.isFinite(opacity) && opacity < 1) {
+    return true;
+  }
+  if (cs.isolation === 'isolate') {
+    return true;
+  }
+  if (cs.transform && cs.transform !== 'none') {
+    return true;
+  }
+  if (cs.filter && cs.filter !== 'none') {
+    return true;
+  }
+  const backdrop =
+    cs.getPropertyValue('backdrop-filter') ||
+    cs.getPropertyValue('-webkit-backdrop-filter');
+  if (backdrop && backdrop !== 'none') {
+    return true;
+  }
+  if (cs.mixBlendMode && cs.mixBlendMode !== 'normal') {
+    return true;
+  }
+  if (cs.clipPath && cs.clipPath !== 'none') {
+    return true;
+  }
+  const contain = cs.getPropertyValue('contain');
+  if (
+    contain &&
+    (contain.includes('layout') ||
+      contain.includes('paint') ||
+      contain.includes('strict') ||
+      contain.includes('content'))
+  ) {
+    return true;
+  }
+  const willChange = cs.willChange;
+  if (
+    willChange &&
+    (willChange.includes('transform') ||
+      willChange.includes('opacity') ||
+      willChange.includes('filter') ||
+      willChange.includes('backdrop-filter') ||
+      willChange.includes('z-index'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function computeStackingPath(
+  el: HTMLElement,
+  doc: Document,
+  view: Window | null,
+  styleCache: Map<Element, CSSStyleDeclaration | null>
+): StackingPathEntry[] {
+  const chain = buildComposedChain(el);
+  if (!view || typeof view.getComputedStyle !== 'function') {
+    return [{ el, z: 0 }];
+  }
+
+  const getStyle = (node: Element): CSSStyleDeclaration | null => {
+    if (styleCache.has(node)) {
+      return styleCache.get(node) ?? null;
+    }
+    let cs: CSSStyleDeclaration | null = null;
+    try {
+      cs = view.getComputedStyle(node);
+    } catch {
+      cs = null;
+    }
+    styleCache.set(node, cs);
+    return cs;
+  };
+
+  const docEl = doc.documentElement;
+  const path: StackingPathEntry[] = [];
+
+  for (let i = 0; i < chain.length; i++) {
+    const node = chain[i];
+    const cs = getStyle(node);
+    if (!cs) {
+      if (node === el) {
+        path.push({ el: node, z: 0 });
+      }
+      continue;
+    }
+    const parentCs = i > 0 ? getStyle(chain[i - 1]) : null;
+    const rawZ = cs.zIndex;
+    const parsedZ = rawZ && rawZ !== 'auto' ? Number.parseInt(rawZ, 10) : Number.NaN;
+    const hasIntZ = Number.isFinite(parsedZ);
+
+    if (
+      node === el ||
+      createsStackingContext(node, cs, parentCs, hasIntZ, docEl)
+    ) {
+      path.push({
+        el: node,
+        z: hasIntZ ? parsedZ : 0,
+      });
+    }
+  }
+
+  return path.length > 0 ? path : [{ el, z: 0 }];
+}
+
+function compareStackingPaths(
+  pathA: ReadonlyArray<StackingPathEntry>,
+  pathB: ReadonlyArray<StackingPathEntry>
+): number {
+  const minLen = Math.min(pathA.length, pathB.length);
+  let k = 0;
+  while (k < minLen && pathA[k].el === pathB[k].el) {
+    k += 1;
+  }
+
+  if (k < pathA.length && k < pathB.length) {
+    if (pathA[k].z !== pathB[k].z) {
+      return pathA[k].z - pathB[k].z;
+    }
+    return compareComposedTreeOrder(pathA[k].el, pathB[k].el);
+  }
+
+  if (k === pathA.length && k < pathB.length) {
+    // A is a stacking-context ancestor of B; negative z child paints behind parent
+    return pathB[k].z < 0 ? 1 : -1;
+  }
+  if (k === pathB.length && k < pathA.length) {
+    return pathA[k].z < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Decoupled Top-Level Dual-Layer WebGL2 3D Virtual Mouse Point Light engine calibrated to
+ * Soft Glass optical behavior:
+ *
+ * - Layer 1 (`canvas.sg-point-light-dodge`, default `z-index: 2147483009`, `mix-blend-mode: color-dodge`,
+ *   lazily mounted when `volumetricDodge > 0.001`): illuminates the translucent frosted interior from
+ *   within without milky wash-out, preserving rich underlying backdrop chroma.
+ * - Layer 2 (`canvas.sg-point-light-overlay`, default `z-index: 2147483010`, `mix-blend-mode: normal`):
+ *   composites the razor-sharp Valve-SDF (or analytical 4K-crisp CSG SDF for `l-panel` / `hollow-rect`)
+ *   outer hairline rim specular, soft white scatter floor, and subtle orthogonal rim contrast dimming
+ *   via hardware DComp/Viz premultiplied blending.
+ * - Both canvases are stamped `data-apogee-owned="1"` and live on `document.body` outside glass subtrees
+ *   (`0` `backdrop-filter` RenderPass invalidations, `0` CPU readbacks, `0.000` light leak, `0-FPS` idle sleep).
+ */
+export class GlassPointLightEngine {
+  private readonly doc: Document;
+  private readonly surfaces = new Map<HTMLElement, ManagedLightSurface>();
+  private orderedSurfaces: ManagedLightSurface[] = [];
+  private occluderRects: ScreenBox[] = [];
+  private orderDirty = true;
+  private config: SoftGlassPointLightConfig;
+  private dodgeZIndex: number;
+  private overlayZIndex: number;
+
+  private rimLayer: WebGL2LayerState | null = null;
+  private dodgeLayer: WebGL2LayerState | null = null;
+  private dodgeInitFailed = false;
+  private fallbackCanvas: HTMLCanvasElement | null = null;
+  private ctx2dFallback: CanvasRenderingContext2D | null = null;
+  private lutBytes: Uint8Array;
+  private backend: 'webgl2' | 'canvas2d' | 'none' = 'none';
+  private contextInitialized = false;
+
+  private viewportDirty = true;
+  private allGeometryDirty = true;
+  private vpWidth = 1;
+  private vpHeight = 1;
+  private dpr = 1;
+  private fbWidth = 1;
+  private fbHeight = 1;
+  private fallbackCleared = true;
+
+  private hasCursor = false;
+  private targetX = 0;
+  private targetY = 0;
+  private currentX = 0;
+  private currentY = 0;
+  private targetEnvelope = 0;
+  private envelope = 0;
+
+  private rafId: number | null = null;
+  private lastFrameTs = 0;
+  private smoothedFps = 0;
+  private visibleLitSurfaces = 0;
+  private listenersAttached = false;
+  private suspended = false;
+  private disposed = false;
+
+  private readonly onPointerMove = (ev: PointerEvent): void => {
+    if (this.disposed || this.suspended) {
+      return;
+    }
+    this.setCursorInternal(ev.clientX, ev.clientY, true, false);
+  };
+
+  private readonly onPointerEnter = (ev: PointerEvent): void => {
+    if (this.disposed || this.suspended) {
+      return;
+    }
+    this.setCursorInternal(ev.clientX, ev.clientY, true, false);
+  };
+
+  private readonly onPointerLeave = (): void => {
+    if (this.disposed || this.suspended) {
+      return;
+    }
+    this.targetEnvelope = 0;
+    this.ensureLoopRunning();
+  };
+
+  private readonly onWindowMouseOut = (ev: MouseEvent): void => {
+    if (this.disposed || this.suspended) {
+      return;
+    }
+    if (!ev.relatedTarget) {
+      this.targetEnvelope = 0;
+      this.ensureLoopRunning();
+    }
+  };
+
+  private readonly onWindowBlur = (): void => {
+    if (this.disposed || this.suspended) {
+      return;
+    }
+    this.targetEnvelope = 0;
+    this.ensureLoopRunning();
+  };
+
+  private readonly onWindowResize = (): void => {
+    if (this.disposed) {
+      return;
+    }
+    this.viewportDirty = true;
+    this.allGeometryDirty = true;
+    this.orderDirty = true;
+    for (const s of this.surfaces.values()) {
+      s.ancestorsDirty = true;
+    }
+    if (!this.suspended && this.envelope > 0.001 && this.config.enabled) {
+      this.ensureLoopRunning();
+    }
+  };
+
+  private readonly onDocumentScroll = (): void => {
+    if (this.disposed) {
+      return;
+    }
+    this.allGeometryDirty = true;
+    if (!this.suspended && this.envelope > 0.001 && this.config.enabled) {
+      this.ensureLoopRunning();
+    }
+  };
+
+  constructor(
+    doc: Document,
+    initialConfig?:
+      | Partial<SoftGlassPointLightConfig>
+      | PointLightPresetName
+      | PointLightEngineOptions,
+    layerOptions?: { dodgeZIndex?: number; overlayZIndex?: number }
+  ) {
+    this.doc = doc;
+
+    let resolvedConfigInput:
+      | Partial<SoftGlassPointLightConfig>
+      | PointLightPresetName
+      | undefined;
+    let resolvedDodgeZ = layerOptions?.dodgeZIndex;
+    let resolvedOverlayZ = layerOptions?.overlayZIndex;
+
+    if (isEngineOptionsObject(initialConfig)) {
+      resolvedConfigInput = initialConfig.config;
+      if (initialConfig.dodgeZIndex !== undefined) {
+        resolvedDodgeZ = initialConfig.dodgeZIndex;
+      }
+      if (initialConfig.overlayZIndex !== undefined) {
+        resolvedOverlayZ = initialConfig.overlayZIndex;
+      }
+    } else {
+      resolvedConfigInput = initialConfig;
+    }
+
+    this.overlayZIndex =
+      typeof resolvedOverlayZ === 'number' && Number.isFinite(resolvedOverlayZ)
+        ? Math.round(resolvedOverlayZ)
+        : DEFAULT_POINT_LIGHT_OVERLAY_Z_INDEX;
+    this.dodgeZIndex =
+      typeof resolvedDodgeZ === 'number' && Number.isFinite(resolvedDodgeZ)
+        ? Math.round(resolvedDodgeZ)
+        : resolvedOverlayZ !== undefined
+          ? this.overlayZIndex - 1
+          : DEFAULT_POINT_LIGHT_DODGE_Z_INDEX;
+
+    if (isPointLightPresetName(resolvedConfigInput)) {
+      this.config = clonePointLightConfig(POINT_LIGHT_PRESETS[resolvedConfigInput]);
+    } else {
+      this.config = mergePointLightConfig(DEFAULT_POINT_LIGHT_CONFIG, resolvedConfigInput);
+    }
+
+    this.lutBytes = buildColorLutBytes(
+      this.config.colorMode,
+      this.config.solidColor,
+      this.config.sectorStops
+    );
+  }
+
+  setOverlayZIndex(overlayZIndex: number, dodgeZIndex?: number): void {
+    if (this.disposed || !Number.isFinite(overlayZIndex)) {
+      return;
+    }
+    this.overlayZIndex = Math.round(overlayZIndex);
+    this.dodgeZIndex =
+      typeof dodgeZIndex === 'number' && Number.isFinite(dodgeZIndex)
+        ? Math.round(dodgeZIndex)
+        : this.overlayZIndex - 1;
+
+    if (this.rimLayer) {
+      this.rimLayer.canvas.style.setProperty('z-index', String(this.overlayZIndex));
+    }
+    if (this.dodgeLayer) {
+      this.dodgeLayer.canvas.style.setProperty('z-index', String(this.dodgeZIndex));
+    }
+    if (this.fallbackCanvas) {
+      this.fallbackCanvas.style.setProperty('z-index', String(this.overlayZIndex));
+    }
+  }
+
+  getOverlayZIndices(): { dodgeZIndex: number; overlayZIndex: number } {
+    return {
+      dodgeZIndex: this.dodgeZIndex,
+      overlayZIndex: this.overlayZIndex,
+    };
+  }
+
+  /**
+   * Registers visible opaque non-glass host rects (dialogs, modals) that cleanly occlude
+   * lower Soft Glass specular rims and volumetric dodge glows.
+   */
+  setOccluderRects(rects: readonly PointLightOccluderRect[]): void {
+    if (this.disposed) {
+      return;
+    }
+    const next: ScreenBox[] = [];
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      if (
+        !r ||
+        !Number.isFinite(r.left) ||
+        !Number.isFinite(r.top) ||
+        !Number.isFinite(r.width) ||
+        !Number.isFinite(r.height) ||
+        r.width <= 0 ||
+        r.height <= 0
+      ) {
+        continue;
+      }
+      next.push({
+        left: r.left,
+        top: r.top,
+        right: r.left + r.width,
+        bottom: r.top + r.height,
+      });
+    }
+    this.occluderRects = next;
+
+    if (
+      !this.suspended &&
+      this.config.enabled &&
+      this.envelope > 0.002 &&
+      this.surfaces.size > 0 &&
+      this.rafId === null
+    ) {
+      this.renderFrame();
+    }
+  }
+
+  /**
+   * Invalidates cached ancestor stacking-context order (e.g. when popovers, portals, or
+   * Shadow DOM panels open, close, or change z-index).
+   */
+  notifyOrderChanged(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.orderDirty = true;
+    for (const s of this.surfaces.values()) {
+      s.ancestorsDirty = true;
+    }
+    if (
+      !this.suspended &&
+      this.config.enabled &&
+      this.envelope > 0.002 &&
+      this.surfaces.size > 0
+    ) {
+      if (this.rafId === null) {
+        this.renderFrame();
+      } else {
+        this.ensureLoopRunning();
+      }
+    }
+  }
+
+  /**
+   * Returns managed surfaces sorted back-to-front by full composed CSS stacking-context order
+   * (crossing ShadowRoot boundaries). Refreshes order lazily if dirty.
+   */
+  getOrderedSurfaceElements(): readonly HTMLElement[] {
+    this.refreshOrderedSurfaces();
+    return this.orderedSurfaces.map((s) => s.element);
+  }
+
+  setSuspended(suspended: boolean): void {
+    if (this.disposed || this.suspended === suspended) {
+      return;
+    }
+    this.suspended = suspended;
+    if (suspended) {
+      this.stopLoop();
+      this.clearOverlay();
+      return;
+    }
+    if (
+      this.config.enabled &&
+      this.hasCursor &&
+      this.surfaces.size > 0 &&
+      (this.envelope > 0.001 || this.targetEnvelope > 0)
+    ) {
+      this.allGeometryDirty = true;
+      this.orderDirty = true;
+      this.ensureLoopRunning();
+    }
+  }
+
+  isSuspended(): boolean {
+    return this.suspended;
+  }
+
+  syncSurface(descriptor: PointLightSurfaceDescriptor): void {
+    if (this.disposed) {
+      return;
+    }
+
+    let managed = this.surfaces.get(descriptor.element);
+    const shouldActivate =
+      descriptor.enabled &&
+      this.config.enabled &&
+      descriptor.localWidth >= 2 &&
+      descriptor.localHeight >= 2;
+
+    if (!managed) {
+      if (!descriptor.enabled) {
+        return;
+      }
+      managed = {
+        element: descriptor.element,
+        descriptor: { ...descriptor },
+        normalKey: '',
+        sdfRangePx: 6,
+        zeroLevel: 128 / 255,
+        ancestorsDirty: true,
+        geometryDirty: true,
+        clipAncestors: [],
+        stackingPath: [],
+        rectLeft: 0,
+        rectTop: 0,
+        rectWidth: 0,
+        rectHeight: 0,
+        clipLeft: 0,
+        clipTop: 0,
+        clipRight: 0,
+        clipBottom: 0,
+      };
+      this.surfaces.set(descriptor.element, managed);
+      this.orderDirty = true;
+    } else {
+      managed.descriptor = { ...descriptor };
+      managed.geometryDirty = true;
+      managed.ancestorsDirty = true;
+      this.orderDirty = true;
+    }
+
+    if (shouldActivate) {
+      this.ensureListeners();
+      this.ensureBackend();
+      if (!this.suspended && this.envelope > 0.002) {
+        this.renderFrame();
+      }
+    } else if (!this.suspended && this.envelope > 0.002) {
+      this.renderFrame();
+    }
+  }
+
+  notifyPositionChanged(el?: HTMLElement): void {
+    if (this.disposed) {
+      return;
+    }
+    if (el) {
+      const managed = this.surfaces.get(el);
+      if (managed) {
+        managed.geometryDirty = true;
+      } else {
+        return;
+      }
+    } else {
+      this.allGeometryDirty = true;
+    }
+
+    if (
+      !this.suspended &&
+      this.config.enabled &&
+      this.hasCursor &&
+      (this.envelope > 0.001 || this.targetEnvelope > 0)
+    ) {
+      if (this.rafId === null && this.envelope > 0.001) {
+        this.renderFrame();
+      } else {
+        this.ensureLoopRunning();
+      }
+    }
+  }
+
+  detachSurface(el: HTMLElement): void {
+    const managed = this.surfaces.get(el);
+    if (!managed) {
+      return;
+    }
+    this.deleteSurfaceTextureFromLayer(this.rimLayer, el);
+    this.deleteSurfaceTextureFromLayer(this.dodgeLayer, el);
+    this.surfaces.delete(el);
+    this.orderDirty = true;
+
+    if (this.surfaces.size === 0) {
+      this.stopLoop();
+      this.clearOverlay();
+    } else if (!this.suspended && this.envelope > 0.002) {
+      this.renderFrame();
+    }
+  }
+
+  updateConfig(
+    patch: Partial<SoftGlassPointLightConfig> | PointLightPresetName
+  ): void {
+    if (this.disposed) {
+      return;
+    }
+    const resolvedPatch = isPointLightPresetName(patch)
+      ? POINT_LIGHT_PRESETS[patch]
+      : patch;
+    this.config = mergePointLightConfig(this.config, resolvedPatch);
+
+    this.lutBytes = buildColorLutBytes(
+      this.config.colorMode,
+      this.config.solidColor,
+      this.config.sectorStops
+    );
+    if (this.rimLayer) {
+      this.rimLayer.lutDirty = true;
+    }
+    if (this.dodgeLayer) {
+      this.dodgeLayer.lutDirty = true;
+    }
+
+    if (!this.config.enabled) {
+      this.stopLoop();
+      this.envelope = 0;
+      this.visibleLitSurfaces = 0;
+      this.clearOverlay();
+      return;
+    }
+
+    let hasEnabledSurface = false;
+    for (const managed of this.surfaces.values()) {
+      if (
+        managed.descriptor.enabled &&
+        managed.descriptor.localWidth >= 2 &&
+        managed.descriptor.localHeight >= 2
+      ) {
+        hasEnabledSurface = true;
+        break;
+      }
+    }
+
+    if (hasEnabledSurface) {
+      this.ensureListeners();
+      this.ensureBackend();
+    }
+
+    if (this.config.volumetricDodge <= 0.001 && this.dodgeLayer) {
+      this.clearWebGL2Layer(this.dodgeLayer);
+    }
+
+    if (!this.suspended && this.hasCursor && this.targetEnvelope > 0) {
+      if (this.envelope > 0.002) {
+        this.renderFrame();
+      }
+      this.ensureLoopRunning();
+    }
+  }
+
+  getConfig(): SoftGlassPointLightConfig {
+    return clonePointLightConfig(this.config);
+  }
+
+  setCursor(
+    x: number,
+    y: number,
+    insideViewport = true,
+    immediate = false
+  ): void {
+    if (this.disposed) {
+      return;
+    }
+    this.setCursorInternal(x, y, insideViewport, immediate);
+  }
+
+  getStats(): PointLightStats {
+    return {
+      active: this.rafId !== null,
+      visibleLitSurfaces: this.visibleLitSurfaces,
+      currentX: Math.round(this.currentX * 100) / 100,
+      currentY: Math.round(this.currentY * 100) / 100,
+      envelope: Math.round(this.envelope * 10000) / 10000,
+      fps: this.rafId !== null ? Math.round(this.smoothedFps * 10) / 10 : 0,
+      backend: this.backend,
+    };
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.stopLoop();
+    this.removeListeners();
+
+    for (const managed of this.surfaces.values()) {
+      managed.clipAncestors = [];
+      managed.stackingPath = [];
+    }
+    this.surfaces.clear();
+    this.orderedSurfaces = [];
+    this.occluderRects = [];
+
+    if (this.dodgeLayer) {
+      this.disposeWebGL2Layer(this.dodgeLayer);
+      this.dodgeLayer = null;
+    }
+    if (this.rimLayer) {
+      this.disposeWebGL2Layer(this.rimLayer);
+      this.rimLayer = null;
+    }
+    if (this.fallbackCanvas && this.fallbackCanvas.parentNode) {
+      this.fallbackCanvas.parentNode.removeChild(this.fallbackCanvas);
+    }
+
+    this.fallbackCanvas = null;
+    this.ctx2dFallback = null;
+    this.backend = 'none';
+  }
+
+  private setCursorInternal(
+    x: number,
+    y: number,
+    insideViewport: boolean,
+    immediate: boolean
+  ): void {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      return;
+    }
+
+    this.targetX = x;
+    this.targetY = y;
+    this.targetEnvelope = insideViewport ? 1 : 0;
+
+    if (!this.hasCursor || immediate) {
+      this.hasCursor = true;
+      this.currentX = x;
+      this.currentY = y;
+      if (immediate) {
+        this.envelope = insideViewport && this.config.enabled ? 1 : 0;
+        if (!this.suspended && this.config.enabled && this.surfaces.size > 0) {
+          this.ensureBackend();
+          if (this.envelope > 0.001) {
+            this.renderFrame();
+          } else {
+            this.clearOverlay();
+            this.stopLoop();
+            return;
+          }
+        }
+      }
+    }
+
+    if (!this.suspended && this.config.enabled && this.surfaces.size > 0) {
+      this.ensureLoopRunning();
+    }
+  }
+
+  private ensureListeners(): void {
+    if (this.listenersAttached || this.disposed) {
+      return;
+    }
+    const root = this.doc.documentElement;
+    const win = this.doc.defaultView;
+    if (!root) {
+      return;
+    }
+    this.doc.addEventListener('pointermove', this.onPointerMove, { passive: true });
+    this.doc.addEventListener('scroll', this.onDocumentScroll, {
+      capture: true,
+      passive: true,
+    });
+    root.addEventListener('pointerenter', this.onPointerEnter, { passive: true });
+    root.addEventListener('pointerleave', this.onPointerLeave, { passive: true });
+    if (win) {
+      win.addEventListener('mouseout', this.onWindowMouseOut, { passive: true });
+      win.addEventListener('blur', this.onWindowBlur, { passive: true });
+      win.addEventListener('resize', this.onWindowResize, { passive: true });
+    }
+    this.listenersAttached = true;
+  }
+
+  private removeListeners(): void {
+    if (!this.listenersAttached) {
+      return;
+    }
+    const root = this.doc.documentElement;
+    const win = this.doc.defaultView;
+    this.doc.removeEventListener('pointermove', this.onPointerMove);
+    this.doc.removeEventListener('scroll', this.onDocumentScroll, true);
+    if (root) {
+      root.removeEventListener('pointerenter', this.onPointerEnter);
+      root.removeEventListener('pointerleave', this.onPointerLeave);
+    }
+    if (win) {
+      win.removeEventListener('mouseout', this.onWindowMouseOut);
+      win.removeEventListener('blur', this.onWindowBlur);
+      win.removeEventListener('resize', this.onWindowResize);
+    }
+    this.listenersAttached = false;
+  }
+
+  private createOverlayCanvas(
+    className: string,
+    zIndex: number,
+    blendMode: 'normal' | 'color-dodge'
+  ): HTMLCanvasElement {
+    const canvas = this.doc.createElement('canvas');
+    canvas.className = className;
+    canvas.setAttribute('aria-hidden', 'true');
+    canvas.setAttribute('data-apogee-owned', '1');
+    canvas.style.setProperty('position', 'fixed');
+    canvas.style.setProperty('left', '0');
+    canvas.style.setProperty('top', '0');
+    canvas.style.setProperty('width', '100%');
+    canvas.style.setProperty('height', '100%');
+    canvas.style.setProperty('pointer-events', 'none');
+    canvas.style.setProperty('z-index', String(zIndex));
+    canvas.style.setProperty('background', 'transparent');
+    if (blendMode !== 'normal') {
+      canvas.style.setProperty('mix-blend-mode', blendMode);
+    }
+    return canvas;
+  }
+
+  private mountCanvasIfDisconnected(canvas: HTMLCanvasElement | null): void {
+    if (!canvas || this.disposed || canvas.isConnected) {
+      return;
+    }
+    const target = this.doc.body ?? this.doc.documentElement;
+    if (target) {
+      target.appendChild(canvas);
+      this.viewportDirty = true;
+      this.allGeometryDirty = true;
+    }
+  }
+
+  private ensureOverlaysMounted(): void {
+    if (this.dodgeLayer) {
+      this.mountCanvasIfDisconnected(this.dodgeLayer.canvas);
+    }
+    if (this.rimLayer) {
+      this.mountCanvasIfDisconnected(this.rimLayer.canvas);
+    }
+    if (this.fallbackCanvas) {
+      this.mountCanvasIfDisconnected(this.fallbackCanvas);
+    }
+  }
+
+  private initWebGL2Layer(
+    className: string,
+    zIndex: number,
+    blendMode: 'normal' | 'color-dodge'
+  ): WebGL2LayerState | null {
+    const canvas = this.createOverlayCanvas(className, zIndex, blendMode);
+    this.mountCanvasIfDisconnected(canvas);
+    this.syncViewportMetrics();
+    canvas.width = this.fbWidth;
+    canvas.height = this.fbHeight;
+
+    let gl: WebGL2RenderingContext | null = null;
+    try {
+      gl = canvas.getContext('webgl2', {
+        alpha: true,
+        premultipliedAlpha: true,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: false,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      gl = null;
+    }
+
+    if (!gl) {
+      if (canvas.parentNode) {
+        canvas.parentNode.removeChild(canvas);
+      }
+      return null;
+    }
+
+    const vs = this.compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
+    const fs = this.compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC);
+    if (!vs || !fs) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      if (canvas.parentNode) {
+        canvas.parentNode.removeChild(canvas);
+      }
+      return null;
+    }
+
+    const prog = gl.createProgram();
+    if (!prog) {
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      if (canvas.parentNode) {
+        canvas.parentNode.removeChild(canvas);
+      }
+      return null;
+    }
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      gl.deleteProgram(prog);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      if (canvas.parentNode) {
+        canvas.parentNode.removeChild(canvas);
+      }
+      return null;
+    }
+
+    const vao = gl.createVertexArray();
+    const buf = gl.createBuffer();
+    const lutTex = gl.createTexture();
+    if (!vao || !buf || !lutTex) {
+      if (vao) gl.deleteVertexArray(vao);
+      if (buf) gl.deleteBuffer(buf);
+      if (lutTex) gl.deleteTexture(lutTex);
+      gl.deleteProgram(prog);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      if (canvas.parentNode) {
+        canvas.parentNode.removeChild(canvas);
+      }
+      return null;
+    }
+
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(
+      gl.ARRAY_BUFFER,
+      new Float32Array([0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1]),
+      gl.STATIC_DRAW
+    );
+    const uvLoc = gl.getAttribLocation(prog, 'aUv');
+    gl.enableVertexAttribArray(uvLoc);
+    gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+
+    gl.bindTexture(gl.TEXTURE_2D, lutTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+
+    const uniforms: UniformLocations = {
+      uNormalTex: gl.getUniformLocation(prog, 'uNormalTex'),
+      uLutTex: gl.getUniformLocation(prog, 'uLutTex'),
+      uQuadRect: gl.getUniformLocation(prog, 'uQuadRect'),
+      uViewportSize: gl.getUniformLocation(prog, 'uViewportSize'),
+      uLightPos: gl.getUniformLocation(prog, 'uLightPos'),
+      uLightZ: gl.getUniformLocation(prog, 'uLightZ'),
+      uLightRadius: gl.getUniformLocation(prog, 'uLightRadius'),
+      uIntensity: gl.getUniformLocation(prog, 'uIntensity'),
+      uBevelSpecular: gl.getUniformLocation(prog, 'uBevelSpecular'),
+      uRoughness: gl.getUniformLocation(prog, 'uRoughness'),
+      uFrostedScatter: gl.getUniformLocation(prog, 'uFrostedScatter'),
+      uRimWidth: gl.getUniformLocation(prog, 'uRimWidth'),
+      uCollimation: gl.getUniformLocation(prog, 'uCollimation'),
+      uOrthogonalDim: gl.getUniformLocation(prog, 'uOrthogonalDim'),
+      uVolumetricDodge: gl.getUniformLocation(prog, 'uVolumetricDodge'),
+      uSdfRangePx: gl.getUniformLocation(prog, 'uSdfRangePx'),
+      uZeroLevel: gl.getUniformLocation(prog, 'uZeroLevel'),
+      uSectorRotRad: gl.getUniformLocation(prog, 'uSectorRotRad'),
+      uRenderRole: gl.getUniformLocation(prog, 'uRenderRole'),
+      uShapeKind: gl.getUniformLocation(prog, 'uShapeKind'),
+      uShapeParams0: gl.getUniformLocation(prog, 'uShapeParams0'),
+      uShapeParams1: gl.getUniformLocation(prog, 'uShapeParams1'),
+      uShapeFlip: gl.getUniformLocation(prog, 'uShapeFlip'),
+      uExcludeCount: gl.getUniformLocation(prog, 'uExcludeCount'),
+      uExcludeRects:
+        gl.getUniformLocation(prog, 'uExcludeRects[0]') ??
+        gl.getUniformLocation(prog, 'uExcludeRects'),
+      uExcludeRadii:
+        gl.getUniformLocation(prog, 'uExcludeRadii[0]') ??
+        gl.getUniformLocation(prog, 'uExcludeRadii'),
+    };
+
+    return {
+      canvas,
+      gl,
+      program: prog,
+      vao,
+      quadBuffer: buf,
+      lutTexture: lutTex,
+      uniforms,
+      surfaceTextures: new Map<HTMLElement, SurfaceTextureEntry>(),
+      lutDirty: true,
+      cleared: true,
+    };
+  }
+
+  private disposeWebGL2Layer(layer: WebGL2LayerState): void {
+    const gl = layer.gl;
+    for (const entry of layer.surfaceTextures.values()) {
+      gl.deleteTexture(entry.texture);
+    }
+    layer.surfaceTextures.clear();
+    gl.deleteTexture(layer.lutTexture);
+    gl.deleteBuffer(layer.quadBuffer);
+    gl.deleteVertexArray(layer.vao);
+    gl.deleteProgram(layer.program);
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    if (layer.canvas.parentNode) {
+      layer.canvas.parentNode.removeChild(layer.canvas);
+    }
+  }
+
+  private deleteSurfaceTextureFromLayer(
+    layer: WebGL2LayerState | null,
+    el: HTMLElement
+  ): void {
+    if (!layer) {
+      return;
+    }
+    const entry = layer.surfaceTextures.get(el);
+    if (entry) {
+      layer.gl.deleteTexture(entry.texture);
+      layer.surfaceTextures.delete(el);
+    }
+  }
+
+  private ensureBackend(): void {
+    if (this.disposed) {
+      return;
+    }
+    if (!this.contextInitialized) {
+      this.contextInitialized = true;
+      const rim = this.initWebGL2Layer(
+        'sg-point-light-overlay',
+        this.overlayZIndex,
+        'normal'
+      );
+      if (rim) {
+        this.rimLayer = rim;
+        this.backend = 'webgl2';
+      } else {
+        const fbCanvas = this.createOverlayCanvas(
+          'sg-point-light-overlay',
+          this.overlayZIndex,
+          'normal'
+        );
+        fbCanvas.style.setProperty('mix-blend-mode', 'screen');
+        this.mountCanvasIfDisconnected(fbCanvas);
+        this.syncViewportMetrics();
+        fbCanvas.width = this.fbWidth;
+        fbCanvas.height = this.fbHeight;
+        let ctx2d: CanvasRenderingContext2D | null = null;
+        try {
+          ctx2d = fbCanvas.getContext('2d');
+        } catch {
+          ctx2d = null;
+        }
+        if (ctx2d) {
+          this.fallbackCanvas = fbCanvas;
+          this.ctx2dFallback = ctx2d;
+          this.backend = 'canvas2d';
+        } else {
+          if (fbCanvas.parentNode) {
+            fbCanvas.parentNode.removeChild(fbCanvas);
+          }
+          this.fallbackCanvas = null;
+          this.ctx2dFallback = null;
+          this.backend = 'none';
+        }
+      }
+    }
+
+    // Lazily mount the color-dodge layer only when volumetricDodge > 0.001
+    if (
+      this.backend === 'webgl2' &&
+      !this.dodgeLayer &&
+      !this.dodgeInitFailed &&
+      this.config.volumetricDodge > 0.001
+    ) {
+      const dodge = this.initWebGL2Layer(
+        'sg-point-light-dodge',
+        this.dodgeZIndex,
+        'color-dodge'
+      );
+      if (dodge) {
+        this.dodgeLayer = dodge;
+      } else {
+        this.dodgeInitFailed = true;
+      }
+    }
+
+    this.ensureOverlaysMounted();
+  }
+
+  private syncViewportMetrics(): void {
+    if (!this.viewportDirty) {
+      return;
+    }
+    const win = this.doc.defaultView ?? globalThis;
+    const root = this.doc.documentElement;
+    const nextW = Math.max(1, root?.clientWidth || win.innerWidth || 1);
+    const nextH = Math.max(1, root?.clientHeight || win.innerHeight || 1);
+    const nextDpr = clamp(win.devicePixelRatio || 1, 1, MAX_OVERLAY_DPR);
+    const nextFbW = Math.max(1, Math.round(nextW * nextDpr));
+    const nextFbH = Math.max(1, Math.round(nextH * nextDpr));
+
+    this.vpWidth = nextW;
+    this.vpHeight = nextH;
+    this.dpr = nextDpr;
+    this.fbWidth = nextFbW;
+    this.fbHeight = nextFbH;
+
+    const resizeLayer = (layer: WebGL2LayerState | null): void => {
+      if (!layer) {
+        return;
+      }
+      if (layer.canvas.width !== nextFbW || layer.canvas.height !== nextFbH) {
+        layer.canvas.width = nextFbW;
+        layer.canvas.height = nextFbH;
+        layer.cleared = true;
+      }
+    };
+
+    resizeLayer(this.dodgeLayer);
+    resizeLayer(this.rimLayer);
+
+    if (
+      this.fallbackCanvas &&
+      (this.fallbackCanvas.width !== nextFbW || this.fallbackCanvas.height !== nextFbH)
+    ) {
+      this.fallbackCanvas.width = nextFbW;
+      this.fallbackCanvas.height = nextFbH;
+      this.fallbackCleared = true;
+    }
+
+    this.viewportDirty = false;
+  }
+
+  private compileShader(
+    gl: WebGL2RenderingContext,
+    type: number,
+    src: string
+  ): WebGLShader | null {
+    const shader = gl.createShader(type);
+    if (!shader) {
+      return null;
+    }
+    gl.shaderSource(shader, src);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      gl.deleteShader(shader);
+      return null;
+    }
+    return shader;
+  }
+
+  private refreshOrderedSurfaces(): void {
+    if (!this.orderDirty) {
+      return;
+    }
+    const view = this.doc.defaultView;
+    const styleCache = new Map<Element, CSSStyleDeclaration | null>();
+    const list = Array.from(this.surfaces.values());
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      s.stackingPath = computeStackingPath(s.element, this.doc, view, styleCache);
+    }
+    list.sort((a, b) => compareStackingPaths(a.stackingPath, b.stackingPath));
+    this.orderedSurfaces = list;
+    this.orderDirty = false;
+  }
+
+  private refreshSurfaceGeometry(managed: ManagedLightSurface): void {
+    const el = managed.element;
+    const view = this.doc.defaultView;
+
+    if (managed.ancestorsDirty) {
+      const ancestors: HTMLElement[] = [];
+      if (view && typeof view.getComputedStyle === 'function') {
+        let isFixed = false;
+        try {
+          isFixed = view.getComputedStyle(el).position === 'fixed';
+        } catch {
+          isFixed = false;
+        }
+        const HtmlEl = view.HTMLElement ?? HTMLElement;
+        let cur: Element | null = getComposedParentElement(el);
+        while (cur && cur !== this.doc.body && cur !== this.doc.documentElement) {
+          if (cur instanceof HtmlEl) {
+            let cs: CSSStyleDeclaration | null = null;
+            try {
+              cs = view.getComputedStyle(cur);
+            } catch {
+              cs = null;
+            }
+            if (cs) {
+              if (!isFixed || isFixedContainingBlock(cs)) {
+                if (
+                  isClippingOverflow(cs.overflowX) ||
+                  isClippingOverflow(cs.overflowY)
+                ) {
+                  ancestors.push(cur);
+                }
+                if (isFixed && isFixedContainingBlock(cs)) {
+                  isFixed = false;
+                }
+              }
+            }
+          }
+          cur = getComposedParentElement(cur);
+        }
+      }
+      managed.clipAncestors = ancestors;
+      managed.ancestorsDirty = false;
+    }
+
+    const r = el.getBoundingClientRect();
+    managed.rectLeft = r.left;
+    managed.rectTop = r.top;
+    managed.rectWidth = r.width;
+    managed.rectHeight = r.height;
+
+    let cLeft = Math.max(0, r.left);
+    let cTop = Math.max(0, r.top);
+    let cRight = Math.min(this.vpWidth, r.right);
+    let cBottom = Math.min(this.vpHeight, r.bottom);
+
+    for (let i = 0; i < managed.clipAncestors.length; i++) {
+      const anc = managed.clipAncestors[i];
+      const ar = anc.getBoundingClientRect();
+      const padL = anc.clientLeft || 0;
+      const padT = anc.clientTop || 0;
+      const innerL = ar.left + padL;
+      const innerT = ar.top + padT;
+      const innerR =
+        anc.clientWidth > 0 ? innerL + anc.clientWidth : ar.right - padL;
+      const innerB =
+        anc.clientHeight > 0 ? innerT + anc.clientHeight : ar.bottom - padT;
+
+      if (innerL > cLeft) cLeft = innerL;
+      if (innerT > cTop) cTop = innerT;
+      if (innerR < cRight) cRight = innerR;
+      if (innerB < cBottom) cBottom = innerB;
+    }
+
+    managed.clipLeft = cLeft;
+    managed.clipTop = cTop;
+    managed.clipRight = cRight;
+    managed.clipBottom = cBottom;
+    managed.geometryDirty = false;
+  }
+
+  private ensureLoopRunning(): void {
+    if (this.rafId !== null || this.disposed || this.suspended || !this.config.enabled) {
+      return;
+    }
+    const win = this.doc.defaultView ?? globalThis;
+    const raf = win.requestAnimationFrame ?? globalThis.requestAnimationFrame;
+    if (typeof raf !== 'function') {
+      return;
+    }
+    const nowFn = (): number =>
+      win.performance && typeof win.performance.now === 'function'
+        ? win.performance.now()
+        : Date.now();
+    this.lastFrameTs = nowFn();
+
+    const tick = (now: number): void => {
+      if (this.disposed || this.suspended || !this.config.enabled) {
+        this.rafId = null;
+        this.smoothedFps = 0;
+        return;
+      }
+
+      const rawDt = Math.max(0.0005, (now - this.lastFrameTs) / 1000);
+      const dt = Math.min(rawDt, 0.1);
+      this.lastFrameTs = now;
+
+      const instFps = 1 / rawDt;
+      this.smoothedFps =
+        this.smoothedFps <= 0 ? instFps : this.smoothedFps * 0.85 + instFps * 0.15;
+
+      const alpha = 1 - Math.exp(-Math.max(1, this.config.damping) * dt);
+      this.currentX += (this.targetX - this.currentX) * alpha;
+      this.currentY += (this.targetY - this.currentY) * alpha;
+
+      const envRate = this.targetEnvelope > this.envelope ? 14 : 9;
+      const envAlpha = 1 - Math.exp(-envRate * dt);
+      this.envelope += (this.targetEnvelope - this.envelope) * envAlpha;
+
+      if (this.envelope <= 0.002 && this.targetEnvelope === 0) {
+        this.envelope = 0;
+        this.clearOverlay();
+        this.rafId = null;
+        this.smoothedFps = 0;
+        return;
+      }
+
+      this.renderFrame();
+
+      const posConverged =
+        Math.hypot(this.targetX - this.currentX, this.targetY - this.currentY) < 0.08;
+      const envConverged = Math.abs(this.targetEnvelope - this.envelope) < 0.002;
+
+      if (posConverged && envConverged) {
+        this.currentX = this.targetX;
+        this.currentY = this.targetY;
+        this.envelope = this.targetEnvelope;
+        if (this.envelope <= 0.001) {
+          this.clearOverlay();
+        } else {
+          this.renderFrame();
+        }
+        this.rafId = null;
+        this.smoothedFps = 0;
+        return;
+      }
+
+      this.rafId = raf.call(win, tick);
+    };
+
+    this.rafId = raf.call(win, tick);
+  }
+
+  private stopLoop(): void {
+    if (this.rafId !== null) {
+      const win = this.doc.defaultView ?? globalThis;
+      const caf = win.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
+      if (typeof caf === 'function') {
+        caf.call(win, this.rafId);
+      }
+      this.rafId = null;
+    }
+    this.smoothedFps = 0;
+  }
+
+  private clearWebGL2Layer(layer: WebGL2LayerState | null): void {
+    if (!layer || layer.cleared) {
+      return;
+    }
+    const gl = layer.gl;
+    gl.disable(gl.SCISSOR_TEST);
+    gl.viewport(0, 0, this.fbWidth, this.fbHeight);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    layer.cleared = true;
+  }
+
+  private clearOverlay(): void {
+    this.visibleLitSurfaces = 0;
+    if (this.backend === 'webgl2') {
+      this.clearWebGL2Layer(this.dodgeLayer);
+      this.clearWebGL2Layer(this.rimLayer);
+    } else if (this.backend === 'canvas2d' && this.ctx2dFallback && !this.fallbackCleared) {
+      this.ctx2dFallback.clearRect(0, 0, this.fbWidth, this.fbHeight);
+      this.fallbackCleared = true;
+    }
+  }
+
+  private renderFrame(): void {
+    if (
+      this.suspended ||
+      !this.config.enabled ||
+      this.envelope <= 0.001 ||
+      this.surfaces.size === 0
+    ) {
+      this.clearOverlay();
+      return;
+    }
+
+    this.ensureBackend();
+    this.syncViewportMetrics();
+    this.refreshOrderedSurfaces();
+
+    const forceRefreshAll = this.allGeometryDirty;
+    this.allGeometryDirty = false;
+
+    const r = this.config.radius * 1.45;
+    const lx = this.currentX;
+    const ly = this.currentY;
+
+    // Collect visible, in-range surfaces in back-to-front order (0 DOM reads when clean!)
+    const candidates: ManagedLightSurface[] = [];
+    for (let i = 0; i < this.orderedSurfaces.length; i++) {
+      const managed = this.orderedSurfaces[i];
+      const desc = managed.descriptor;
+      if (
+        !desc.enabled ||
+        desc.culledByViewport ||
+        desc.localWidth < 2 ||
+        desc.localHeight < 2 ||
+        !managed.element.isConnected
+      ) {
+        continue;
+      }
+
+      if (forceRefreshAll || managed.geometryDirty) {
+        this.refreshSurfaceGeometry(managed);
+      }
+
+      if (
+        managed.rectWidth < 1 ||
+        managed.rectHeight < 1 ||
+        managed.clipRight - managed.clipLeft < 1 ||
+        managed.clipBottom - managed.clipTop < 1
+      ) {
+        continue;
+      }
+
+      if (
+        lx < managed.rectLeft - r ||
+        lx > managed.rectLeft + managed.rectWidth + r ||
+        ly < managed.rectTop - r ||
+        ly > managed.rectTop + managed.rectHeight + r
+      ) {
+        continue;
+      }
+
+      candidates.push(managed);
+    }
+
+    if (candidates.length === 0) {
+      this.clearOverlay();
+      return;
+    }
+
+    if (this.backend === 'webgl2' && this.rimLayer) {
+      const useDodge = this.config.volumetricDodge > 0.001 && this.dodgeLayer !== null;
+      if (useDodge && this.dodgeLayer) {
+        this.renderLayerWebGL2(this.dodgeLayer, candidates, 1);
+      } else {
+        this.clearWebGL2Layer(this.dodgeLayer);
+      }
+      this.renderLayerWebGL2(this.rimLayer, candidates, 0);
+      this.visibleLitSurfaces = candidates.length;
+      return;
+    }
+
+    if (this.backend === 'canvas2d' && this.ctx2dFallback) {
+      this.renderCandidatesCanvas2D(candidates);
+      this.visibleLitSurfaces = candidates.length;
+      return;
+    }
+
+    this.visibleLitSurfaces = 0;
+  }
+
+  private ensureSurfaceTextureOnLayer(
+    layer: WebGL2LayerState,
+    managed: ManagedLightSurface
+  ): WebGLTexture | null {
+    const desc = managed.descriptor;
+    const key =
+      `${desc.quantizedWidth}x${desc.quantizedHeight}` +
+      `:r${desc.cornerRadius.toFixed(1)}:n${desc.squircleExponent.toFixed(2)}` +
+      `:b${desc.bevelWidth.toFixed(1)}:${serializeShapeKey(desc.shape)}` +
+      `:${serializeExcludeRectsKey(desc.excludeRects)}`;
+
+    const existing = layer.surfaceTextures.get(managed.element);
+    if (existing && existing.normalKey === key) {
+      return existing.texture;
+    }
+
+    const buf = getPointLightNormalBuffer({
+      width: desc.quantizedWidth,
+      height: desc.quantizedHeight,
+      cornerRadius: desc.cornerRadius,
+      squircleExponent: desc.squircleExponent,
+      bevelWidth: desc.bevelWidth,
+      shape: desc.shape,
+      excludeRects: desc.excludeRects,
+    });
+    managed.normalKey = key;
+    managed.sdfRangePx = buf.sdfRangePx;
+    managed.zeroLevel = buf.zeroLevel;
+
+    const gl = layer.gl;
+    let tex = existing?.texture ?? null;
+    if (!tex) {
+      tex = gl.createTexture();
+      if (!tex) {
+        return null;
+      }
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    } else {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+    }
+
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      buf.width,
+      buf.height,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      buf.data
+    );
+    gl.bindTexture(gl.TEXTURE_2D, null);
+
+    layer.surfaceTextures.set(managed.element, { texture: tex, normalKey: key });
+    return tex;
+  }
+
+  private bindAnalyticalShapeUniforms(
+    gl: WebGL2RenderingContext,
+    uniforms: UniformLocations,
+    managed: ManagedLightSurface
+  ): boolean {
+    const desc = managed.descriptor;
+    const shape = desc.shape;
+    if (!shape || shape.kind === 'rect') {
+      gl.uniform1i(uniforms.uShapeKind, 0);
+      gl.uniform1i(uniforms.uExcludeCount, 0);
+      return false;
+    }
+
+    const excludeList = desc.excludeRects ?? [];
+    if (excludeList.length > MAX_ANALYTICAL_EXCLUDE_RECTS) {
+      gl.uniform1i(uniforms.uShapeKind, 0);
+      gl.uniform1i(uniforms.uExcludeCount, 0);
+      return false;
+    }
+
+    const w = Math.max(1, managed.rectWidth);
+    const h = Math.max(1, managed.rectHeight);
+    const nExp = clamp(desc.squircleExponent, 2, 8);
+    const effBevel = computeEffectiveBevelWidth(w, h, desc.bevelWidth, shape);
+
+    if (shape.kind === 'hollow-rect') {
+      const g = resolveHollowGeometry(
+        w,
+        h,
+        desc.cornerRadius,
+        shape.inset,
+        shape.innerCornerRadius
+      );
+      const outSpan = computeSquircleCornerSpan(w, h, desc.cornerRadius, nExp);
+      const inSpan = computeSquircleCornerSpan(g.holeW, g.holeH, g.innerCornerRadius, nExp);
+
+      gl.uniform1i(uniforms.uShapeKind, 1);
+      gl.uniform4f(uniforms.uShapeParams0, g.holeX, g.holeY, g.holeW, g.holeH);
+      gl.uniform4f(uniforms.uShapeParams1, outSpan, inSpan, nExp, effBevel);
+      gl.uniform2f(uniforms.uShapeFlip, 0, 0);
+    } else {
+      const g = resolveLPanelGeometry(
+        w,
+        h,
+        desc.cornerRadius,
+        nExp,
+        shape.orientation,
+        shape.armWidth,
+        shape.armHeight,
+        shape.innerCornerRadius
+      );
+      gl.uniform1i(uniforms.uShapeKind, 2);
+      gl.uniform4f(uniforms.uShapeParams0, g.armW, g.armH, g.notchH, g.innerFilletSpan);
+      gl.uniform4f(uniforms.uShapeParams1, g.armCornerSpan, 0, nExp, effBevel);
+      gl.uniform2f(uniforms.uShapeFlip, g.flipX ? 1 : 0, g.flipY ? 1 : 0);
+    }
+
+    const exCount = excludeList.length;
+    gl.uniform1i(uniforms.uExcludeCount, exCount);
+    if (exCount > 0) {
+      const scaleX = w / Math.max(1, desc.localWidth);
+      const scaleY = h / Math.max(1, desc.localHeight);
+      const rectsBuf = new Float32Array(MAX_ANALYTICAL_EXCLUDE_RECTS * 4);
+      const radiiBuf = new Float32Array(MAX_ANALYTICAL_EXCLUDE_RECTS);
+      for (let i = 0; i < exCount; i++) {
+        const ex = excludeList[i];
+        rectsBuf[i * 4] = ex.x * scaleX;
+        rectsBuf[i * 4 + 1] = ex.y * scaleY;
+        rectsBuf[i * 4 + 2] = Math.max(1, ex.width * scaleX);
+        rectsBuf[i * 4 + 3] = Math.max(1, ex.height * scaleY);
+        radiiBuf[i] = Math.max(0, (ex.radius ?? 0) * Math.min(scaleX, scaleY));
+      }
+      gl.uniform4fv(uniforms.uExcludeRects, rectsBuf);
+      gl.uniform1fv(uniforms.uExcludeRadii, radiiBuf);
+    }
+
+    return true;
+  }
+
+  private renderLayerWebGL2(
+    layer: WebGL2LayerState,
+    candidates: ManagedLightSurface[],
+    role: 0 | 1
+  ): void {
+    const gl = layer.gl;
+    const uniforms = layer.uniforms;
+
+    if (layer.lutDirty) {
+      gl.bindTexture(gl.TEXTURE_2D, layer.lutTexture);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        LUT_WIDTH,
+        LUT_HEIGHT,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        this.lutBytes
+      );
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      layer.lutDirty = false;
+    }
+
+    gl.disable(gl.SCISSOR_TEST);
+    gl.viewport(0, 0, this.fbWidth, this.fbHeight);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    gl.useProgram(layer.program);
+    gl.bindVertexArray(layer.vao);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, layer.lutTexture);
+    gl.uniform1i(uniforms.uLutTex, 1);
+
+    const effectiveDodge =
+      this.dodgeLayer !== null ? this.config.volumetricDodge : 0;
+
+    gl.uniform2f(uniforms.uViewportSize, this.vpWidth, this.vpHeight);
+    gl.uniform2f(uniforms.uLightPos, this.currentX, this.currentY);
+    gl.uniform1f(uniforms.uLightZ, this.config.zHeight);
+    gl.uniform1f(uniforms.uLightRadius, this.config.radius);
+    gl.uniform1f(uniforms.uIntensity, this.config.intensity * this.envelope);
+    gl.uniform1f(uniforms.uBevelSpecular, this.config.bevelSpecular);
+    gl.uniform1f(uniforms.uRoughness, this.config.bevelRoughness);
+    gl.uniform1f(uniforms.uFrostedScatter, this.config.frostedScatter);
+    gl.uniform1f(uniforms.uRimWidth, this.config.rimWidth);
+    gl.uniform1f(uniforms.uOrthogonalDim, this.config.orthogonalDim);
+    gl.uniform1f(uniforms.uVolumetricDodge, effectiveDodge);
+    gl.uniform1f(
+      uniforms.uSectorRotRad,
+      (this.config.sectorRotationDeg * Math.PI) / 180
+    );
+
+    gl.enable(gl.BLEND);
+    gl.enable(gl.SCISSOR_TEST);
+
+    const drawnBoxes: ScreenBox[] = [];
+    const dpr = this.dpr;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const managed = candidates[i];
+      const shapeKind = managed.descriptor.shape?.kind ?? 'rect';
+      const isNonConvex = shapeKind === 'l-panel' || shapeKind === 'hollow-rect';
+
+      const scX = Math.max(0, Math.floor(managed.clipLeft * dpr));
+      const scRight = Math.min(this.fbWidth, Math.ceil(managed.clipRight * dpr));
+      const scTopCss = Math.max(0, Math.floor(managed.clipTop * dpr));
+      const scBotCss = Math.min(this.fbHeight, Math.ceil(managed.clipBottom * dpr));
+      const scW = scRight - scX;
+      const scH = scBotCss - scTopCss;
+      if (scW <= 0 || scH <= 0) {
+        continue;
+      }
+
+      const useAnalytical = this.bindAnalyticalShapeUniforms(gl, uniforms, managed);
+      if (useAnalytical) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, layer.lutTexture);
+        gl.uniform1i(uniforms.uNormalTex, 0);
+        gl.uniform1f(uniforms.uSdfRangePx, 6.0);
+        gl.uniform1f(uniforms.uZeroLevel, 128 / 255);
+      } else {
+        const normalTex = this.ensureSurfaceTextureOnLayer(layer, managed);
+        if (!normalTex) {
+          continue;
+        }
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, normalTex);
+        gl.uniform1i(uniforms.uNormalTex, 0);
+        gl.uniform1f(uniforms.uSdfRangePx, managed.sdfRangePx);
+        gl.uniform1f(uniforms.uZeroLevel, managed.zeroLevel);
+      }
+
+      // Non-convex frames (`l-panel`, `hollow-rect`) use localized collimation = 0 so local
+      // cursor rays illuminate inner walls and 270-deg reflex fillets crisply without bbox-center dimming.
+      gl.uniform1f(uniforms.uCollimation, isNonConvex ? 0.0 : this.config.collimation);
+
+      const scY = this.fbHeight - scBotCss;
+      gl.scissor(scX, scY, scW, scH);
+
+      gl.uniform4f(
+        uniforms.uQuadRect,
+        managed.rectLeft,
+        managed.rectTop,
+        managed.rectWidth,
+        managed.rectHeight
+      );
+
+      const curBox: ScreenBox = {
+        left: managed.clipLeft,
+        top: managed.clipTop,
+        right: managed.clipRight,
+        bottom: managed.clipBottom,
+      };
+
+      if (role === 0) {
+        let overlapsLower = false;
+        for (let j = 0; j < drawnBoxes.length; j++) {
+          if (boxesOverlap(curBox, drawnBoxes[j])) {
+            overlapsLower = true;
+            break;
+          }
+        }
+
+        // Upper-card SDF occlusion pass on normal canvas: suppresses lower card's hairline rim & dim
+        // beneath overlapping upper popovers without introducing alpha bleed.
+        if (overlapsLower) {
+          gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
+          gl.uniform1i(uniforms.uRenderRole, 2);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+        }
+
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.uniform1i(uniforms.uRenderRole, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        drawnBoxes.push(curBox);
+      } else {
+        // Color-dodge canvas: premultiplied SRC_OVER naturally lets upper surfaces overwrite lower
+        // surfaces' volumetric dodge values in a single draw call!
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.uniform1i(uniforms.uRenderRole, 1);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      }
+    }
+
+    // Clear opaque non-glass host occluder rects (dialogs/modals) on both dodge & rim layers
+    if (this.occluderRects.length > 0) {
+      gl.clearColor(0, 0, 0, 0);
+      for (let i = 0; i < this.occluderRects.length; i++) {
+        const occ = this.occluderRects[i];
+        const ox = Math.max(0, Math.floor(occ.left * dpr));
+        const oRight = Math.min(this.fbWidth, Math.ceil(occ.right * dpr));
+        const oTopCss = Math.max(0, Math.floor(occ.top * dpr));
+        const oBotCss = Math.min(this.fbHeight, Math.ceil(occ.bottom * dpr));
+        const ow = oRight - ox;
+        const oh = oBotCss - oTopCss;
+        if (ow <= 0 || oh <= 0) {
+          continue;
+        }
+        const oy = this.fbHeight - oBotCss;
+        gl.scissor(ox, oy, ow, oh);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+    }
+
+    gl.disable(gl.SCISSOR_TEST);
+    gl.bindVertexArray(null);
+    layer.cleared = false;
+  }
+
+  private renderCandidatesCanvas2D(candidates: ManagedLightSurface[]): void {
+    const ctx = this.ctx2dFallback!;
+    ctx.clearRect(0, 0, this.fbWidth, this.fbHeight);
+
+    const fallbackHex =
+      this.config.colorMode === 'sectoral' && this.config.sectorStops.length > 0
+        ? this.config.sectorStops[0].color
+        : this.config.solidColor;
+    const [cr, cg, cb] = parseHexColorRgb(fallbackHex);
+    const peakAlpha = clamp(
+      this.config.intensity * this.envelope * 0.26,
+      0,
+      0.85
+    );
+    const dpr = this.dpr;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const managed = candidates[i];
+      const desc = managed.descriptor;
+      const buf = getPointLightNormalBuffer({
+        width: desc.quantizedWidth,
+        height: desc.quantizedHeight,
+        cornerRadius: desc.cornerRadius,
+        squircleExponent: desc.squircleExponent,
+        bevelWidth: desc.bevelWidth,
+        shape: desc.shape,
+        excludeRects: desc.excludeRects,
+      });
+
+      const temp = this.doc.createElement('canvas');
+      temp.width = buf.width;
+      temp.height = buf.height;
+      let tctx: CanvasRenderingContext2D | null = null;
+      try {
+        tctx = temp.getContext('2d');
+      } catch {
+        tctx = null;
+      }
+      if (!tctx) {
+        continue;
+      }
+      const img = tctx.createImageData(buf.width, buf.height);
+      const span = 2 * buf.sdfRangePx;
+      for (let p = 0; p < buf.data.length; p += 4) {
+        const depth = (buf.data[p + 3] / 255 - buf.zeroLevel) * span;
+        const mask = clamp(depth / 0.85 + 0.5, 0, 1);
+        img.data[p] = 255;
+        img.data[p + 1] = 255;
+        img.data[p + 2] = 255;
+        img.data[p + 3] = Math.round(mask * 255);
+      }
+      tctx.putImageData(img, 0, 0);
+
+      const lx =
+        ((this.currentX - managed.rectLeft) / Math.max(1, managed.rectWidth)) *
+        buf.width;
+      const ly =
+        ((this.currentY - managed.rectTop) / Math.max(1, managed.rectHeight)) *
+        buf.height;
+      const rad =
+        (this.config.radius /
+          Math.max(1, Math.max(managed.rectWidth, managed.rectHeight))) *
+        Math.max(buf.width, buf.height);
+
+      tctx.globalCompositeOperation = 'source-in';
+      const grad = tctx.createRadialGradient(lx, ly, 0, lx, ly, Math.max(4, rad));
+      grad.addColorStop(0, `rgba(${cr}, ${cg}, ${cb}, ${peakAlpha.toFixed(3)})`);
+      grad.addColorStop(1, `rgba(${cr}, ${cg}, ${cb}, 0)`);
+      tctx.fillStyle = grad;
+      tctx.fillRect(0, 0, buf.width, buf.height);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(
+        managed.clipLeft * dpr,
+        managed.clipTop * dpr,
+        (managed.clipRight - managed.clipLeft) * dpr,
+        (managed.clipBottom - managed.clipTop) * dpr
+      );
+      ctx.clip();
+      ctx.drawImage(
+        temp,
+        managed.rectLeft * dpr,
+        managed.rectTop * dpr,
+        managed.rectWidth * dpr,
+        managed.rectHeight * dpr
+      );
+      ctx.restore();
+    }
+
+    for (let i = 0; i < this.occluderRects.length; i++) {
+      const occ = this.occluderRects[i];
+      ctx.clearRect(
+        occ.left * dpr,
+        occ.top * dpr,
+        (occ.right - occ.left) * dpr,
+        (occ.bottom - occ.top) * dpr
+      );
+    }
+
+    this.fallbackCleared = false;
+  }
+}

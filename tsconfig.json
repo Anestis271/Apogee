@@ -15,6 +15,7 @@
     "paths": {
       "@apogee/protocol": ["packages/generated-types/src/index.ts"],
       "@apogee/kernel": ["packages/kernel/src/index.ts"],
+      "@apogee/soft-glass": ["packages/soft-glass/src/index.ts"],
       "@apogee/ui-kit": ["packages/ui-kit/src/index.tsx"]
     }
   },

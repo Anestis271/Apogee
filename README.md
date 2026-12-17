@@ -9,17 +9,17 @@
 ## Core Philosophy
 
 1. **100% Local & Offline-First**: Zero third-party AI APIs, zero outbound LLM proxies, zero API key vaults.
-2. **Native Geometry, Elevated Optics & Materiality**: Respects Antigravity's native geometry (radii, sizing, layout rhythm) while upgrading **Palette**, **Full-Bleed Stage Background** (static/video/Wallpaper Engine/onboarding ambient glow/character sea ripple), **Dual-Zone Materiality** (independent opacity & blur for Canvas Well vs. Chrome Shell), **OKLCH Adaptive Colors**, and **Variable Font Typography** (`Maple Mono` monospace + `Noto Sans SC` VF on Win/Linux + native `PingFang SC` on macOS).
+2. **Native Geometry, Soft Glass & Adaptive Optics**: Preserves Antigravity's native geometry (radii, sizing, layout rhythm) while upgrading **Palette**, **Full-Bleed Stage Background** (static/video/Wallpaper Engine/onboarding ambient glow/character sea ripple), **Soft Glass Materiality (`@apogee/soft-glass`)** (four-plane architecture: full-bleed Stage, Region A L-panel chrome glass, native-geometry Soft Glass surfaces + Shadow DOM Console with locked optical defaults and strict non-nesting, and a top-most WebGL2 `GlassPointLightEngine` with `0 FPS` idle sleep), **Out-of-Process Rust OKLCH Adaptive Colors & Point-Light Stops**, and **Variable Font Typography** (`Maple Mono` monospace + `Noto Sans SC` VF on Win/Linux + native `PingFang SC` on macOS).
 3. **Single Native Binary Core (Zero Node.js Runtime Dependency)**: One Rust daemon (`apogee-daemon`, ~8–15 MiB RSS) manages multi-target CDP attachment (Primary workbench + isolated Sub-Panels like Swarm UI), authenticated loopback HTTP/WS gateway, telemetry, pure-Rust Git inline diff (`similar`, with `gix` HEAD planned for M3), and native sidecar lifecycle via Antigravity's `sidecar.json`.
-4. **True Process & Runtime Isolation (`0 FPS` Suspension)**: Heavy visual/media work (`apogee-wallpaper`) runs in an **isolated OS child process** (`0 B` RAM and `0%` CPU when off) and drops immediately to **`0 FPS`** during streaming, scrolling, blur, or hide via `PerfGovernor`.
-5. **Restrained 90% / Delightful 10%**: Quiet, distraction-free everyday workspace paired with tactile micro-moments (e.g., Reasoning Effort detent slider, smooth caret, streaming ink fade, optional pixel companion). Explicitly excludes Context Vial and 3D Keyboard Model Picker.
+4. **True Process & Runtime Isolation (`0 FPS` Suspension)**: Heavy visual/media work and OKLCH palette extraction (`apogee-wallpaper`) run in an **isolated OS child process** (`0 B` RAM and `0%` CPU when off, zero renderer pixel readbacks), and dynamic stages drop immediately to **`0 FPS`** during streaming, scrolling, blur, or hide via `PerfGovernor`.
+5. **Restrained 90% / Delightful 10%**: Quiet, distraction-free everyday workspace paired with tactile micro-moments (e.g., cursor-tracked Soft Glass bevel light, Reasoning Effort detent slider, smooth caret, streaming ink fade, optional pixel companion). Explicitly excludes Context Vial and 3D Keyboard Model Picker.
 
 ---
 
 ## Documentation
 
-- [Architecture & Protocol Specification](./docs/ARCHITECTURE.md) ([中文版](./docs/ARCHITECTURE.zh-CN.md)) — system topology, multi-target CDP, dual-zone decoupled backdrops, `PerfGovernor`, OKLCH adaptive color pipeline, invariants, and Milestones 1–4.
-- [Visual Design System](./docs/DESIGN_SYSTEM.md) ([中文版](./docs/DESIGN_SYSTEM.zh-CN.md)) — native geometry inheritance, dual-zone materiality (Zone A Canvas Well vs. Zone B Chrome Shell), Stage sources, adaptive color corridors, and Variable Font typography spec.
+- [Architecture & Protocol Specification](./docs/ARCHITECTURE.md) ([中文版](./docs/ARCHITECTURE.zh-CN.md)) — system topology, multi-target CDP, Soft Glass four-plane architecture (`@apogee/soft-glass`), `PerfGovernor`, out-of-process Rust OKLCH adaptive color/light pipeline, protocol schema v3, invariants, and Milestones 1–4.
+- [Visual Design System](./docs/DESIGN_SYSTEM.md) ([中文版](./docs/DESIGN_SYSTEM.zh-CN.md)) — native geometry inheritance, Soft Glass materiality, locked optical defaults & minimal cursor-light controls, strict non-nesting rules, Stage sources, adaptive OKLCH color corridors, and Variable Font typography spec.
 - [AGENTS.md](./AGENTS.md) — operating constitution for AI coding agents (English-first SSOT reading, bilingual sync rule, invariants, and clean-context adversarial testing discipline).
 
 ---

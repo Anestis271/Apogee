@@ -1,5 +1,5 @@
 /*
- * Apogee Console (远地点控制中心) — Native Geometry Inherited Shadow DOM Rail
+ * Apogee Console (远地点控制中心) — Native Geometry Inherited Shadow DOM Soft Glass Rail
  */
 
 .ap-trigger {
@@ -62,20 +62,25 @@
   app-region: no-drag;
 }
 
-:host([data-stage-active='1']) .ap-rail {
-  background: color-mix(
-    in srgb,
-    var(--ap-surface-1) calc(var(--ap-surface-opacity, 0.72) * 100%),
-    transparent
-  );
+/* Soft Glass active on Shadow DOM rail (refraction + bevel rim via @apogee/soft-glass) */
+.ap-rail[data-apogee-soft-glass='1'] {
+  background: color-mix(in srgb, var(--ap-surface-1) 24%, transparent);
+  border-color: transparent;
 }
 
-:host([data-stage-active='1'][data-surface-blur-active='1']) .ap-rail {
-  backdrop-filter: blur(var(--ap-surface-blur, 12px)) saturate(1.12);
+.ap-rail[data-apogee-soft-glass='1'] .ap-input,
+.ap-rail[data-apogee-soft-glass='1'] .ap-source-chip,
+.ap-rail[data-apogee-soft-glass='1'] .ap-light-chip {
+  background: color-mix(in srgb, var(--ap-surface-0) 42%, transparent);
 }
 
-:host([data-stage-active='1']:not([data-surface-blur-active='1'])) .ap-rail {
-  backdrop-filter: none;
+.ap-rail[data-apogee-soft-glass='1'] .ap-source-chip[aria-pressed='true'],
+.ap-rail[data-apogee-soft-glass='1'] .ap-light-chip[aria-pressed='true'] {
+  background: var(--ap-accent-muted);
+}
+
+.ap-rail[data-apogee-soft-glass='1'] .ap-statusbar {
+  background: color-mix(in srgb, var(--ap-surface-0) 36%, transparent);
 }
 
 .ap-header {
@@ -158,7 +163,7 @@
   overflow-y: auto;
 }
 
-/* Compact segmented variant for 4-5 concise options (e.g. Palette / Stage Source) */
+/* Compact segmented variant for 4-5 concise options (e.g. Palette) */
 .ap-seg-wrap .ap-seg-btn {
   padding: 4px 4px;
   font-size: calc(var(--ap-font-size, 13px) - 2px);
@@ -231,6 +236,41 @@
 
 .ap-input:focus {
   border-color: var(--ap-accent);
+}
+
+.ap-light-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 4px 0 6px;
+}
+
+.ap-light-chip {
+  appearance: none;
+  min-height: var(--ap-ctrl-height, 28px);
+  padding: 4px 6px;
+  border: 1px solid var(--ap-hairline-strong);
+  border-radius: var(--ap-radius-ctrl, 6px);
+  background: var(--ap-surface-0);
+  color: var(--ap-ink-muted);
+  font-family: var(--ap-font-sans);
+  font-size: calc(var(--ap-font-size, 13px) - 1.5px);
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.ap-light-chip:hover {
+  color: var(--ap-ink-primary);
+  background: var(--ap-surface-hover);
+}
+
+.ap-light-chip[aria-pressed='true'] {
+  border-color: var(--ap-accent);
+  background: var(--ap-accent-muted);
+  color: var(--ap-accent);
+  font-weight: 600;
 }
 
 .ap-source-grid {

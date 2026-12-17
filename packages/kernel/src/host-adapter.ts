@@ -40,19 +40,49 @@ export interface HostGeometryTokens {
   readonly fontMono: string;
 }
 
-export interface CornerRadii {
-  readonly tl: number;
-  readonly tr: number;
-  readonly br: number;
-  readonly bl: number;
+export interface RegionAFrame {
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly sidebarWidth: number;
+  readonly titlebarHeight: number;
+  readonly innerCornerRadius: number;
 }
 
-export interface ZoneABounds {
-  readonly rects: BoxRect[];
-  readonly rectRadii?: readonly CornerRadii[];
-  readonly insetRadiusPx: number;
-  readonly composerFloatsOverWell: boolean;
-  readonly wellElements: HTMLElement[];
+export interface RegionBBorderTargets {
+  readonly insetShells: HTMLElement[];
+  readonly bodies: HTMLElement[];
+}
+
+export interface ComposerParts {
+  readonly outer: HTMLElement | null;
+  readonly card: HTMLElement | null;
+  readonly deviceProjectWrapper: HTMLElement | null;
+  readonly deviceProjectBar: HTMLElement | null;
+  readonly deviceProjectBarVisible: boolean;
+  readonly snowOverlay: HTMLElement | null;
+  readonly frostOverlay: HTMLElement | null;
+}
+
+export type SoftGlassTargetRole =
+  | 'composer'
+  | 'composer-context-bar'
+  | 'user-bubble'
+  | 'overview'
+  | 'menu'
+  | 'popover';
+
+export type SoftGlassMountMode = 'direct' | 'leaf-plate';
+
+export interface SoftGlassTargetDescriptor {
+  readonly element: HTMLElement;
+  readonly role: SoftGlassTargetRole;
+  readonly mountMode: SoftGlassMountMode;
+  readonly radiusPx: number;
+}
+
+export interface SidebarAccentTargets {
+  readonly accents: HTMLElement[];
+  readonly rowMasks: HTMLElement[];
 }
 
 export interface HostDiagnostics {
@@ -68,11 +98,11 @@ export interface HostDiagnostics {
 
 const tid = (id: string): string => `[data-testid="${id}"]`;
 const OWNED =
-  '[data-apogee-owned="1"],#apogee-stage-root,#apogee-bg-stage,#apogee-plane-well,#apogee-plane-shell,#apogee-console-root,#apogee-console-host';
+  '[data-apogee-owned="1"],#apogee-stage-root,#apogee-bg-stage,#apogee-region-a-glass,[data-apogee-glass-plate="1"],#apogee-console-root,#apogee-console-host';
 
 const SLOT_SELECTORS: Record<HostSlotId, string> = {
   shell: `.agy-shell,.agy-inset-shell,.monaco-workbench,${tid('workbench-shell')},#root>div`,
-  titleBar: `${tid('title-menu-bar')},.part.titlebar,header[role="banner"]`,
+  titleBar: `[data-main-content-header="true"],[data-main-content-header],${tid('title-menu-bar')},.part.titlebar,header[role="banner"]`,
   activityBar: `${tid('activity-bar')},.part.activitybar`,
   sidebar: `${tid('sidebar-split')},aside[data-testid*="sidebar"],.part.sidebar,nav[aria-label*="sidebar" i]`,
   auxiliaryBar: `${tid('sidecar-iframe-slot')},${tid('auxiliary-bar')},.part.auxiliarybar`,
@@ -96,92 +126,71 @@ const ROLE_SELECTORS: Record<HostRoleQuery, string> = {
 };
 
 const SHEET_SEL = '.agy-sheet';
+const INSET_SHELL_SEL = '.agy-inset-shell';
+const MAIN_HEADER_SEL = '[data-main-content-header="true"],[data-main-content-header]';
+const MAIN_BODY_SEL = '[data-main-content-body="true"],[data-main-content-body]';
+const REGION_B_BODY_SEL = `${MAIN_BODY_SEL},[data-side-panel-body]`;
+const SIDEBAR_NAV_SEL = 'div[role="navigation"].bg-sidebar,nav.bg-sidebar,[role="navigation"].bg-sidebar';
 const AUX_SPLIT_SEL = tid('aux-pane-split');
 const TITLEBAR_MORE_SEL = tid('titlebar-more-actions');
 const TITLEBAR_TOOLBAR_SEL = tid('pane-titlebar-toolbar');
-const TOP_RIGHT_ACTION_BTN_SEL = `${tid('toggle-maximize-pane')},${tid('toggle-aux-sidebar')}`;
+const TOP_RIGHT_ACTION_BTN_SEL = `${tid('toggle-aux-sidebar')},${tid('toggle-maximize-pane')}`;
 const WINDOW_CONTROLS_CHROME_SEL = `${tid('window-controls-reserve')},${tid('custom-window-controls')}`;
-const SIDEBAR_CHROME_PATCH_SEL = `.bg-sidebar,${tid('project-header')}`;
-const SIDEBAR_BACKDROP_BLOCKER_SEL = tid('conversation-list-sidebar');
+const BACKDROP_UNLOCK_SCROLLER_SEL = `${tid('conversation-view')},${tid('autoscroll-viewport')}`;
+const COMPOSER_OUTER_SEL = '.surface-composer';
+const COMPOSER_CARD_SEL = '.surface-composer-card';
+const COMPOSER_CONTEXT_BAR_SEL = tid('input-box-bottom-toolbar');
+const COMPOSER_SNOW_SEL = tid('holiday-snow-overlay');
+const COMPOSER_FROST_SEL = tid('holiday-frost-overlay');
+const USER_BUBBLE_SEL = tid('user-message-bubble');
+const OVERVIEW_HOST_SEL = [
+  tid('overview-panel-host-sibling'),
+  tid('overview-panel-host-gutter'),
+  tid('overview-panel-host-overlay'),
+].join(',');
+const OVERVIEW_PANEL_SEL = tid('overview-panel');
+const OVERVIEW_CARD_SEL = `${tid('overview-panel-overview-card')},${tid('overview-panel-host-header')}`;
+const MENU_POPUP_SEL = [
+  '[role="menu"].agy-overlay',
+  `[role="menu"]${tid('permissions-menu')}`,
+  '[data-base-ui-portal] [role="menu"]',
+  '[data-radix-portal] [role="menu"]',
+  '[data-floating-ui-portal] [role="menu"]',
+].join(',');
+const POPOVER_POPUP_SEL = '[data-popover-popup].agy-overlay,[data-popover-popup]';
+const PORTAL_ROOT_SEL = `[data-base-ui-portal],[data-radix-portal],[data-floating-ui-portal],${tid('modal-root')}`;
+const SIDEBAR_ACCENT_SEL = [
+  `${tid('conversation-row-sidebar')}[data-selected="true"]`,
+  `${tid('conversation-row-sidebar')}[data-active="true"]`,
+  `${tid('conversation-row-sidebar')}[aria-current="page"]`,
+  tid('new-conversation-button'),
+].join(',');
 const ROW_MASK_OVERLAY_SEL = [
   `${tid('conversation-row-sidebar')} .agy-row-actions`,
   `${tid('conversation-row-sidebar')} .agy-row-shortcut-badge`,
   `${tid('conversation-row-sidebar')} ${tid('sidebar-row-shortcut-badge')}`,
   `${tid('conversation-row-history')} .agy-row-actions`,
 ].join(',');
-const ELEVATED_POPOVER_SEL = '[role="menu"],[role="listbox"]';
-const PORTAL_ROOT_SEL = `[data-base-ui-portal],[data-radix-portal],[data-floating-ui-portal],${tid('modal-root')}`;
-const PRIMARY_SURFACE_CARD_SEL = [
-  '.surface-composer-card',
-  tid('new-conversation-button'),
-  `${tid('conversation-row-sidebar')}[data-selected="true"]`,
-  `${tid('conversation-row-sidebar')}[data-active="true"]`,
-  `${tid('conversation-row-sidebar')}[aria-current="page"]`,
-  tid('user-message-bubble'),
-  '.agy-user-bubble',
-  `${tid('user-message')}:not(:has(${tid('user-message-bubble')},.agy-user-bubble))`,
-  tid('message-card'),
-  tid('artifact-card'),
-  tid('tool-call-card'),
-  '.surface-card',
-  `${tid('modal-root')} > div`,
-  '[role="dialog"]',
-  '[role="menu"]',
-  '[role="listbox"]',
+const CANVAS_BACKDROP_STATIC_SEL = [
+  '.agy-shell',
+  '.agy-inset-shell',
+  '.agy-sheet',
+  MAIN_BODY_SEL,
+  '[data-side-panel-body]',
+  MAIN_HEADER_SEL,
+  SIDEBAR_NAV_SEL,
+  tid('conversation-view'),
+  `${tid('conversation-view')} .bg-background`,
+  tid('autoscroll-viewport'),
+  tid('overview-panel-host'),
 ].join(',');
-const SUBPANEL_SURFACE_CARD_SEL = [
-  '.o2-goal',
-  '.o2-run',
-  '.o2-prog',
-  '.o2-th',
-  '.o2-lead',
-  '.o2-card',
-  '.o2-reel',
-  '.o2-stall',
-  '.hv-card',
-  '.gif-modal-card',
-  '.msg-card',
-  '.board-card',
-  tid('swarm-card'),
-  '.surface-card',
-  '[role="dialog"]',
-  '[role="menu"]',
-  '[role="listbox"]',
-].join(',');
+const PROJECT_HEADER_SEL = tid('project-header');
+const SIDEBAR_BG_PATCH_SEL = `.bg-sidebar,${PROJECT_HEADER_SEL}`;
+const MODAL_OCCLUDER_SEL = '[role="dialog"],[role="alertdialog"]';
 const STREAMING_TEXT_SEL = `${tid('planner-response-text')},.rendered-markdown,.prose,pre,code`;
-
 const STREAM_SEL = `${tid('input-cancel-button')},${tid('status-loading-spinner')},${tid('stop-generation-button')}`;
 const PROTECTED_SEL =
   'pre,code,textarea,input,[contenteditable]:not([contenteditable="false"]),.monaco-editor,.rendered-markdown,.prose';
-const CHROME_SLOTS: readonly HostSlotId[] = [
-  'titleBar',
-  'activityBar',
-  'sidebar',
-  'auxiliaryBar',
-  'statusBar',
-  'tabBar',
-  'composerFooter',
-];
-const BACKDROP_SLOTS: readonly HostSlotId[] = [
-  'shell',
-  'titleBar',
-  'sidebar',
-  'conversationViewport',
-  'auxiliaryBar',
-  'panel',
-  'statusBar',
-];
-const SWARM_SLOTS: readonly HostSlotId[] = ['swarmRoot', 'swarmSidebar', 'swarmBoard'];
-const LAYOUT_CONTAINER_TAGS = new Set([
-  'DIV',
-  'MAIN',
-  'SECTION',
-  'ASIDE',
-  'HEADER',
-  'FOOTER',
-  'NAV',
-  'ARTICLE',
-]);
 const PROTECTED_CONTROL_TAGS = new Set([
   'BUTTON',
   'INPUT',
@@ -195,9 +204,18 @@ const PROTECTED_CONTROL_TAGS = new Set([
   'VIDEO',
   'IFRAME',
 ]);
-const STAGE_CLEAR_PROTECTED_ANCESTOR_SEL =
-  'button,input,textarea,select,pre,code,[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[role="tooltip"],[role="button"],[contenteditable]:not([contenteditable="false"])';
-const CARD_OR_BUBBLE_SEL = `${ROLE_SELECTORS.cardSurface},${ROLE_SELECTORS.messageBubble},${PRIMARY_SURFACE_CARD_SEL},${SUBPANEL_SURFACE_CARD_SEL}`;
+const SCRIM_PROTECTED_ANCESTOR_SEL =
+  'button,input,textarea,select,pre,code,[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-popover-popup],[role="tooltip"],[role="button"],[contenteditable]:not([contenteditable="false"])';
+const CHROME_SLOTS: readonly HostSlotId[] = [
+  'titleBar',
+  'activityBar',
+  'sidebar',
+  'auxiliaryBar',
+  'statusBar',
+  'tabBar',
+  'composerFooter',
+];
+const SWARM_SLOTS: readonly HostSlotId[] = ['swarmRoot', 'swarmSidebar', 'swarmBoard'];
 
 const DEFAULT_FONT_SANS_WIN =
   "'Google Sans', 'Google Sans Text', 'Noto Sans SC', 'Noto Sans CJK SC', system-ui, sans-serif";
@@ -241,75 +259,6 @@ function parseFirstCornerPx(raw: string | null | undefined): number | null {
   const first = raw.trim().split(/[\s/]+/)[0];
   const parsed = parsePxValue(first);
   return parsed !== null && parsed >= 0 ? parsed : null;
-}
-
-function parseFourCornerRadii(style: CSSStyleDeclaration | null): {
-  radii: CornerRadii;
-  hasAnyPositive: boolean;
-  sawExplicitZero: boolean;
-} {
-  if (!style) {
-    return { radii: { tl: 0, tr: 0, br: 0, bl: 0 }, hasAnyPositive: false, sawExplicitZero: false };
-  }
-
-  let tl = parseFirstCornerPx(style.borderTopLeftRadius);
-  let tr = parseFirstCornerPx(style.borderTopRightRadius);
-  let br = parseFirstCornerPx(style.borderBottomRightRadius);
-  let bl = parseFirstCornerPx(style.borderBottomLeftRadius);
-
-  if (tl === null && tr === null && br === null && bl === null && style.borderRadius) {
-    const horiz = style.borderRadius.split('/')[0] ?? '';
-    const tokens = horiz
-      .trim()
-      .split(/\s+/)
-      .map((t) => parsePxValue(t))
-      .filter((n): n is number => n !== null && n >= 0);
-    if (tokens.length === 1) {
-      tl = tr = br = bl = tokens[0];
-    } else if (tokens.length === 2) {
-      tl = br = tokens[0];
-      tr = bl = tokens[1];
-    } else if (tokens.length === 3) {
-      tl = tokens[0];
-      tr = bl = tokens[1];
-      br = tokens[2];
-    } else if (tokens.length >= 4) {
-      [tl, tr, br, bl] = tokens;
-    }
-  }
-
-  const parsedVals = [tl, tr, br, bl].filter((v): v is number => v !== null);
-  const sawExplicitZero = parsedVals.some((v) => v === 0);
-  const clamp = (v: number | null): number =>
-    v === null ? 0 : Number(Math.max(0, Math.min(32, v)).toFixed(2));
-  const radii: CornerRadii = {
-    tl: clamp(tl),
-    tr: clamp(tr),
-    br: clamp(br),
-    bl: clamp(bl),
-  };
-  const hasAnyPositive = radii.tl > 0 || radii.tr > 0 || radii.br > 0 || radii.bl > 0;
-  return { radii, hasAnyPositive, sawExplicitZero };
-}
-
-function rectsMatchWithin(a: BoxRect, b: BoxRect, eps = 2): boolean {
-  return (
-    Math.abs(a.left - b.left) <= eps &&
-    Math.abs(a.top - b.top) <= eps &&
-    Math.abs(a.width - b.width) <= eps &&
-    Math.abs(a.height - b.height) <= eps
-  );
-}
-
-function clampCornerRadiiToRect(radii: CornerRadii, rect: BoxRect): CornerRadii {
-  const maxR = Math.max(0, Math.min(32, rect.width / 2, rect.height / 2));
-  const c = (v: number) => Number(Math.max(0, Math.min(maxR, v)).toFixed(2));
-  return {
-    tl: c(radii.tl),
-    tr: c(radii.tr),
-    br: c(radii.br),
-    bl: c(radii.bl),
-  };
 }
 
 function parseRadiusValues(style: CSSStyleDeclaration | null): number[] {
@@ -420,21 +369,6 @@ function isElementVisible(el: HTMLElement, style: CSSStyleDeclaration | null): b
   return true;
 }
 
-function rectContains(outer: BoxRect, inner: BoxRect, eps = 0.5): boolean {
-  return (
-    inner.left >= outer.left - eps &&
-    inner.top >= outer.top - eps &&
-    inner.left + inner.width <= outer.left + outer.width + eps &&
-    inner.top + inner.height <= outer.top + outer.height + eps
-  );
-}
-
-function rectsOverlap(a: BoxRect, b: BoxRect, eps = 1): boolean {
-  const overlapX = Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left);
-  const overlapY = Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top);
-  return overlapX > eps && overlapY > eps;
-}
-
 function parseAlphaComponent(raw: string): number {
   const trimmed = raw.trim();
   if (!trimmed) return 0;
@@ -497,7 +431,6 @@ function parseCssColorAlpha(raw: string | null | undefined): number {
     return 0;
   }
 
-  // Named opaque CSS colors (e.g. "black", "white")
   return /^[a-z]+$/.test(s) ? 1 : 0;
 }
 
@@ -509,6 +442,7 @@ function isOpaqueOrNearOpaque(style: CSSStyleDeclaration | null): boolean {
 export class HostAdapter {
   private readonly doc: Document;
   private readonly cache = new Map<HostSlotId, WeakRef<HTMLElement>>();
+  private readonly nativeRadiusCache = new WeakMap<HTMLElement, number>();
 
   constructor(doc: Document = document) {
     this.doc = doc;
@@ -608,6 +542,67 @@ export class HostAdapter {
     }
   }
 
+  private isVisibleInTree(el: HTMLElement, maxAncestorCheck = 5): boolean {
+    if (!el.isConnected) return false;
+    let cur: HTMLElement | null = el;
+    for (let depth = 0; depth <= maxAncestorCheck && cur; depth += 1) {
+      if (cur === this.doc.body || cur === this.doc.documentElement) break;
+      const st = this.safeComputedStyle(cur);
+      if (!isElementVisible(cur, st)) return false;
+      cur = cur.parentElement;
+    }
+    return true;
+  }
+
+  private hasActiveLayoutEngine(): boolean {
+    if (this.doc.body && safeRect(this.doc.body) !== null) return true;
+    const shell = this.getSlot('shell');
+    return shell !== null && safeRect(shell) !== null;
+  }
+
+  private sampleNativeRadiusPx(
+    el: HTMLElement,
+    fallbackPx: number,
+    rect: BoxRect | null
+  ): number {
+    const cached = this.nativeRadiusCache.get(el);
+    if (cached !== undefined) {
+      if (rect) {
+        const maxR = Math.max(0, Math.min(rect.width / 2, rect.height / 2));
+        return Number(Math.min(cached, maxR).toFixed(2));
+      }
+      return cached;
+    }
+
+    const st = this.safeComputedStyle(el);
+    let sampled: number | null = null;
+    if (st) {
+      sampled =
+        parseFirstCornerPx(st.borderTopLeftRadius) ??
+        parseFirstCornerPx(st.borderTopRightRadius) ??
+        parseFirstCornerPx(st.borderRadius);
+    }
+
+    // Avoid mistaking Soft Glass's temporary inline `border-radius: 0px` for native radius.
+    const isAlreadyGlass =
+      el.getAttribute('data-apogee-glass-attached') === '1' ||
+      el.hasAttribute('data-apogee-glass-role');
+    if ((sampled === null || (sampled === 0 && isAlreadyGlass)) && fallbackPx > 0) {
+      sampled = fallbackPx;
+    }
+
+    const raw = sampled !== null && Number.isFinite(sampled) ? Math.max(0, sampled) : fallbackPx;
+    const clamped = Math.min(raw, 48);
+    if (!isAlreadyGlass || raw > 0) {
+      this.nativeRadiusCache.set(el, clamped);
+    }
+    if (rect) {
+      const maxR = Math.max(0, Math.min(rect.width / 2, rect.height / 2));
+      return Number(Math.min(clamped, maxR).toFixed(2));
+    }
+    return Number(clamped.toFixed(2));
+  }
+
   private findFirstCodeElement(): HTMLElement | null {
     try {
       const roleHit = this.queryAllRole('codeBlock')[0];
@@ -619,6 +614,20 @@ export class HostAdapter {
     } catch {
       return null;
     }
+  }
+
+  private findSheetElement(): HTMLElement | null {
+    for (const el of this.doc.querySelectorAll<HTMLElement>(SHEET_SEL)) {
+      if (!el.closest(OWNED)) return el;
+    }
+    return null;
+  }
+
+  private findAuxSplitElement(): HTMLElement | null {
+    for (const el of this.doc.querySelectorAll<HTMLElement>(AUX_SPLIT_SEL)) {
+      if (!el.closest(OWNED)) return el;
+    }
+    return null;
   }
 
   /**
@@ -722,7 +731,6 @@ export class HostAdapter {
       for (const [el, st] of typoEntries) {
         const fs = parsePxValue(st?.fontSize);
         if (fs === null || fs < 10 || fs > 22) continue;
-        // Skip unstyled browser/DOM user-agent default (16px + default serif font).
         if (fs === 16 && !el?.style.fontSize && isUaDefaultFont(st?.fontFamily)) continue;
         fontSizePx = fs;
         break;
@@ -766,474 +774,130 @@ export class HostAdapter {
     }
   }
 
-  private findSheetElement(): HTMLElement | null {
-    for (const el of this.doc.querySelectorAll<HTMLElement>(SHEET_SEL)) {
-      if (!el.closest(OWNED)) return el;
-    }
-    return null;
-  }
-
-  private findAuxSplitElement(): HTMLElement | null {
-    for (const el of this.doc.querySelectorAll<HTMLElement>(AUX_SPLIT_SEL)) {
-      if (!el.closest(OWNED)) return el;
-    }
-    return null;
-  }
-
-  private getSheetClipRight(): number | null {
-    const sheet = this.findSheetElement();
-    if (sheet) {
-      const r = safeRect(sheet);
-      if (r && r.width > 0) return r.left + r.width;
-    }
-    return null;
-  }
-
-  private isOnScreenWithinClip(rect: BoxRect, clipRight: number | null): boolean {
-    if (clipRight !== null) {
-      if (rect.left >= clipRight - 4) return false;
-      if (rect.left + rect.width <= 4) return false;
-    }
-    return true;
-  }
-
   /**
-   * Finds the visible right-sidecar split column inside `[data-testid="aux-pane-split"]`,
-   * returning `null` when the sidecar is closed or slid offscreen outside `.agy-sheet`.
+   * Measures exact Region A L-panel frame dimensions for Plane 1 (`#apogee-region-a-glass`):
+   * viewport width/height, left sidebar arm width (`0` when closed), top titlebar arm height,
+   * and native inner corner fillet radius (`--card-radius`, default `12px`).
    */
-  private findVisibleRightSplitColumn(): { col: HTMLElement; rect: BoxRect } | null {
-    const split = this.findAuxSplitElement();
-    if (!split) return null;
-    const children = Array.from(split.children).filter(
-      (c): c is HTMLElement => c instanceof HTMLElement && !c.closest(OWNED)
-    );
-    if (children.length < 2) return null;
-
-    const clipRight = this.getSheetClipRight() ?? (() => {
-      const sr = safeRect(split);
-      return sr ? sr.left + sr.width : null;
-    })();
-
-    // Rightmost pane is typically the last child (ignoring thin 0-2px splitters).
-    for (let i = children.length - 1; i >= 1; i -= 1) {
-      const candidate = children[i];
-      const st = this.safeComputedStyle(candidate);
-      if (!isElementVisible(candidate, st)) continue;
-      const r = safeRect(candidate);
-      if (!r || r.width < 200 || r.height < 240) continue;
-      if (!this.isOnScreenWithinClip(r, clipRight)) continue;
-      return { col: candidate, rect: r };
-    }
-    return null;
-  }
-
-  /**
-   * Finds the content body container (below the ~46px header/tab strip) inside a split column.
-   */
-  private findColumnContentBody(col: HTMLElement, colRect: BoxRect): HTMLElement | null {
-    const composer = this.getSlot('composer');
-    const modalLayer = this.getSlot('modalLayer');
-    const queue: Array<{ el: HTMLElement; depth: number }> = [];
-    for (const child of Array.from(col.children)) {
-      if (child instanceof HTMLElement && !child.closest(OWNED)) {
-        queue.push({ el: child, depth: 1 });
-      }
-    }
-
-    let firstMatch: HTMLElement | null = null;
-    let visited = 0;
-    const MAX_VISITED = 120;
-    const MAX_DEPTH = 9;
-
-    while (queue.length > 0 && visited < MAX_VISITED) {
-      const next = queue.shift();
-      if (!next) break;
-      const { el, depth } = next;
-      visited += 1;
-
-      if (el.closest(OWNED)) continue;
-      if (PROTECTED_CONTROL_TAGS.has(el.tagName)) continue;
-      if (el.tagName === 'HEADER' || el.tagName === 'NAV' || el.tagName === 'FOOTER') continue;
-      if (composer && (el === composer || composer.contains(el))) continue;
-      if (modalLayer && (el === modalLayer || modalLayer.contains(el))) continue;
-
-      const st = this.safeComputedStyle(el);
-      if (!isElementVisible(el, st)) continue;
-      const r = safeRect(el);
-      if (!r) continue;
-
-      const belowTitlebar = r.top >= colRect.top + 28 && r.top <= colRect.top + 96;
-      const fillsBody = r.width >= colRect.width * 0.8 && r.height >= colRect.height * 0.65;
-
-      if (belowTitlebar && fillsBody) {
-        if (!firstMatch) firstMatch = el;
-        const parsed = parseFourCornerRadii(st);
-        if (parsed.hasAnyPositive) {
-          return el;
-        }
-      }
-
-      if (depth < MAX_DEPTH) {
-        for (const child of Array.from(el.children)) {
-          if (child instanceof HTMLElement && LAYOUT_CONTAINER_TAGS.has(child.tagName)) {
-            queue.push({ el: child, depth: depth + 1 });
-          }
-        }
-      }
-    }
-
-    return firstMatch;
-  }
-
-  /**
-   * Fallback Zone A primary pane detector for non-conversation routes (New Conversation /
-   * Welcome screen, Automations, Plugins) where `[data-testid="conversation-view"]` is absent.
-   */
-  private findSheetMainContentPane(): HTMLElement | null {
-    const sheet = this.findSheetElement();
-    if (!sheet) return null;
-    const sheetStyle = this.safeComputedStyle(sheet);
-    if (!isElementVisible(sheet, sheetStyle)) return null;
-    const sheetRect = safeRect(sheet);
-    if (!sheetRect || sheetRect.width < 240 || sheetRect.height < 240) return null;
-
-    const split = this.findAuxSplitElement();
-    let primaryCol: HTMLElement = sheet;
-    let primaryColRect: BoxRect = sheetRect;
-
-    if (split && sheet.contains(split)) {
-      const firstChild = Array.from(split.children).find(
-        (c): c is HTMLElement => c instanceof HTMLElement && !c.closest(OWNED)
+  measureRegionAFrame(): RegionAFrame | null {
+    try {
+      const view = this.doc.defaultView ?? window;
+      const viewportWidth = Math.max(
+        view?.innerWidth || 0,
+        this.doc.documentElement?.clientWidth || 0
       );
-      if (firstChild) {
-        const fcStyle = this.safeComputedStyle(firstChild);
-        const fcRect = isElementVisible(firstChild, fcStyle) ? safeRect(firstChild) : null;
-        if (fcRect && fcRect.width >= 200 && fcRect.height >= 240) {
-          primaryCol = firstChild;
-          primaryColRect = fcRect;
-        }
-      }
-    }
+      const viewportHeight = Math.max(
+        view?.innerHeight || 0,
+        this.doc.documentElement?.clientHeight || 0
+      );
+      if (viewportWidth <= 0 || viewportHeight <= 0) return null;
 
-    return this.findColumnContentBody(primaryCol, primaryColRect);
-  }
+      const sheet = this.findSheetElement();
+      const sheetRect = sheet && this.isVisibleInTree(sheet) ? safeRect(sheet) : null;
+      const sidebarClosedAttr = sheet?.getAttribute('data-sidebar-closed');
+      const isSidebarExplicitlyClosed =
+        sheet !== null &&
+        sheet.hasAttribute('data-sidebar-closed') &&
+        sidebarClosedAttr !== 'false';
 
-  /**
-   * Generalized right-sidecar content pane detector: handles BOTH plugin `sidecar-iframe-slot`
-   * tabs (Swarm UI) AND native React right-sidecar tabs (`AGENTS.md Auditor`, File Viewer,
-   * Terminal, etc.) inside `[data-testid="aux-pane-split"]`.
-   */
-  private findRightSidecarContentPane(primaryRect: BoxRect | null): HTMLElement | null {
-    const rightSplit = this.findVisibleRightSplitColumn();
-    if (!rightSplit) return null;
-    if (primaryRect && rightSplit.rect.left < primaryRect.left + primaryRect.width - 24) {
-      return null;
-    }
-    return this.findColumnContentBody(rightSplit.col, rightSplit.rect) ?? rightSplit.col;
-  }
-
-  private sampleElementCornerRadii(
-    el: HTMLElement,
-    rect: BoxRect,
-    style: CSSStyleDeclaration | null,
-    shellEl: HTMLElement | null
-  ): { radii: CornerRadii; hasAnyPositive: boolean; sawExplicitZero: boolean } {
-    const direct = parseFourCornerRadii(style);
-    if (direct.hasAnyPositive) {
-      return {
-        radii: clampCornerRadiiToRect(direct.radii, rect),
-        hasAnyPositive: true,
-        sawExplicitZero: direct.sawExplicitZero,
-      };
-    }
-
-    const explicitInlineZero =
-      el.style.borderRadius === '0px' || el.style.borderRadius === '0';
-
-    if (!explicitInlineZero) {
-      let cur = el.parentElement;
-      for (let depth = 0; depth < 16 && cur; depth += 1) {
-        if (cur === this.doc.body || cur === this.doc.documentElement || cur === shellEl) break;
-        if (cur.closest(OWNED)) break;
-        const pRect = safeRect(cur);
-        if (!pRect) break;
-        if (rectsMatchWithin(pRect, rect, 2)) {
-          const pParsed = parseFourCornerRadii(this.safeComputedStyle(cur));
-          if (pParsed.hasAnyPositive) {
-            return {
-              radii: clampCornerRadiiToRect(pParsed.radii, rect),
-              hasAnyPositive: true,
-              sawExplicitZero: direct.sawExplicitZero || pParsed.sawExplicitZero,
-            };
+      // 1. Measure left sidebar arm width (0 when closed; includes 1px sash to meet .agy-sheet seamlessly).
+      let sidebarWidth = 0;
+      if (!isSidebarExplicitlyClosed) {
+        for (const nav of this.doc.querySelectorAll<HTMLElement>(SIDEBAR_NAV_SEL)) {
+          if (nav.closest(OWNED)) continue;
+          if (!this.isVisibleInTree(nav)) continue;
+          const r = safeRect(nav);
+          if (!r || r.width < 16 || r.left + r.width <= 4 || r.width >= viewportWidth * 0.65) {
+            continue;
           }
-        } else if (
-          pRect.top < rect.top - 4 ||
-          pRect.left < rect.left - 4 ||
-          pRect.width > rect.width + 6 ||
-          pRect.height > rect.height + 6
-        ) {
+          const navRight = r.left + r.width;
+          if (
+            sheetRect &&
+            sheetRect.left >= navRight &&
+            sheetRect.left <= navRight + 6
+          ) {
+            sidebarWidth = Math.round(sheetRect.left);
+          } else {
+            sidebarWidth = Math.round(navRight);
+          }
           break;
         }
-        cur = cur.parentElement;
-      }
-    }
 
-    return {
-      radii: clampCornerRadiiToRect(direct.radii, rect),
-      hasAnyPositive: false,
-      sawExplicitZero: direct.sawExplicitZero,
-    };
-  }
-
-  /**
-   * Measures live viewport bounds of Zone A (Canvas Well: `conversationViewport` or
-   * `.agy-sheet` main content fallback + `auxiliaryBar` / native right-sidecar split pane),
-   * sampling per-rect 4-corner native radii and detecting whether `composer` floats over
-   * the well. Returns `null` when no visible Zone A slots resolve so callers cleanly fall
-   * back to a full-window Zone B plane.
-   */
-  measureZoneABounds(): ZoneABounds | null {
-    try {
-      const shellEl = this.getSlot('shell');
-      const clipRight = this.getSheetClipRight();
-      const hasAuxSplit = this.findAuxSplitElement() !== null;
-      const rightSplitCol = hasAuxSplit ? this.findVisibleRightSplitColumn() : null;
-
-      const candidates: HTMLElement[] = [];
-      const candidateSet = new Set<HTMLElement>();
-      const pushCandidate = (el: HTMLElement | null) => {
-        if (!el || candidateSet.has(el) || el.closest(OWNED)) return;
-        candidateSet.add(el);
-        candidates.push(el);
-      };
-
-      const visible: Array<{ el: HTMLElement; rect: BoxRect; style: CSSStyleDeclaration | null }> = [];
-      const pushVisible = (el: HTMLElement): boolean => {
-        const style = this.safeComputedStyle(el);
-        if (!isElementVisible(el, style)) return false;
-        const rect = safeRect(el);
-        if (!rect) return false;
-        if (!this.isOnScreenWithinClip(rect, clipRight)) return false;
-        visible.push({ el, rect, style });
-        return true;
-      };
-
-      const viewport = this.getSlot('conversationViewport');
-      let primaryWellEl: HTMLElement | null = null;
-      if (viewport) {
-        pushCandidate(viewport);
-        if (pushVisible(viewport)) {
-          primaryWellEl = viewport;
+        if (sidebarWidth === 0 && sheetRect && sheetRect.left > 16 && sheetRect.left < viewportWidth * 0.65) {
+          sidebarWidth = Math.round(sheetRect.left);
         }
-      }
 
-      // Issue #3 fallback: when conversationViewport is absent (New Conversation / Welcome /
-      // Automations / Plugins), classify the `.agy-sheet` main body below the titlebar as Zone A.
-      if (!primaryWellEl) {
-        const sheetMain = this.findSheetMainContentPane();
-        if (sheetMain) {
-          pushCandidate(sheetMain);
-          if (pushVisible(sheetMain)) {
-            primaryWellEl = sheetMain;
-          }
-        }
-      }
-
-      const primaryEntry = primaryWellEl ? visible.find((v) => v.el === primaryWellEl) ?? null : null;
-
-      // Auxiliary bar / sidecar iframe slot: when aux-pane-split is present and its right column
-      // is closed/offscreen, skip stale sidecar-iframe-slot overlays.
-      const aux = this.getSlot('auxiliaryBar');
-      if (aux && (!hasAuxSplit || rightSplitCol !== null)) {
-        pushCandidate(aux);
-        pushVisible(aux);
-      }
-
-      // Issue #2: generalize right-sidecar detection to include ANY visible native React
-      // right-sidecar content pane (AGENTS.md Auditor, File Viewer, Terminal, etc.).
-      const nativeRightPane = this.findRightSidecarContentPane(primaryEntry?.rect ?? null);
-      if (nativeRightPane && !candidateSet.has(nativeRightPane)) {
-        pushCandidate(nativeRightPane);
-        pushVisible(nativeRightPane);
-      }
-
-      // If primary well is visible, also detect live right-side plugin/Swarm iframes
-      // or generic right-side split panes sitting beside it (for non-aux-pane-split hosts).
-      if (primaryEntry) {
-        const vpEl = primaryEntry.el;
-        const vpRect = primaryEntry.rect;
-        const sidebarEl = this.getSlot('sidebar');
-        const sidebarRect =
-          sidebarEl && isElementVisible(sidebarEl, this.safeComputedStyle(sidebarEl))
-            ? safeRect(sidebarEl)
-            : null;
-        const composerEl = this.getSlot('composer');
-        const modalEl = this.getSlot('modalLayer');
-
-        const isValidRightPane = (el: HTMLElement, rect: BoxRect): boolean => {
-          if (el === this.doc.body || el === this.doc.documentElement || el === shellEl) return false;
-          if (el.closest(OWNED)) return false;
-          if (el === vpEl || el.contains(vpEl) || vpEl.contains(el)) return false;
-          if (composerEl && (el === composerEl || composerEl.contains(el) || el.contains(composerEl))) {
-            return false;
-          }
-          if (modalEl && (el === modalEl || modalEl.contains(el) || el.contains(modalEl))) {
-            return false;
-          }
-          if (rect.width < 200 || rect.height < 300) return false;
-          if (!this.isOnScreenWithinClip(rect, clipRight)) return false;
-          if (sidebarRect && rectsOverlap(rect, sidebarRect, 4)) return false;
-          // Must sit beside (to the right of) primary well without overlapping it substantially.
-          if (rect.left < vpRect.left + vpRect.width - 24) return false;
-          const overlapY =
-            Math.min(rect.top + rect.height, vpRect.top + vpRect.height) -
-            Math.max(rect.top, vpRect.top);
-          return overlapY >= Math.min(rect.height, vpRect.height) * 0.5;
-        };
-
-        let foundRightPane = visible.some((v) => v.el !== vpEl);
-
-        // 1. Live cross-origin / plugin iframes (e.g. Swarm UI) sitting beside primary well
-        if (!hasAuxSplit || rightSplitCol !== null) {
-          for (const frame of this.doc.querySelectorAll<HTMLIFrameElement>('iframe')) {
-            if (frame.closest(OWNED)) continue;
-            const frameStyle = this.safeComputedStyle(frame);
-            if (!isElementVisible(frame, frameStyle)) continue;
-            const frameRect = safeRect(frame);
-            if (!frameRect || !isValidRightPane(frame, frameRect)) continue;
-
-            // Promote to the outermost right-side host container wrapping the iframe (up to 4 levels)
-            let hostContainer: HTMLElement = frame;
-            let cur = frame.parentElement;
-            for (let depth = 0; depth < 4 && cur; depth += 1) {
-              const pStyle = this.safeComputedStyle(cur);
-              const pRect = isElementVisible(cur, pStyle) ? safeRect(cur) : null;
-              if (!pRect || !isValidRightPane(cur, pRect)) break;
-              hostContainer = cur;
-              cur = cur.parentElement;
-            }
-
-            if (!candidateSet.has(hostContainer)) {
-              candidateSet.add(hostContainer);
-              if (pushVisible(hostContainer)) {
-                foundRightPane = true;
-              }
+        if (sidebarWidth === 0) {
+          const sidebarSlot = this.getSlot('sidebar');
+          if (sidebarSlot && this.isVisibleInTree(sidebarSlot)) {
+            const sr = safeRect(sidebarSlot);
+            if (sr && sr.width >= 16 && sr.width < viewportWidth * 0.65 && sr.left <= 4) {
+              sidebarWidth = Math.round(sr.left + sr.width);
             }
           }
         }
+      }
 
-        // 2. Fallback: large right-side split container sitting beside primary well
-        //    (when `aux-pane-split` is present, `findVisibleRightSplitColumn` is authoritative).
-        if (!foundRightPane && !hasAuxSplit) {
-          let branch: HTMLElement | null = vpEl;
-          let parent = vpEl.parentElement;
-          for (let depth = 0; depth < 6 && parent && parent !== this.doc.body; depth += 1) {
-            let bestSibling: HTMLElement | null = null;
-            let bestArea = 0;
-            for (const child of Array.from(parent.children)) {
-              if (!(child instanceof HTMLElement) || child === branch) continue;
-              if (PROTECTED_CONTROL_TAGS.has(child.tagName)) continue;
-              if (child.tagName === 'HEADER' || child.tagName === 'FOOTER' || child.tagName === 'NAV') {
-                continue;
-              }
-              const st = this.safeComputedStyle(child);
-              if (!isElementVisible(child, st)) continue;
-              const r = safeRect(child);
-              if (!r || !isValidRightPane(child, r)) continue;
-              const area = r.width * r.height;
-              if (area > bestArea) {
-                bestArea = area;
-                bestSibling = child;
-              }
-            }
-            if (bestSibling && !candidateSet.has(bestSibling)) {
-              candidateSet.add(bestSibling);
-              pushVisible(bestSibling);
-              break;
-            }
-            branch = parent;
-            parent = parent.parentElement;
+      // 2. Measure top titlebar arm height from [data-main-content-header], [data-main-content-body], or titleBar slot.
+      let titlebarHeight = 0;
+      for (const header of this.doc.querySelectorAll<HTMLElement>(MAIN_HEADER_SEL)) {
+        if (header.closest(OWNED)) continue;
+        if (!this.isVisibleInTree(header)) continue;
+        const r = safeRect(header);
+        if (r && r.height > 0 && r.top + r.height <= viewportHeight * 0.35) {
+          titlebarHeight = Math.round(r.top + r.height);
+          break;
+        }
+      }
+
+      if (titlebarHeight === 0) {
+        for (const bodyEl of this.doc.querySelectorAll<HTMLElement>(MAIN_BODY_SEL)) {
+          if (bodyEl.closest(OWNED)) continue;
+          if (!this.isVisibleInTree(bodyEl)) continue;
+          const r = safeRect(bodyEl);
+          if (r && r.top > 0 && r.top <= viewportHeight * 0.35) {
+            titlebarHeight = Math.round(r.top);
+            break;
           }
         }
       }
 
-      if (visible.length === 0) return null;
-
-      // Collapse any candidate rect fully contained inside another candidate rect.
-      const deduped: Array<{ el: HTMLElement; rect: BoxRect; style: CSSStyleDeclaration | null }> = [];
-      for (let i = 0; i < visible.length; i += 1) {
-        const entry = visible[i];
-        const entryHasRadii = parseFourCornerRadii(entry.style).hasAnyPositive;
-        const containedByOther = visible.some((other, j) => {
-          if (i === j) return false;
-          if (!rectContains(other.rect, entry.rect)) return false;
-          // Break exact-equality ties by preferring entries with explicit positive radii, then earlier index.
-          if (rectContains(entry.rect, other.rect)) {
-            const otherHasRadii = parseFourCornerRadii(other.style).hasAnyPositive;
-            if (entryHasRadii !== otherHasRadii) return otherHasRadii;
-            return j < i;
+      if (titlebarHeight === 0) {
+        const titleBarSlot = this.getSlot('titleBar');
+        if (titleBarSlot && this.isVisibleInTree(titleBarSlot)) {
+          const r = safeRect(titleBarSlot);
+          if (r && r.height > 0 && r.top + r.height <= viewportHeight * 0.35) {
+            titlebarHeight = Math.round(r.top + r.height);
           }
-          return true;
-        });
-        if (!containedByOther) deduped.push(entry);
-      }
-
-      const wellElements = visible.map((v) => v.el);
-      const rects = deduped.map((v) => v.rect);
-
-      // Sample per-rect 4-corner radii + backward-compatible scalar insetRadiusPx.
-      const sampledEntries = deduped.map((entry) =>
-        this.sampleElementCornerRadii(entry.el, entry.rect, entry.style, shellEl)
-      );
-
-      let maxPositiveRadius = -1;
-      let sawExplicitZero = false;
-      for (const s of sampledEntries) {
-        if (s.sawExplicitZero) sawExplicitZero = true;
-        for (const v of [s.radii.tl, s.radii.tr, s.radii.br, s.radii.bl]) {
-          if (v > 0 && v <= 32 && v > maxPositiveRadius) maxPositiveRadius = v;
         }
       }
 
-      const minHalfDim = Math.min(...rects.map((r) => Math.min(r.width, r.height) / 2));
-      let insetRadiusPx: number;
-      if (maxPositiveRadius > 0) {
-        insetRadiusPx = Number(Math.min(maxPositiveRadius, minHalfDim, 32).toFixed(2));
-      } else if (sawExplicitZero) {
-        insetRadiusPx = 0;
+      // 3. Measure native Region B inner corner fillet radius (`--card-radius`, default 12px).
+      let innerCornerRadius = 12;
+      const insetShell = this.doc.querySelector<HTMLElement>(INSET_SHELL_SEL);
+      if (insetShell && !insetShell.closest(OWNED)) {
+        const st = this.safeComputedStyle(insetShell);
+        const cardRadius = parsePxValue(st?.getPropertyValue('--card-radius'));
+        if (cardRadius !== null && cardRadius >= 0 && cardRadius <= 32) {
+          innerCornerRadius = Number(cardRadius.toFixed(2));
+        }
       } else {
-        insetRadiusPx = Number(Math.min(12, minHalfDim).toFixed(2));
-      }
-
-      const rectRadii: CornerRadii[] = sampledEntries.map((s, idx) => {
-        if (s.hasAnyPositive || s.sawExplicitZero) {
-          return s.radii;
-        }
-        return clampCornerRadiiToRect(
-          { tl: insetRadiusPx, tr: insetRadiusPx, br: insetRadiusPx, bl: insetRadiusPx },
-          rects[idx]
-        );
-      });
-
-      // Detect whether the prompt composer floats over Zone A vs docks outside it
-      let composerFloatsOverWell = false;
-      const composer = this.getSlot('composer');
-      if (composer) {
-        const composerStyle = this.safeComputedStyle(composer);
-        if (isElementVisible(composer, composerStyle)) {
-          const compRect = safeRect(composer);
-          if (compRect) {
-            composerFloatsOverWell = rects.some((r) => rectsOverlap(compRect, r, 1));
+        const mainBody = this.doc.querySelector<HTMLElement>(MAIN_BODY_SEL);
+        if (mainBody && !mainBody.closest(OWNED)) {
+          const st = this.safeComputedStyle(mainBody);
+          const br = parseFirstCornerPx(st?.borderTopLeftRadius);
+          if (br !== null && br >= 0 && br <= 32) {
+            innerCornerRadius = Number(br.toFixed(2));
           }
         }
       }
 
       return {
-        rects,
-        rectRadii,
-        insetRadiusPx,
-        composerFloatsOverWell,
-        wellElements,
+        viewportWidth: Math.round(viewportWidth),
+        viewportHeight: Math.round(viewportHeight),
+        sidebarWidth: Math.max(0, Math.min(Math.round(viewportWidth), sidebarWidth)),
+        titlebarHeight: Math.max(0, Math.min(Math.round(viewportHeight), titlebarHeight)),
+        innerCornerRadius,
       };
     } catch {
       return null;
@@ -1241,196 +905,117 @@ export class HostAdapter {
   }
 
   /**
-   * Collects structural host containers, their ancestor chain up to `document.body`,
-   * and large opaque/near-opaque layout wrappers (`width >= 180 && height >= 40`) so
-   * `theme-optics` can transparentize opaque host fills while Plane 0 Stage is active.
-   * Never returns Apogee-owned elements, `composer`, `modalLayer`, interactive controls,
-   * code blocks, or small cards/bubbles.
+   * Collects the deterministic minimal set of host containers whose opaque backgrounds must be
+   * cleared so Plane 0 (`#apogee-bg-stage`) and Plane 1 (`#apogee-region-a-glass`) shine cleanly
+   * without scanning hundreds of DOM nodes.
    */
-  collectOpaqueBackdropContainers(): HTMLElement[] {
+  collectCanvasBackdropClearTargets(surfaceRole: SurfaceRole = 'primary'): HTMLElement[] {
     const out = new Set<HTMLElement>();
     try {
       const body = this.doc.body;
+      const docEl = this.doc.documentElement;
       if (!body) return [];
 
-      const composer = this.getSlot('composer');
-      const modalLayer = this.getSlot('modalLayer');
-      const viewport = this.getSlot('conversationViewport');
-      const viewportRect = viewport ? safeRect(viewport) : null;
-
-      const isProtected = (el: HTMLElement): boolean => {
-        if (el === body || el === this.doc.documentElement) return true;
+      const isStructurallyProtected = (el: HTMLElement): boolean => {
+        if (el === body || el === docEl) return true;
         if (el.closest(OWNED) !== null) return true;
-        if (composer && (el === composer || composer.contains(el))) return true;
-        if (modalLayer && (el === modalLayer || modalLayer.contains(el))) return true;
-        if (PROTECTED_CONTROL_TAGS.has(el.tagName)) return true;
-        if (el.closest(STAGE_CLEAR_PROTECTED_ANCESTOR_SEL) !== null) return true;
+        if (el.closest('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-popover-popup]') !== null) {
+          return true;
+        }
+        if (el.closest(`${COMPOSER_OUTER_SEL},${COMPOSER_CARD_SEL},${USER_BUBBLE_SEL},${OVERVIEW_HOST_SEL}`) !== null) {
+          return true;
+        }
         return false;
       };
 
-      const addWithAncestors = (el: HTMLElement | null) => {
+      const isProtected = (el: HTMLElement): boolean =>
+        isStructurallyProtected(el) || PROTECTED_CONTROL_TAGS.has(el.tagName);
+
+      const addSafe = (el: HTMLElement | null | undefined) => {
+        if (!el || isProtected(el)) return;
+        out.add(el);
+      };
+
+      const addAncestorsToBody = (el: HTMLElement | null) => {
         let cur: HTMLElement | null = el;
-        while (cur && cur !== body && cur !== this.doc.documentElement) {
-          if (!isProtected(cur)) {
-            out.add(cur);
-          }
+        while (cur && cur !== body && cur !== docEl) {
+          addSafe(cur);
           cur = cur.parentElement;
         }
       };
 
-      // 1. Matched structural slots + their ancestor chains up to document.body
-      for (const slotId of BACKDROP_SLOTS) {
-        addWithAncestors(this.getSlot(slotId));
+      if (surfaceRole === 'sub-panel') {
+        for (const slotId of [...SWARM_SLOTS, 'shell', 'conversationViewport'] as const) {
+          addAncestorsToBody(this.getSlot(slotId));
+        }
+        const swarmRoot = this.getSlot('swarmRoot');
+        if (swarmRoot) {
+          for (const child of Array.from(swarmRoot.children)) {
+            if (!(child instanceof HTMLElement) || isProtected(child)) continue;
+            const st = this.safeComputedStyle(child);
+            if (isElementVisible(child, st) && isOpaqueOrNearOpaque(st)) {
+              out.add(child);
+            }
+          }
+        }
+        return Array.from(out);
       }
-      const scanSubtreeOpaque = (
-        roots: readonly HTMLElement[],
-        maxVisited: number,
-        maxDepth: number,
-        containerRectForCardCheck: BoxRect | null
-      ) => {
-        const q: Array<{ el: HTMLElement; depth: number }> = [];
-        for (const root of roots) {
-          q.push({ el: root, depth: 0 });
+
+      // 1. Primary static structural canvas & Region A chrome selectors
+      for (const el of this.doc.querySelectorAll<HTMLElement>(CANVAS_BACKDROP_STATIC_SEL)) {
+        addSafe(el);
+      }
+
+      // 2. Shell ancestor chain up to document.body (e.g. #root wrapper)
+      addAncestorsToBody(this.getSlot('shell'));
+      addSafe(this.getSlot('sidebar'));
+      addSafe(this.getSlot('titleBar'));
+      addSafe(this.getSlot('conversationViewport'));
+      addSafe(this.getSlot('auxiliaryBar'));
+
+      // 3. Sticky .bg-sidebar headers and [data-testid="project-header"] buttons/wrappers inside sidebar
+      for (const el of this.doc.querySelectorAll<HTMLElement>(SIDEBAR_BG_PATCH_SEL)) {
+        if (isStructurallyProtected(el)) continue;
+        if (
+          PROTECTED_CONTROL_TAGS.has(el.tagName) &&
+          !(el.tagName === 'BUTTON' && el.matches(PROJECT_HEADER_SEL))
+        ) {
+          continue;
         }
-        let vCount = 0;
-        while (q.length > 0 && vCount < maxVisited) {
-          const next = q.shift();
-          if (!next) break;
-          const { el, depth } = next;
-          vCount += 1;
-
-          if (isProtected(el)) continue;
-          if (el.matches(CARD_OR_BUBBLE_SEL) || el.closest(CARD_OR_BUBBLE_SEL) !== null) continue;
-
-          const style = this.safeComputedStyle(el);
-          if (!isElementVisible(el, style)) continue;
-
-          if (LAYOUT_CONTAINER_TAGS.has(el.tagName)) {
-            const alreadyStamped = el.getAttribute('data-apogee-stage-clear') === '1';
-            if (alreadyStamped || isOpaqueOrNearOpaque(style)) {
-              const rect = safeRect(el);
-              if (rect && rect.width >= 180 && rect.height >= 40) {
-                const isSmallNestedCard =
-                  containerRectForCardCheck !== null &&
-                  rect.height < 200 &&
-                  (samplePositiveRadius(style, 1, 64) !== null ||
-                    rect.width < containerRectForCardCheck.width * 0.85);
-                if (!isSmallNestedCard) {
-                  out.add(el);
-                }
-              }
-            }
-          }
-
-          if (depth < maxDepth) {
-            for (const child of Array.from(el.children)) {
-              if (child instanceof HTMLElement && LAYOUT_CONTAINER_TAGS.has(child.tagName)) {
-                q.push({ el: child, depth: depth + 1 });
-              }
-            }
-          }
-        }
-      };
-
-      const zoneA = this.measureZoneABounds();
-      if (zoneA) {
-        for (const wellEl of zoneA.wellElements) {
-          addWithAncestors(wellEl);
-        }
-        // Dedicated bounded scan inside every Zone A pane (especially native right-sidecar
-        // tabs like AGENTS.md Auditor / File Viewer / Terminal) so chat messages never starve
-        // transparentization of opaque `#070708` / `.bg-background` sidecar wrappers.
-        for (const wellEl of zoneA.wellElements) {
-          if (wellEl === viewport) continue;
-          const wRect = safeRect(wellEl);
-          scanSubtreeOpaque([wellEl], 260, 10, wRect);
-        }
-        // Also scan the visible right split column itself in case a wrapper sits above content body.
-        const rightSplit = this.findVisibleRightSplitColumn();
-        if (rightSplit) {
-          addWithAncestors(rightSplit.col);
-          scanSubtreeOpaque([rightSplit.col], 260, 10, rightSplit.rect);
-        }
-
-        // Sample the stacking stack behind each Zone A rect center & corners (catches deeply nested
-        // opaque placeholder containers behind overlay-positioned sidecar/Swarm iframes).
-        if (typeof this.doc.elementsFromPoint === 'function') {
-          for (const rect of zoneA.rects) {
-            const pts: readonly (readonly [number, number])[] = [
-              [rect.left + rect.width * 0.5, rect.top + rect.height * 0.5],
-              [rect.left + Math.min(48, rect.width * 0.25), rect.top + Math.min(48, rect.height * 0.25)],
-            ];
-            for (const [px, py] of pts) {
-              for (const hit of this.doc.elementsFromPoint(px, py)) {
-                if (!(hit instanceof HTMLElement) || isProtected(hit)) continue;
-                if (!LAYOUT_CONTAINER_TAGS.has(hit.tagName)) continue;
-                if (hit.matches(CARD_OR_BUBBLE_SEL) || hit.closest(CARD_OR_BUBBLE_SEL) !== null) {
-                  continue;
-                }
-                const st = this.safeComputedStyle(hit);
-                if (!isElementVisible(hit, st)) continue;
-                const alreadyStamped = hit.getAttribute('data-apogee-stage-clear') === '1';
-                if (alreadyStamped || isOpaqueOrNearOpaque(st)) {
-                  const hitRect = safeRect(hit);
-                  if (hitRect && hitRect.width >= 180 && hitRect.height >= 120) {
-                    out.add(hit);
-                  }
-                }
-              }
-            }
+        if (el.matches(SIDEBAR_ACCENT_SEL) || el.closest(SIDEBAR_ACCENT_SEL)) continue;
+        out.add(el);
+        const parent = el.parentElement;
+        if (parent && !isProtected(parent)) {
+          const pSt = this.safeComputedStyle(parent);
+          const alreadyCleared = parent.getAttribute('data-apogee-stage-clear') === '1';
+          if (isElementVisible(parent, pSt) && (alreadyCleared || isOpaqueOrNearOpaque(pSt))) {
+            out.add(parent);
           }
         }
       }
 
-      // 2. Bounded BFS for large opaque/near-opaque structural layout wrappers
-      const queue: Array<{ el: HTMLElement; depth: number }> = [];
-      for (const child of Array.from(body.children)) {
-        if (child instanceof HTMLElement) {
-          queue.push({ el: child, depth: 1 });
+      // 4. Floating top-right titlebar corner wrapper (`bg-[var(--shell-canvas)]` behind aux/maximize buttons)
+      for (const btn of this.doc.querySelectorAll<HTMLElement>(TOP_RIGHT_ACTION_BTN_SEL)) {
+        if (btn.closest(OWNED)) continue;
+        let cur = btn.parentElement;
+        for (let depth = 0; depth < 2 && cur; depth += 1) {
+          if (cur === body || cur === docEl || cur.closest(OWNED)) break;
+          if (!cur.matches('.agy-inset-shell,.agy-shell')) {
+            addSafe(cur);
+          }
+          cur = cur.parentElement;
         }
       }
 
-      let visited = 0;
-      const MAX_VISITED = 800;
-      const MAX_DEPTH = 18;
-
-      while (queue.length > 0 && visited < MAX_VISITED) {
-        const next = queue.shift();
-        if (!next) break;
-        const { el, depth } = next;
-        visited += 1;
-
+      // 5. Window controls reserve & custom-window-controls container (never the control <button>s themselves!)
+      for (const el of this.doc.querySelectorAll<HTMLElement>(WINDOW_CONTROLS_CHROME_SEL)) {
         if (isProtected(el)) continue;
-        if (el.matches(CARD_OR_BUBBLE_SEL) || el.closest(CARD_OR_BUBBLE_SEL) !== null) continue;
-
-        const style = this.safeComputedStyle(el);
-        if (!isElementVisible(el, style)) continue;
-
-        if (LAYOUT_CONTAINER_TAGS.has(el.tagName)) {
-          const alreadyStamped = el.getAttribute('data-apogee-stage-clear') === '1';
-          if (alreadyStamped || isOpaqueOrNearOpaque(style)) {
-            const rect = safeRect(el);
-            if (rect && rect.width >= 180 && rect.height >= 40) {
-              const isSmallNestedCard =
-                viewport !== null &&
-                el !== viewport &&
-                viewport.contains(el) &&
-                rect.height < 200 &&
-                (samplePositiveRadius(style, 1, 64) !== null ||
-                  (viewportRect !== null && rect.width < viewportRect.width * 0.85));
-              if (!isSmallNestedCard) {
-                out.add(el);
-              }
-            }
+        out.add(el);
+        for (const child of Array.from(el.children)) {
+          if (!(child instanceof HTMLElement) || child.tagName === 'BUTTON' || isProtected(child)) {
+            continue;
           }
-        }
-
-        if (depth < MAX_DEPTH) {
-          for (const child of Array.from(el.children)) {
-            if (child instanceof HTMLElement && LAYOUT_CONTAINER_TAGS.has(child.tagName)) {
-              queue.push({ el: child, depth: depth + 1 });
-            }
-          }
+          out.add(child);
         }
       }
 
@@ -1441,46 +1026,75 @@ export class HostAdapter {
   }
 
   /**
-   * Collects decorative bottom/top gradient scrim overlays inside the conversation column
-   * (empty, non-interactive `pointer-events: none`, `position: absolute` elements painting
-   * a CSS `linear-gradient` fade band above the prompt composer).
+   * Collects Region B outer border & inset-gap targets so Region B sits flush to the right & bottom
+   * edges (`--card-gap: 0px`) with its native `0.5px` `--card-edge` hairline suppressed.
+   */
+  collectRegionBBorderTargets(): RegionBBorderTargets {
+    const insetShells = new Set<HTMLElement>();
+    const bodies = new Set<HTMLElement>();
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(`${INSET_SHELL_SEL},${SHEET_SEL}`)) {
+        if (!el.closest(OWNED)) insetShells.add(el);
+      }
+      for (const el of this.doc.querySelectorAll<HTMLElement>(REGION_B_BODY_SEL)) {
+        if (!el.closest(OWNED)) bodies.add(el);
+      }
+    } catch {
+      // Ignore DOM query errors on detached docs.
+    }
+    return {
+      insetShells: Array.from(insetShells),
+      bodies: Array.from(bodies),
+    };
+  }
+
+  /**
+   * Collects conversation scroll containers (`conversation-view`, `autoscroll-viewport`) whose
+   * Tailwind `isolation: isolate` creates Chromium Backdrop Roots blocking User Message Bubbles
+   * from refracting Plane 0 (`#apogee-bg-stage`).
+   */
+  collectBackdropUnlockScrollers(): HTMLElement[] {
+    const out = new Set<HTMLElement>();
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(BACKDROP_UNLOCK_SCROLLER_SEL)) {
+        if (!el.closest(OWNED)) out.add(el);
+      }
+    } catch {
+      // Ignore query failures.
+    }
+    return Array.from(out);
+  }
+
+  /**
+   * Collects decorative bottom/top empty gradient scrim overlays inside the conversation column
+   * so solid dark fade bands do not smear across Plane 0 wallpaper above the flattened composer.
    */
   collectStageScrimOverlays(): HTMLElement[] {
     const out = new Set<HTMLElement>();
     try {
-      const roots: Array<{ el: HTMLElement; rect: BoxRect }> = [];
-      const seen = new Set<HTMLElement>();
-      const pushRoot = (el: HTMLElement | null) => {
-        if (!el || seen.has(el) || el.closest(OWNED)) return;
-        const r = safeRect(el);
-        if (!r) return;
-        seen.add(el);
-        roots.push({ el, rect: r });
-      };
-
-      pushRoot(this.getSlot('conversationViewport'));
-      const zoneA = this.measureZoneABounds();
-      if (zoneA) {
-        for (const wellEl of zoneA.wellElements) {
-          pushRoot(wellEl);
-        }
+      const roots = new Set<HTMLElement>();
+      const vp = this.getSlot('conversationViewport');
+      if (vp && !vp.closest(OWNED)) roots.add(vp);
+      for (const bodyEl of this.doc.querySelectorAll<HTMLElement>(MAIN_BODY_SEL)) {
+        if (!bodyEl.closest(OWNED)) roots.add(bodyEl);
       }
-      if (roots.length === 0) return [];
+      if (roots.size === 0) return [];
 
-      const composer = this.getSlot('composer');
+      const composerOuter = this.doc.querySelector<HTMLElement>(COMPOSER_OUTER_SEL);
       const modalLayer = this.getSlot('modalLayer');
 
-      for (const { el: root, rect: rootRect } of roots) {
+      for (const root of roots) {
+        const rootRect = safeRect(root);
         for (const el of root.querySelectorAll<HTMLElement>('div, span')) {
           if (el.closest(OWNED)) continue;
           if (el.children.length > 0) continue;
           if (el.textContent && el.textContent.trim().length > 0) continue;
-          if (composer && (el === composer || composer.contains(el))) continue;
+          if (composerOuter && (el === composerOuter || composerOuter.contains(el))) continue;
           if (modalLayer && (el === modalLayer || modalLayer.contains(el))) continue;
-          if (el.matches(CARD_OR_BUBBLE_SEL) || el.closest(CARD_OR_BUBBLE_SEL) !== null) continue;
-          if (el.closest(STAGE_CLEAR_PROTECTED_ANCESTOR_SEL) !== null || el.closest(PROTECTED_SEL) !== null) {
+          if (el.closest(SCRIM_PROTECTED_ANCESTOR_SEL) !== null || el.closest(PROTECTED_SEL) !== null) {
             continue;
           }
+          if (el.closest(`${USER_BUBBLE_SEL},${OVERVIEW_HOST_SEL}`) !== null) continue;
 
           const style = this.safeComputedStyle(el);
           if (!isElementVisible(el, style) || !style) continue;
@@ -1493,9 +1107,11 @@ export class HostAdapter {
             el.style.backgroundImage.includes('gradient');
           if (!alreadyCleared && !hasGradient) continue;
 
-          const rect = safeRect(el);
-          if (!rect) continue;
-          if (rect.width < rootRect.width * 0.4 || rect.height < 8 || rect.height > 140) continue;
+          if (rootRect) {
+            const rect = safeRect(el);
+            if (!rect) continue;
+            if (rect.width < rootRect.width * 0.4 || rect.height < 8 || rect.height > 140) continue;
+          }
           out.add(el);
         }
       }
@@ -1506,162 +1122,290 @@ export class HostAdapter {
   }
 
   /**
-   * Collects small structural host chrome patches carrying accidental opaque Zone-B fills
-   * (sidebar sticky `.bg-sidebar` headers, `[data-testid="project-header"]` wrappers,
-   * top-right `shell-canvas` button strip behind maximize/aux-sidebar buttons, and the
-   * outer 1px opaque `.surface-composer` backing frame behind `.surface-composer-card`).
+   * Resolves the Prompt Composer's structural parts (outer wrapper, inner card, New Conversation
+   * `<A3>` wrapper + Device/Project toolbar, snow overlay, and frost overlay) without mutating DOM.
    */
-  collectOpaqueChromePatches(): HTMLElement[] {
-    const out = new Set<HTMLElement>();
+  getComposerParts(): ComposerParts {
+    const empty: ComposerParts = {
+      outer: null,
+      card: null,
+      deviceProjectWrapper: null,
+      deviceProjectBar: null,
+      deviceProjectBarVisible: false,
+      snowOverlay: null,
+      frostOverlay: null,
+    };
+
     try {
-      const sidebar = this.getSlot('sidebar');
-      if (sidebar) {
-        for (const el of sidebar.querySelectorAll<HTMLElement>(SIDEBAR_CHROME_PATCH_SEL)) {
-          if (el.closest(OWNED)) continue;
-          if (el.closest('[role="dialog"],[role="menu"],[role="listbox"]')) continue;
-          const st = this.safeComputedStyle(el);
-          if (!isElementVisible(el, st)) continue;
-          const alreadyCleared = el.getAttribute('data-apogee-chrome-clear') === '1';
-          if (alreadyCleared || isOpaqueOrNearOpaque(st)) {
-            out.add(el);
-          }
-          // Include immediate `.bg-sidebar` wrapper above project headers if opaque.
-          const parent = el.parentElement;
-          if (parent && parent !== sidebar && sidebar.contains(parent) && !parent.closest(OWNED)) {
-            const pSt = this.safeComputedStyle(parent);
-            const pCleared = parent.getAttribute('data-apogee-chrome-clear') === '1';
-            if (isElementVisible(parent, pSt) && (pCleared || isOpaqueOrNearOpaque(pSt))) {
-              out.add(parent);
+      let card: HTMLElement | null = null;
+      for (const candidate of this.doc.querySelectorAll<HTMLElement>(COMPOSER_CARD_SEL)) {
+        if (candidate.closest(OWNED)) continue;
+        if (!this.isVisibleInTree(candidate)) continue;
+        card = candidate;
+        break;
+      }
+
+      let outer: HTMLElement | null = null;
+      const closestOuter = card?.closest<HTMLElement>(COMPOSER_OUTER_SEL) ?? null;
+      if (closestOuter && !closestOuter.closest(OWNED)) {
+        outer = closestOuter;
+      } else {
+        for (const candidate of this.doc.querySelectorAll<HTMLElement>(COMPOSER_OUTER_SEL)) {
+          if (candidate.closest(OWNED)) continue;
+          if (!this.isVisibleInTree(candidate)) continue;
+          outer = candidate;
+          break;
+        }
+      }
+
+      const searchRoot: ParentNode = outer ?? this.doc;
+      let deviceProjectBar: HTMLElement | null = null;
+      for (const bar of searchRoot.querySelectorAll<HTMLElement>(COMPOSER_CONTEXT_BAR_SEL)) {
+        if (!bar.closest(OWNED)) {
+          deviceProjectBar = bar;
+          break;
+        }
+      }
+
+      let deviceProjectWrapper: HTMLElement | null = null;
+      if (deviceProjectBar && outer && outer.contains(deviceProjectBar)) {
+        let cur: HTMLElement | null = deviceProjectBar;
+        while (cur && cur.parentElement && cur.parentElement !== outer) {
+          cur = cur.parentElement;
+        }
+        deviceProjectWrapper = cur;
+      } else if (deviceProjectBar) {
+        deviceProjectWrapper = deviceProjectBar;
+      }
+
+      let deviceProjectBarVisible = false;
+      if (deviceProjectBar && this.isVisibleInTree(deviceProjectBar)) {
+        const wrapperStyle = this.safeComputedStyle(deviceProjectWrapper);
+        const gridRows = wrapperStyle?.gridTemplateRows?.trim() ?? '';
+        const collapsedByGrid = gridRows === '0px' || gridRows === '0fr';
+        if (!collapsedByGrid) {
+          const barRect = safeRect(deviceProjectBar);
+          const wrapperRect = deviceProjectWrapper ? safeRect(deviceProjectWrapper) : barRect;
+          if (barRect && barRect.width >= 24 && barRect.height >= 12) {
+            if (!wrapperRect || wrapperRect.height >= 12) {
+              deviceProjectBarVisible = true;
             }
           }
         }
       }
 
-      // Top-right button strip (`bg-[var(--shell-canvas)]`) behind maximize / aux-sidebar buttons.
-      for (const btn of this.doc.querySelectorAll<HTMLElement>(TOP_RIGHT_ACTION_BTN_SEL)) {
-        if (btn.closest(OWNED)) continue;
-        let cur = btn.parentElement;
-        for (let depth = 0; depth < 2 && cur; depth += 1) {
-          if (cur === this.doc.body || cur === this.doc.documentElement || cur.closest(OWNED)) break;
-          const st = this.safeComputedStyle(cur);
-          const alreadyCleared = cur.getAttribute('data-apogee-chrome-clear') === '1';
-          if (isElementVisible(cur, st) && (alreadyCleared || isOpaqueOrNearOpaque(st))) {
-            out.add(cur);
-          }
-          cur = cur.parentElement;
+      let snowOverlay: HTMLElement | null = null;
+      for (const snow of searchRoot.querySelectorAll<HTMLElement>(COMPOSER_SNOW_SEL)) {
+        if (!snow.closest(OWNED)) {
+          snowOverlay = snow;
+          break;
         }
       }
 
-      // Top-right native window controls reserve / container (`[data-testid="window-controls-reserve"]`
-      // & `[data-testid="custom-window-controls"]` behind `— □ ×`). Never stamps the control buttons
-      // themselves so native hover highlights (including red Close hover) remain intact.
-      for (const el of this.doc.querySelectorAll<HTMLElement>(WINDOW_CONTROLS_CHROME_SEL)) {
-        if (el.closest(OWNED)) continue;
-        const st = this.safeComputedStyle(el);
-        const alreadyCleared = el.getAttribute('data-apogee-chrome-clear') === '1';
-        if (isElementVisible(el, st) && (alreadyCleared || isOpaqueOrNearOpaque(st))) {
-          out.add(el);
-        }
-        for (const child of Array.from(el.children)) {
-          if (!(child instanceof HTMLElement) || child.tagName === 'BUTTON' || child.closest(OWNED)) {
-            continue;
-          }
-          const cSt = this.safeComputedStyle(child);
-          const cCleared = child.getAttribute('data-apogee-chrome-clear') === '1';
-          if (isElementVisible(child, cSt) && (cCleared || isOpaqueOrNearOpaque(cSt))) {
-            out.add(child);
-          }
+      let frostOverlay: HTMLElement | null = null;
+      const frostRoot: ParentNode = card ?? searchRoot;
+      for (const frost of frostRoot.querySelectorAll<HTMLElement>(COMPOSER_FROST_SEL)) {
+        if (!frost.closest(OWNED)) {
+          frostOverlay = frost;
+          break;
         }
       }
 
-      // Outer 1px `.surface-composer` wrapper that paints opaque `#0D0D11` behind `.surface-composer-card`.
-      // Only clear when it tightly wraps `.surface-composer-card` (not when it carries a top strip
-      // like Welcome's "This Computer | Apogee | main" header bar).
-      for (const card of this.doc.querySelectorAll<HTMLElement>('.surface-composer-card')) {
-        if (card.closest(OWNED)) continue;
-        const parent = card.parentElement;
-        if (parent && parent.classList.contains('surface-composer') && !parent.closest(OWNED)) {
-          const st = this.safeComputedStyle(parent);
-          const alreadyCleared = parent.getAttribute('data-apogee-chrome-clear') === '1';
-          const pRect = safeRect(parent);
-          const cRect = safeRect(card);
-          const isTightWrapper = !pRect || !cRect || pRect.height - cRect.height <= 8;
-          if (isTightWrapper && isElementVisible(parent, st) && (alreadyCleared || isOpaqueOrNearOpaque(st))) {
-            out.add(parent);
-          }
-        }
-      }
-
-      return Array.from(out);
+      return {
+        outer,
+        card,
+        deviceProjectWrapper,
+        deviceProjectBar,
+        deviceProjectBarVisible,
+        snowOverlay,
+        frostOverlay,
+      };
     } catch {
-      return Array.from(out);
+      return empty;
     }
   }
 
   /**
-   * Collects scroll containers whose inline `mask-image` creates a Chromium Backdrop Root
-   * (e.g. `[data-testid="conversation-list-sidebar"]`), preventing descendant Zone-C cards
-   * such as selected sidebar conversation rows from blurring Plane 0/1 behind them.
+   * Collects all Plane-2 Soft Glass target surfaces with strict structural non-nesting:
+   * - `'composer'` (`.surface-composer-card`, direct)
+   * - `'composer-context-bar'` (standalone visible Device/Project pill, direct)
+   * - `'user-bubble'` (`[data-testid="user-message-bubble"]`, direct)
+   * - `'overview'` (mutually exclusive outer host on `data-layout="single"` OR inner cards on `cards`)
+   * - `'menu'` (Model Picker, DOM-child submenus, Permissions menu — ALWAYS `leaf-plate`)
+   * - `'popover'` (Context Viewer popup — ALWAYS `leaf-plate`)
    */
-  collectBackdropRootBlockers(): HTMLElement[] {
-    const out = new Set<HTMLElement>();
-    try {
-      for (const el of this.doc.querySelectorAll<HTMLElement>(SIDEBAR_BACKDROP_BLOCKER_SEL)) {
-        if (el.closest(OWNED)) continue;
-        const st = this.safeComputedStyle(el);
-        if (!isElementVisible(el, st)) continue;
-        const alreadyUnblocked = el.getAttribute('data-apogee-backdrop-unblock') === '1';
-        const hasMask =
-          Boolean(st?.maskImage && st.maskImage !== 'none') ||
-          Boolean(st?.webkitMaskImage && st.webkitMaskImage !== 'none') ||
-          Boolean(el.style.maskImage && el.style.maskImage !== 'none');
-        if (alreadyUnblocked || hasMask) {
-          out.add(el);
-        }
-      }
-      return Array.from(out);
-    } catch {
-      return Array.from(out);
-    }
-  }
-
-  /**
-   * Collects right-edge opaque gradient fade overlays on sidebar/history conversation rows
-   * (`.agy-row-actions`, `.agy-row-shortcut-badge`) whose `::before` pseudo-element paints
-   * an opaque solid-theme gradient mask beside timestamps over translucent Zone-C pills.
-   */
-  collectRowMaskOverlays(): HTMLElement[] {
-    const out = new Set<HTMLElement>();
-    try {
-      for (const el of this.doc.querySelectorAll<HTMLElement>(ROW_MASK_OVERLAY_SEL)) {
-        if (el.closest(OWNED)) continue;
-        if (!el.isConnected) continue;
-        out.add(el);
-      }
-      return Array.from(out);
-    } catch {
-      return Array.from(out);
-    }
-  }
-
-  /**
-   * Collects visible floating menu/listbox popovers (`[role="menu"]`, `[role="listbox"]`)
-   * so `theme-optics` can render their Zone-C glass on `::before` rather than the element
-   * itself — avoiding a Chromium Backdrop Root on parent menus that would block blur on
-   * DOM-nested flyout submenus (e.g. Model Picker -> Thinking effort).
-   */
-  collectElevatedSurfacePopovers(): Array<{ el: HTMLElement; isStatic: boolean }> {
+  collectSoftGlassTargets(): SoftGlassTargetDescriptor[] {
+    const out: SoftGlassTargetDescriptor[] = [];
     const seen = new Set<HTMLElement>();
-    const out: Array<{ el: HTMLElement; isStatic: boolean }> = [];
+    const hasLayout = this.hasActiveLayoutEngine();
+
+    const canAccept = (el: HTMLElement, requireNonZeroRect: boolean): BoxRect | null | false => {
+      if (seen.has(el) || el.closest(OWNED)) return false;
+      if (!this.isVisibleInTree(el)) return false;
+      const rect = safeRect(el);
+      if ((requireNonZeroRect || hasLayout) && (!rect || rect.width < 8 || rect.height < 8)) {
+        return false;
+      }
+      return rect;
+    };
+
     try {
-      for (const el of this.doc.querySelectorAll<HTMLElement>(ELEVATED_POPOVER_SEL)) {
-        if (seen.has(el) || el.closest(OWNED)) continue;
-        const st = this.safeComputedStyle(el);
-        if (!isElementVisible(el, st)) continue;
-        seen.add(el);
-        const pos = st?.position || '';
-        const alreadyStatic = el.getAttribute('data-apogee-popover-static') === '1';
-        out.push({ el, isStatic: alreadyStatic || pos === '' || pos === 'static' });
+      // 1. Flattened Prompt Composer card & standalone New Conversation Device/Project pill
+      const composer = this.getComposerParts();
+      if (composer.card) {
+        const rect = canAccept(composer.card, false);
+        if (rect !== false) {
+          seen.add(composer.card);
+          out.push({
+            element: composer.card,
+            role: 'composer',
+            mountMode: 'direct',
+            radiusPx: this.sampleNativeRadiusPx(composer.card, 20, rect),
+          });
+        }
+      }
+
+      if (composer.deviceProjectBar && composer.deviceProjectBarVisible) {
+        const rect = canAccept(composer.deviceProjectBar, true);
+        if (rect !== false && rect) {
+          seen.add(composer.deviceProjectBar);
+          const pillRadius = Number(Math.max(12, Math.min(24, rect.height / 2)).toFixed(2));
+          out.push({
+            element: composer.deviceProjectBar,
+            role: 'composer-context-bar',
+            mountMode: 'direct',
+            radiusPx: pillRadius,
+          });
+        }
+      }
+
+      // 2. User Message Bubbles
+      for (const bubble of this.doc.querySelectorAll<HTMLElement>(USER_BUBBLE_SEL)) {
+        const rect = canAccept(bubble, false);
+        if (rect === false) continue;
+        seen.add(bubble);
+        out.push({
+          element: bubble,
+          role: 'user-bubble',
+          mountMode: 'direct',
+          radiusPx: this.sampleNativeRadiusPx(bubble, 20, rect),
+        });
+      }
+
+      // 3. Overview Panel (`single` vs `cards` strictly mutually exclusive)
+      for (const host of this.doc.querySelectorAll<HTMLElement>(OVERVIEW_HOST_SEL)) {
+        if (host.closest(OWNED) || !this.isVisibleInTree(host)) continue;
+        const panel = host.querySelector<HTMLElement>(OVERVIEW_PANEL_SEL);
+        const layout = panel?.getAttribute('data-layout');
+        const isCardsLayout =
+          layout === 'cards' || host.getAttribute('data-cards-overlay') === 'true';
+
+        if (isCardsLayout) {
+          for (const card of host.querySelectorAll<HTMLElement>(OVERVIEW_CARD_SEL)) {
+            const rect = canAccept(card, false);
+            if (rect === false) continue;
+            seen.add(card);
+            out.push({
+              element: card,
+              role: 'overview',
+              mountMode: 'direct',
+              radiusPx: this.sampleNativeRadiusPx(card, 16, rect),
+            });
+          }
+        } else if (layout === 'single' || panel !== null || !isCardsLayout) {
+          const rect = canAccept(host, false);
+          if (rect !== false) {
+            seen.add(host);
+            out.push({
+              element: host,
+              role: 'overview',
+              mountMode: 'direct',
+              radiusPx: this.sampleNativeRadiusPx(host, 12, rect),
+            });
+          }
+        }
+      }
+
+      // 4. Menus (Model Picker, DOM-child Thinking effort submenu, Permissions menu — ALWAYS leaf-plate)
+      for (const menu of this.doc.querySelectorAll<HTMLElement>(MENU_POPUP_SEL)) {
+        const rect = canAccept(menu, false);
+        if (rect === false) continue;
+        seen.add(menu);
+        out.push({
+          element: menu,
+          role: 'menu',
+          mountMode: 'leaf-plate',
+          radiusPx: this.sampleNativeRadiusPx(menu, 10, rect),
+        });
+      }
+
+      // 5. Popovers (Context Viewer — ALWAYS leaf-plate)
+      for (const popover of this.doc.querySelectorAll<HTMLElement>(POPOVER_POPUP_SEL)) {
+        const rect = canAccept(popover, false);
+        if (rect === false) continue;
+        seen.add(popover);
+        out.push({
+          element: popover,
+          role: 'popover',
+          mountMode: 'leaf-plate',
+          radiusPx: this.sampleNativeRadiusPx(popover, 8, rect),
+        });
+      }
+
+      return out;
+    } catch {
+      return out;
+    }
+  }
+
+  /**
+   * Collects sidebar controls sitting inside Region A Soft Glass that MUST stay flat translucent
+   * accents (active conversation row, `+ New Conversation`), plus opaque hover row-action masks
+   * that must be neutralized over Region A glass.
+   */
+  collectSidebarAccentHighlights(): SidebarAccentTargets {
+    const accents = new Set<HTMLElement>();
+    const rowMasks = new Set<HTMLElement>();
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(SIDEBAR_ACCENT_SEL)) {
+        if (el.closest(OWNED)) continue;
+        if (!this.isVisibleInTree(el)) continue;
+        accents.add(el);
+      }
+      for (const el of this.doc.querySelectorAll<HTMLElement>(ROW_MASK_OVERLAY_SEL)) {
+        if (el.closest(OWNED) || !el.isConnected) continue;
+        rowMasks.add(el);
+      }
+    } catch {
+      // Ignore query failures.
+    }
+    return {
+      accents: Array.from(accents),
+      rowMasks: Array.from(rowMasks),
+    };
+  }
+
+  /**
+   * Collects visible non-glass `[role="dialog"]` / `[role="alertdialog"]` viewport rects so
+   * Plane-3 `GlassPointLightEngine` cleanly masks out highlights behind opaque host modals.
+   */
+  collectNonGlassModalOccluders(): BoxRect[] {
+    const out: BoxRect[] = [];
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(MODAL_OCCLUDER_SEL)) {
+        if (el.closest(OWNED)) continue;
+        if (
+          el.getAttribute('data-apogee-glass-attached') === '1' ||
+          el.hasAttribute('data-apogee-glass-host') ||
+          el.hasAttribute('data-apogee-glass-role') ||
+          el.querySelector('[data-apogee-glass-plate="1"]') !== null
+        ) {
+          continue;
+        }
+        if (!this.isVisibleInTree(el)) continue;
+        const rect = safeRect(el);
+        if (!rect || rect.width < 8 || rect.height < 8) continue;
+        out.push(rect);
       }
       return out;
     } catch {
@@ -1670,74 +1414,28 @@ export class HostAdapter {
   }
 
   /**
-   * Returns active dynamic portal host roots under `document.body` (`[data-base-ui-portal]`,
-   * `[data-radix-portal]`, `[data-floating-ui-portal]`, `[data-testid="modal-root"]`) so
-   * `theme-optics` can attach lightweight scoped observers for nested submenus mounted
-   * inside an already-open portal without observing all of `document.body` subtree.
+   * Returns active dynamic portal host roots under `document.body` so `theme-optics` can attach
+   * lightweight scoped observers for popovers and DOM-child submenus without observing all of body.
    */
   getPortalObservationRoots(): HTMLElement[] {
     const out = new Set<HTMLElement>();
     try {
       for (const el of this.doc.querySelectorAll<HTMLElement>(PORTAL_ROOT_SEL)) {
-        if (el.closest(OWNED)) continue;
-        if (el.isConnected) out.add(el);
-      }
-      return Array.from(out);
-    } catch {
-      return Array.from(out);
-    }
-  }
-
-  /**
-   * Collects unified Tier-3 (Zone C) elevated surface cards & floating pills across
-   * primary workbench DOM (composer card, prominent sidebar pills, user chat bubbles,
-   * collapsed tool/artifact cards, popovers/dialogs) and `sub-panel` Swarm UI cards.
-   */
-  collectElevatedSurfaceCards(surfaceRole: SurfaceRole = 'primary'): HTMLElement[] {
-    const out = new Set<HTMLElement>();
-    try {
-      const sel = surfaceRole === 'sub-panel' ? SUBPANEL_SURFACE_CARD_SEL : PRIMARY_SURFACE_CARD_SEL;
-      for (const el of this.doc.querySelectorAll<HTMLElement>(sel)) {
-        if (el.closest(OWNED)) continue;
-        const st = this.safeComputedStyle(el);
-        if (!isElementVisible(el, st)) continue;
+        if (el.closest(OWNED) || !el.isConnected) continue;
         out.add(el);
       }
-
-      if (surfaceRole === 'primary') {
-        // When `.surface-composer` carries a header strip above `.surface-composer-card`
-        // (e.g. Welcome screen's "This Computer | Apogee | main" bar), style the outer
-        // `.surface-composer` as a unified Tier-3 surface card and avoid double-blurring the inner card.
-        for (const card of this.doc.querySelectorAll<HTMLElement>('.surface-composer-card')) {
-          if (card.closest(OWNED)) continue;
-          const parent = card.parentElement;
-          if (parent && parent.classList.contains('surface-composer') && !parent.closest(OWNED)) {
-            const pRect = safeRect(parent);
-            const cRect = safeRect(card);
-            if (pRect && cRect && pRect.height - cRect.height > 8) {
-              const pSt = this.safeComputedStyle(parent);
-              if (isElementVisible(parent, pSt)) {
-                out.add(parent);
-              }
-            }
-          }
-        }
-
-        // Fallback: if no `.surface-composer-card` matched, include the resolved composer slot itself.
-        const hasComposerCard = Array.from(out).some((el) =>
-          el.classList.contains('surface-composer-card')
-        );
-        if (!hasComposerCard) {
-          const composer = this.getSlot('composer');
-          if (composer && !composer.closest(OWNED)) {
-            const st = this.safeComputedStyle(composer);
-            if (isElementVisible(composer, st)) {
-              out.add(composer);
-            }
+      if (this.doc.body) {
+        for (const child of Array.from(this.doc.body.children)) {
+          if (!(child instanceof HTMLElement) || child.closest(OWNED)) continue;
+          if (child.id === 'root' || child.classList.contains('agy-shell')) continue;
+          if (
+            child.matches('[role="menu"],[data-popover-popup],[role="dialog"],[role="alertdialog"]') ||
+            child.querySelector('[role="menu"],[data-popover-popup],[role="dialog"],[role="alertdialog"]') !== null
+          ) {
+            out.add(child);
           }
         }
       }
-
       return Array.from(out);
     } catch {
       return Array.from(out);
@@ -1764,7 +1462,10 @@ export class HostAdapter {
         const grand = moreBtn.parentElement?.parentElement;
         if (grand && !grand.closest(OWNED)) {
           const gst = this.safeComputedStyle(grand);
-          if (isElementVisible(grand, gst) && (gst?.justifyContent === 'flex-end' || grand.classList.contains('justify-end'))) {
+          if (
+            isElementVisible(grand, gst) &&
+            (gst?.justifyContent === 'flex-end' || grand.classList.contains('justify-end'))
+          ) {
             return grand;
           }
         }
@@ -1787,7 +1488,7 @@ export class HostAdapter {
 
   /**
    * Returns structural host layout containers to observe for route transitions,
-   * sidecar tab switches, sidebar selection updates, and titlebar remounts.
+   * sidecar tab switches, sidebar toggle/selection updates, Overview mounts, and titlebar remounts.
    */
   getLayoutObservationRoots(): HTMLElement[] {
     const roots = new Set<HTMLElement>();
@@ -1808,7 +1509,7 @@ export class HostAdapter {
 
   /**
    * Identifies high-frequency streaming assistant prose / code nodes so layout observers
-   * can skip redundant Zone A / chrome rescans during active token streaming.
+   * can skip redundant Soft Glass rescans during active token streaming.
    */
   isStreamingTextMutationTarget(node: Node | null): boolean {
     if (!node) return false;

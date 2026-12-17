@@ -1,12 +1,22 @@
-import type { ApogeePlugin, PluginContext, ZoneABounds } from '@apogee/kernel';
+import type { ApogeePlugin, PluginContext, RegionAFrame } from '@apogee/kernel';
 import type {
   AdaptivePalette,
   ApogeeConfig,
-  BlurStrategy,
+  LightGradientPreset,
   PaletteId,
   PaletteTokenSet,
   WallpaperSource,
 } from '@apogee/protocol';
+import {
+  POINT_LIGHT_PRESETS,
+  getSharedSoftGlassEngine,
+  releaseSharedSoftGlassEngine,
+  type PointLightColorStop,
+  type PointLightPresetName,
+  type SoftGlassEngine,
+  type SoftGlassPointLightConfig,
+  type SurfaceHandle,
+} from '@apogee/soft-glass';
 import {
   HairlineSection,
   RangeRow,
@@ -15,7 +25,7 @@ import {
   applyHostGeometry,
   mountShadowSolid,
 } from '@apogee/ui-kit';
-import { For, Match, Show, Switch, createSignal } from 'solid-js';
+import { For, Match, Show, Switch, createEffect, createSignal, onCleanup } from 'solid-js';
 import consoleCss from './console.css?inline';
 
 type TabId = 'appearance' | 'background' | 'workbench' | 'system';
@@ -28,10 +38,31 @@ const PALETTES: readonly { value: PaletteId; label: string }[] = [
   { value: 'auto', label: 'Auto' },
 ];
 
-const BLUR_STRATEGIES: readonly { value: BlurStrategy; label: string }[] = [
-  { value: 'gpu-downsampled-blur', label: 'GPU Blur' },
-  { value: 'decoupled-backdrop', label: 'Backdrop' },
-  { value: 'flat', label: 'Flat' },
+const LIGHT_PALETTES: readonly { value: LightGradientPreset; label: string }[] = [
+  { value: 'prism-sectoral', label: 'Prism' },
+  { value: 'aurora-sectoral', label: 'Aurora' },
+  { value: 'warm-gold-solid', label: 'Warm Gold' },
+  { value: 'ice-cyan-solid', label: 'Ice Cyan' },
+  { value: 'pure-white-soft-light', label: 'Soft Light' },
+  { value: 'auto-stage', label: 'Auto' },
+];
+
+const LIGHT_PRESET_MAP: Record<Exclude<LightGradientPreset, 'auto-stage'>, PointLightPresetName> = {
+  'prism-sectoral': 'prism-sectoral',
+  'aurora-sectoral': 'aurora-sectoral',
+  'warm-gold-solid': 'warm-gold-solid',
+  'ice-cyan-solid': 'ice-cyan-solid',
+  'pure-white-soft-light': 'pure-white-soft',
+};
+
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+const FALLBACK_AUTO_STOPS: readonly string[] = [
+  '#6e9bff',
+  '#5bb8ff',
+  '#6de6dc',
+  '#8cb8ff',
+  '#a892ff',
+  '#7ca4ff',
 ];
 
 const MONO_PRESETS: readonly { value: string; label: string }[] = [
@@ -68,6 +99,19 @@ const ADAPTIVE_HOST_PROPS: readonly string[] = [
   '--ap-top-sheen',
 ];
 
+interface SoftGlassDiagnosticView {
+  readonly surfaces: number;
+  readonly uniqueFilters: number;
+  readonly pointLight: string;
+}
+
+function parseRadiusPx(raw: string | null | undefined, fallback = 12): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseFloat(raw.trim());
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+  return Math.min(32, parsed);
+}
+
 function buildConsoleMonoStack(primaryRaw: string): string {
   const clean = primaryRaw.trim().replace(/^["']+|["']+$/g, '') || 'Maple Mono';
   const quoted = /^[a-z0-9-]+$/i.test(clean) ? clean : `'${clean.replace(/'/g, "\\'")}'`;
@@ -92,6 +136,48 @@ function buildSourceForKind(kind: SelectableStageKind, current: WallpaperSource)
     case 'video-loop':
       return { kind: 'video-loop', path: existingPath };
   }
+}
+
+function buildConsolePointLightPatch(
+  cfg: ApogeeConfig,
+  adaptive: AdaptivePalette | null
+): Partial<SoftGlassPointLightConfig> {
+  const rawIntensity = cfg.softGlass?.masterIntensity;
+  const intensity =
+    typeof rawIntensity === 'number' && Number.isFinite(rawIntensity)
+      ? Math.max(0, Math.min(3, rawIntensity))
+      : 1.08;
+  const enabled = intensity > 0.001;
+  const preset = cfg.softGlass?.lightPalette ?? 'prism-sectoral';
+
+  if (preset === 'auto-stage') {
+    const valid = (adaptive?.lightStops ?? [])
+      .map((s) => (typeof s === 'string' ? s.trim().toLowerCase() : ''))
+      .filter((s) => HEX_COLOR_RE.test(s));
+    const list = valid.length >= 2 ? valid : FALLBACK_AUTO_STOPS;
+    const count = Math.min(6, list.length);
+    const step = 360 / count;
+    const sectorStops: PointLightColorStop[] = [];
+    for (let i = 0; i < count; i += 1) {
+      sectorStops.push({ angleDeg: Math.round(i * step), color: list[i] });
+    }
+    return {
+      ...POINT_LIGHT_PRESETS['prism-sectoral'],
+      enabled,
+      intensity,
+      colorMode: 'sectoral',
+      sectorStops,
+    };
+  }
+
+  const mapped = LIGHT_PRESET_MAP[preset] ?? 'prism-sectoral';
+  const base = POINT_LIGHT_PRESETS[mapped];
+  return {
+    ...base,
+    enabled,
+    intensity,
+    sectorStops: base.sectorStops.map((s) => ({ ...s })),
+  };
 }
 
 function applyAdaptiveHostTokens(
@@ -178,8 +264,9 @@ function ensureTriggerStyle(): HTMLStyleElement {
 }
 
 /**
- * Apogee Console (远地点控制中心) — Native-geometry-mirrored inspector rail
- * rendered inside Shadow DOM, triggered by a native-embedded `A` titlebar button.
+ * Apogee Console (远地点控制中心) — Native-geometry-mirrored Shadow DOM Soft Glass rail
+ * triggered by a native-embedded `A` titlebar button (`-webkit-app-region: no-drag`).
+ * Exposes ONLY minimal Soft Glass controls (Master Intensity + Light Gradient Palette).
  */
 const consolePlugin: ApogeePlugin = {
   id: 'console',
@@ -197,9 +284,14 @@ const consolePlugin: ApogeePlugin = {
     const [wpStatus, setWpStatus] = createSignal(ctx.getWallpaperStatus());
     const [telemetry, setTelemetry] = createSignal(ctx.getTelemetry());
     const [diag, setDiag] = createSignal(ctx.getDiagnostics());
-    const [zoneABounds, setZoneABounds] = createSignal<ZoneABounds | null>(
-      ctx.host.measureZoneABounds()
+    const [regionAFrame, setRegionAFrame] = createSignal<RegionAFrame | null>(
+      ctx.host.measureRegionAFrame()
     );
+    const [softGlassDiag, setSoftGlassDiag] = createSignal<SoftGlassDiagnosticView>({
+      surfaces: 0,
+      uniqueFilters: 0,
+      pointLight: 'off',
+    });
 
     const triggerStyleEl = ensureTriggerStyle();
     const embeddedBtn = document.createElement('button');
@@ -212,18 +304,128 @@ const consolePlugin: ApogeePlugin = {
     embeddedBtn.textContent = 'A';
 
     let hostEl: HTMLElement | null = null;
+    let railEl: HTMLElement | null = null;
+    let railEngine: SoftGlassEngine | null = null;
+    let ownsEngineRef = false;
+    let railHandle: SurfaceHandle | null = null;
+    let panelRadiusPx = parseRadiusPx(ctx.host.sampleHostGeometry().radiusPanel, 12);
     let latestAdaptive: AdaptivePalette | null = ctx.getAdaptivePalette();
     let triggerSyncQueued = false;
     let observedTriggerRoots: HTMLElement[] = [];
     let triggerObserverAc: AbortController | null = null;
+    let diagPollId: ReturnType<typeof setInterval> | null = null;
+
+    const readSoftGlassDiagnostics = () => {
+      if (!railEngine || railEngine.isDisposed()) {
+        setSoftGlassDiag({ surfaces: 0, uniqueFilters: 0, pointLight: 'off' });
+        return;
+      }
+      const pool = railEngine.getFilterPoolStats();
+      const pl = railEngine.getPointLightStats();
+      let plLabel: string;
+      if (railEngine.isSuspended()) {
+        plLabel = `${pl.backend} · suspended (0 fps)`;
+      } else if (!pl.active && pl.fps <= 0.1) {
+        plLabel = `${pl.backend} · 0 fps (idle)`;
+      } else {
+        plLabel = `${pl.backend} · ${Math.round(pl.fps)} fps`;
+      }
+      setSoftGlassDiag({
+        surfaces: railEngine.getSurfaceCount(),
+        uniqueFilters: pool.uniqueFilters,
+        pointLight: plLabel,
+      });
+    };
+
+    const stopDiagPoll = () => {
+      if (diagPollId !== null) {
+        clearInterval(diagPollId);
+        diagPollId = null;
+      }
+    };
+
+    const syncDiagPoll = () => {
+      stopDiagPoll();
+      if (!signal.aborted && open() && tab() === 'system') {
+        readSoftGlassDiagnostics();
+        diagPollId = setInterval(() => {
+          if (signal.aborted || !open() || tab() !== 'system') {
+            stopDiagPoll();
+            return;
+          }
+          readSoftGlassDiagnostics();
+        }, 500);
+      }
+    };
+
+    const detachRailGlass = () => {
+      if (railHandle) {
+        try {
+          railHandle.dispose();
+        } catch {
+          // Ignore already disposed handle.
+        }
+        railHandle = null;
+      }
+      if (railEl) {
+        railEl.removeAttribute('data-apogee-glass-attached');
+        railEl.removeAttribute('data-apogee-soft-glass');
+      }
+      if (railEngine && !railEngine.isDisposed()) {
+        railEngine.notifySurfaceOrderChanged();
+      }
+      if (ownsEngineRef) {
+        ownsEngineRef = false;
+        railEngine = null;
+        releaseSharedSoftGlassEngine(document);
+      } else {
+        railEngine = null;
+      }
+      readSoftGlassDiagnostics();
+    };
+
+    const syncRailGlass = () => {
+      if (signal.aborted || !open() || !railEl || !railEl.isConnected) {
+        detachRailGlass();
+        return;
+      }
+      if (!railEngine || railEngine.isDisposed()) {
+        railEngine = getSharedSoftGlassEngine(document);
+        ownsEngineRef = true;
+      }
+      railEngine.updatePointLight(buildConsolePointLightPatch(cfg(), latestAdaptive));
+
+      if (!railHandle) {
+        railEl.setAttribute('data-apogee-soft-glass', '1');
+        railEl.setAttribute('data-apogee-glass-attached', '1');
+        railHandle = railEngine.attachSurface(railEl, {
+          shape: { kind: 'rect' },
+          params: {
+            cornerRadius: panelRadiusPx,
+            squircleExponent: 3.2,
+          },
+          viewportCulling: false,
+          label: 'console-rail',
+        });
+        railEngine.notifySurfaceOrderChanged();
+      } else {
+        railHandle.updateParams({ cornerRadius: panelRadiusPx });
+      }
+      readSoftGlassDiagnostics();
+    };
 
     const setConsoleOpen = (nextOrUpdater: boolean | ((prev: boolean) => boolean)) => {
       setOpen((prev) => {
         const next = typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
         embeddedBtn.setAttribute('aria-expanded', next ? 'true' : 'false');
-        if (next) syncGeometry();
+        if (next) {
+          syncGeometry();
+        } else {
+          stopDiagPoll();
+        }
         return next;
       });
+      syncDiagPoll();
     };
 
     embeddedBtn.addEventListener(
@@ -317,25 +519,20 @@ const consolePlugin: ApogeePlugin = {
       ctx.domHub.scheduleRead(() => {
         if (signal.aborted) return;
         const geom = ctx.host.sampleHostGeometry();
-        const bounds = ctx.host.measureZoneABounds();
-        const vw = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0);
-        // Keep the trigger pill clear of native Windows (- □ ×) + right-side pane buttons (176px),
-        // and when a right sidecar/Swarm pane is open, dock it cleanly in the open conversation
-        // titlebar gap just to the left of the conversation header's right-aligned action icons.
-        let triggerRightPx = 176;
-        if (vw > 0 && bounds && bounds.rects.length >= 2) {
-          const primaryRect = bounds.rects[0];
-          const primaryRight = primaryRect.left + primaryRect.width;
-          const candidateRight = Math.round(vw - primaryRight + 76);
-          if (candidateRight >= 176 && vw - candidateRight >= primaryRect.left + 140) {
-            triggerRightPx = candidateRight;
-          }
-        }
+        const frame = ctx.host.measureRegionAFrame();
+        const nextRadius = parseRadiusPx(geom.radiusPanel, 12);
         ctx.domHub.scheduleWrite(() => {
           if (signal.aborted || !hostEl) return;
           applyHostGeometry(hostEl, geom);
-          hostEl.style.setProperty('--ap-trigger-right', `${triggerRightPx}px`);
-          setZoneABounds(bounds);
+          hostEl.style.setProperty('--ap-trigger-right', '176px');
+          setRegionAFrame(frame);
+          if (Math.abs(nextRadius - panelRadiusPx) >= 0.5) {
+            panelRadiusPx = nextRadius;
+            if (railHandle) {
+              railHandle.updateParams({ cornerRadius: panelRadiusPx });
+            }
+          }
+          readSoftGlassDiagnostics();
         });
       });
     };
@@ -346,17 +543,10 @@ const consolePlugin: ApogeePlugin = {
       const chosen = nextCfg.theme.palette;
 
       hostEl.style.setProperty('--ap-font-mono', buildConsoleMonoStack(nextCfg.typography.monoFamily));
-      hostEl.style.setProperty('--ap-surface-opacity', String(nextCfg.material.surfaceOpacity));
-      hostEl.style.setProperty('--ap-surface-blur', `${nextCfg.material.surfaceBlurPx}px`);
       if (nextCfg.wallpaper.enabled) {
         hostEl.setAttribute('data-stage-active', '1');
       } else {
         hostEl.removeAttribute('data-stage-active');
-      }
-      if (nextCfg.material.surfaceBlurPx > 0 && nextCfg.material.blurStrategy !== 'flat') {
-        hostEl.setAttribute('data-surface-blur-active', '1');
-      } else {
-        hostEl.removeAttribute('data-surface-blur-active');
       }
 
       if (chosen === 'auto') {
@@ -397,6 +587,9 @@ const consolePlugin: ApogeePlugin = {
       setTelemetry(ctx.getTelemetry());
       setDiag(ctx.getDiagnostics());
       syncPaletteAttr(nextCfg);
+      if (open() && railEl) {
+        syncRailGlass();
+      }
       syncGeometry();
       syncEmbeddedTrigger();
     };
@@ -437,16 +630,30 @@ const consolePlugin: ApogeePlugin = {
             },
           });
         };
-        const zoneAStatusLabel = () => {
-          const z = zoneABounds();
-          if (!z || z.rects.length === 0) return 'fallback';
-          return `matched (${z.rects.length} ${z.rects.length === 1 ? 'rect' : 'rects'})`;
+        const regionALabel = () => {
+          const f = regionAFrame();
+          if (!f || (f.sidebarWidth <= 0 && f.titlebarHeight <= 0)) return 'none';
+          if (f.sidebarWidth > 0 && f.titlebarHeight > 0) {
+            return `L-panel ${f.sidebarWidth}×${f.titlebarHeight} (r=${f.innerCornerRadius})`;
+          }
+          if (f.titlebarHeight > 0) {
+            return `top-bar ${f.titlebarHeight}px`;
+          }
+          return `sidebar ${f.sidebarWidth}px`;
         };
-        const floatingComposerLabel = () => {
-          const z = zoneABounds();
-          if (!z || z.rects.length === 0) return 'n/a';
-          return z.composerFloatsOverWell ? 'floating' : 'docked';
-        };
+
+        createEffect(() => {
+          const isOpen = open();
+          // Track cfg changes so point-light updates immediately when rail is open
+          void cfg();
+          if (isOpen && railEl) {
+            syncRailGlass();
+            syncDiagPoll();
+          } else if (!isOpen) {
+            stopDiagPoll();
+            detachRailGlass();
+          }
+        });
 
         return (
           <>
@@ -463,7 +670,21 @@ const consolePlugin: ApogeePlugin = {
             </Show>
 
             <Show when={open()}>
-              <aside class="ap-rail" role="dialog" aria-label="Apogee Console">
+              <aside
+                ref={(el) => {
+                  railEl = el;
+                  onCleanup(() => {
+                    if (railEl === el) {
+                      stopDiagPoll();
+                      detachRailGlass();
+                      railEl = null;
+                    }
+                  });
+                }}
+                class="ap-rail"
+                role="dialog"
+                aria-label="Apogee Console"
+              >
                 <header class="ap-header">
                   <div class="ap-brand">
                     <span class="ap-brand-title">Apogee</span>
@@ -491,6 +712,7 @@ const consolePlugin: ApogeePlugin = {
                       onClick={() => {
                         setTab(id);
                         if (id === 'system') syncGeometry();
+                        syncDiagPoll();
                       }}
                     >
                       {label}
@@ -521,100 +743,46 @@ const consolePlugin: ApogeePlugin = {
                         />
                       </HairlineSection>
 
-                      <HairlineSection title="Three-Tier Materiality">
-                        <Segmented
-                          options={BLUR_STRATEGIES}
-                          value={c().material.blurStrategy}
-                          onChange={(blurStrategy) =>
+                      <HairlineSection title="Soft Glass">
+                        <RangeRow
+                          title="Master Intensity"
+                          valueLabel={c().softGlass.masterIntensity.toFixed(2)}
+                          min={0}
+                          max={3}
+                          step={0.05}
+                          value={c().softGlass.masterIntensity}
+                          onChange={(masterIntensity) =>
                             ctx.patchConfig({
-                              material: { ...c().material, blurStrategy },
+                              softGlass: { ...c().softGlass, masterIntensity },
                             })
                           }
                         />
 
-                        <div class="ap-subhead">Zone A — Canvas Well</div>
-                        <RangeRow
-                          title="Well Opacity"
-                          valueLabel={`${Math.round(c().material.wellOpacity * 100)}%`}
-                          min={0}
-                          max={1}
-                          step={0.02}
-                          value={c().material.wellOpacity}
-                          onChange={(wellOpacity) =>
-                            ctx.patchConfig({
-                              material: { ...c().material, wellOpacity },
-                            })
-                          }
-                        />
-                        <RangeRow
-                          title="Well Blur"
-                          valueLabel={`${c().material.wellBlurPx}px`}
-                          min={0}
-                          max={48}
-                          step={1}
-                          value={c().material.wellBlurPx}
-                          onChange={(wellBlurPx) =>
-                            ctx.patchConfig({
-                              material: { ...c().material, wellBlurPx },
-                            })
-                          }
-                        />
-
-                        <div class="ap-subhead">Zone B — Chrome Shell</div>
-                        <RangeRow
-                          title="Shell Opacity"
-                          valueLabel={`${Math.round(c().material.shellOpacity * 100)}%`}
-                          min={0}
-                          max={1}
-                          step={0.02}
-                          value={c().material.shellOpacity}
-                          onChange={(shellOpacity) =>
-                            ctx.patchConfig({
-                              material: { ...c().material, shellOpacity },
-                            })
-                          }
-                        />
-                        <RangeRow
-                          title="Shell Blur"
-                          valueLabel={`${c().material.shellBlurPx}px`}
-                          min={0}
-                          max={48}
-                          step={1}
-                          value={c().material.shellBlurPx}
-                          onChange={(shellBlurPx) =>
-                            ctx.patchConfig({
-                              material: { ...c().material, shellBlurPx },
-                            })
-                          }
-                        />
-
-                        <div class="ap-subhead">Zone C — Elevated Surfaces</div>
-                        <RangeRow
-                          title="Surface Opacity"
-                          valueLabel={`${Math.round(c().material.surfaceOpacity * 100)}%`}
-                          min={0}
-                          max={1}
-                          step={0.02}
-                          value={c().material.surfaceOpacity}
-                          onChange={(surfaceOpacity) =>
-                            ctx.patchConfig({
-                              material: { ...c().material, surfaceOpacity },
-                            })
-                          }
-                        />
-                        <RangeRow
-                          title="Surface Blur"
-                          valueLabel={`${c().material.surfaceBlurPx}px`}
-                          min={0}
-                          max={48}
-                          step={1}
-                          value={c().material.surfaceBlurPx}
-                          onChange={(surfaceBlurPx) =>
-                            ctx.patchConfig({
-                              material: { ...c().material, surfaceBlurPx },
-                            })
-                          }
-                        />
+                        <div class="ap-subhead">Light Gradient Palette</div>
+                        <div
+                          class="ap-light-grid"
+                          role="group"
+                          aria-label="Light Gradient Palette"
+                        >
+                          <For each={LIGHT_PALETTES}>
+                            {(opt) => (
+                              <button
+                                type="button"
+                                class="ap-light-chip"
+                                aria-pressed={
+                                  c().softGlass.lightPalette === opt.value ? 'true' : 'false'
+                                }
+                                onClick={() =>
+                                  ctx.patchConfig({
+                                    softGlass: { ...c().softGlass, lightPalette: opt.value },
+                                  })
+                                }
+                              >
+                                {opt.label}
+                              </button>
+                            )}
+                          </For>
+                        </div>
                       </HairlineSection>
 
                       <HairlineSection title="Typography">
@@ -701,7 +869,7 @@ const consolePlugin: ApogeePlugin = {
                       <HairlineSection title="Full-Bleed Stage">
                         <ToggleRow
                           title="Enable Stage"
-                          description="Full-bleed Plane 0 stage & dual-zone backdrop planes"
+                          description="Full-bleed Plane 0 stage & Soft Glass"
                           checked={c().wallpaper.enabled}
                           onChange={(enabled) =>
                             ctx.patchConfig({ wallpaper: { ...c().wallpaper, enabled } })
@@ -864,6 +1032,16 @@ const consolePlugin: ApogeePlugin = {
                           <span class="ap-kv-v ap-mono">{activity()}</span>
                         </div>
                         <div class="ap-kv">
+                          <span class="ap-kv-k">Soft Glass Surfaces</span>
+                          <span class="ap-kv-v ap-mono">
+                            {softGlassDiag().surfaces} ({softGlassDiag().uniqueFilters} pooled)
+                          </span>
+                        </div>
+                        <div class="ap-kv">
+                          <span class="ap-kv-k">Point Light</span>
+                          <span class="ap-kv-v ap-mono">{softGlassDiag().pointLight}</span>
+                        </div>
+                        <div class="ap-kv">
                           <span class="ap-kv-k">Daemon RSS</span>
                           <span class="ap-kv-v ap-mono">
                             {telemetry()
@@ -891,12 +1069,8 @@ const consolePlugin: ApogeePlugin = {
                           <span class="ap-kv-v ap-mono">{diag().surfaceRole}</span>
                         </div>
                         <div class="ap-kv">
-                          <span class="ap-kv-k">Zone A</span>
-                          <span class="ap-kv-v ap-mono">{zoneAStatusLabel()}</span>
-                        </div>
-                        <div class="ap-kv">
-                          <span class="ap-kv-k">Floating Composer</span>
-                          <span class="ap-kv-v ap-mono">{floatingComposerLabel()}</span>
+                          <span class="ap-kv-k">Region A Frame</span>
+                          <span class="ap-kv-v ap-mono">{regionALabel()}</span>
                         </div>
                         <div class="ap-kv">
                           <span class="ap-kv-k">Matched Slots</span>
@@ -970,6 +1144,9 @@ const consolePlugin: ApogeePlugin = {
       syncPaletteAttr(nextCfg);
       setCfg(nextCfg);
       setMediaPathDraft(extractMediaPath(nextCfg.wallpaper.source));
+      if (open() && railEl) {
+        syncRailGlass();
+      }
       syncGeometry();
       syncEmbeddedTrigger();
     };
@@ -977,6 +1154,9 @@ const consolePlugin: ApogeePlugin = {
       if (signal.aborted) return;
       latestAdaptive = palette;
       syncPaletteAttr(ctx.getConfig());
+      if (open() && railEl) {
+        syncRailGlass();
+      }
       syncGeometry();
     };
 
@@ -985,10 +1165,13 @@ const consolePlugin: ApogeePlugin = {
       () => {
         this.onConfig = undefined;
         this.onAdaptivePalette = undefined;
+        stopDiagPoll();
+        detachRailGlass();
         detachTriggerObservers();
         embeddedBtn.remove();
         triggerStyleEl.remove();
         hostEl = null;
+        railEl = null;
       },
       { once: true }
     );

@@ -19,12 +19,17 @@ import {
 } from './font-loader';
 import {
   HostAdapter,
-  type CornerRadii,
+  type ComposerParts,
   type HostDiagnostics,
   type HostGeometryTokens,
   type HostRoleQuery,
   type HostSlotId,
-  type ZoneABounds,
+  type RegionAFrame,
+  type RegionBBorderTargets,
+  type SidebarAccentTargets,
+  type SoftGlassMountMode,
+  type SoftGlassTargetDescriptor,
+  type SoftGlassTargetRole,
 } from './host-adapter';
 import { GatewayModuleLoader } from './module-loader';
 import { PerfGovernor } from './perf-governor';
@@ -34,7 +39,7 @@ import { RpcClient, type GatewayConfig } from './rpc-client';
 export type {
   ApogeePlugin,
   BoxRect,
-  CornerRadii,
+  ComposerParts,
   FontManifestItem,
   GatewayConfig,
   HostDiagnostics,
@@ -44,7 +49,12 @@ export type {
   LoadedFontRecord,
   LocalFontLoaderOptions,
   PluginContext,
-  ZoneABounds,
+  RegionAFrame,
+  RegionBBorderTargets,
+  SidebarAccentTargets,
+  SoftGlassMountMode,
+  SoftGlassTargetDescriptor,
+  SoftGlassTargetRole,
 };
 export {
   DomEventHub,
@@ -62,7 +72,6 @@ const DEFAULT_WALLPAPER_STATUS: WallpaperStatus = {
   paused: true,
   activeFps: 0,
   mediaUrl: null,
-  preblurUrl: null,
   backend: 'off',
   lastError: null,
 };

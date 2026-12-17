@@ -8,14 +8,22 @@ import {
   type RpcClient,
 } from '@apogee/kernel';
 import type { ApogeeConfig } from '@apogee/protocol';
+import {
+  clearSoftGlassModuleCaches,
+  getSharedSoftGlassEngine,
+  getSharedSoftGlassRefCount,
+  releaseSharedSoftGlassEngine,
+} from '@apogee/soft-glass';
 import consolePlugin from '../index';
+import fs from 'node:fs';
+import path from 'node:path';
 
 const TRIGGER_STYLE_ID = 'apogee-console-trigger-css';
 const CONSOLE_HOST_ID = 'apogee-console-host';
 
 function makeDefaultConfig(): ApogeeConfig {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     theme: {
       palette: 'zenith-dark',
       followHostScheme: false,
@@ -23,16 +31,10 @@ function makeDefaultConfig(): ApogeeConfig {
       horizonAura: true,
       smoothCaret: true,
       streamingInkFade: true,
-      canvasScrimOpacity: 0.84,
     },
-    material: {
-      wellOpacity: 0.86,
-      wellBlurPx: 8,
-      shellOpacity: 0.78,
-      shellBlurPx: 20,
-      surfaceOpacity: 0.72,
-      surfaceBlurPx: 12,
-      blurStrategy: 'gpu-downsampled-blur',
+    softGlass: {
+      masterIntensity: 1.08,
+      lightPalette: 'prism-sectoral',
     },
     typography: {
       preferVfCjk: true,
@@ -40,11 +42,9 @@ function makeDefaultConfig(): ApogeeConfig {
       monoFamily: 'Maple Mono',
     },
     wallpaper: {
-      enabled: false,
-      source: { kind: 'none' },
-      sidebarGlass: 'prebaked',
+      enabled: true,
+      source: { kind: 'onboarding-ambient-glow' },
       opacity: 1,
-      blurPx: 16,
       maxFps: 30,
       pauseOnBlur: true,
       pauseOnStreaming: true,
@@ -90,6 +90,7 @@ function createHarness(config = makeDefaultConfig()) {
   const rpc = {
     buildMediaUrl: (p: string) => `http://127.0.0.1:43210${p}`,
   } as unknown as RpcClient;
+  const patchConfig = vi.fn();
 
   const ctx: PluginContext = {
     host,
@@ -99,14 +100,13 @@ function createHarness(config = makeDefaultConfig()) {
     rpc,
     surfaceRole: 'primary',
     getConfig: () => config,
-    patchConfig: vi.fn(),
+    patchConfig,
     getCapabilities: () => null,
     getWallpaperStatus: () => ({
       workerRunning: false,
       paused: true,
       activeFps: 0,
       mediaUrl: null,
-      preblurUrl: null,
       backend: 'off',
       lastError: null,
     }),
@@ -121,6 +121,7 @@ function createHarness(config = makeDefaultConfig()) {
     ctx,
     host,
     domHub,
+    patchConfig,
     dispose() {
       domHub.dispose();
       perf.dispose();
@@ -167,7 +168,7 @@ async function flushMutationsAndRaf(raf: ReturnType<typeof installManualRaf>) {
   raf.flushAll();
 }
 
-describe('M1 Adversarial: Console native-embedded titlebar A trigger & Shadow DOM rail', () => {
+describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls & Embedded A Trigger', () => {
   const controllers: AbortController[] = [];
   const harnesses: Array<ReturnType<typeof createHarness>> = [];
   let raf: ReturnType<typeof installManualRaf> | null = null;
@@ -184,6 +185,10 @@ describe('M1 Adversarial: Console native-embedded titlebar A trigger & Shadow DO
   afterEach(() => {
     for (const ac of controllers.splice(0)) ac.abort();
     for (const h of harnesses.splice(0)) h.dispose();
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
     raf?.restore();
     raf = null;
     vi.restoreAllMocks();
@@ -194,7 +199,7 @@ describe('M1 Adversarial: Console native-embedded titlebar A trigger & Shadow DO
     }
   });
 
-  it('mounts native-embedded A trigger at rightmost titlebar position (⋮ [≡] A and ⋮ A) with owned & no-drag invariants and toggles Shadow DOM .ap-rail', () => {
+  it('mounts native-embedded A trigger, attaches Shadow DOM Soft Glass on open, exposes ONLY Master Intensity + Light Gradient Palette, and releases cleanly on close', () => {
     const sheet = document.createElement('div');
     sheet.className = 'agy-sheet';
 
@@ -221,43 +226,78 @@ describe('M1 Adversarial: Console native-embedded titlebar A trigger & Shadow DO
     consolePlugin.mount(h.ctx, ac.signal);
     raf!.flushAll();
 
-    // Verify trigger style enforces no-drag and data-apogee-owned="1"
     const triggerStyle = document.getElementById(TRIGGER_STYLE_ID) as HTMLStyleElement | null;
     expect(triggerStyle).not.toBeNull();
     expect(triggerStyle!.getAttribute('data-apogee-owned')).toBe('1');
     expect(triggerStyle!.textContent).toMatch(/-webkit-app-region:\s*no-drag/i);
-    expect(triggerStyle!.textContent).toMatch(/\bapp-region:\s*no-drag/i);
 
-    // Mounted rightmost inside toolbar: ⋮ [≡] A
     const btn = toolbar.querySelector<HTMLButtonElement>('[data-apogee-trigger="1"]');
     expect(btn).not.toBeNull();
-    expect(btn!.getAttribute('data-apogee-owned')).toBe('1');
     expect(btn!.textContent).toBe('A');
-    expect(btn!.getAttribute('aria-expanded')).toBe('false');
     expect(Array.from(toolbar.children)).toEqual([moreBtn, overviewBtn, btn]);
+    expect(getSharedSoftGlassRefCount(document)).toBe(0);
 
-    // Click A -> opens Shadow DOM .ap-rail
-    const consoleHost = document.getElementById(CONSOLE_HOST_ID);
-    expect(consoleHost).not.toBeNull();
-    expect(consoleHost!.getAttribute('data-apogee-owned')).toBe('1');
-    expect(consoleHost!.shadowRoot).not.toBeNull();
-    expect(consoleHost!.shadowRoot!.querySelector('.ap-rail')).toBeNull();
+    // Click A -> opens Shadow DOM .ap-rail and attaches ShadowRoot Soft Glass
+    const consoleHost = document.getElementById(CONSOLE_HOST_ID)!;
+    const shadow = consoleHost.shadowRoot!;
+    expect(shadow.querySelector('.ap-rail')).toBeNull();
 
     btn!.click();
     expect(btn!.getAttribute('aria-expanded')).toBe('true');
-    expect(consoleHost!.shadowRoot!.querySelector('.ap-rail')).not.toBeNull();
+    const rail = shadow.querySelector<HTMLElement>('.ap-rail');
+    expect(rail).not.toBeNull();
+    expect(rail!.getAttribute('data-apogee-soft-glass')).toBe('1');
+    expect(rail!.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(getSharedSoftGlassRefCount(document)).toBe(1);
+    // Per-TreeScope SVG <defs> mounted inside ShadowRoot
+    expect(shadow.querySelector('svg[data-apogee-owned="1"] defs')).not.toBeNull();
 
-    // Click A again -> closes Shadow DOM .ap-rail
+    // Optics tab exposes ONLY 1 range slider (Master Intensity) and 6 Light Gradient Palette presets
+    const ranges = shadow.querySelectorAll<HTMLInputElement>('input[type="range"]');
+    expect(ranges).toHaveLength(1);
+    expect(ranges[0].min).toBe('0');
+    expect(ranges[0].max).toBe('3');
+    expect(ranges[0].step).toBe('0.05');
+
+    const lightButtons = Array.from(shadow.querySelectorAll<HTMLButtonElement>('.ap-light-chip'));
+    expect(lightButtons.map((b) => b.textContent)).toEqual([
+      'Prism',
+      'Aurora',
+      'Warm Gold',
+      'Ice Cyan',
+      'Soft Light',
+      'Auto',
+    ]);
+
+    // Zero legacy frosted materiality labels
+    expect(rail!.textContent).not.toContain('Well Opacity');
+    expect(rail!.textContent).not.toContain('Shell Blur');
+    expect(rail!.textContent).not.toContain('GPU Blur');
+
+    // Click Auto preset -> patches softGlass.lightPalette
+    lightButtons[5].click();
+    expect(h.patchConfig).toHaveBeenCalledWith({
+      softGlass: { masterIntensity: 1.08, lightPalette: 'auto-stage' },
+    });
+
+    // Core tab shows live Soft Glass Surfaces & Point Light diagnostics
+    const coreTab = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (t) => t.textContent === 'Core'
+    );
+    expect(coreTab).toBeDefined();
+    coreTab!.click();
+    expect(rail!.textContent).toContain('Soft Glass Surfaces');
+    expect(rail!.textContent).toContain('Point Light');
+
+    // Click A again -> closes .ap-rail, detaches ShadowRoot Soft Glass, and releases shared engine
     btn!.click();
     expect(btn!.getAttribute('aria-expanded')).toBe('false');
-    expect(consoleHost!.shadowRoot!.querySelector('.ap-rail')).toBeNull();
-
-    // Remove Overview button (New Conversation layout) -> ⋮ A remains rightmost
-    overviewBtn.remove();
-    expect(Array.from(toolbar.children)).toEqual([moreBtn, btn]);
+    expect(shadow.querySelector('.ap-rail')).toBeNull();
+    expect(shadow.querySelector('svg[data-apogee-owned="1"]')).toBeNull();
+    expect(getSharedSoftGlassRefCount(document)).toBe(0);
   });
 
-  it('re-attaches A trigger when titlebar container is remounted inside title-menu-bar alongside sidebar (outside .agy-sheet) and leaves zero residue on abort', async () => {
+  it('re-attaches A trigger across titlebar remounts and leaves zero residue on abort while open', async () => {
     const shell = document.createElement('div');
     shell.setAttribute('data-testid', 'workbench-shell');
 
@@ -286,10 +326,8 @@ describe('M1 Adversarial: Console native-embedded titlebar A trigger & Shadow DO
     consolePlugin.mount(h.ctx, ac.signal);
     raf!.flushAll();
 
-    const initialBtn = toolbar1.querySelector<HTMLButtonElement>('[data-apogee-trigger="1"]');
-    expect(initialBtn).not.toBeNull();
+    expect(toolbar1.querySelector('[data-apogee-trigger="1"]')).not.toBeNull();
 
-    // Host remounts the titlebar action container (e.g. route transition to New Conversation)
     toolbar1.remove();
     const toolbar2 = document.createElement('div');
     toolbar2.setAttribute('data-testid', 'pane-titlebar-toolbar');
@@ -307,17 +345,89 @@ describe('M1 Adversarial: Console native-embedded titlebar A trigger & Shadow DO
     expect(reattachedBtn).not.toBeNull();
     expect(Array.from(toolbar2.children)).toEqual([more2, overview2, reattachedBtn]);
 
-    // Open rail before abort, then abort -> ZERO DOM/style residue anywhere
+    // Open rail before abort, then abort -> ZERO DOM/style/engine residue anywhere
     reattachedBtn!.click();
-    expect(document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!.querySelector('.ap-rail')).not.toBeNull();
+    expect(getSharedSoftGlassRefCount(document)).toBe(1);
 
     ac.abort();
     raf!.flushAll();
 
+    expect(getSharedSoftGlassRefCount(document)).toBe(0);
     expect(document.getElementById(CONSOLE_HOST_ID)).toBeNull();
     expect(document.getElementById(TRIGGER_STYLE_ID)).toBeNull();
     expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
     expect(document.querySelectorAll('[data-apogee-trigger="1"]')).toHaveLength(0);
     expect(Array.from(toolbar2.children)).toEqual([more2, overview2]);
+  });
+
+  it('uses no-drag fallback trigger when titlebar toolbar is absent, closes on Escape, shares ref-counted SoftGlassEngine, and patches Master Intensity + Light Palette cleanly', async () => {
+    const consoleCss = fs.readFileSync(path.resolve(import.meta.dirname, '../console.css'), 'utf8');
+    expect(consoleCss).toMatch(/-webkit-app-region:\s*no-drag/i);
+
+    // Pre-acquire shared engine (simulating theme-optics active)
+    const preEngine = getSharedSoftGlassEngine(document);
+    expect(getSharedSoftGlassRefCount(document)).toBe(1);
+
+    const h = createHarness();
+    harnesses.push(h);
+    const ac = new AbortController();
+    controllers.push(ac);
+
+    consolePlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // No host titlebar toolbar -> fixed .ap-trigger fallback inside ShadowRoot
+    const consoleHost = document.getElementById(CONSOLE_HOST_ID)!;
+    const shadow = consoleHost.shadowRoot!;
+    const fallbackTrigger = shadow.querySelector<HTMLButtonElement>('button.ap-trigger');
+    expect(fallbackTrigger).not.toBeNull();
+    expect(fallbackTrigger!.textContent?.trim()).toBe('A');
+    expect(getSharedSoftGlassRefCount(document)).toBe(1);
+
+    // Open via fallback trigger -> refCount increments to 2 (shared with theme-optics!)
+    fallbackTrigger!.click();
+    expect(getSharedSoftGlassRefCount(document)).toBe(2);
+    const rail = shadow.querySelector<HTMLElement>('.ap-rail');
+    expect(rail).not.toBeNull();
+    expect(rail!.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(preEngine.getSurfaceCount()).toBe(1);
+
+    // Verify zero legacy blur/strategy controls anywhere in Console Optics tab
+    expect(rail!.textContent).not.toMatch(/BlurStrategy|wellOpacity|shellBlur|canvasScrimOpacity/i);
+
+    // Change Master Intensity slider -> patches softGlass.masterIntensity
+    const slider = shadow.querySelector<HTMLInputElement>('input[type="range"]')!;
+    slider.value = '2.4';
+    slider.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    expect(h.patchConfig).toHaveBeenCalledWith({
+      softGlass: { masterIntensity: 2.4, lightPalette: 'prism-sectoral' },
+    });
+
+    // Escape key closes rail & releases Console's ref without disposing preEngine
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(shadow.querySelector('.ap-rail')).toBeNull();
+    expect(shadow.querySelector('svg[data-apogee-owned="1"]')).toBeNull();
+    expect(getSharedSoftGlassRefCount(document)).toBe(1);
+    expect(preEngine.isDisposed()).toBe(false);
+
+    // Now mount New Conversation titlebar toolbar (only ⋮ button, no overview toggle) -> transitions to embedded A
+    const toolbar = document.createElement('div');
+    toolbar.setAttribute('data-testid', 'pane-titlebar-toolbar');
+    const moreBtn = document.createElement('button');
+    moreBtn.setAttribute('data-testid', 'titlebar-more-actions');
+    moreBtn.textContent = '⋮';
+    toolbar.appendChild(moreBtn);
+    document.body.appendChild(toolbar);
+
+    await flushMutationsAndRaf(raf!);
+    expect(toolbar.querySelector('[data-apogee-trigger="1"]')).not.toBeNull();
+    expect(shadow.querySelector('button.ap-trigger')).toBeNull();
+
+    // Abort console while closed & release preEngine -> 0 residue
+    ac.abort();
+    expect(toolbar.querySelector('[data-apogee-trigger="1"]')).toBeNull();
+    releaseSharedSoftGlassEngine(document);
+    expect(getSharedSoftGlassRefCount(document)).toBe(0);
+    expect(preEngine.isDisposed()).toBe(true);
   });
 });

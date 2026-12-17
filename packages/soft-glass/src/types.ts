@@ -1,0 +1,624 @@
+export type SoftGlassPresetName =
+  | 'soft-glass-default'
+  | 'ide-dark-card'
+  | 'ide-popover'
+  | 'ide-bubble';
+
+export interface SoftGlassParams {
+  // Blur, Ambient Scatter & Vibrancy
+  blurRadius: number;
+  ambientScatterMix: number;
+  ambientScatterRadius: number;
+  linearLight: boolean;
+  saturation: number;
+  brightness: number;
+  contrast: number;
+
+  // Soft Frost Lift & Tint
+  frostLift: number;
+  frostGamma: number;
+  tintColor: string;
+  tintOpacity: number;
+
+  // Highlight Bloom
+  bloomStrength: number;
+  bloomThreshold: number;
+  bloomRadius: number;
+
+  // Background-Adaptive Luminous Rim
+  rimWidth: number;
+  rimInnerHaloWidth: number;
+  rimSampleBlur: number;
+  rimInwardShift: number;
+  rimLensingBlur: number;
+  rimLensingMix: number;
+  rimAmbientMix: number;
+  rimBrightness: number;
+  rimLift: number;
+  rimSaturation: number;
+  rimIntensity: number;
+  rimDirectionalAngle: number;
+  rimDirectionalBias: number;
+  rimSpecularBoost: number;
+
+  // Restrained Edge Micro-Refraction
+  refractionStrength: number;
+  bevelWidth: number;
+  chromaticDispersion: number;
+
+  // Surface Finishing & Squircle Geometry
+  blueNoiseStrength: number;
+  cornerRadius: number;
+  squircleExponent: number;
+  outerShadowOpacity: number;
+
+  // Backdrop Stage Calibration Parameters (preserved verbatim from Soft Glass core)
+  webgpuBlurPasses: number;
+  webgpuBlurOffset: number;
+  webgpuVibrancy: number;
+  webgpuBloomStrength: number;
+}
+
+/**
+ * Shared calibrated Soft Glass optical core (all 37 non-shape parameters:
+ * LinearRGB Multiplicative Wide-Irradiance Transmittance + Grazing-Angle Caustic Rim Lensing).
+ * IDE presets inherit 100% identical optical physics and differ only in cornerRadius & squircleExponent.
+ */
+export const SOFT_GLASS_BASE_OPTICS: Omit<
+  SoftGlassParams,
+  'cornerRadius' | 'squircleExponent'
+> = Object.freeze({
+  blurRadius: 15.0,
+  ambientScatterMix: 0.8,
+  ambientScatterRadius: 140,
+  linearLight: false,
+  saturation: 1.58,
+  brightness: 0.985,
+  contrast: 1.01,
+  frostLift: 0.113,
+  frostGamma: 1.8,
+  tintColor: '#ffffff',
+  tintOpacity: 0,
+  bloomStrength: 0,
+  bloomThreshold: 0.45,
+  bloomRadius: 36,
+  rimWidth: 2.4,
+  rimInnerHaloWidth: 10.5,
+  rimSampleBlur: 6.5,
+  rimInwardShift: 125,
+  rimLensingBlur: 32,
+  rimLensingMix: 0.74,
+  rimAmbientMix: 0.16,
+  rimBrightness: 1.22,
+  rimLift: 0.04,
+  rimSaturation: 1.36,
+  rimIntensity: 0.96,
+  rimDirectionalAngle: 145,
+  rimDirectionalBias: 1,
+  rimSpecularBoost: 0.28,
+  refractionStrength: 185,
+  bevelWidth: 24,
+  chromaticDispersion: 4.5,
+  blueNoiseStrength: 0.008,
+  outerShadowOpacity: 0,
+  webgpuBlurPasses: 4,
+  webgpuBlurOffset: 1.65,
+  webgpuVibrancy: 1.35,
+  webgpuBloomStrength: 0.32,
+});
+
+export const SOFT_GLASS_PRESETS: Record<SoftGlassPresetName, SoftGlassParams> = Object.freeze({
+  'soft-glass-default': Object.freeze({
+    ...SOFT_GLASS_BASE_OPTICS,
+    cornerRadius: 62.1,
+    squircleExponent: 2.4,
+  }),
+  'ide-dark-card': Object.freeze({
+    ...SOFT_GLASS_BASE_OPTICS,
+    cornerRadius: 20,
+    squircleExponent: 3.2,
+  }),
+  'ide-popover': Object.freeze({
+    ...SOFT_GLASS_BASE_OPTICS,
+    cornerRadius: 14,
+    squircleExponent: 3.0,
+  }),
+  'ide-bubble': Object.freeze({
+    ...SOFT_GLASS_BASE_OPTICS,
+    cornerRadius: 18,
+    squircleExponent: 3.4,
+  }),
+});
+
+export interface SoftGlassInsetBox {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export type SoftGlassLPanelOrientation =
+  | 'bottom-left'
+  | 'bottom-right'
+  | 'top-left'
+  | 'top-right';
+
+export type SoftGlassShape =
+  | { kind: 'rect' }
+  | {
+      kind: 'hollow-rect';
+      inset: number | SoftGlassInsetBox;
+      innerCornerRadius?: number;
+    }
+  | {
+      kind: 'l-panel';
+      orientation: SoftGlassLPanelOrientation;
+      armWidth: number;
+      armHeight: number;
+      innerCornerRadius?: number;
+    };
+
+export interface SoftGlassExcludeRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  radius?: number;
+}
+
+export interface PointLightOccluderRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export type SoftGlassRefractionMode = 'gpu' | 'displacement';
+
+export interface SurfaceOptions {
+  /** Initial preset name (defaults to engine active preset). */
+  preset?: SoftGlassPresetName;
+  /** Surface-specific parameter overrides merged onto preset/engine defaults. */
+  params?: Partial<SoftGlassParams>;
+  /** Surface topology (default: { kind: 'rect' }). Supports >180-deg reflex hollow-rect & l-panel shapes. */
+  shape?: SoftGlassShape;
+  /** Bevel refraction execution path: 100%-GPU cascaded feOffset shells ('gpu', default) or legacy 'displacement'. */
+  refractionMode?: SoftGlassRefractionMode;
+  /** Automatically cull backdrop-filter via IntersectionObserver when off-screen. Default: true. */
+  viewportCulling?: boolean;
+  /** Enable 3D virtual mouse point-light specular bevel & frosted scatter layer. Default: true. */
+  pointLight?: boolean;
+  /** Local sub-rectangles masked out from point-light scatter (e.g. embedded opaque media/cutouts). */
+  excludeRects?: SoftGlassExcludeRect[];
+  /** Apply superellipse / CSG clip-path matching shape, cornerRadius & squircleExponent. Default: true. */
+  applySquircleClip?: boolean;
+  /**
+   * Skip the <=256px downsampled Valve-SDF clip map inside `<filter>` and rely solely on crisp
+   * CSS `clip-path: path(...)` (essential for full-window Region A `l-panel`). Default: false.
+   */
+  skipFilterSdfClip?: boolean;
+  /** Apply outer box-shadow derived from outerShadowOpacity. Default: true. */
+  applyOuterShadow?: boolean;
+  /** Diagnostic toggle: bypass SDF displacement/refraction branch. Default: false. */
+  disableDisplacement?: boolean;
+  /** Diagnostic toggle: bypass background-adaptive rim branch. Default: false. */
+  disableRim?: boolean;
+  /** Pixel quantization step for SDF map cache keys (default: 4). */
+  sizeQuantization?: number;
+  /**
+   * Key the `<filter>` deduplication pool on quantized `qW x qH` instead of exact 2-decimal dimensions,
+   * enabling variable-height scrolling surfaces (e.g. User Message Bubbles) to share cached filters
+   * without synchronous PNG re-encoding churn. Default: false.
+   */
+  quantizeFilterPool?: boolean;
+  /** Optional debug label stored in diagnostics. */
+  label?: string;
+}
+
+export interface SurfaceDiagnostics {
+  filterId: string;
+  clipPathId: string | null;
+  width: number;
+  height: number;
+  quantizedWidth: number;
+  quantizedHeight: number;
+  shapeKind: SoftGlassShape['kind'];
+  refractionMode: SoftGlassRefractionMode;
+  culledByViewport: boolean;
+  sharedFilterRefCount: number;
+  linearRGB: boolean;
+  displacementActive: boolean;
+  chromaticDispersionActive: boolean;
+  rimActive: boolean;
+  bloomActive: boolean;
+  blueNoiseActive: boolean;
+  squircleClipActive: boolean;
+  sdfMapMode: 'data-url' | 'blob-url' | 'none';
+  cacheHit: boolean;
+  rebuildCount: number;
+}
+
+export interface FilterPoolStats {
+  uniqueFilters: number;
+  activeSurfaces: number;
+  culledSurfaces: number;
+}
+
+export interface SurfaceHandle {
+  readonly id: string;
+  readonly element: HTMLElement;
+  updateParams(patch: Partial<SoftGlassParams>): void;
+  setOptions(patch: Partial<Omit<SurfaceOptions, 'preset' | 'params'>>): void;
+  /** Zero-reflow position invalidation hook for rAF translate3d dragging. */
+  notifyPositionChanged(): void;
+  refresh(): void;
+  getDiagnostics(): SurfaceDiagnostics;
+  dispose(): void;
+}
+
+export interface PointLightColorStop {
+  angleDeg: number;
+  color: string;
+}
+
+export type PointLightPresetName =
+  | 'pure-white-soft'
+  | 'aurora-sectoral'
+  | 'prism-sectoral'
+  | 'warm-gold-solid'
+  | 'ice-cyan-solid';
+
+export interface SoftGlassPointLightConfig {
+  enabled: boolean;
+  zHeight: number;
+  radius: number;
+  intensity: number;
+  bevelSpecular: number;
+  bevelRoughness: number;
+  frostedScatter: number;
+  rimWidth: number;
+  collimation: number;
+  orthogonalDim: number;
+  volumetricDodge: number;
+  colorMode: 'sectoral' | 'solid';
+  solidColor: string;
+  sectorStops: PointLightColorStop[];
+  sectorRotationDeg: number;
+  damping: number;
+}
+
+export interface PointLightEngineOptions {
+  /** Initial 3D virtual point-light configuration or preset (default: 'prism-sectoral'). */
+  config?: Partial<SoftGlassPointLightConfig> | PointLightPresetName;
+  /** Overlay z-index for the volumetric color-dodge canvas (default: 2147483009). */
+  dodgeZIndex?: number;
+  /** Overlay z-index for the primary specular hairline rim canvas (default: 2147483010). */
+  overlayZIndex?: number;
+}
+
+export interface PointLightStats {
+  active: boolean;
+  visibleLitSurfaces: number;
+  currentX: number;
+  currentY: number;
+  envelope: number;
+  fps: number;
+  backend: 'webgl2' | 'canvas2d' | 'none';
+}
+
+const SOFT_LIGHT_BASE_CONFIG: SoftGlassPointLightConfig = {
+  enabled: true,
+  zHeight: 96,
+  radius: 460,
+  intensity: 1.0,
+  bevelSpecular: 1.1,
+  bevelRoughness: 0.28,
+  frostedScatter: 0.62,
+  rimWidth: 2.0,
+  collimation: 1.2,
+  orthogonalDim: 0.18,
+  volumetricDodge: 0.85,
+  colorMode: 'solid',
+  solidColor: '#fffdf7',
+  sectorStops: [
+    { angleDeg: 0, color: '#7cf7c8' },
+    { angleDeg: 90, color: '#64b8ff' },
+    { angleDeg: 180, color: '#c48cff' },
+    { angleDeg: 270, color: '#ffb36b' },
+  ],
+  sectorRotationDeg: 0,
+  damping: 18,
+};
+
+function freezePointLightConfig(cfg: SoftGlassPointLightConfig): SoftGlassPointLightConfig {
+  return Object.freeze({
+    ...cfg,
+    sectorStops: Object.freeze(cfg.sectorStops.map((stop) => Object.freeze({ ...stop }))) as PointLightColorStop[],
+  });
+}
+
+export const POINT_LIGHT_PRESETS: Record<PointLightPresetName, SoftGlassPointLightConfig> = Object.freeze({
+  'pure-white-soft': freezePointLightConfig({
+    ...SOFT_LIGHT_BASE_CONFIG,
+    sectorStops: SOFT_LIGHT_BASE_CONFIG.sectorStops.map((stop) => ({ ...stop })),
+  }),
+  'aurora-sectoral': freezePointLightConfig({
+    ...SOFT_LIGHT_BASE_CONFIG,
+    bevelSpecular: 1.15,
+    bevelRoughness: 0.26,
+    frostedScatter: 0.56,
+    rimWidth: 2.1,
+    collimation: 0.8,
+    orthogonalDim: 0.12,
+    volumetricDodge: 0.8,
+    colorMode: 'sectoral',
+    sectorStops: SOFT_LIGHT_BASE_CONFIG.sectorStops.map((stop) => ({ ...stop })),
+  }),
+  'prism-sectoral': freezePointLightConfig({
+    ...SOFT_LIGHT_BASE_CONFIG,
+    intensity: 1.08,
+    bevelSpecular: 1.25,
+    bevelRoughness: 0.22,
+    frostedScatter: 0.56,
+    rimWidth: 2.1,
+    collimation: 0.8,
+    orthogonalDim: 0.12,
+    volumetricDodge: 0.8,
+    colorMode: 'sectoral',
+    sectorStops: [
+      { angleDeg: 0, color: '#ff6b8b' },
+      { angleDeg: 60, color: '#ffca64' },
+      { angleDeg: 120, color: '#88f27a' },
+      { angleDeg: 180, color: '#4de8e0' },
+      { angleDeg: 240, color: '#6e9bff' },
+      { angleDeg: 300, color: '#d97bff' },
+    ],
+  }),
+  'warm-gold-solid': freezePointLightConfig({
+    ...SOFT_LIGHT_BASE_CONFIG,
+    bevelSpecular: 1.12,
+    bevelRoughness: 0.28,
+    frostedScatter: 0.6,
+    colorMode: 'solid',
+    solidColor: '#fff2d6',
+    sectorStops: SOFT_LIGHT_BASE_CONFIG.sectorStops.map((stop) => ({ ...stop })),
+  }),
+  'ice-cyan-solid': freezePointLightConfig({
+    ...SOFT_LIGHT_BASE_CONFIG,
+    bevelSpecular: 1.15,
+    bevelRoughness: 0.26,
+    frostedScatter: 0.58,
+    colorMode: 'solid',
+    solidColor: '#dcf5ff',
+    sectorStops: SOFT_LIGHT_BASE_CONFIG.sectorStops.map((stop) => ({ ...stop })),
+  }),
+});
+
+/**
+ * Default cursor point-light configuration for Apogee: verbatim `POINT_LIGHT_PRESETS['prism-sectoral']`.
+ */
+export const DEFAULT_POINT_LIGHT_CONFIG: SoftGlassPointLightConfig = freezePointLightConfig({
+  ...POINT_LIGHT_PRESETS['prism-sectoral'],
+  sectorStops: POINT_LIGHT_PRESETS['prism-sectoral'].sectorStops.map((stop) => ({ ...stop })),
+});
+
+type NumericParamKey = Exclude<keyof SoftGlassParams, 'linearLight' | 'tintColor'>;
+
+const NUMERIC_BOUNDS: Record<NumericParamKey, readonly [number, number, boolean?]> = {
+  blurRadius: [0, 80],
+  ambientScatterMix: [0, 0.92],
+  ambientScatterRadius: [0, 260],
+  saturation: [0, 3],
+  brightness: [0.2, 2.5],
+  contrast: [0.2, 2.5],
+  frostLift: [0, 0.6],
+  frostGamma: [0.5, 6],
+  tintOpacity: [0, 1],
+  bloomStrength: [0, 1.5],
+  bloomThreshold: [0, 1],
+  bloomRadius: [0, 96],
+  rimWidth: [0, 12],
+  rimInnerHaloWidth: [0, 48],
+  rimSampleBlur: [0, 32],
+  rimInwardShift: [0, 260],
+  rimLensingBlur: [2, 80],
+  rimLensingMix: [0, 1],
+  rimAmbientMix: [0, 1],
+  rimBrightness: [0, 3],
+  rimLift: [0, 1],
+  rimSaturation: [0, 3],
+  rimIntensity: [0, 2],
+  rimDirectionalAngle: [-360, 360],
+  rimDirectionalBias: [0, 1],
+  rimSpecularBoost: [0, 1.5],
+  refractionStrength: [0, 220],
+  bevelWidth: [0, 64],
+  chromaticDispersion: [0, 6],
+  blueNoiseStrength: [0, 0.12],
+  cornerRadius: [0, 200],
+  squircleExponent: [2, 8],
+  outerShadowOpacity: [0, 1],
+  webgpuBlurPasses: [1, 6, true],
+  webgpuBlurOffset: [0.25, 5],
+  webgpuVibrancy: [0, 3],
+  webgpuBloomStrength: [0, 2],
+};
+
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+function clampNumber(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+  integer?: boolean
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  const clamped = Math.min(max, Math.max(min, value));
+  return integer ? Math.round(clamped) : clamped;
+}
+
+function sanitizeColor(value: unknown, fallback: string): string {
+  if (typeof value === 'string' && HEX_COLOR_RE.test(value.trim())) {
+    return value.trim().toLowerCase();
+  }
+  return fallback;
+}
+
+export function isSoftGlassPresetName(value: unknown): value is SoftGlassPresetName {
+  return (
+    value === 'soft-glass-default' ||
+    value === 'ide-dark-card' ||
+    value === 'ide-popover' ||
+    value === 'ide-bubble'
+  );
+}
+
+export function isPointLightPresetName(value: unknown): value is PointLightPresetName {
+  return (
+    value === 'pure-white-soft' ||
+    value === 'aurora-sectoral' ||
+    value === 'prism-sectoral' ||
+    value === 'warm-gold-solid' ||
+    value === 'ice-cyan-solid'
+  );
+}
+
+export function clonePointLightConfig(config: SoftGlassPointLightConfig): SoftGlassPointLightConfig {
+  return {
+    ...config,
+    sectorStops: config.sectorStops.map((stop) => ({ ...stop })),
+  };
+}
+
+export function mergePointLightConfig(
+  base: SoftGlassPointLightConfig | PointLightPresetName,
+  patch?: Partial<SoftGlassPointLightConfig> | null
+): SoftGlassPointLightConfig {
+  const source: SoftGlassPointLightConfig =
+    typeof base === 'string'
+      ? clonePointLightConfig(POINT_LIGHT_PRESETS[base])
+      : clonePointLightConfig(base);
+
+  if (!patch) {
+    return source;
+  }
+
+  const next: SoftGlassPointLightConfig = clonePointLightConfig(source);
+
+  if (typeof patch.enabled === 'boolean') {
+    next.enabled = patch.enabled;
+  }
+  if (patch.colorMode === 'sectoral' || patch.colorMode === 'solid') {
+    next.colorMode = patch.colorMode;
+  }
+  if (patch.solidColor !== undefined) {
+    next.solidColor = sanitizeColor(patch.solidColor, source.solidColor);
+  }
+
+  next.zHeight = clampNumber(patch.zHeight, source.zHeight, 15, 600);
+  next.radius = clampNumber(patch.radius, source.radius, 60, 1600);
+  next.intensity = clampNumber(patch.intensity, source.intensity, 0, 4);
+  next.bevelSpecular = clampNumber(patch.bevelSpecular, source.bevelSpecular, 0, 5);
+  next.bevelRoughness = clampNumber(patch.bevelRoughness, source.bevelRoughness, 0.04, 1);
+  next.frostedScatter = clampNumber(patch.frostedScatter, source.frostedScatter, 0, 1.5);
+  next.rimWidth = clampNumber(patch.rimWidth, source.rimWidth, 0.6, 8);
+  next.collimation = clampNumber(patch.collimation, source.collimation, 0, 1.8);
+  next.orthogonalDim = clampNumber(patch.orthogonalDim, source.orthogonalDim, 0, 0.35);
+  next.volumetricDodge = clampNumber(patch.volumetricDodge, source.volumetricDodge, 0, 1);
+  next.sectorRotationDeg = clampNumber(
+    patch.sectorRotationDeg,
+    source.sectorRotationDeg,
+    -360,
+    360
+  );
+  next.damping = clampNumber(patch.damping, source.damping, 1, 80);
+
+  if (Array.isArray(patch.sectorStops) && patch.sectorStops.length > 0) {
+    const validStops: PointLightColorStop[] = [];
+    for (const candidate of patch.sectorStops) {
+      if (candidate && typeof candidate === 'object') {
+        const angle = clampNumber(candidate.angleDeg, 0, -360, 720);
+        const color = sanitizeColor(candidate.color, '#ffffff');
+        validStops.push({ angleDeg: ((angle % 360) + 360) % 360, color });
+      }
+    }
+    if (validStops.length > 0) {
+      validStops.sort((a, b) => a.angleDeg - b.angleDeg);
+      next.sectorStops = validStops;
+    }
+  }
+
+  return next;
+}
+
+export function mergeSoftGlassParams(
+  base: SoftGlassParams | SoftGlassPresetName,
+  patch?: Partial<SoftGlassParams> | null
+): SoftGlassParams {
+  const source: SoftGlassParams =
+    typeof base === 'string' ? { ...SOFT_GLASS_PRESETS[base] } : { ...base };
+
+  if (!patch) {
+    return source;
+  }
+
+  const next: SoftGlassParams = { ...source };
+
+  if (typeof patch.linearLight === 'boolean') {
+    next.linearLight = patch.linearLight;
+  }
+  if (patch.tintColor !== undefined) {
+    next.tintColor = sanitizeColor(patch.tintColor, source.tintColor);
+  }
+
+  const numericKeys = Object.keys(NUMERIC_BOUNDS) as NumericParamKey[];
+  for (const key of numericKeys) {
+    if (patch[key] !== undefined) {
+      const [min, max, integer] = NUMERIC_BOUNDS[key];
+      next[key] = clampNumber(patch[key], source[key], min, max, integer);
+    }
+  }
+
+  return next;
+}
+
+export function serializeSoftGlassParams(params: SoftGlassParams, pretty = true): string {
+  const sanitized = mergeSoftGlassParams(SOFT_GLASS_PRESETS['soft-glass-default'], params);
+  return JSON.stringify(sanitized, null, pretty ? 2 : 0);
+}
+
+export function parseSoftGlassParams(
+  json: string,
+  base: SoftGlassParams | SoftGlassPresetName = 'soft-glass-default'
+): SoftGlassParams {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid SoftGlassParams JSON: ${message}`);
+  }
+
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('SoftGlassParams JSON must be a plain object');
+  }
+
+  const candidate = parsed as Partial<SoftGlassParams> & {
+    preset?: unknown;
+    params?: unknown;
+  };
+
+  // Support both raw SoftGlassParams objects and { preset, params } envelopes
+  const baseParams = isSoftGlassPresetName(candidate.preset)
+    ? SOFT_GLASS_PRESETS[candidate.preset]
+    : base;
+  const patchObj =
+    candidate.params && typeof candidate.params === 'object' && !Array.isArray(candidate.params)
+      ? (candidate.params as Partial<SoftGlassParams>)
+      : candidate;
+
+  return mergeSoftGlassParams(baseParams, patchObj);
+}

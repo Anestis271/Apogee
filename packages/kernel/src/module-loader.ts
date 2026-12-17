@@ -23,6 +23,7 @@ export class GatewayModuleLoader {
   private readonly inflight = new Map<string, Promise<string>>();
   private readonly waitingOn = new Map<string, Set<string>>();
   private useBlob = false;
+  private skipTokenHeader = false;
   private disposed = false;
   private generation = 0;
 
@@ -83,7 +84,23 @@ export class GatewayModuleLoader {
     if (pending) return pending;
 
     const task = (async () => {
-      const res = await fetch(this.assetUrl(path), { headers: { 'X-Apogee-Token': this.cfg.token } });
+      const assetReqUrl = this.assetUrl(path);
+      let res: Response;
+      if (this.skipTokenHeader) {
+        res = await fetch(assetReqUrl);
+      } else {
+        try {
+          res = await fetch(assetReqUrl, { headers: { 'X-Apogee-Token': this.cfg.token } });
+        } catch {
+          if (this.disposed || gen !== this.generation) {
+            throw new Error('GatewayModuleLoader disposed');
+          }
+          // Cross-origin loopback fetch with custom header triggers CORS preflight OPTIONS;
+          // fall back to simple CORS GET authenticated via the per-boot query token.
+          this.skipTokenHeader = true;
+          res = await fetch(assetReqUrl);
+        }
+      }
       if (this.disposed || gen !== this.generation) {
         throw new Error('GatewayModuleLoader disposed');
       }

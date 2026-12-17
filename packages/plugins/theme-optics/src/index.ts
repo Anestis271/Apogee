@@ -1,28 +1,36 @@
 import type {
   ApogeePlugin,
-  BoxRect,
-  CornerRadii,
+  ComposerParts,
   HostSlotId,
   PluginContext,
-  ZoneABounds,
+  RegionAFrame,
+  SoftGlassTargetDescriptor,
+  SoftGlassTargetRole,
 } from '@apogee/kernel';
 import type {
   ActivityState,
   AdaptivePalette,
   ApogeeConfig,
+  LightGradientPreset,
   PaletteId,
   PaletteTokenSet,
-  WallpaperStatus,
 } from '@apogee/protocol';
+import {
+  POINT_LIGHT_PRESETS,
+  getSharedSoftGlassEngine,
+  releaseSharedSoftGlassEngine,
+  type PointLightColorStop,
+  type PointLightPresetName,
+  type SoftGlassEngine,
+  type SoftGlassPointLightConfig,
+  type SoftGlassShape,
+  type SurfaceHandle,
+} from '@apogee/soft-glass';
 import themeCss from './theme.css?inline';
 
 const STYLE_ID = 'apogee-theme-optics-css';
 const STAGE_ID = 'apogee-bg-stage';
-const PLANE_SHELL_ID = 'apogee-plane-shell';
-const PLANE_WELL_ID = 'apogee-plane-well';
-
-const DOWNSAMPLED_W = 160;
-const DOWNSAMPLED_H = 90;
+const REGION_A_GLASS_ID = 'apogee-region-a-glass';
 
 const SURFACE_BINDINGS: readonly (readonly [HostSlotId, string])[] = [
   ['shell', 'shell'],
@@ -80,9 +88,36 @@ const DEFAULT_MONO_FALLBACKS = [
   'monospace',
 ] as const;
 
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+const CURATED_AUTO_LIGHT_FALLBACKS: Record<Exclude<PaletteId, 'auto'>, readonly string[]> = {
+  'zenith-dark': ['#6e9bff', '#5bb8ff', '#6de6dc', '#8cb8ff', '#a892ff', '#7ca4ff'],
+  'graphite-warm': ['#f2b866', '#ffd285', '#f4a261', '#e8c488', '#d99b52', '#f0a978'],
+  'alabaster-light': ['#5a82ff', '#6ea8ff', '#7cc7ff', '#8ea0ff', '#a78bfa', '#6490ff'],
+  'porcelain-cool': ['#4d88ff', '#4cb8ff', '#5ad6e8', '#7ba4ff', '#8f96ff', '#589eff'],
+};
+
+const LIGHT_PRESET_MAP: Record<Exclude<LightGradientPreset, 'auto-stage'>, PointLightPresetName> = {
+  'prism-sectoral': 'prism-sectoral',
+  'aurora-sectoral': 'aurora-sectoral',
+  'warm-gold-solid': 'warm-gold-solid',
+  'ice-cyan-solid': 'ice-cyan-solid',
+  'pure-white-soft-light': 'pure-white-soft',
+};
+
 type ResolvedPalette =
   | { readonly kind: 'curated'; readonly id: Exclude<PaletteId, 'auto'>; readonly scheme: 'dark' | 'light' }
   | { readonly kind: 'adaptive'; readonly tokens: PaletteTokenSet; readonly scheme: 'dark' | 'light' };
+
+interface ManagedPlane2Surface {
+  readonly hostEl: HTMLElement;
+  readonly glassEl: HTMLElement;
+  readonly plateEl: HTMLDivElement | null;
+  readonly role: SoftGlassTargetRole;
+  readonly mountMode: 'direct' | 'leaf-plate';
+  radiusPx: number;
+  readonly handle: SurfaceHandle;
+}
 
 function isLightCurated(palette: Exclude<PaletteId, 'auto'>): boolean {
   return palette === 'alabaster-light' || palette === 'porcelain-cool';
@@ -119,6 +154,85 @@ function resolvePalette(
     kind: 'curated',
     id: effective,
     scheme: isLightCurated(effective) ? 'light' : 'dark',
+  };
+}
+
+function buildAutoStageStops(
+  adaptive: AdaptivePalette | null,
+  resolved: ResolvedPalette
+): PointLightColorStop[] {
+  const rawStops = (adaptive?.lightStops ?? [])
+    .map((s) => (typeof s === 'string' ? s.trim().toLowerCase() : ''))
+    .filter((s) => HEX_COLOR_RE.test(s));
+
+  let paletteStops: readonly string[];
+  if (rawStops.length >= 2) {
+    paletteStops = rawStops;
+  } else if (resolved.kind === 'adaptive') {
+    const t = resolved.tokens;
+    const derived = [
+      t.accent,
+      t.gradientStart,
+      t.gradientEnd,
+      t.accent,
+      t.gradientEnd,
+      t.gradientStart,
+    ]
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => HEX_COLOR_RE.test(s));
+    paletteStops =
+      derived.length >= 2
+        ? derived
+        : CURATED_AUTO_LIGHT_FALLBACKS[
+            resolved.scheme === 'light' ? 'porcelain-cool' : 'zenith-dark'
+          ];
+  } else {
+    paletteStops = CURATED_AUTO_LIGHT_FALLBACKS[resolved.id];
+  }
+
+  const count = Math.min(6, paletteStops.length);
+  const stepDeg = 360 / count;
+  const stops: PointLightColorStop[] = [];
+  for (let i = 0; i < count; i += 1) {
+    stops.push({
+      angleDeg: Math.round(i * stepDeg),
+      color: paletteStops[i],
+    });
+  }
+  return stops;
+}
+
+function buildPointLightPatch(
+  cfg: ApogeeConfig,
+  adaptive: AdaptivePalette | null,
+  resolved: ResolvedPalette
+): Partial<SoftGlassPointLightConfig> {
+  const rawIntensity = cfg.softGlass?.masterIntensity;
+  const intensity =
+    typeof rawIntensity === 'number' && Number.isFinite(rawIntensity)
+      ? Math.max(0, Math.min(3, rawIntensity))
+      : 1.08;
+  const enabled = intensity > 0.001;
+  const preset = cfg.softGlass?.lightPalette ?? 'prism-sectoral';
+
+  if (preset === 'auto-stage') {
+    const base = POINT_LIGHT_PRESETS['prism-sectoral'];
+    return {
+      ...base,
+      enabled,
+      intensity,
+      colorMode: 'sectoral',
+      sectorStops: buildAutoStageStops(adaptive, resolved),
+    };
+  }
+
+  const mapped = LIGHT_PRESET_MAP[preset] ?? 'prism-sectoral';
+  const base = POINT_LIGHT_PRESETS[mapped];
+  return {
+    ...base,
+    enabled,
+    intensity,
+    sectorStops: base.sectorStops.map((s) => ({ ...s })),
   };
 }
 
@@ -169,355 +283,6 @@ function buildFontMonoStack(primaryRaw: string): string {
   return out.join(', ');
 }
 
-function fmt(n: number): number {
-  return Number(n.toFixed(2));
-}
-
-interface MutableCornerRadii {
-  tl: number;
-  tr: number;
-  br: number;
-  bl: number;
-}
-
-interface ZoneARectWithRadii {
-  rect: BoxRect;
-  radii: MutableCornerRadii;
-}
-
-function uniformRadii(r: number): MutableCornerRadii {
-  const v = Math.max(0, r);
-  return { tl: v, tr: v, br: v, bl: v };
-}
-
-function roundedRectSubpath(rect: BoxRect, radii: CornerRadii): string {
-  const x = fmt(rect.left);
-  const y = fmt(rect.top);
-  const w = fmt(rect.width);
-  const h = fmt(rect.height);
-
-  let tl = Math.max(0, radii.tl);
-  let tr = Math.max(0, radii.tr);
-  let br = Math.max(0, radii.br);
-  let bl = Math.max(0, radii.bl);
-
-  // CSS border-radius proportional scaling so adjacent arcs never overlap.
-  const scale = Math.min(
-    1,
-    tl + tr > 0 ? w / (tl + tr) : 1,
-    bl + br > 0 ? w / (bl + br) : 1,
-    tl + bl > 0 ? h / (tl + bl) : 1,
-    tr + br > 0 ? h / (tr + br) : 1
-  );
-  tl = fmt(tl * scale);
-  tr = fmt(tr * scale);
-  br = fmt(br * scale);
-  bl = fmt(bl * scale);
-
-  const xEnd = fmt(x + w);
-  const yEnd = fmt(y + h);
-
-  if (tl <= 0 && tr <= 0 && br <= 0 && bl <= 0) {
-    return `M ${x} ${y} H ${xEnd} V ${yEnd} H ${x} Z`;
-  }
-
-  const parts: string[] = [`M ${fmt(x + tl)} ${y}`];
-  parts.push(`H ${fmt(xEnd - tr)}`);
-  if (tr > 0) parts.push(`A ${tr} ${tr} 0 0 1 ${xEnd} ${fmt(y + tr)}`);
-  parts.push(`V ${fmt(yEnd - br)}`);
-  if (br > 0) parts.push(`A ${br} ${br} 0 0 1 ${fmt(xEnd - br)} ${yEnd}`);
-  parts.push(`H ${fmt(x + bl)}`);
-  if (bl > 0) parts.push(`A ${bl} ${bl} 0 0 1 ${x} ${fmt(yEnd - bl)}`);
-  parts.push(`V ${fmt(y + tl)}`);
-  if (tl > 0) parts.push(`A ${tl} ${tl} 0 0 1 ${fmt(x + tl)} ${y}`);
-  parts.push('Z');
-  return parts.join(' ');
-}
-
-function trimRectWithRadiiAgainst(
-  a: BoxRect,
-  b: ZoneARectWithRadii
-): ZoneARectWithRadii | null {
-  const overlapX = Math.min(a.left + a.width, b.rect.left + b.rect.width) - Math.max(a.left, b.rect.left);
-  const overlapY = Math.min(a.top + a.height, b.rect.top + b.rect.height) - Math.max(a.top, b.rect.top);
-  if (overlapX <= 0 || overlapY <= 0) {
-    return b;
-  }
-
-  // Trim the narrower overlap axis from `b` so the two rects remain disjoint,
-  // zeroing corners on the newly trimmed inner seam edge.
-  if (overlapX <= overlapY) {
-    if (b.rect.left >= a.left) {
-      const nextLeft = a.left + a.width;
-      const nextWidth = b.rect.left + b.rect.width - nextLeft;
-      return nextWidth > 0.5
-        ? {
-            rect: { ...b.rect, left: nextLeft, width: nextWidth },
-            radii: { ...b.radii, tl: 0, bl: 0 },
-          }
-        : null;
-    }
-    const nextWidth = a.left - b.rect.left;
-    return nextWidth > 0.5
-      ? {
-          rect: { ...b.rect, width: nextWidth },
-          radii: { ...b.radii, tr: 0, br: 0 },
-        }
-      : null;
-  }
-
-  if (b.rect.top >= a.top) {
-    const nextTop = a.top + a.height;
-    const nextHeight = b.rect.top + b.rect.height - nextTop;
-    return nextHeight > 0.5
-      ? {
-          rect: { ...b.rect, top: nextTop, height: nextHeight },
-          radii: { ...b.radii, tl: 0, tr: 0 },
-        }
-      : null;
-  }
-  const nextHeight = a.top - b.rect.top;
-  return nextHeight > 0.5
-    ? {
-        rect: { ...b.rect, height: nextHeight },
-        radii: { ...b.radii, bl: 0, br: 0 },
-      }
-    : null;
-}
-
-const SEAM_EPS = 2;
-
-function tryMergeFlushPair(
-  a: ZoneARectWithRadii,
-  b: ZoneARectWithRadii
-): ZoneARectWithRadii | null {
-  // Horizontal merge: matching top & height within SEAM_EPS and touching vertical edge.
-  if (
-    Math.abs(a.rect.top - b.rect.top) <= SEAM_EPS &&
-    Math.abs(a.rect.height - b.rect.height) <= SEAM_EPS
-  ) {
-    if (Math.abs(a.rect.left + a.rect.width - b.rect.left) <= SEAM_EPS) {
-      const top = Math.min(a.rect.top, b.rect.top);
-      const bottom = Math.max(a.rect.top + a.rect.height, b.rect.top + b.rect.height);
-      return {
-        rect: {
-          left: a.rect.left,
-          top,
-          width: b.rect.left + b.rect.width - a.rect.left,
-          height: bottom - top,
-        },
-        radii: { tl: a.radii.tl, bl: a.radii.bl, tr: b.radii.tr, br: b.radii.br },
-      };
-    }
-    if (Math.abs(b.rect.left + b.rect.width - a.rect.left) <= SEAM_EPS) {
-      const top = Math.min(a.rect.top, b.rect.top);
-      const bottom = Math.max(a.rect.top + a.rect.height, b.rect.top + b.rect.height);
-      return {
-        rect: {
-          left: b.rect.left,
-          top,
-          width: a.rect.left + a.rect.width - b.rect.left,
-          height: bottom - top,
-        },
-        radii: { tl: b.radii.tl, bl: b.radii.bl, tr: a.radii.tr, br: a.radii.br },
-      };
-    }
-  }
-
-  // Vertical merge: matching left & width within SEAM_EPS and touching horizontal edge.
-  if (
-    Math.abs(a.rect.left - b.rect.left) <= SEAM_EPS &&
-    Math.abs(a.rect.width - b.rect.width) <= SEAM_EPS
-  ) {
-    if (Math.abs(a.rect.top + a.rect.height - b.rect.top) <= SEAM_EPS) {
-      const left = Math.min(a.rect.left, b.rect.left);
-      const right = Math.max(a.rect.left + a.rect.width, b.rect.left + b.rect.width);
-      return {
-        rect: {
-          left,
-          top: a.rect.top,
-          width: right - left,
-          height: b.rect.top + b.rect.height - a.rect.top,
-        },
-        radii: { tl: a.radii.tl, tr: a.radii.tr, br: b.radii.br, bl: b.radii.bl },
-      };
-    }
-    if (Math.abs(b.rect.top + b.rect.height - a.rect.top) <= SEAM_EPS) {
-      const left = Math.min(a.rect.left, b.rect.left);
-      const right = Math.max(a.rect.left + a.rect.width, b.rect.left + b.rect.width);
-      return {
-        rect: {
-          left,
-          top: b.rect.top,
-          width: right - left,
-          height: a.rect.top + a.rect.height - b.rect.top,
-        },
-        radii: { tl: b.radii.tl, tr: b.radii.tr, br: a.radii.br, bl: a.radii.bl },
-      };
-    }
-  }
-
-  return null;
-}
-
-function zeroTouchingSeamCorners(items: ZoneARectWithRadii[]): void {
-  for (let i = 0; i < items.length; i += 1) {
-    for (let j = i + 1; j < items.length; j += 1) {
-      const a = items[i];
-      const b = items[j];
-
-      const overlapY =
-        Math.min(a.rect.top + a.rect.height, b.rect.top + b.rect.height) -
-        Math.max(a.rect.top, b.rect.top);
-      if (overlapY > SEAM_EPS) {
-        if (Math.abs(a.rect.left + a.rect.width - b.rect.left) <= SEAM_EPS) {
-          if (a.rect.top >= b.rect.top - SEAM_EPS && a.rect.top <= b.rect.top + b.rect.height + SEAM_EPS) {
-            a.radii.tr = 0;
-          }
-          if (
-            a.rect.top + a.rect.height >= b.rect.top - SEAM_EPS &&
-            a.rect.top + a.rect.height <= b.rect.top + b.rect.height + SEAM_EPS
-          ) {
-            a.radii.br = 0;
-          }
-          if (b.rect.top >= a.rect.top - SEAM_EPS && b.rect.top <= a.rect.top + a.rect.height + SEAM_EPS) {
-            b.radii.tl = 0;
-          }
-          if (
-            b.rect.top + b.rect.height >= a.rect.top - SEAM_EPS &&
-            b.rect.top + b.rect.height <= a.rect.top + a.rect.height + SEAM_EPS
-          ) {
-            b.radii.bl = 0;
-          }
-        } else if (Math.abs(b.rect.left + b.rect.width - a.rect.left) <= SEAM_EPS) {
-          if (b.rect.top >= a.rect.top - SEAM_EPS && b.rect.top <= a.rect.top + a.rect.height + SEAM_EPS) {
-            b.radii.tr = 0;
-          }
-          if (
-            b.rect.top + b.rect.height >= a.rect.top - SEAM_EPS &&
-            b.rect.top + b.rect.height <= a.rect.top + a.rect.height + SEAM_EPS
-          ) {
-            b.radii.br = 0;
-          }
-          if (a.rect.top >= b.rect.top - SEAM_EPS && a.rect.top <= b.rect.top + b.rect.height + SEAM_EPS) {
-            a.radii.tl = 0;
-          }
-          if (
-            a.rect.top + a.rect.height >= b.rect.top - SEAM_EPS &&
-            a.rect.top + a.rect.height <= b.rect.top + b.rect.height + SEAM_EPS
-          ) {
-            a.radii.bl = 0;
-          }
-        }
-      }
-
-      const overlapX =
-        Math.min(a.rect.left + a.rect.width, b.rect.left + b.rect.width) -
-        Math.max(a.rect.left, b.rect.left);
-      if (overlapX > SEAM_EPS) {
-        if (Math.abs(a.rect.top + a.rect.height - b.rect.top) <= SEAM_EPS) {
-          if (a.rect.left >= b.rect.left - SEAM_EPS && a.rect.left <= b.rect.left + b.rect.width + SEAM_EPS) {
-            a.radii.bl = 0;
-          }
-          if (
-            a.rect.left + a.rect.width >= b.rect.left - SEAM_EPS &&
-            a.rect.left + a.rect.width <= b.rect.left + b.rect.width + SEAM_EPS
-          ) {
-            a.radii.br = 0;
-          }
-          if (b.rect.left >= a.rect.left - SEAM_EPS && b.rect.left <= a.rect.left + a.rect.width + SEAM_EPS) {
-            b.radii.tl = 0;
-          }
-          if (
-            b.rect.left + b.rect.width >= a.rect.left - SEAM_EPS &&
-            b.rect.left + b.rect.width <= a.rect.left + a.rect.width + SEAM_EPS
-          ) {
-            b.radii.tr = 0;
-          }
-        } else if (Math.abs(b.rect.top + b.rect.height - a.rect.top) <= SEAM_EPS) {
-          if (b.rect.left >= a.rect.left - SEAM_EPS && b.rect.left <= a.rect.left + a.rect.width + SEAM_EPS) {
-            b.radii.bl = 0;
-          }
-          if (
-            b.rect.left + b.rect.width >= a.rect.left - SEAM_EPS &&
-            b.rect.left + b.rect.width <= a.rect.left + a.rect.width + SEAM_EPS
-          ) {
-            b.radii.br = 0;
-          }
-          if (a.rect.left >= b.rect.left - SEAM_EPS && a.rect.left <= b.rect.left + b.rect.width + SEAM_EPS) {
-            a.radii.tl = 0;
-          }
-          if (
-            a.rect.left + a.rect.width >= b.rect.left - SEAM_EPS &&
-            a.rect.left + a.rect.width <= b.rect.left + b.rect.width + SEAM_EPS
-          ) {
-            a.radii.tr = 0;
-          }
-        }
-      }
-    }
-  }
-}
-
-/**
- * Ensures multi-rect Zone A unions never self-overlap, merges flush adjacent panes into
- * one seamless outer rect preserving native outer corners, and zeroes any remaining
- * touching inner seam corners so concave notches never appear between panes.
- */
-function normalizeDisjointRectsWithRadii(
-  rects: readonly BoxRect[],
-  rectRadii: readonly CornerRadii[] | undefined,
-  fallbackRadius: number
-): ZoneARectWithRadii[] {
-  const valid: ZoneARectWithRadii[] = [];
-  for (let i = 0; i < rects.length; i += 1) {
-    const r = rects[i];
-    if (r.width <= 0.5 || r.height <= 0.5) continue;
-    const srcRadii = rectRadii?.[i];
-    valid.push({
-      rect: r,
-      radii: srcRadii
-        ? { tl: srcRadii.tl, tr: srcRadii.tr, br: srcRadii.br, bl: srcRadii.bl }
-        : uniformRadii(fallbackRadius),
-    });
-  }
-  if (valid.length <= 1) return valid;
-
-  const accepted: ZoneARectWithRadii[] = [valid[0]];
-  for (let i = 1; i < valid.length; i += 1) {
-    let candidate: ZoneARectWithRadii | null = valid[i];
-    for (const existing of accepted) {
-      if (!candidate) break;
-      candidate = trimRectWithRadiiAgainst(existing.rect, candidate);
-    }
-    if (candidate && candidate.rect.width > 0.5 && candidate.rect.height > 0.5) {
-      accepted.push(candidate);
-    }
-  }
-
-  // Merge flush horizontally/vertically adjacent panes (e.g. conversation + sidecar).
-  let merged = true;
-  while (merged && accepted.length > 1) {
-    merged = false;
-    for (let i = 0; i < accepted.length && !merged; i += 1) {
-      for (let j = i + 1; j < accepted.length; j += 1) {
-        const combined = tryMergeFlushPair(accepted[i], accepted[j]);
-        if (combined) {
-          accepted.splice(j, 1);
-          accepted[i] = combined;
-          merged = true;
-          break;
-        }
-      }
-    }
-  }
-
-  if (accepted.length > 1) {
-    zeroTouchingSeamCorners(accepted);
-  }
-  return accepted;
-}
-
 function ensureStyleElement(doc: Document): HTMLStyleElement {
   let styleEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
   if (!styleEl) {
@@ -530,30 +295,6 @@ function ensureStyleElement(doc: Document): HTMLStyleElement {
   return styleEl;
 }
 
-interface PlaneNode {
-  readonly root: HTMLDivElement;
-  readonly blurLayer: HTMLDivElement;
-  readonly tintLayer: HTMLDivElement;
-  canvas: HTMLCanvasElement | null;
-  ctx2d: CanvasRenderingContext2D | null;
-  preblurImg: HTMLImageElement | null;
-}
-
-function createBackdropPlane(doc: Document, id: string): PlaneNode {
-  const root = doc.createElement('div');
-  root.id = id;
-  root.setAttribute('data-apogee-owned', '1');
-
-  const blurLayer = doc.createElement('div');
-  blurLayer.className = 'apogee-plane-blur-layer';
-
-  const tintLayer = doc.createElement('div');
-  tintLayer.className = 'apogee-plane-tint';
-
-  root.append(blurLayer, tintLayer);
-  return { root, blurLayer, tintLayer, canvas: null, ctx2d: null, preblurImg: null };
-}
-
 function sameElementList(a: readonly HTMLElement[], b: readonly HTMLElement[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
@@ -562,42 +303,86 @@ function sameElementList(a: readonly HTMLElement[], b: readonly HTMLElement[]): 
   return true;
 }
 
-function findStageMediaSource(doc: Document): HTMLVideoElement | HTMLImageElement | HTMLCanvasElement | null {
-  const stage = doc.getElementById(STAGE_ID);
-  if (!stage) return null;
-  const media = stage.querySelector('video, canvas, img');
-  if (
-    media instanceof HTMLVideoElement ||
-    media instanceof HTMLCanvasElement ||
-    media instanceof HTMLImageElement
-  ) {
-    return media;
-  }
-  return null;
-}
-
-function isMediaSourceDrawable(
-  source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement
-): boolean {
-  if (source instanceof HTMLVideoElement) {
-    return source.readyState >= 2 && source.videoWidth > 0 && source.videoHeight > 0;
-  }
-  if (source instanceof HTMLImageElement) {
-    return source.complete && source.naturalWidth > 0 && source.naturalHeight > 0;
-  }
-  return source.width > 0 && source.height > 0;
+function sameRegionAFrame(a: RegionAFrame | null, b: RegionAFrame | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.viewportWidth === b.viewportWidth &&
+    a.viewportHeight === b.viewportHeight &&
+    a.sidebarWidth === b.sidebarWidth &&
+    a.titlebarHeight === b.titlebarHeight &&
+    a.innerCornerRadius === b.innerCornerRadius
+  );
 }
 
 /**
- * Tier-0 Core Theme, Dual-Zone Materiality & VF Typography Plugin (Milestone 1).
+ * Runtime ancestor anti-nesting guard: crosses ShadowRoot boundaries via `root.host`
+ * and refuses Soft Glass attachment whenever any ancestor already hosts Soft Glass.
+ */
+function hasSoftGlassAncestor(el: HTMLElement): boolean {
+  let cur: Node | null = el.parentNode;
+  while (cur) {
+    if (cur instanceof HTMLElement && cur.getAttribute('data-apogee-glass-attached') === '1') {
+      return true;
+    }
+    if (cur.parentNode) {
+      cur = cur.parentNode;
+    } else if (cur.nodeType === 11 && 'host' in cur) {
+      cur = (cur as ShadowRoot).host;
+    } else {
+      cur = null;
+    }
+  }
+  return false;
+}
+
+function hasSoftGlassDescendant(el: HTMLElement): boolean {
+  return el.querySelector('[data-apogee-glass-attached="1"]') !== null;
+}
+
+function isOwnedOnlyChildListMutation(rec: MutationRecord): boolean {
+  if (rec.type !== 'childList') return false;
+  if (rec.addedNodes.length === 0 && rec.removedNodes.length === 0) return true;
+  const checkList = (nodes: NodeList): boolean => {
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      if (!(node instanceof Element) || node.getAttribute('data-apogee-owned') !== '1') {
+        return false;
+      }
+    }
+    return true;
+  };
+  return checkList(rec.addedNodes) && checkList(rec.removedNodes);
+}
+
+function squircleForRole(role: SoftGlassTargetRole): number {
+  switch (role) {
+    case 'composer':
+    case 'overview':
+      return 3.2;
+    case 'composer-context-bar':
+      return 2.0;
+    case 'user-bubble':
+      return 3.4;
+    case 'menu':
+    case 'popover':
+      return 3.0;
+  }
+}
+
+/**
+ * Tier-0 Core Theme, Soft Glass Four-Plane Engine & VF Typography Plugin (Schema v3).
  *
- * - Native Geometry Inheritance: zero overrides of Antigravity's native radii or sizing.
- * - Curated palettes + instant OKLCH `AdaptivePalette` (`dark`/`light`) + WCAG `--apogee-on-accent`.
- * - Geometrically mutually exclusive `#apogee-plane-shell` (Zone B) and `#apogee-plane-well` (Zone A)
- *   as direct siblings of `#apogee-bg-stage`, synchronized via `DomEventHub`.
- * - Platform-aware VF typography (`Google Sans` + `Noto Sans SC` on Win/Linux, native `PingFang SC`
- *   on macOS, `Maple Mono` default monospace).
- * - Guaranteed zero-residue teardown on `signal.abort`.
+ * - Native Geometry Inheritance across curated + pure-Rust OKLCH AdaptivePalettes.
+ * - Primary-only `@apogee/soft-glass` integration:
+ *   - Plane 1: `#apogee-region-a-glass` (`l-panel` top-left, collapses to top-bar `rect` when sidebar closed).
+ *   - Plane 2: Flattened Prompt Composer, standalone New Conversation Device/Project pill,
+ *     User Message Bubbles (quantized pool + viewport culling + scroll-ancestor isolation unlock),
+ *     Overview Panel (`single` vs `cards` mutual exclusion), leaf-plate Menus & Popovers.
+ *   - Plane 3: Top-most WebGL2 `GlassPointLightEngine` synced with `softGlass.masterIntensity`,
+ *     `softGlass.lightPalette` (including `AutoStage` 6-stop OKLCH), `PerfGovernor` suspension,
+ *     and non-glass modal occluders.
+ * - Strict structural + runtime ancestor anti-nesting enforcement and zero-residue teardown.
  */
 const themeOpticsPlugin: ApogeePlugin = {
   id: 'theme-optics',
@@ -611,93 +396,42 @@ const themeOpticsPlugin: ApogeePlugin = {
     const stampedSurfaces = new Set<HTMLElement>();
     const stampedStageClear = new Set<HTMLElement>();
     const stampedScrimClear = new Set<HTMLElement>();
-    const stampedChromeClear = new Set<HTMLElement>();
-    const stampedBackdropUnblock = new Set<HTMLElement>();
+    const stampedRegionBShells = new Set<HTMLElement>();
+    const stampedRegionBBodies = new Set<HTMLElement>();
+    const stampedBackdropUnlock = new Set<HTMLElement>();
+    const stampedSidebarAccents = new Set<HTMLElement>();
     const stampedRowMaskClear = new Set<HTMLElement>();
-    const stampedSurfaceCards = new Set<HTMLElement>();
-    const stampedSurfacePopovers = new Set<HTMLElement>();
     const mirroredDocs = new Set<Document>();
+
+    const managedPlane2 = new Map<HTMLElement, ManagedPlane2Surface>();
 
     let latestCfg: ApogeeConfig = ctx.getConfig();
     let latestActivity: ActivityState = ctx.perf.state;
     let latestAdaptive: AdaptivePalette | null = ctx.getAdaptivePalette();
-    let latestWpStatus: WallpaperStatus = ctx.getWallpaperStatus();
 
-    let planeShell: PlaneNode | null = null;
-    let planeWell: PlaneNode | null = null;
-    let floatingComposerEl: HTMLElement | null = null;
-    let observedWellEls: HTMLElement[] = [];
-    let wellResizeAc: AbortController | null = null;
+    let softGlassEngine: SoftGlassEngine | null = null;
+    let ownsEngineRef = false;
+    let regionAEl: HTMLDivElement | null = null;
+    let regionAHandle: SurfaceHandle | null = null;
+    let lastRegionAFrame: RegionAFrame | null = null;
+
+    let stampedComposerOuter: HTMLElement | null = null;
+    let stampedComposerFrost: HTMLElement | null = null;
+    let stampedComposerSnow: HTMLElement | null = null;
+    let stampedComposerContextWrapper: HTMLElement | null = null;
+
     let observedLayoutRoots: HTMLElement[] = [];
     let layoutObserverAc: AbortController | null = null;
     let observedPortalRoots: HTMLElement[] = [];
     let portalObserverAc: AbortController | null = null;
-    let observedStageEl: HTMLElement | null = null;
-    let stageObserverAc: AbortController | null = null;
-    let zoneSyncQueued = false;
-    let surfaceCardSyncQueued = false;
+    let observedRegionAResizeEls: HTMLElement[] = [];
+    let regionAResizeAc: AbortController | null = null;
+    let observedComposerResizeEls: HTMLElement[] = [];
+    let composerResizeAc: AbortController | null = null;
+
+    let primarySyncQueued = false;
+    let portalSyncQueued = false;
     let subPanelSyncQueued = false;
-
-    let blurRafId = 0;
-    let lastBlurDrawMs = 0;
-    let activePreblurUrl = '';
-
-    const stopBlurLoop = () => {
-      if (blurRafId !== 0) {
-        cancelAnimationFrame(blurRafId);
-        blurRafId = 0;
-      }
-    };
-
-    const clearPlaneBlurMedia = (plane: PlaneNode | null) => {
-      if (!plane) return;
-      plane.blurLayer.removeAttribute('data-active');
-      plane.blurLayer.replaceChildren();
-      plane.canvas = null;
-      plane.ctx2d = null;
-      plane.preblurImg = null;
-    };
-
-    const ensurePlaneCanvas = (plane: PlaneNode): CanvasRenderingContext2D | null => {
-      if (plane.preblurImg) {
-        plane.blurLayer.replaceChildren();
-        plane.preblurImg = null;
-      }
-      if (!plane.canvas) {
-        const canvas = doc.createElement('canvas');
-        canvas.className = 'apogee-plane-blur-media';
-        canvas.width = DOWNSAMPLED_W;
-        canvas.height = DOWNSAMPLED_H;
-        plane.canvas = canvas;
-        try {
-          plane.ctx2d = canvas.getContext('2d', { alpha: false });
-        } catch {
-          plane.ctx2d = null;
-        }
-        plane.blurLayer.appendChild(canvas);
-      }
-      return plane.ctx2d;
-    };
-
-    const ensurePlanePreblurImg = (plane: PlaneNode, url: string) => {
-      if (plane.canvas) {
-        plane.blurLayer.replaceChildren();
-        plane.canvas = null;
-        plane.ctx2d = null;
-      }
-      if (!plane.preblurImg) {
-        const img = doc.createElement('img');
-        img.className = 'apogee-plane-blur-media';
-        img.decoding = 'async';
-        img.alt = '';
-        plane.preblurImg = img;
-        plane.blurLayer.appendChild(img);
-      }
-      if (plane.preblurImg.src !== url) {
-        plane.preblurImg.src = url;
-      }
-      plane.blurLayer.setAttribute('data-active', '1');
-    };
 
     const isAmbientPaused = (cfg: ApogeeConfig, activity: ActivityState): boolean => {
       if ((activity === 'blurred' || activity === 'hidden') && cfg.wallpaper.pauseOnBlur) {
@@ -709,402 +443,94 @@ const themeOpticsPlugin: ApogeePlugin = {
       return false;
     };
 
-    const drawDownsampledBlurFrame = (): boolean => {
-      if (signal.aborted || !planeShell || !planeWell) return false;
-      if (!latestCfg.wallpaper.enabled || latestCfg.material.blurStrategy !== 'gpu-downsampled-blur') {
-        return false;
-      }
-
-      const source = findStageMediaSource(doc);
-      if (!source || !isMediaSourceDrawable(source)) {
-        return false;
-      }
-
-      const shellNeeds = latestCfg.material.shellBlurPx > 0;
-      const wellNeeds = latestCfg.material.wellBlurPx > 0 && planeWell.root.style.display !== 'none';
-
-      if (shellNeeds) {
-        const ctx2d = ensurePlaneCanvas(planeShell);
-        if (ctx2d) {
-          try {
-            ctx2d.drawImage(source, 0, 0, DOWNSAMPLED_W, DOWNSAMPLED_H);
-            planeShell.blurLayer.setAttribute('data-active', '1');
-          } catch {
-            // Ignore transient decode state errors.
-          }
-        }
-      } else {
-        planeShell.blurLayer.removeAttribute('data-active');
-      }
-
-      if (wellNeeds) {
-        const ctx2d = ensurePlaneCanvas(planeWell);
-        if (ctx2d) {
-          try {
-            ctx2d.drawImage(source, 0, 0, DOWNSAMPLED_W, DOWNSAMPLED_H);
-            planeWell.blurLayer.setAttribute('data-active', '1');
-          } catch {
-            // Ignore transient decode state errors.
-          }
-        }
-      } else {
-        planeWell.blurLayer.removeAttribute('data-active');
-      }
-
-      // Dynamic sources (<video> or procedural <canvas>) animate; static <img> is one-shot.
-      return source instanceof HTMLVideoElement || source instanceof HTMLCanvasElement;
-    };
-
-    const syncGpuBlurPipeline = () => {
-      stopBlurLoop();
-      if (
-        signal.aborted ||
-        ctx.surfaceRole !== 'primary' ||
-        !latestCfg.wallpaper.enabled ||
-        latestCfg.material.blurStrategy !== 'gpu-downsampled-blur' ||
-        !planeShell ||
-        !planeWell
-      ) {
-        activePreblurUrl = '';
-        clearPlaneBlurMedia(planeShell);
-        clearPlaneBlurMedia(planeWell);
-        return;
-      }
-
-      const preblurUrl = latestWpStatus.preblurUrl
-        ? ctx.rpc.buildMediaUrl(latestWpStatus.preblurUrl)
-        : '';
-
-      if (preblurUrl) {
-        activePreblurUrl = preblurUrl;
-        if (latestCfg.material.shellBlurPx > 0) {
-          ensurePlanePreblurImg(planeShell, preblurUrl);
-        } else {
-          planeShell.blurLayer.removeAttribute('data-active');
-        }
-        if (latestCfg.material.wellBlurPx > 0 && planeWell.root.style.display !== 'none') {
-          ensurePlanePreblurImg(planeWell, preblurUrl);
-        } else {
-          planeWell.blurLayer.removeAttribute('data-active');
-        }
-        return;
-      }
-
-      if (activePreblurUrl) {
-        activePreblurUrl = '';
-        clearPlaneBlurMedia(planeShell);
-        clearPlaneBlurMedia(planeWell);
-      }
-
-      if (latestCfg.material.shellBlurPx === 0 && latestCfg.material.wellBlurPx === 0) {
-        clearPlaneBlurMedia(planeShell);
-        clearPlaneBlurMedia(planeWell);
-        return;
-      }
-
-      const isDynamic = drawDownsampledBlurFrame();
-      if (!isDynamic || isAmbientPaused(latestCfg, latestActivity) || latestCfg.theme.motion === 'off') {
-        return;
-      }
-
-      const targetFps = Math.max(1, Math.min(latestCfg.wallpaper.maxFps || 20, 20));
-      const frameIntervalMs = 1000 / targetFps;
-      lastBlurDrawMs = 0;
-
-      const tick = (now: number) => {
-        blurRafId = 0;
-        if (
-          signal.aborted ||
-          !latestCfg.wallpaper.enabled ||
-          latestCfg.material.blurStrategy !== 'gpu-downsampled-blur' ||
-          isAmbientPaused(latestCfg, latestActivity) ||
-          latestCfg.theme.motion === 'off'
-        ) {
-          return;
-        }
-        if (now - lastBlurDrawMs >= frameIntervalMs) {
-          lastBlurDrawMs = now;
-          const stillDynamic = drawDownsampledBlurFrame();
-          if (!stillDynamic) return;
-        }
-        blurRafId = requestAnimationFrame(tick);
-      };
-      blurRafId = requestAnimationFrame(tick);
-    };
-
-    const clearFloatingComposer = () => {
-      if (floatingComposerEl?.isConnected) {
-        floatingComposerEl.removeAttribute('data-apogee-floating-composer');
-      }
-      floatingComposerEl = null;
-      ctx.host.getSlot('composer')?.removeAttribute('data-apogee-floating-composer');
-    };
-
-    const detachWellResizeObservers = () => {
-      wellResizeAc?.abort();
-      wellResizeAc = null;
-      observedWellEls = [];
-    };
-
-    const detachStageObserver = () => {
-      stageObserverAc?.abort();
-      stageObserverAc = null;
-      observedStageEl = null;
-    };
-
-    const bindStageObserver = (stage: HTMLElement | null) => {
-      if (stage === observedStageEl) return;
-      detachStageObserver();
-      if (!stage || signal.aborted) return;
-      const ac = new AbortController();
-      stageObserverAc = ac;
-      observedStageEl = stage;
-      ctx.domHub.observeMutations(
-        stage,
-        { childList: true, subtree: false },
-        () => {
-          if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-          const media = findStageMediaSource(doc);
-          if (media instanceof HTMLImageElement && !media.complete) {
-            media.addEventListener('load', () => syncGpuBlurPipeline(), { once: true, signal: ac.signal });
-          } else if (media instanceof HTMLVideoElement && media.readyState < 2) {
-            media.addEventListener('loadeddata', () => syncGpuBlurPipeline(), { once: true, signal: ac.signal });
-          }
-          syncGpuBlurPipeline();
-        },
-        ac.signal
-      );
-    };
-
-    const clearStageBackdropMarkers = () => {
-      for (const el of stampedStageClear) {
-        if (el.isConnected) {
-          el.removeAttribute('data-apogee-stage-clear');
-        }
-      }
-      stampedStageClear.clear();
-    };
-
-    const applyStageBackdropMarkers = (targets: readonly HTMLElement[]) => {
-      if (signal.aborted || !latestCfg.wallpaper.enabled) {
-        clearStageBackdropMarkers();
-        return;
-      }
-      const nextSet = new Set(targets);
-      for (const prev of Array.from(stampedStageClear)) {
-        if (!nextSet.has(prev)) {
-          if (prev.isConnected) {
-            prev.removeAttribute('data-apogee-stage-clear');
-          }
-          stampedStageClear.delete(prev);
-        }
-      }
-      for (const el of nextSet) {
-        if (el.getAttribute('data-apogee-stage-clear') !== '1') {
-          el.setAttribute('data-apogee-stage-clear', '1');
-        }
-        stampedStageClear.add(el);
-      }
-    };
-
-    const clearStageScrimMarkers = () => {
-      for (const el of stampedScrimClear) {
-        if (el.isConnected) {
-          el.removeAttribute('data-apogee-scrim-clear');
-        }
-      }
-      stampedScrimClear.clear();
-    };
-
-    const applyStageScrimMarkers = (targets: readonly HTMLElement[]) => {
-      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
-        clearStageScrimMarkers();
-        return;
-      }
-      const nextSet = new Set(targets);
-      for (const prev of Array.from(stampedScrimClear)) {
-        if (!nextSet.has(prev)) {
-          if (prev.isConnected) {
-            prev.removeAttribute('data-apogee-scrim-clear');
-          }
-          stampedScrimClear.delete(prev);
-        }
-      }
-      for (const el of nextSet) {
-        if (el.getAttribute('data-apogee-scrim-clear') !== '1') {
-          el.setAttribute('data-apogee-scrim-clear', '1');
-        }
-        stampedScrimClear.add(el);
-      }
-    };
-
-    const clearChromeClearMarkers = () => {
-      for (const el of stampedChromeClear) {
-        if (el.isConnected) {
-          el.removeAttribute('data-apogee-chrome-clear');
-        }
-      }
-      stampedChromeClear.clear();
-    };
-
-    const applyChromeClearMarkers = (targets: readonly HTMLElement[]) => {
-      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
-        clearChromeClearMarkers();
-        return;
-      }
-      const nextSet = new Set(targets);
-      for (const prev of Array.from(stampedChromeClear)) {
-        if (!nextSet.has(prev)) {
-          if (prev.isConnected) {
-            prev.removeAttribute('data-apogee-chrome-clear');
-          }
-          stampedChromeClear.delete(prev);
-        }
-      }
-      for (const el of nextSet) {
-        if (el.getAttribute('data-apogee-chrome-clear') !== '1') {
-          el.setAttribute('data-apogee-chrome-clear', '1');
-        }
-        stampedChromeClear.add(el);
-      }
-    };
-
-    const clearBackdropUnblockMarkers = () => {
-      for (const el of stampedBackdropUnblock) {
-        if (el.isConnected) {
-          el.removeAttribute('data-apogee-backdrop-unblock');
-        }
-      }
-      stampedBackdropUnblock.clear();
-    };
-
-    const applyBackdropUnblockMarkers = (targets: readonly HTMLElement[]) => {
-      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
-        clearBackdropUnblockMarkers();
-        return;
-      }
-      const nextSet = new Set(targets);
-      for (const prev of Array.from(stampedBackdropUnblock)) {
-        if (!nextSet.has(prev)) {
-          if (prev.isConnected) {
-            prev.removeAttribute('data-apogee-backdrop-unblock');
-          }
-          stampedBackdropUnblock.delete(prev);
-        }
-      }
-      for (const el of nextSet) {
-        if (el.getAttribute('data-apogee-backdrop-unblock') !== '1') {
-          el.setAttribute('data-apogee-backdrop-unblock', '1');
-        }
-        stampedBackdropUnblock.add(el);
-      }
-    };
-
-    const clearRowMaskClearMarkers = () => {
-      for (const el of stampedRowMaskClear) {
-        if (el.isConnected) {
-          el.removeAttribute('data-apogee-row-mask-clear');
-        }
-      }
-      stampedRowMaskClear.clear();
-    };
-
-    const applyRowMaskClearMarkers = (targets: readonly HTMLElement[]) => {
-      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
-        clearRowMaskClearMarkers();
-        return;
-      }
-      const nextSet = new Set(targets);
-      for (const prev of Array.from(stampedRowMaskClear)) {
-        if (!nextSet.has(prev)) {
-          if (prev.isConnected) {
-            prev.removeAttribute('data-apogee-row-mask-clear');
-          }
-          stampedRowMaskClear.delete(prev);
-        }
-      }
-      for (const el of nextSet) {
-        if (el.getAttribute('data-apogee-row-mask-clear') !== '1') {
-          el.setAttribute('data-apogee-row-mask-clear', '1');
-        }
-        stampedRowMaskClear.add(el);
-      }
-    };
-
-    const clearSurfaceCardMarkers = () => {
-      for (const el of stampedSurfaceCards) {
-        if (el.isConnected) {
-          el.removeAttribute('data-apogee-surface-card');
-        }
-      }
-      stampedSurfaceCards.clear();
-    };
-
-    const applySurfaceCardMarkers = (targets: readonly HTMLElement[]) => {
-      if (signal.aborted || !latestCfg.wallpaper.enabled) {
-        clearSurfaceCardMarkers();
-        return;
-      }
-      const nextSet = new Set(targets);
-      for (const prev of Array.from(stampedSurfaceCards)) {
-        if (!nextSet.has(prev)) {
-          if (prev.isConnected) {
-            prev.removeAttribute('data-apogee-surface-card');
-          }
-          stampedSurfaceCards.delete(prev);
-        }
-      }
-      for (const el of nextSet) {
-        if (el.getAttribute('data-apogee-surface-card') !== '1') {
-          el.setAttribute('data-apogee-surface-card', '1');
-        }
-        stampedSurfaceCards.add(el);
-      }
-    };
-
-    const clearSurfacePopoverMarkers = () => {
-      for (const el of stampedSurfacePopovers) {
-        if (el.isConnected) {
-          el.removeAttribute('data-apogee-surface-popover');
-          el.removeAttribute('data-apogee-popover-static');
-        }
-      }
-      stampedSurfacePopovers.clear();
-    };
-
-    const applySurfacePopoverMarkers = (
-      targets: ReadonlyArray<{ el: HTMLElement; isStatic: boolean }>
+    const syncAttrSet = (
+      tracked: Set<HTMLElement>,
+      nextTargets: readonly HTMLElement[],
+      attr: string,
+      active: boolean
     ) => {
-      if (signal.aborted || !latestCfg.wallpaper.enabled) {
-        clearSurfacePopoverMarkers();
+      if (!active || signal.aborted) {
+        for (const el of tracked) {
+          if (el.isConnected) el.removeAttribute(attr);
+        }
+        tracked.clear();
         return;
       }
-      const nextMap = new Map<HTMLElement, boolean>();
-      for (const entry of targets) {
-        nextMap.set(entry.el, entry.isStatic);
-      }
-      for (const prev of Array.from(stampedSurfacePopovers)) {
-        if (!nextMap.has(prev)) {
-          if (prev.isConnected) {
-            prev.removeAttribute('data-apogee-surface-popover');
-            prev.removeAttribute('data-apogee-popover-static');
-          }
-          stampedSurfacePopovers.delete(prev);
+      const nextSet = new Set(nextTargets);
+      for (const prev of Array.from(tracked)) {
+        if (!nextSet.has(prev)) {
+          if (prev.isConnected) prev.removeAttribute(attr);
+          tracked.delete(prev);
         }
       }
-      for (const [el, isStatic] of nextMap) {
-        if (el.getAttribute('data-apogee-surface-popover') !== '1') {
-          el.setAttribute('data-apogee-surface-popover', '1');
+      for (const el of nextSet) {
+        if (el.getAttribute(attr) !== '1') {
+          el.setAttribute(attr, '1');
         }
-        if (isStatic) {
-          if (el.getAttribute('data-apogee-popover-static') !== '1') {
-            el.setAttribute('data-apogee-popover-static', '1');
-          }
-        } else {
-          el.removeAttribute('data-apogee-popover-static');
-        }
-        stampedSurfacePopovers.add(el);
+        tracked.add(el);
       }
+    };
+
+    const ensureSoftGlassEngine = (): SoftGlassEngine | null => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
+        return null;
+      }
+      if (!softGlassEngine) {
+        softGlassEngine = getSharedSoftGlassEngine(doc);
+        ownsEngineRef = true;
+      }
+      return softGlassEngine;
+    };
+
+    const syncEnginePointLight = (resolved: ResolvedPalette) => {
+      if (!softGlassEngine || softGlassEngine.isDisposed()) return;
+      const patch = buildPointLightPatch(latestCfg, latestAdaptive, resolved);
+      softGlassEngine.updatePointLight(patch);
+      const shouldSuspend =
+        latestCfg.theme.motion === 'off' ||
+        latestActivity === 'blurred' ||
+        latestActivity === 'hidden';
+      softGlassEngine.setSuspended(shouldSuspend);
+    };
+
+    const clearComposerAdaptation = () => {
+      if (stampedComposerOuter) {
+        if (stampedComposerOuter.isConnected) {
+          stampedComposerOuter.removeAttribute('data-apogee-composer-outer');
+          stampedComposerOuter.style.removeProperty('--apogee-composer-card-offset-top');
+        }
+        stampedComposerOuter = null;
+      }
+      if (stampedComposerFrost) {
+        if (stampedComposerFrost.isConnected) {
+          stampedComposerFrost.removeAttribute('data-apogee-composer-frost');
+        }
+        stampedComposerFrost = null;
+      }
+      if (stampedComposerSnow) {
+        if (stampedComposerSnow.isConnected) {
+          stampedComposerSnow.removeAttribute('data-apogee-composer-snow');
+        }
+        stampedComposerSnow = null;
+      }
+      if (stampedComposerContextWrapper) {
+        if (stampedComposerContextWrapper.isConnected) {
+          stampedComposerContextWrapper.removeAttribute('data-apogee-composer-context-wrapper');
+        }
+        stampedComposerContextWrapper = null;
+      }
+    };
+
+    const detachComposerResizeObservers = () => {
+      composerResizeAc?.abort();
+      composerResizeAc = null;
+      observedComposerResizeEls = [];
+    };
+
+    const detachRegionAResizeObservers = () => {
+      regionAResizeAc?.abort();
+      regionAResizeAc = null;
+      observedRegionAResizeEls = [];
     };
 
     const detachLayoutObservers = () => {
@@ -1119,178 +545,416 @@ const themeOpticsPlugin: ApogeePlugin = {
       observedPortalRoots = [];
     };
 
-    const removeDualZonePlanes = () => {
-      stopBlurLoop();
-      detachWellResizeObservers();
-      detachStageObserver();
-      detachPortalObservers();
-      clearFloatingComposer();
-      clearStageBackdropMarkers();
-      clearStageScrimMarkers();
-      clearChromeClearMarkers();
-      clearBackdropUnblockMarkers();
-      clearRowMaskClearMarkers();
-      clearSurfaceCardMarkers();
-      clearSurfacePopoverMarkers();
-      planeShell?.root.remove();
-      planeWell?.root.remove();
-      planeShell = null;
-      planeWell = null;
-      activePreblurUrl = '';
-    };
-
-    const ensureDualZonePlanes = () => {
-      if (!doc.body) return;
-      if (!planeShell) {
-        planeShell = createBackdropPlane(doc, PLANE_SHELL_ID);
-      }
-      if (!planeWell) {
-        planeWell = createBackdropPlane(doc, PLANE_WELL_ID);
-      }
-
-      // Mount directly as siblings right after #apogee-bg-stage (NO intervening wrapper).
-      const stage = doc.getElementById(STAGE_ID);
-      bindStageObserver(stage);
-      if (stage && stage.parentNode === doc.body) {
-        if (planeShell.root.previousSibling !== stage) {
-          stage.after(planeShell.root, planeWell.root);
-        } else if (planeWell.root.previousSibling !== planeShell.root) {
-          planeShell.root.after(planeWell.root);
-        }
-      } else {
-        if (!planeShell.root.isConnected) {
-          doc.body.prepend(planeShell.root, planeWell.root);
-        } else if (planeWell.root.previousSibling !== planeShell.root) {
-          planeShell.root.after(planeWell.root);
-        }
+    const updateComposerSnowOffset = (parts: ComposerParts) => {
+      if (!parts.outer || !parts.card) return;
+      const offsetTop = Math.max(0, Math.round(parts.card.offsetTop || 0));
+      const nextVal = `${offsetTop}px`;
+      if (parts.outer.style.getPropertyValue('--apogee-composer-card-offset-top') !== nextVal) {
+        parts.outer.style.setProperty('--apogee-composer-card-offset-top', nextVal);
       }
     };
 
-    const applyZoneAGeometry = (bounds: ZoneABounds | null, vw: number, vh: number) => {
-      if (signal.aborted || !planeShell || !planeWell) return;
+    const applyComposerAdaptation = (parts: ComposerParts) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
+        clearComposerAdaptation();
+        return;
+      }
 
-      if (!bounds || bounds.rects.length === 0 || vw <= 0 || vh <= 0) {
-        // Graceful fallback: hide Zone A plane and render Zone B unclipped across full window.
-        planeWell.root.style.display = 'none';
-        planeWell.root.style.clipPath = '';
-        planeShell.root.style.clipPath = 'none';
-        clearFloatingComposer();
-      } else {
-        const disjoint = normalizeDisjointRectsWithRadii(
-          bounds.rects,
-          bounds.rectRadii,
-          bounds.insetRadiusPx
-        );
-        if (disjoint.length === 0) {
-          planeWell.root.style.display = 'none';
-          planeWell.root.style.clipPath = '';
-          planeShell.root.style.clipPath = 'none';
-          clearFloatingComposer();
-        } else {
-          const outerPath = `M 0 0 H ${fmt(vw)} V ${fmt(vh)} H 0 Z`;
-          const wellSubpaths = disjoint
-            .map((entry) => roundedRectSubpath(entry.rect, entry.radii))
-            .join(' ');
+      if (stampedComposerOuter && stampedComposerOuter !== parts.outer) {
+        if (stampedComposerOuter.isConnected) {
+          stampedComposerOuter.removeAttribute('data-apogee-composer-outer');
+          stampedComposerOuter.style.removeProperty('--apogee-composer-card-offset-top');
+        }
+      }
+      stampedComposerOuter = parts.outer;
+      if (parts.outer) {
+        parts.outer.setAttribute('data-apogee-composer-outer', '1');
+      }
 
-          planeShell.root.style.clipPath = `path(evenodd, "${outerPath} ${wellSubpaths}")`;
-          planeWell.root.style.display = '';
-          planeWell.root.style.clipPath = `path("${wellSubpaths}")`;
+      if (stampedComposerFrost && stampedComposerFrost !== parts.frostOverlay) {
+        if (stampedComposerFrost.isConnected) {
+          stampedComposerFrost.removeAttribute('data-apogee-composer-frost');
+        }
+      }
+      stampedComposerFrost = parts.frostOverlay;
+      if (parts.frostOverlay) {
+        parts.frostOverlay.setAttribute('data-apogee-composer-frost', '1');
+      }
 
-          if (bounds.composerFloatsOverWell) {
-            const composer = ctx.host.getSlot('composer');
-            if (floatingComposerEl && floatingComposerEl !== composer && floatingComposerEl.isConnected) {
-              floatingComposerEl.removeAttribute('data-apogee-floating-composer');
-            }
-            if (composer) {
-              composer.setAttribute('data-apogee-floating-composer', '1');
-              floatingComposerEl = composer;
-            } else {
-              floatingComposerEl = null;
-            }
-          } else {
-            clearFloatingComposer();
+      if (stampedComposerSnow && stampedComposerSnow !== parts.snowOverlay) {
+        if (stampedComposerSnow.isConnected) {
+          stampedComposerSnow.removeAttribute('data-apogee-composer-snow');
+        }
+      }
+      stampedComposerSnow = parts.snowOverlay;
+      if (parts.snowOverlay) {
+        parts.snowOverlay.setAttribute('data-apogee-composer-snow', '1');
+      }
+
+      const nextContextWrapper =
+        parts.deviceProjectBarVisible && parts.deviceProjectWrapper
+          ? parts.deviceProjectWrapper
+          : null;
+      if (stampedComposerContextWrapper && stampedComposerContextWrapper !== nextContextWrapper) {
+        if (stampedComposerContextWrapper.isConnected) {
+          stampedComposerContextWrapper.removeAttribute('data-apogee-composer-context-wrapper');
+        }
+      }
+      stampedComposerContextWrapper = nextContextWrapper;
+      if (nextContextWrapper) {
+        nextContextWrapper.setAttribute('data-apogee-composer-context-wrapper', '1');
+      }
+
+      updateComposerSnowOffset(parts);
+
+      const resizeEls = [parts.outer, parts.card, nextContextWrapper].filter(
+        (el): el is HTMLElement => el !== null && el.isConnected
+      );
+      if (!sameElementList(observedComposerResizeEls, resizeEls)) {
+        detachComposerResizeObservers();
+        if (resizeEls.length > 0 && !signal.aborted) {
+          const ac = new AbortController();
+          composerResizeAc = ac;
+          observedComposerResizeEls = [...resizeEls];
+          for (const el of resizeEls) {
+            ctx.domHub.observeResize(
+              el,
+              () => {
+                if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+                const latestParts = ctx.host.getComposerParts();
+                ctx.domHub.scheduleWrite(() => {
+                  if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+                  updateComposerSnowOffset(latestParts);
+                });
+              },
+              ac.signal
+            );
           }
         }
       }
-
-      syncGpuBlurPipeline();
     };
 
-    const bindWellResizeObservers = (wellElements: HTMLElement[]) => {
-      if (sameElementList(observedWellEls, wellElements)) return;
-      detachWellResizeObservers();
-      if (wellElements.length === 0 || signal.aborted) return;
+    const detachManagedSurface = (entry: ManagedPlane2Surface) => {
+      try {
+        entry.handle.dispose();
+      } catch {
+        // Ignore already-disposed handle.
+      }
+      if (entry.glassEl.isConnected) {
+        entry.glassEl.removeAttribute('data-apogee-glass-attached');
+      }
+      if (entry.plateEl) {
+        entry.plateEl.remove();
+        if (entry.hostEl.isConnected) {
+          entry.hostEl.removeAttribute('data-apogee-glass-host');
+          entry.hostEl.removeAttribute('data-apogee-leaf-host-static');
+        }
+      } else if (entry.hostEl.isConnected) {
+        entry.hostEl.removeAttribute('data-apogee-glass-role');
+      }
+    };
+
+    const detachAllPlane2Surfaces = () => {
+      for (const entry of managedPlane2.values()) {
+        detachManagedSurface(entry);
+      }
+      managedPlane2.clear();
+    };
+
+    const ensureRegionAElement = (): HTMLDivElement | null => {
+      if (!doc.body) return null;
+      if (!regionAEl) {
+        regionAEl = doc.createElement('div');
+        regionAEl.id = REGION_A_GLASS_ID;
+        regionAEl.setAttribute('data-apogee-owned', '1');
+        regionAEl.setAttribute('aria-hidden', 'true');
+      }
+      const stage = doc.getElementById(STAGE_ID);
+      if (stage && stage.parentNode === doc.body) {
+        if (regionAEl.previousSibling !== stage) {
+          stage.after(regionAEl);
+        }
+      } else if (regionAEl.parentNode !== doc.body) {
+        doc.body.prepend(regionAEl);
+      }
+      return regionAEl;
+    };
+
+    const disposeRegionAGlass = () => {
+      if (regionAHandle) {
+        try {
+          regionAHandle.dispose();
+        } catch {
+          // Ignore already disposed handle.
+        }
+        regionAHandle = null;
+      }
+      if (regionAEl) {
+        regionAEl.removeAttribute('data-apogee-glass-attached');
+        regionAEl.remove();
+        regionAEl = null;
+      }
+      lastRegionAFrame = null;
+    };
+
+    const syncRegionAGlass = (frame: RegionAFrame | null) => {
+      const engine = ensureSoftGlassEngine();
+      if (!engine || !frame || (frame.sidebarWidth <= 0 && frame.titlebarHeight <= 0)) {
+        disposeRegionAGlass();
+        return;
+      }
+
+      const el = ensureRegionAElement();
+      if (!el) return;
+
+      const frameChanged = !sameRegionAFrame(lastRegionAFrame, frame);
+      if (!frameChanged && regionAHandle) return;
+      lastRegionAFrame = frame;
+
+      let shape: SoftGlassShape;
+      if (frame.sidebarWidth > 0 && frame.titlebarHeight > 0) {
+        el.style.top = '0px';
+        el.style.left = '0px';
+        el.style.right = '0px';
+        el.style.bottom = '0px';
+        el.style.width = `${frame.viewportWidth}px`;
+        el.style.height = `${frame.viewportHeight}px`;
+        shape = {
+          kind: 'l-panel',
+          orientation: 'top-left',
+          armWidth: frame.sidebarWidth,
+          armHeight: frame.titlebarHeight,
+          innerCornerRadius: frame.innerCornerRadius,
+        };
+      } else if (frame.titlebarHeight > 0) {
+        // Sidebar closed: collapse cleanly to a top-bar rect.
+        el.style.top = '0px';
+        el.style.left = '0px';
+        el.style.right = '0px';
+        el.style.bottom = 'auto';
+        el.style.width = `${frame.viewportWidth}px`;
+        el.style.height = `${frame.titlebarHeight}px`;
+        shape = { kind: 'rect' };
+      } else {
+        // Titlebar absent but sidebar present: left-bar rect fallback.
+        el.style.top = '0px';
+        el.style.left = '0px';
+        el.style.right = 'auto';
+        el.style.bottom = '0px';
+        el.style.width = `${frame.sidebarWidth}px`;
+        el.style.height = `${frame.viewportHeight}px`;
+        shape = { kind: 'rect' };
+      }
+
+      if (!regionAHandle) {
+        if (hasSoftGlassAncestor(el)) return;
+        el.setAttribute('data-apogee-glass-attached', '1');
+        regionAHandle = engine.attachSurface(el, {
+          shape,
+          params: { cornerRadius: 0 },
+          skipFilterSdfClip: true,
+          viewportCulling: false,
+          label: 'region-a',
+        });
+        engine.notifySurfaceOrderChanged();
+      } else {
+        regionAHandle.setOptions({ shape, skipFilterSdfClip: true, viewportCulling: false });
+        regionAHandle.refresh();
+      }
+    };
+
+    const reconcilePlane2SoftGlass = (targets: readonly SoftGlassTargetDescriptor[]) => {
+      const engine = ensureSoftGlassEngine();
+      if (!engine) {
+        detachAllPlane2Surfaces();
+        return;
+      }
+
+      const nextByHost = new Map<HTMLElement, SoftGlassTargetDescriptor>();
+      for (const target of targets) {
+        nextByHost.set(target.element, target);
+      }
+
+      let topologyChanged = false;
+
+      // 1. Detach removed, disconnected, or mode-changed surfaces
+      for (const [hostEl, entry] of Array.from(managedPlane2.entries())) {
+        const next = nextByHost.get(hostEl);
+        if (
+          !next ||
+          !hostEl.isConnected ||
+          next.mountMode !== entry.mountMode ||
+          next.role !== entry.role ||
+          (entry.plateEl && !entry.plateEl.isConnected)
+        ) {
+          detachManagedSurface(entry);
+          managedPlane2.delete(hostEl);
+          topologyChanged = true;
+        }
+      }
+
+      // 2. Attach new surfaces (strictly enforcing runtime ancestor anti-nesting guard)
+      for (const target of targets) {
+        const existing = managedPlane2.get(target.element);
+        if (existing) {
+          if (Math.abs(existing.radiusPx - target.radiusPx) >= 0.5) {
+            existing.radiusPx = target.radiusPx;
+            existing.handle.updateParams({ cornerRadius: target.radiusPx });
+          }
+          continue;
+        }
+
+        if (target.mountMode === 'leaf-plate') {
+          if (hasSoftGlassAncestor(target.element)) {
+            continue;
+          }
+          const cs = doc.defaultView?.getComputedStyle(target.element);
+          const isStatic = !cs || cs.position === '' || cs.position === 'static';
+          target.element.setAttribute('data-apogee-glass-host', 'leaf-plate');
+          if (isStatic) {
+            target.element.setAttribute('data-apogee-leaf-host-static', '1');
+          } else {
+            target.element.removeAttribute('data-apogee-leaf-host-static');
+          }
+
+          const plate = doc.createElement('div');
+          plate.setAttribute('data-apogee-owned', '1');
+          plate.setAttribute('data-apogee-glass-plate', '1');
+          target.element.prepend(plate);
+
+          if (hasSoftGlassAncestor(plate)) {
+            plate.remove();
+            target.element.removeAttribute('data-apogee-glass-host');
+            target.element.removeAttribute('data-apogee-leaf-host-static');
+            continue;
+          }
+
+          plate.setAttribute('data-apogee-glass-attached', '1');
+          const handle = engine.attachSurface(plate, {
+            shape: { kind: 'rect' },
+            params: {
+              cornerRadius: target.radiusPx,
+              squircleExponent: squircleForRole(target.role),
+            },
+            viewportCulling: false,
+            label: target.role,
+          });
+          managedPlane2.set(target.element, {
+            hostEl: target.element,
+            glassEl: plate,
+            plateEl: plate,
+            role: target.role,
+            mountMode: 'leaf-plate',
+            radiusPx: target.radiusPx,
+            handle,
+          });
+          topologyChanged = true;
+        } else {
+          // Runtime ancestor + descendant anti-nesting guard for direct surfaces
+          if (hasSoftGlassAncestor(target.element) || hasSoftGlassDescendant(target.element)) {
+            continue;
+          }
+          target.element.setAttribute('data-apogee-glass-role', target.role);
+          target.element.setAttribute('data-apogee-glass-attached', '1');
+
+          const isBubble = target.role === 'user-bubble';
+          const handle = engine.attachSurface(target.element, {
+            shape: { kind: 'rect' },
+            params: {
+              cornerRadius: target.radiusPx,
+              squircleExponent: squircleForRole(target.role),
+            },
+            viewportCulling: isBubble,
+            quantizeFilterPool: isBubble,
+            sizeQuantization: isBubble ? 8 : 4,
+            label: target.role,
+          });
+          managedPlane2.set(target.element, {
+            hostEl: target.element,
+            glassEl: target.element,
+            plateEl: null,
+            role: target.role,
+            mountMode: 'direct',
+            radiusPx: target.radiusPx,
+            handle,
+          });
+          topologyChanged = true;
+        }
+      }
+
+      if (topologyChanged) {
+        engine.notifySurfaceOrderChanged();
+      }
+    };
+
+    const teardownSoftGlassPipeline = () => {
+      detachRegionAResizeObservers();
+      detachComposerResizeObservers();
+      detachPortalObservers();
+      clearComposerAdaptation();
+      detachAllPlane2Surfaces();
+      disposeRegionAGlass();
+
+      syncAttrSet(stampedStageClear, [], 'data-apogee-stage-clear', false);
+      syncAttrSet(stampedScrimClear, [], 'data-apogee-scrim-clear', false);
+      syncAttrSet(stampedRegionBShells, [], 'data-apogee-region-b-shell', false);
+      syncAttrSet(stampedRegionBBodies, [], 'data-apogee-region-b-body', false);
+      syncAttrSet(stampedBackdropUnlock, [], 'data-apogee-backdrop-unlock', false);
+      syncAttrSet(stampedSidebarAccents, [], 'data-apogee-sidebar-accent', false);
+      syncAttrSet(stampedRowMaskClear, [], 'data-apogee-row-mask-clear', false);
+
+      if (ownsEngineRef) {
+        ownsEngineRef = false;
+        softGlassEngine = null;
+        releaseSharedSoftGlassEngine(doc);
+      } else {
+        softGlassEngine = null;
+      }
+    };
+
+    const bindRegionAResizeObservers = () => {
+      if (ctx.surfaceRole !== 'primary' || signal.aborted || !latestCfg.wallpaper.enabled) {
+        detachRegionAResizeObservers();
+        return;
+      }
+      const candidates = [
+        ctx.host.getSlot('sidebar'),
+        ctx.host.getSlot('titleBar'),
+        ctx.host.getSlot('shell'),
+      ].filter((el): el is HTMLElement => el !== null && el.isConnected);
+      if (sameElementList(observedRegionAResizeEls, candidates)) return;
+
+      detachRegionAResizeObservers();
+      if (candidates.length === 0) return;
 
       const ac = new AbortController();
-      wellResizeAc = ac;
-      observedWellEls = [...wellElements];
-
-      for (const el of wellElements) {
+      regionAResizeAc = ac;
+      observedRegionAResizeEls = [...candidates];
+      for (const el of candidates) {
         ctx.domHub.observeResize(
           el,
           () => {
-            scheduleZoneASync();
+            schedulePrimarySync();
           },
           ac.signal
         );
       }
     };
 
-    const bindLayoutObservers = () => {
-      if (ctx.surfaceRole !== 'primary' || signal.aborted) return;
-      const roots = ctx.host.getLayoutObservationRoots();
-      if (sameElementList(observedLayoutRoots, roots)) return;
-      detachLayoutObservers();
-      if (roots.length === 0) return;
-
-      const ac = new AbortController();
-      layoutObserverAc = ac;
-      observedLayoutRoots = [...roots];
-
-      for (const rootEl of roots) {
-        ctx.domHub.observeMutations(
-          rootEl,
-          {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            attributeFilter: ['data-selected', 'data-active', 'aria-current', 'aria-selected', 'hidden', 'data-state'],
-          },
-          (records) => {
-            if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-            let relevant = false;
-            let hasChildList = false;
-            for (const rec of records) {
-              if (rec.target instanceof HTMLElement && rec.target.closest('[data-apogee-owned="1"]')) {
-                continue;
-              }
-              if (ctx.host.isStreamingTextMutationTarget(rec.target)) continue;
-              relevant = true;
-              if (rec.type === 'childList') hasChildList = true;
-            }
-            if (!relevant) return;
-            if (hasChildList) ctx.host.invalidateCache();
-            scheduleZoneASync();
-          },
-          ac.signal
-        );
-      }
-    };
-
-    const scheduleSurfaceCardSync = () => {
+    const schedulePortalSync = () => {
       if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) return;
-      if (surfaceCardSyncQueued) return;
-      surfaceCardSyncQueued = true;
+      if (portalSyncQueued) return;
+      portalSyncQueued = true;
 
       ctx.domHub.scheduleRead(() => {
-        surfaceCardSyncQueued = false;
+        portalSyncQueued = false;
         if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-        const surfaceCards = ctx.host.collectElevatedSurfaceCards('primary');
-        const surfacePopovers = ctx.host.collectElevatedSurfacePopovers();
+        const targets = ctx.host.collectSoftGlassTargets();
+        const occluders = ctx.host.collectNonGlassModalOccluders();
         ctx.domHub.scheduleWrite(() => {
           if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-          applySurfaceCardMarkers(surfaceCards);
-          applySurfacePopoverMarkers(surfacePopovers);
+          reconcilePlane2SoftGlass(targets);
+          softGlassEngine?.setPointLightOccluderRects(occluders);
         });
       });
     };
@@ -1316,7 +980,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             childList: true,
             subtree: true,
             attributes: true,
-            attributeFilter: ['data-open', 'data-state', 'hidden', 'aria-expanded'],
+            attributeFilter: ['data-open', 'data-state', 'hidden', 'aria-expanded', 'style'],
           },
           (records) => {
             if (signal.aborted || !latestCfg.wallpaper.enabled) return;
@@ -1324,9 +988,62 @@ const themeOpticsPlugin: ApogeePlugin = {
               if (rec.target instanceof HTMLElement && rec.target.closest('[data-apogee-owned="1"]')) {
                 continue;
               }
-              scheduleSurfaceCardSync();
+              if (isOwnedOnlyChildListMutation(rec)) continue;
+              schedulePortalSync();
               return;
             }
+          },
+          ac.signal
+        );
+      }
+    };
+
+    const bindLayoutObservers = () => {
+      if (ctx.surfaceRole !== 'primary' || signal.aborted) return;
+      const roots = ctx.host.getLayoutObservationRoots();
+      if (sameElementList(observedLayoutRoots, roots)) return;
+      detachLayoutObservers();
+      if (roots.length === 0) return;
+
+      const ac = new AbortController();
+      layoutObserverAc = ac;
+      observedLayoutRoots = [...roots];
+
+      for (const rootEl of roots) {
+        ctx.domHub.observeMutations(
+          rootEl,
+          {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: [
+              'data-sidebar-closed',
+              'data-layout',
+              'data-cards-overlay',
+              'data-selected',
+              'data-active',
+              'aria-current',
+              'aria-selected',
+              'hidden',
+              'data-state',
+            ],
+          },
+          (records) => {
+            if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+            let relevant = false;
+            let hasChildList = false;
+            for (const rec of records) {
+              if (rec.target instanceof HTMLElement && rec.target.closest('[data-apogee-owned="1"]')) {
+                continue;
+              }
+              if (isOwnedOnlyChildListMutation(rec)) continue;
+              if (ctx.host.isStreamingTextMutationTarget(rec.target)) continue;
+              relevant = true;
+              if (rec.type === 'childList') hasChildList = true;
+            }
+            if (!relevant) return;
+            if (hasChildList) ctx.host.invalidateCache();
+            schedulePrimarySync();
           },
           ac.signal
         );
@@ -1341,53 +1058,56 @@ const themeOpticsPlugin: ApogeePlugin = {
       ctx.domHub.scheduleRead(() => {
         subPanelSyncQueued = false;
         if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-        const clearTargets = ctx.host.collectOpaqueBackdropContainers();
-        const surfaceCards = ctx.host.collectElevatedSurfaceCards('sub-panel');
-        const surfacePopovers = ctx.host.collectElevatedSurfacePopovers();
+        const clearTargets = ctx.host.collectCanvasBackdropClearTargets('sub-panel');
         ctx.domHub.scheduleWrite(() => {
           if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-          applyStageBackdropMarkers(clearTargets);
-          applySurfaceCardMarkers(surfaceCards);
-          applySurfacePopoverMarkers(surfacePopovers);
+          syncAttrSet(stampedStageClear, clearTargets, 'data-apogee-stage-clear', true);
         });
       });
     };
 
-    const scheduleZoneASync = () => {
+    const schedulePrimarySync = () => {
       if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) return;
-      if (zoneSyncQueued) return;
-      zoneSyncQueued = true;
+      if (primarySyncQueued) return;
+      primarySyncQueued = true;
 
       ctx.domHub.scheduleRead(() => {
-        zoneSyncQueued = false;
+        primarySyncQueued = false;
         if (signal.aborted || !latestCfg.wallpaper.enabled) return;
 
-        const bounds = ctx.host.measureZoneABounds();
-        const clearTargets = ctx.host.collectOpaqueBackdropContainers();
+        const hostScheme = ctx.host.detectHostColorScheme();
+        const resolved = resolvePalette(latestCfg, hostScheme, latestAdaptive);
+        const regionAFrame = ctx.host.measureRegionAFrame();
+        const clearTargets = ctx.host.collectCanvasBackdropClearTargets('primary');
         const scrimTargets = ctx.host.collectStageScrimOverlays();
-        const chromeTargets = ctx.host.collectOpaqueChromePatches();
-        const backdropUnblockTargets = ctx.host.collectBackdropRootBlockers();
-        const rowMaskTargets = ctx.host.collectRowMaskOverlays();
-        const surfaceCards = ctx.host.collectElevatedSurfaceCards('primary');
-        const surfacePopovers = ctx.host.collectElevatedSurfacePopovers();
-        const vw = Math.max(window.innerWidth || 0, doc.documentElement.clientWidth || 0);
-        const vh = Math.max(window.innerHeight || 0, doc.documentElement.clientHeight || 0);
+        const regionBTargets = ctx.host.collectRegionBBorderTargets();
+        const unlockScrollers = ctx.host.collectBackdropUnlockScrollers();
+        const composerParts = ctx.host.getComposerParts();
+        const sidebarTargets = ctx.host.collectSidebarAccentHighlights();
+        const softGlassTargets = ctx.host.collectSoftGlassTargets();
+        const occluders = ctx.host.collectNonGlassModalOccluders();
 
-        bindWellResizeObservers(bounds?.wellElements ?? []);
+        bindRegionAResizeObservers();
         bindLayoutObservers();
         bindPortalObservers();
 
         ctx.domHub.scheduleWrite(() => {
           if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-          ensureDualZonePlanes();
-          applyZoneAGeometry(bounds, vw, vh);
-          applyStageBackdropMarkers(clearTargets);
-          applyStageScrimMarkers(scrimTargets);
-          applyChromeClearMarkers(chromeTargets);
-          applyBackdropUnblockMarkers(backdropUnblockTargets);
-          applyRowMaskClearMarkers(rowMaskTargets);
-          applySurfaceCardMarkers(surfaceCards);
-          applySurfacePopoverMarkers(surfacePopovers);
+          const engine = ensureSoftGlassEngine();
+          syncAttrSet(stampedStageClear, clearTargets, 'data-apogee-stage-clear', true);
+          syncAttrSet(stampedScrimClear, scrimTargets, 'data-apogee-scrim-clear', true);
+          syncAttrSet(stampedRegionBShells, regionBTargets.insetShells, 'data-apogee-region-b-shell', true);
+          syncAttrSet(stampedRegionBBodies, regionBTargets.bodies, 'data-apogee-region-b-body', true);
+          syncAttrSet(stampedBackdropUnlock, unlockScrollers, 'data-apogee-backdrop-unlock', true);
+          syncAttrSet(stampedSidebarAccents, sidebarTargets.accents, 'data-apogee-sidebar-accent', true);
+          syncAttrSet(stampedRowMaskClear, sidebarTargets.rowMasks, 'data-apogee-row-mask-clear', true);
+          applyComposerAdaptation(composerParts);
+          syncRegionAGlass(regionAFrame);
+          reconcilePlane2SoftGlass(softGlassTargets);
+          if (engine) {
+            syncEnginePointLight(resolved);
+            engine.setPointLightOccluderRects(occluders);
+          }
         });
       });
     };
@@ -1408,7 +1128,6 @@ const themeOpticsPlugin: ApogeePlugin = {
       root.setAttribute('data-apogee-scheme', resolved.scheme);
       root.setAttribute('data-apogee-surface-role', surfaceRole);
       root.setAttribute('data-apogee-motion', cfg.theme.motion);
-      root.setAttribute('data-apogee-blur-strategy', cfg.material.blurStrategy);
 
       if (stageActive) {
         root.setAttribute('data-apogee-stage-active', '1');
@@ -1432,24 +1151,6 @@ const themeOpticsPlugin: ApogeePlugin = {
         root.setAttribute('data-apogee-ambient-paused', '1');
       } else {
         root.removeAttribute('data-apogee-ambient-paused');
-      }
-
-      if (cfg.material.wellBlurPx === 0) {
-        root.setAttribute('data-apogee-well-blur-zero', '1');
-      } else {
-        root.removeAttribute('data-apogee-well-blur-zero');
-      }
-
-      if (cfg.material.shellBlurPx === 0) {
-        root.setAttribute('data-apogee-shell-blur-zero', '1');
-      } else {
-        root.removeAttribute('data-apogee-shell-blur-zero');
-      }
-
-      if (cfg.material.surfaceBlurPx > 0 && cfg.material.blurStrategy !== 'flat') {
-        root.setAttribute('data-apogee-surface-blur-active', '1');
-      } else {
-        root.removeAttribute('data-apogee-surface-blur-active');
       }
 
       // Apply or clear discrete OKLCH adaptive tokens (never animated via @property).
@@ -1477,14 +1178,6 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
       }
 
-      // Three-tier materiality custom properties
-      root.style.setProperty('--apogee-well-opacity', String(cfg.material.wellOpacity));
-      root.style.setProperty('--apogee-well-blur', `${cfg.material.wellBlurPx}px`);
-      root.style.setProperty('--apogee-shell-opacity', String(cfg.material.shellOpacity));
-      root.style.setProperty('--apogee-shell-blur', `${cfg.material.shellBlurPx}px`);
-      root.style.setProperty('--apogee-surface-opacity', String(cfg.material.surfaceOpacity));
-      root.style.setProperty('--apogee-surface-blur', `${cfg.material.surfaceBlurPx}px`);
-
       // Platform-aware VF typography custom properties
       root.style.setProperty(
         '--apogee-font-sans',
@@ -1505,19 +1198,9 @@ const themeOpticsPlugin: ApogeePlugin = {
       root.removeAttribute('data-apogee-ambient-paused');
       root.removeAttribute('data-apogee-stage-active');
       root.removeAttribute('data-apogee-stage-passthrough');
-      root.removeAttribute('data-apogee-blur-strategy');
-      root.removeAttribute('data-apogee-well-blur-zero');
-      root.removeAttribute('data-apogee-shell-blur-zero');
-      root.removeAttribute('data-apogee-surface-blur-active');
       for (const prop of ADAPTIVE_CSS_PROPS) {
         root.style.removeProperty(prop);
       }
-      root.style.removeProperty('--apogee-well-opacity');
-      root.style.removeProperty('--apogee-well-blur');
-      root.style.removeProperty('--apogee-shell-opacity');
-      root.style.removeProperty('--apogee-shell-blur');
-      root.style.removeProperty('--apogee-surface-opacity');
-      root.style.removeProperty('--apogee-surface-blur');
       root.style.removeProperty('--apogee-font-sans');
       root.style.removeProperty('--apogee-font-mono');
     };
@@ -1539,7 +1222,6 @@ const themeOpticsPlugin: ApogeePlugin = {
 
         applyRootTokens(doc, cfg, resolved, ctx.surfaceRole, ambientPaused, stageActive);
 
-        // Stamp semantic surface markers strictly via HostAdapter (zero host geometry overrides).
         for (const [slotId, surfaceTag] of SURFACE_BINDINGS) {
           const el = ctx.host.getSlot(slotId);
           if (el) {
@@ -1549,18 +1231,22 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
 
         if (stageActive) {
-          ensureDualZonePlanes();
-          scheduleZoneASync();
+          ensureSoftGlassEngine();
+          syncEnginePointLight(resolved);
+          schedulePrimarySync();
         } else if (ctx.surfaceRole === 'sub-panel' && cfg.wallpaper.enabled) {
-          removeDualZonePlanes();
-          applyStageBackdropMarkers(ctx.host.collectOpaqueBackdropContainers());
-          applySurfaceCardMarkers(ctx.host.collectElevatedSurfaceCards('sub-panel'));
-          applySurfacePopoverMarkers(ctx.host.collectElevatedSurfacePopovers());
+          teardownSoftGlassPipeline();
+          syncAttrSet(
+            stampedStageClear,
+            ctx.host.collectCanvasBackdropClearTargets('sub-panel'),
+            'data-apogee-stage-clear',
+            true
+          );
         } else {
-          removeDualZonePlanes();
+          teardownSoftGlassPipeline();
         }
 
-        // Mirror theme CSS + tokens into accessible same-origin embedded iframes.
+        // Mirror lightweight palette + typography into accessible same-origin embedded iframes.
         for (const subDoc of ctx.host.discoverSameOriginFrames()) {
           ensureStyleElement(subDoc);
           applyRootTokens(subDoc, cfg, resolved, 'sub-panel', ambientPaused, false);
@@ -1569,13 +1255,14 @@ const themeOpticsPlugin: ApogeePlugin = {
       });
     };
 
-    // Observe shell layout changes to re-stamp slots and re-measure Zone A cutouts.
+    // Observe shell layout changes to re-stamp slots and refresh Soft Glass topology.
     const shell = ctx.host.getSlot('shell');
     if (shell) {
       ctx.domHub.observeMutations(
         shell,
         { childList: true, subtree: false },
-        () => {
+        (records) => {
+          if (records.every(isOwnedOnlyChildListMutation)) return;
           ctx.host.invalidateCache();
           applyVisualTargets(latestCfg, latestActivity);
         },
@@ -1583,22 +1270,28 @@ const themeOpticsPlugin: ApogeePlugin = {
       );
     }
 
-    // Observe body childList so if #apogee-bg-stage is mounted/replaced we keep Plane 1 right after it,
-    // and immediately bind scoped portal observers when Base UI / Radix portals mount.
+    // Observe document.body childList to keep Plane 1 right after #apogee-bg-stage and
+    // immediately bind scoped portal observers when Base UI / Radix portals mount.
     if (ctx.surfaceRole === 'primary' && doc.body) {
       ctx.domHub.observeMutations(
         doc.body,
         { childList: true, subtree: false },
-        () => {
-          if (latestCfg.wallpaper.enabled) {
-            bindPortalObservers();
+        (records) => {
+          if (!latestCfg.wallpaper.enabled) return;
+          const hasStageMount = records.some(
+            (r) =>
+              Array.from(r.addedNodes).some((n) => n instanceof Element && n.id === STAGE_ID) ||
+              Array.from(r.removedNodes).some((n) => n instanceof Element && n.id === STAGE_ID)
+          );
+          if (!hasStageMount && records.every(isOwnedOnlyChildListMutation)) return;
+          bindPortalObservers();
+          if (hasStageMount && regionAEl) {
             ctx.domHub.scheduleWrite(() => {
               if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-              ensureDualZonePlanes();
-              syncGpuBlurPipeline();
+              ensureRegionAElement();
             });
-            scheduleZoneASync();
           }
+          schedulePortalSync();
         },
         signal
       );
@@ -1623,7 +1316,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     if (ctx.surfaceRole === 'primary') {
       bindLayoutObservers();
       bindPortalObservers();
-      window.addEventListener('resize', () => scheduleZoneASync(), { passive: true, signal });
+      window.addEventListener('resize', () => schedulePrimarySync(), { passive: true, signal });
     } else if (ctx.surfaceRole === 'sub-panel' && doc.body) {
       ctx.domHub.observeMutations(
         doc.body,
@@ -1633,7 +1326,8 @@ const themeOpticsPlugin: ApogeePlugin = {
           attributes: true,
           attributeFilter: ['class', 'hidden', 'style', 'data-state'],
         },
-        () => {
+        (records) => {
+          if (records.every(isOwnedOnlyChildListMutation)) return;
           if (latestCfg.wallpaper.enabled) {
             scheduleSubPanelSync();
           }
@@ -1655,15 +1349,10 @@ const themeOpticsPlugin: ApogeePlugin = {
       if (signal.aborted) return;
       applyVisualTargets(latestCfg, nextActivity);
     };
-    this.onWallpaperStatus = (status) => {
+    this.onWallpaperStatus = () => {
       if (signal.aborted) return;
-      latestWpStatus = status;
       if (latestCfg.wallpaper.enabled && ctx.surfaceRole === 'primary') {
-        ctx.domHub.scheduleWrite(() => {
-          if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-          ensureDualZonePlanes();
-          syncGpuBlurPipeline();
-        });
+        schedulePrimarySync();
       }
     };
     this.onAdaptivePalette = (palette) => {
@@ -1683,7 +1372,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         this.onAdaptivePalette = undefined;
 
         detachLayoutObservers();
-        removeDualZonePlanes();
+        teardownSoftGlassPipeline();
         clearRootTokens(doc);
 
         for (const el of stampedSurfaces) {
