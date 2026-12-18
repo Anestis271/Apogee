@@ -946,4 +946,109 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
     expect(rafSpy).not.toHaveBeenCalled();
     expect(document.body.querySelectorAll('canvas')).toHaveLength(0);
   });
+
+  it('uses crisp circular border-radius and skips c_clip_sdf & clip-path when shape.kind === "rect" and squircleExponent === 2.0, while restoring exact original border-radius on dispose()', () => {
+    const engine = createSoftGlassEngine(document);
+
+    // 1. Leaf-plate-like element with NO initial inline border-radius or clip-path
+    const plateEl = document.createElement('div');
+    mockRect(plateEl, { top: 40, left: 40, width: 220, height: 160 });
+
+    // 2. Host element with pre-existing inline border-radius and clip-path
+    const customEl = document.createElement('div');
+    customEl.style.borderRadius = '14px';
+    customEl.style.clipPath = 'inset(2px)';
+    mockRect(customEl, { top: 240, left: 40, width: 280, height: 120 });
+
+    // 3. Non-rect shapes (l-panel & hollow-rect) with squircleExponent: 2.0 must STILL use path clip
+    const lPanelEl = document.createElement('div');
+    mockRect(lPanelEl, { top: 0, left: 0, width: 1200, height: 800 });
+
+    const hollowEl = document.createElement('div');
+    mockRect(hollowEl, { top: 40, left: 400, width: 320, height: 220 });
+
+    document.body.append(lPanelEl, plateEl, customEl, hollowEl);
+
+    const hPlate = engine.attachSurface(plateEl, {
+      shape: { kind: 'rect' },
+      params: { cornerRadius: 10, squircleExponent: 2.0 },
+      viewportCulling: false,
+    });
+    const hCustom = engine.attachSurface(customEl, {
+      shape: { kind: 'rect' },
+      params: { cornerRadius: 20, squircleExponent: 2.0 },
+      viewportCulling: false,
+    });
+
+    // Circular rect fast-path: inline circular border-radius, NO polygon clip-path, NO c_clip_sdf
+    expect(plateEl.style.borderRadius).toBe('10px');
+    expect(plateEl.style.clipPath).toBe('');
+    expect(hPlate.getDiagnostics().squircleClipActive).toBe(false);
+    expect(hPlate.getDiagnostics().clipPathId).toBeNull();
+    const plateFilter = document.getElementById(hPlate.getDiagnostics().filterId);
+    expect(plateFilter).not.toBeNull();
+    expect(plateFilter!.querySelector('[result="c_clip_sdf"]')).toBeNull();
+    expect(plateFilter!.querySelector('[result="c_clip_mask"]')).toBeNull();
+    expect(plateFilter!.querySelector('[result="final_clipped"]')).toBeNull();
+
+    expect(customEl.style.borderRadius).toBe('20px');
+    expect(customEl.style.clipPath).toBe('inset(2px)');
+    expect(hCustom.getDiagnostics().squircleClipActive).toBe(false);
+    const customFilter = document.getElementById(hCustom.getDiagnostics().filterId);
+    expect(customFilter!.querySelector('[result="c_clip_sdf"]')).toBeNull();
+
+    // Updating cornerRadius keeps circular path; toggling squircleExponent 3.2 -> 2.0 toggles cleanly
+    hPlate.updateParams({ cornerRadius: 16 });
+    expect(plateEl.style.borderRadius).toBe('16px');
+    expect(plateEl.style.clipPath).toBe('');
+    expect(document.getElementById(hPlate.getDiagnostics().filterId)!.querySelector('[result="c_clip_sdf"]')).toBeNull();
+
+    hPlate.updateParams({ squircleExponent: 3.2 });
+    expect(plateEl.style.borderRadius).toBe('0px');
+    expect(plateEl.style.clipPath).toMatch(/^path\("/);
+    expect(hPlate.getDiagnostics().squircleClipActive).toBe(true);
+    expect(document.getElementById(hPlate.getDiagnostics().filterId)!.querySelector('[result="c_clip_sdf"]')).not.toBeNull();
+
+    hPlate.updateParams({ squircleExponent: 2.0 });
+    expect(plateEl.style.borderRadius).toBe('16px');
+    expect(plateEl.style.clipPath).toBe('');
+    expect(hPlate.getDiagnostics().squircleClipActive).toBe(false);
+    expect(document.getElementById(hPlate.getDiagnostics().filterId)!.querySelector('[result="c_clip_sdf"]')).toBeNull();
+
+    // Non-rect shapes still use CSG clip-path even when squircleExponent === 2.0
+    const hL = engine.attachSurface(lPanelEl, {
+      shape: {
+        kind: 'l-panel',
+        orientation: 'top-left',
+        armWidth: 280,
+        armHeight: 46,
+        innerCornerRadius: 12,
+      },
+      params: { cornerRadius: 0, squircleExponent: 2.0 },
+      skipFilterSdfClip: true,
+      viewportCulling: false,
+    });
+    expect(lPanelEl.style.clipPath).toMatch(/^path\("/);
+    expect(hL.getDiagnostics().squircleClipActive).toBe(true);
+
+    const hHollow = engine.attachSurface(hollowEl, {
+      shape: { kind: 'hollow-rect', inset: 24, innerCornerRadius: 8 },
+      params: { cornerRadius: 12, squircleExponent: 2.0 },
+      viewportCulling: false,
+    });
+    expect(hollowEl.style.clipPath).toMatch(/^path\("/);
+    expect(hHollow.getDiagnostics().squircleClipActive).toBe(true);
+    expect(document.getElementById(hHollow.getDiagnostics().filterId)!.querySelector('[result="c_clip_sdf"]')).not.toBeNull();
+
+    // Dispose restores exact original inline border-radius & clip-path
+    hPlate.dispose();
+    expect(plateEl.style.borderRadius).toBe('');
+    expect(plateEl.style.clipPath).toBe('');
+
+    hCustom.dispose();
+    expect(customEl.style.borderRadius).toBe('14px');
+    expect(customEl.style.clipPath).toBe('inset(2px)');
+
+    engine.dispose();
+  });
 });

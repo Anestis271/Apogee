@@ -1260,4 +1260,266 @@ describe('Schema v3 Adversarial: HostAdapter Edge Cases & GatewayModuleLoader Cr
     await expect(loader.load('plugins/main.js')).rejects.toThrow(/disposed/i);
     expect(calls.length).toBe(callsBefore);
   });
+
+  it('sampleHostGeometry() prefers native --card-radius / [data-main-content-body] panel radius (12px) over composer radius (20px) and ignores earlier OWNED traps', () => {
+    // Case A: --card-radius on .agy-inset-shell wins over modal/viewport/composer (20px), even with sidebar 0px and earlier OWNED trap
+    const ownedTrap = document.createElement('div');
+    ownedTrap.setAttribute('data-apogee-owned', '1');
+    const ownedInset = document.createElement('div');
+    ownedInset.className = 'agy-inset-shell';
+    ownedInset.style.setProperty('--card-radius', '31px');
+    const ownedMainBody = document.createElement('div');
+    ownedMainBody.setAttribute('data-main-content-body', 'true');
+    ownedMainBody.style.borderRadius = '29px';
+    ownedTrap.append(ownedInset, ownedMainBody);
+
+    const sidebar = document.createElement('aside');
+    sidebar.setAttribute('data-testid', 'sidebar-split');
+    sidebar.style.borderRadius = '0px';
+
+    const insetShell = document.createElement('div');
+    insetShell.className = 'agy-inset-shell';
+    insetShell.style.setProperty('--card-radius', '12px');
+
+    const modal = document.createElement('div');
+    modal.setAttribute('data-testid', 'modal-root');
+    modal.style.borderRadius = '18px';
+
+    const viewport = document.createElement('div');
+    viewport.setAttribute('data-testid', 'conversation-view');
+    viewport.style.borderRadius = '16px';
+
+    const composer = document.createElement('div');
+    composer.className = 'surface-composer-card';
+    composer.style.borderRadius = '20px';
+
+    insetShell.append(sidebar, viewport, composer);
+    document.body.append(ownedTrap, insetShell, modal);
+
+    const adapter = new HostAdapter(document);
+    const geomA = adapter.sampleHostGeometry();
+    expect(geomA.radiusPanel).toBe('12px');
+    expect(geomA.radiusComposer).toBe('20px');
+
+    // Case B: No valid --card-radius on inset-shell -> [data-main-content-body] (12px) still wins over modal/viewport/composer (20px)
+    insetShell.style.setProperty('--card-radius', '0px');
+    const mainBody = document.createElement('div');
+    mainBody.setAttribute('data-main-content-body', 'true');
+    mainBody.style.borderRadius = '12px';
+    insetShell.appendChild(mainBody);
+
+    const geomB = adapter.sampleHostGeometry();
+    expect(geomB.radiusPanel).toBe('12px');
+    expect(geomB.radiusComposer).toBe('20px');
+  });
+
+  it('collectSoftGlassTargets() includes opening Base UI menus/popovers (data-open + data-starting-style even at opacity:0) while strictly excluding data-closed, hidden, display:none, visibility:hidden, zero-sized, and OWNED traps', () => {
+    // Activate layout-engine size gating
+    mockRect(document.body, { top: 0, left: 0, width: 1600, height: 900 });
+
+    const portal = document.createElement('div');
+    portal.setAttribute('data-base-ui-portal', '');
+
+    // Valid open Level-1 menu + opening Level-2 & Level-3 DOM-child submenus (opacity: 0 on frame 0!)
+    const level1Menu = document.createElement('div');
+    level1Menu.setAttribute('role', 'menu');
+    level1Menu.setAttribute('data-open', '');
+    level1Menu.className = 'agy-overlay';
+    level1Menu.style.borderRadius = '10px';
+    mockRect(level1Menu, { top: 320, left: 400, width: 280, height: 260 });
+
+    const level2OpeningSubmenu = document.createElement('div');
+    level2OpeningSubmenu.setAttribute('role', 'menu');
+    level2OpeningSubmenu.setAttribute('data-open', '');
+    level2OpeningSubmenu.setAttribute('data-starting-style', '');
+    level2OpeningSubmenu.style.opacity = '0';
+    level2OpeningSubmenu.style.borderRadius = '10px';
+    mockRect(level2OpeningSubmenu, { top: 340, left: 684, width: 180, height: 140 });
+
+    const level2OpenSubmenu = document.createElement('div');
+    level2OpenSubmenu.setAttribute('role', 'menu');
+    level2OpenSubmenu.setAttribute('data-open', '');
+    level2OpenSubmenu.style.opacity = '1';
+    level2OpenSubmenu.style.borderRadius = '10px';
+    mockRect(level2OpenSubmenu, { top: 490, left: 684, width: 180, height: 140 });
+
+    const level3Submenu = document.createElement('div');
+    level3Submenu.setAttribute('role', 'menu');
+    level3Submenu.setAttribute('data-open', '');
+    level3Submenu.setAttribute('data-starting-style', '');
+    level3Submenu.style.opacity = '0';
+    level3Submenu.style.borderRadius = '10px';
+    mockRect(level3Submenu, { top: 490, left: 868, width: 160, height: 110 });
+
+    // Valid opening Base UI popover at opacity: 0
+    const openingPopover = document.createElement('div');
+    openingPopover.setAttribute('data-popover-popup', '');
+    openingPopover.setAttribute('data-open', '');
+    openingPopover.setAttribute('data-starting-style', '');
+    openingPopover.style.opacity = '0';
+    openingPopover.style.borderRadius = '8px';
+    mockRect(openingPopover, { top: 480, left: 960, width: 280, height: 180 });
+
+    // Valid Radix-style opening menu at opacity: 0
+    const radixOpeningMenu = document.createElement('div');
+    radixOpeningMenu.setAttribute('role', 'menu');
+    radixOpeningMenu.setAttribute('data-state', 'open');
+    radixOpeningMenu.style.opacity = '0';
+    mockRect(radixOpeningMenu, { top: 120, left: 400, width: 200, height: 120 });
+
+    // --- Adversarial EXCLUSIONS ---
+    // 1. data-closed with opacity: 1 (exit started before fade completes) & with opacity: 0
+    const closedOpaqueMenu = document.createElement('div');
+    closedOpaqueMenu.setAttribute('role', 'menu');
+    closedOpaqueMenu.setAttribute('data-closed', '');
+    closedOpaqueMenu.className = 'agy-overlay';
+    closedOpaqueMenu.style.opacity = '1';
+    mockRect(closedOpaqueMenu, { top: 100, left: 100, width: 200, height: 140 });
+
+    const closedChildSubmenu = document.createElement('div');
+    closedChildSubmenu.setAttribute('role', 'menu');
+    closedChildSubmenu.className = 'agy-overlay';
+    mockRect(closedChildSubmenu, { top: 110, left: 310, width: 160, height: 100 });
+    closedOpaqueMenu.appendChild(closedChildSubmenu);
+
+    const closedTransparentMenu = document.createElement('div');
+    closedTransparentMenu.setAttribute('role', 'menu');
+    closedTransparentMenu.setAttribute('data-closed', '');
+    closedTransparentMenu.style.opacity = '0';
+    mockRect(closedTransparentMenu, { top: 100, left: 100, width: 200, height: 140 });
+
+    const closedPopover = document.createElement('div');
+    closedPopover.setAttribute('data-popover-popup', '');
+    closedPopover.setAttribute('data-closed', '');
+    closedPopover.style.opacity = '1';
+    mockRect(closedPopover, { top: 100, left: 100, width: 200, height: 140 });
+
+    const endingStyleMenu = document.createElement('div');
+    endingStyleMenu.setAttribute('role', 'menu');
+    endingStyleMenu.setAttribute('data-ending-style', '');
+    endingStyleMenu.className = 'agy-overlay';
+    mockRect(endingStyleMenu, { top: 100, left: 100, width: 200, height: 140 });
+
+    const radixClosedMenu = document.createElement('div');
+    radixClosedMenu.setAttribute('role', 'menu');
+    radixClosedMenu.setAttribute('data-state', 'closed');
+    mockRect(radixClosedMenu, { top: 100, left: 100, width: 200, height: 140 });
+
+    // 2. hidden / display: none / visibility: hidden / ancestor opacity: 0 even if data-open + data-starting-style present
+    const hiddenOpeningMenu = document.createElement('div');
+    hiddenOpeningMenu.setAttribute('role', 'menu');
+    hiddenOpeningMenu.setAttribute('data-open', '');
+    hiddenOpeningMenu.setAttribute('data-starting-style', '');
+    hiddenOpeningMenu.hidden = true;
+    hiddenOpeningMenu.style.opacity = '0';
+    mockRect(hiddenOpeningMenu, { top: 100, left: 100, width: 200, height: 140 });
+
+    const displayNoneMenu = document.createElement('div');
+    displayNoneMenu.setAttribute('role', 'menu');
+    displayNoneMenu.setAttribute('data-open', '');
+    displayNoneMenu.setAttribute('data-starting-style', '');
+    displayNoneMenu.style.display = 'none';
+    displayNoneMenu.style.opacity = '0';
+    mockRect(displayNoneMenu, { top: 100, left: 100, width: 200, height: 140 });
+
+    const visHiddenPopover = document.createElement('div');
+    visHiddenPopover.setAttribute('data-popover-popup', '');
+    visHiddenPopover.setAttribute('data-open', '');
+    visHiddenPopover.setAttribute('data-starting-style', '');
+    visHiddenPopover.style.visibility = 'hidden';
+    visHiddenPopover.style.opacity = '0';
+    mockRect(visHiddenPopover, { top: 100, left: 100, width: 200, height: 140 });
+
+    const zeroOpacityParent = document.createElement('div');
+    zeroOpacityParent.style.opacity = '0';
+    const childUnderZeroParent = document.createElement('div');
+    childUnderZeroParent.setAttribute('role', 'menu');
+    childUnderZeroParent.setAttribute('data-open', '');
+    childUnderZeroParent.setAttribute('data-starting-style', '');
+    mockRect(childUnderZeroParent, { top: 100, left: 100, width: 200, height: 140 });
+    zeroOpacityParent.appendChild(childUnderZeroParent);
+
+    // 3. Plain opacity: 0 without data-open / data-state="open"
+    const idleTransparentMenu = document.createElement('div');
+    idleTransparentMenu.setAttribute('role', 'menu');
+    idleTransparentMenu.className = 'agy-overlay';
+    idleTransparentMenu.style.opacity = '0';
+    mockRect(idleTransparentMenu, { top: 100, left: 100, width: 200, height: 140 });
+
+    // 4. Zero-sized & sub-8px opening menus
+    const zeroSizedMenu = document.createElement('div');
+    zeroSizedMenu.setAttribute('role', 'menu');
+    zeroSizedMenu.setAttribute('data-open', '');
+    zeroSizedMenu.setAttribute('data-starting-style', '');
+    mockRect(zeroSizedMenu, { top: 100, left: 100, width: 0, height: 0 });
+
+    const tinySizedPopover = document.createElement('div');
+    tinySizedPopover.setAttribute('data-popover-popup', '');
+    tinySizedPopover.setAttribute('data-open', '');
+    tinySizedPopover.setAttribute('data-starting-style', '');
+    mockRect(tinySizedPopover, { top: 100, left: 100, width: 4, height: 4 });
+
+    // 5. OWNED elements
+    const ownedHost = document.createElement('div');
+    ownedHost.id = 'apogee-console-host';
+    const ownedMenu = document.createElement('div');
+    ownedMenu.setAttribute('role', 'menu');
+    ownedMenu.setAttribute('data-open', '');
+    mockRect(ownedMenu, { top: 100, left: 100, width: 200, height: 140 });
+    ownedHost.appendChild(ownedMenu);
+
+    level2OpenSubmenu.appendChild(level3Submenu);
+    level1Menu.append(level2OpeningSubmenu, level2OpenSubmenu);
+    portal.append(
+      level1Menu,
+      openingPopover,
+      radixOpeningMenu,
+      closedOpaqueMenu,
+      closedTransparentMenu,
+      closedPopover,
+      endingStyleMenu,
+      radixClosedMenu,
+      hiddenOpeningMenu,
+      displayNoneMenu,
+      visHiddenPopover,
+      zeroOpacityParent,
+      idleTransparentMenu,
+      zeroSizedMenu,
+      tinySizedPopover
+    );
+    document.body.append(portal, ownedHost);
+
+    const adapter = new HostAdapter(document);
+    const targets = adapter.collectSoftGlassTargets();
+    const els = new Set(targets.map((t) => t.element));
+
+    // Included opening / open targets
+    expect(els.has(level1Menu)).toBe(true);
+    expect(els.has(level2OpeningSubmenu)).toBe(true);
+    expect(els.has(level2OpenSubmenu)).toBe(true);
+    expect(els.has(level3Submenu)).toBe(true);
+    expect(els.has(openingPopover)).toBe(true);
+    expect(els.has(radixOpeningMenu)).toBe(true);
+    expect(targets).toHaveLength(6);
+
+    // Strictly excluded traps
+    for (const excluded of [
+      closedOpaqueMenu,
+      closedChildSubmenu,
+      closedTransparentMenu,
+      closedPopover,
+      endingStyleMenu,
+      radixClosedMenu,
+      hiddenOpeningMenu,
+      displayNoneMenu,
+      visHiddenPopover,
+      childUnderZeroParent,
+      idleTransparentMenu,
+      zeroSizedMenu,
+      tinySizedPopover,
+      ownedMenu,
+    ]) {
+      expect(els.has(excluded)).toBe(false);
+    }
+  });
 });

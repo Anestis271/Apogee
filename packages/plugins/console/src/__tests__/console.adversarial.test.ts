@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { transform as lightningTransform } from 'lightningcss';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DomEventHub,
@@ -9,14 +12,13 @@ import {
 } from '@apogee/kernel';
 import type { ApogeeConfig } from '@apogee/protocol';
 import {
+  SoftGlassEngine,
   clearSoftGlassModuleCaches,
   getSharedSoftGlassEngine,
   getSharedSoftGlassRefCount,
   releaseSharedSoftGlassEngine,
 } from '@apogee/soft-glass';
 import consolePlugin from '../index';
-import fs from 'node:fs';
-import path from 'node:path';
 
 const TRIGGER_STYLE_ID = 'apogee-console-trigger-css';
 const CONSOLE_HOST_ID = 'apogee-console-host';
@@ -248,6 +250,9 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     expect(rail).not.toBeNull();
     expect(rail!.getAttribute('data-apogee-soft-glass')).toBe('1');
     expect(rail!.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(rail!.style.borderRadius).toBe('12px');
+    expect(rail!.style.clipPath).toBe('');
+    expect(shadow.querySelector('[result="c_clip_sdf"]')).toBeNull();
     expect(getSharedSoftGlassRefCount(document)).toBe(1);
     // Per-TreeScope SVG <defs> mounted inside ShadowRoot
     expect(shadow.querySelector('svg[data-apogee-owned="1"] defs')).not.toBeNull();
@@ -363,6 +368,8 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
   it('uses no-drag fallback trigger when titlebar toolbar is absent, closes on Escape, shares ref-counted SoftGlassEngine, and patches Master Intensity + Light Palette cleanly', async () => {
     const consoleCss = fs.readFileSync(path.resolve(import.meta.dirname, '../console.css'), 'utf8');
     expect(consoleCss).toMatch(/-webkit-app-region:\s*no-drag/i);
+    expect(consoleCss).toMatch(/\.ap-rail\[data-apogee-soft-glass='1'\]\s*\{[\s\S]*?background:\s*rgba\(255,\s*255,\s*255,\s*0\.002\)/i);
+    expect(consoleCss).not.toContain('-webkit-backdrop-filter');
 
     // Pre-acquire shared engine (simulating theme-optics active)
     const preEngine = getSharedSoftGlassEngine(document);
@@ -429,5 +436,95 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     releaseSharedSoftGlassEngine(document);
     expect(getSharedSoftGlassRefCount(document)).toBe(0);
     expect(preEngine.isDisposed()).toBe(true);
+  });
+
+  it('preserves pure Demo #ffffff01 zero-veil base & no-drag across LightningCSS minification and built console.js', () => {
+    const consoleCss = fs.readFileSync(path.resolve(import.meta.dirname, '../console.css'), 'utf8');
+    const assertConsoleMinified = (cssText: string) => {
+      expect(cssText).not.toContain('-webkit-backdrop-filter');
+      const railGlassRule = cssText.match(/\.ap-rail\[data-apogee-soft-glass="1"\]\{[^}]+\}/)?.[0];
+      expect(railGlassRule).toBeDefined();
+      expect(railGlassRule!).toContain('background:#ffffff01');
+      expect(railGlassRule!).not.toContain('color-mix(');
+
+      const triggerRule = cssText.match(/\.ap-trigger\{[^}]+\}/)?.[0];
+      expect(triggerRule).toBeDefined();
+      expect(triggerRule!).toContain('-webkit-app-region:no-drag');
+
+      const railRule = cssText.match(/\.ap-rail\{[^}]+\}/)?.[0];
+      expect(railRule).toBeDefined();
+      expect(railRule!).toContain('-webkit-app-region:no-drag');
+    };
+
+    const minified = new TextDecoder().decode(
+      lightningTransform({
+        filename: 'console.css',
+        code: Buffer.from(consoleCss, 'utf8'),
+        minify: true,
+      }).code
+    );
+    assertConsoleMinified(minified);
+
+    const builtPath = path.resolve(
+      import.meta.dirname,
+      '../../../../crates/apogee-daemon/embedded-dist/plugins/console.js'
+    );
+    if (fs.existsSync(builtPath)) {
+      const builtJs = fs.readFileSync(builtPath, 'utf8');
+      assertConsoleMinified(builtJs);
+      expect(builtJs).toMatch(/-webkit-app-region:\s*no-drag/);
+    }
+  });
+
+  it('attaches .ap-rail with squircleExponent: 2.0, inherits native --card-radius (12px) over composer (20px), updates radius dynamically, and restores border-radius on close', () => {
+    const insetShell = document.createElement('div');
+    insetShell.className = 'agy-inset-shell';
+    insetShell.style.setProperty('--card-radius', '12px');
+
+    const composer = document.createElement('div');
+    composer.className = 'surface-composer-card';
+    composer.style.borderRadius = '20px';
+    insetShell.appendChild(composer);
+    document.body.appendChild(insetShell);
+
+    const attachSpy = vi.spyOn(SoftGlassEngine.prototype, 'attachSurface');
+    const h = createHarness();
+    harnesses.push(h);
+    const ac = new AbortController();
+    controllers.push(ac);
+
+    consolePlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // Open console via Alt+Shift+A
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true }));
+    raf!.flushAll();
+
+    expect(attachSpy).toHaveBeenCalledTimes(1);
+    const [, attachOpts] = attachSpy.mock.calls[0];
+    expect(attachOpts?.shape).toEqual({ kind: 'rect' });
+    expect(attachOpts?.params?.squircleExponent).toBe(2.0);
+    expect(attachOpts?.params?.cornerRadius).toBe(12);
+
+    const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+    const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
+    expect(rail.style.borderRadius).toBe('12px');
+    expect(rail.style.clipPath).toBe('');
+    expect(shadow.querySelector('[result="c_clip_sdf"]')).toBeNull();
+
+    // Update native panel radius dynamically -> rail tracks new circular radius with zero c_clip_sdf
+    insetShell.style.setProperty('--card-radius', '14px');
+    window.dispatchEvent(new Event('resize'));
+    raf!.flushAll();
+
+    expect(rail.style.borderRadius).toBe('14px');
+    expect(rail.style.clipPath).toBe('');
+    expect(shadow.querySelector('[result="c_clip_sdf"]')).toBeNull();
+
+    // Close console -> restores inline border-radius on rail before teardown & cleans ShadowRoot SVG
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(rail.style.borderRadius).toBe('');
+    expect(shadow.querySelector('.ap-rail')).toBeNull();
+    expect(shadow.querySelector('svg[data-apogee-owned="1"]')).toBeNull();
   });
 });

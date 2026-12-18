@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { transform as lightningTransform } from 'lightningcss';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DomEventHub,
@@ -18,6 +19,7 @@ import type {
   WallpaperStatus,
 } from '@apogee/protocol';
 import {
+  SoftGlassEngine,
   clearSoftGlassModuleCaches,
   getSharedSoftGlassEngine,
   getSharedSoftGlassRefCount,
@@ -554,14 +556,19 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     expect(dom.convView.getAttribute('data-apogee-backdrop-unlock')).toBe('1');
     expect(dom.autoScroll.getAttribute('data-apogee-backdrop-unlock')).toBe('1');
 
-    // Flattened composer + hidden frost + snow tracking
+    // Flattened composer + hidden frost + snow tracking + native circular corners (no clip-path / no c_clip_sdf)
     expect(dom.composerOuter.getAttribute('data-apogee-composer-outer')).toBe('1');
     expect(dom.frost.getAttribute('data-apogee-composer-frost')).toBe('1');
     expect(dom.snow.getAttribute('data-apogee-composer-snow')).toBe('1');
     expect(dom.composerCard.getAttribute('data-apogee-glass-role')).toBe('composer');
     expect(dom.composerCard.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(dom.composerCard.style.borderRadius).toBe('20px');
+    expect(dom.composerCard.style.clipPath).toBe('');
     expect(dom.bubble.getAttribute('data-apogee-glass-role')).toBe('user-bubble');
     expect(dom.bubble.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(dom.bubble.style.borderRadius).toBe('20px');
+    expect(dom.bubble.style.clipPath).toBe('');
+    expect(document.querySelector('[result="c_clip_sdf"]')).toBeNull();
 
     // Sidebar accents MUST stay flat translucent (never Soft Glass!)
     expect(dom.selRow.getAttribute('data-apogee-sidebar-accent')).toBe('1');
@@ -597,6 +604,17 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     effortSubmenu.style.borderRadius = '10px';
     mockRect(effortSubmenu, { top: 440, left: 774, width: 180, height: 140 });
 
+    // Level-3 submenu opening with Base UI data-open + data-starting-style + opacity: 0
+    const level3Submenu = document.createElement('div');
+    level3Submenu.setAttribute('role', 'menu');
+    level3Submenu.setAttribute('data-open', '');
+    level3Submenu.setAttribute('data-starting-style', '');
+    level3Submenu.className = 'agy-overlay surface-glass';
+    level3Submenu.style.borderRadius = '10px';
+    level3Submenu.style.opacity = '0';
+    mockRect(level3Submenu, { top: 440, left: 958, width: 160, height: 119 });
+
+    effortSubmenu.appendChild(level3Submenu);
     modelMenu.appendChild(effortSubmenu);
     portal.appendChild(modelMenu);
     document.body.appendChild(portal);
@@ -609,19 +627,32 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     themeOpticsPlugin.mount(h.ctx, ac.signal);
     raf!.flushAll();
 
-    // Parent menu & DOM-child submenu BOTH get non-nested leaf plates!
+    // Parent menu & DOM-child Level-2 + Level-3 submenus ALL get non-nested leaf plates with crisp native circular border-radius!
     expect(modelMenu.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
     expect(modelMenu.getAttribute('data-apogee-glass-attached')).toBeNull();
     const parentPlate = modelMenu.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
     expect(parentPlate).not.toBeNull();
     expect(parentPlate!.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(parentPlate!.style.borderRadius).toBe('10px');
+    expect(parentPlate!.style.clipPath).toBe('');
 
     expect(effortSubmenu.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
     expect(effortSubmenu.getAttribute('data-apogee-glass-attached')).toBeNull();
     const subPlate = effortSubmenu.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
     expect(subPlate).not.toBeNull();
     expect(subPlate!.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(subPlate!.style.borderRadius).toBe('10px');
+    expect(subPlate!.style.clipPath).toBe('');
     expect(parentPlate!.contains(subPlate)).toBe(false);
+
+    expect(level3Submenu.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+    expect(level3Submenu.getAttribute('data-apogee-glass-attached')).toBeNull();
+    const level3Plate = level3Submenu.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+    expect(level3Plate).not.toBeNull();
+    expect(level3Plate!.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(level3Plate!.style.borderRadius).toBe('10px');
+    expect(level3Plate!.style.clipPath).toBe('');
+    expect(subPlate!.contains(level3Plate)).toBe(false);
 
     // Zero nested Soft Glass: NO element with data-apogee-glass-attached="1" has a glass ancestor
     const allAttached = Array.from(document.querySelectorAll<HTMLElement>('[data-apogee-glass-attached="1"]'));
@@ -884,12 +915,18 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     expect(overviewHost.getAttribute('data-apogee-glass-attached')).toBeNull();
     expect(overviewCard.getAttribute('data-apogee-glass-attached')).toBe('1');
 
-    // Verify CSS rules for Region A flush (--card-gap: 0px), hairline removal, isolation: auto,
+    // Verify CSS rules for Region A flush (--card-gap: 0px), hairline removal, isolation: auto + mask-image: none,
+    // pure Demo rgba(255, 255, 255, 0.002) glass base (no veil), zero redundant -webkit-backdrop-filter pairs,
     // compact left-aligned pill (align-self: flex-start), and flat sidebar accents
     const css = stripCssComments(REAL_THEME_CSS);
     expect(css).toContain('--card-gap: 0px');
     expect(css).toContain('--card-edge: transparent');
     expect(css).toContain('isolation: auto');
+    expect(css).toMatch(/\[data-apogee-backdrop-unlock='1'\][\s\S]*?mask-image:\s*none\s*!important/i);
+    expect(css).toMatch(/\[data-apogee-glass-role\]\s*\{[\s\S]*?background-color:\s*rgba\(255,\s*255,\s*255,\s*0\.002\)\s*!important/i);
+    expect(css).toMatch(/\[data-apogee-glass-plate='1'\]\s*\{[\s\S]*?background-color:\s*rgba\(255,\s*255,\s*255,\s*0\.002\)/i);
+    expect(css).not.toContain('-webkit-backdrop-filter');
+    expect(css).not.toContain('-webkit-mask-image');
     expect(css).toContain('align-self: flex-start');
     expect(css).toMatch(/\[data-apogee-sidebar-accent='1'\][\s\S]*backdrop-filter:\s*none/i);
 
@@ -1076,5 +1113,149 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     } finally {
       globalThis.ResizeObserver = origResizeObserver;
     }
+  });
+
+  it('9. preserves backdrop-filter:none!important, mask-image:none!important, and zero-veil Demo base (#ffffff01 / rgba(255,255,255,0.002)) across LightningCSS minification & built theme-optics.js', () => {
+    const assertMinifiedRules = (cssText: string) => {
+      expect(cssText).not.toContain('-webkit-backdrop-filter');
+      expect(cssText).not.toContain('-webkit-mask-image');
+
+      const leafHostRule = cssText.match(
+        /\[data-apogee-glass-host=leaf-plate\]\{[^}]+\}/
+      )?.[0];
+      expect(leafHostRule).toBeDefined();
+      expect(leafHostRule!).toContain('backdrop-filter:none!important');
+
+      const sidebarAccentRule = cssText.match(
+        /\[data-apogee-sidebar-accent="1"\]\{[^}]+\}/
+      )?.[0];
+      expect(sidebarAccentRule).toBeDefined();
+      expect(sidebarAccentRule!).toContain('backdrop-filter:none!important');
+
+      const backdropUnlockRule = cssText.match(
+        /\[data-apogee-backdrop-unlock="1"\]\{[^}]+\}/
+      )?.[0];
+      expect(backdropUnlockRule).toBeDefined();
+      expect(backdropUnlockRule!).toContain('isolation:auto!important');
+      expect(backdropUnlockRule!).toContain('mask-image:none!important');
+
+      const glassRoleRule = cssText.match(/\[data-apogee-glass-role\]\{[^}]+\}/)?.[0];
+      expect(glassRoleRule).toBeDefined();
+      expect(glassRoleRule!).toContain('background-color:#ffffff01!important');
+      expect(glassRoleRule!).not.toContain('color-mix(');
+
+      const glassPlateRule = cssText.match(/\[data-apogee-glass-plate="1"\]\{[^}]+\}/)?.[0];
+      expect(glassPlateRule).toBeDefined();
+      expect(glassPlateRule!).toContain('background-color:#ffffff01');
+      expect(glassPlateRule!).not.toContain('color-mix(');
+    };
+
+    const minified = new TextDecoder().decode(
+      lightningTransform({
+        filename: 'theme.css',
+        code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+        minify: true,
+      }).code
+    );
+    assertMinifiedRules(minified);
+
+    const builtPath = path.resolve(
+      import.meta.dirname,
+      '../../../../crates/apogee-daemon/embedded-dist/plugins/theme-optics.js'
+    );
+    if (fs.existsSync(builtPath)) {
+      const builtJs = fs.readFileSync(builtPath, 'utf8');
+      assertMinifiedRules(builtJs);
+    }
+  });
+
+  it('10. attaches EVERY AGY surface with squircleExponent: 2.0, applies circular inline border-radius on leaf plates, detaches closing data-closed submenus, and restores exact original border-radius on abort()', async () => {
+    const dom = mountAntigravityWorkbenchDom();
+
+    // Add Base UI portal with Model Picker + Level-2 opening submenu (no native border-radius class -> relies on inline radius!) + Context Viewer popover
+    const portal = document.createElement('div');
+    portal.setAttribute('data-base-ui-portal', '');
+
+    const modelMenu = document.createElement('div');
+    modelMenu.setAttribute('role', 'menu');
+    modelMenu.setAttribute('data-open', '');
+    modelMenu.className = 'agy-overlay';
+    modelMenu.style.borderRadius = '10px';
+    mockRect(modelMenu, { top: 420, left: 450, width: 320, height: 280 });
+
+    const effortSubmenu = document.createElement('div');
+    effortSubmenu.setAttribute('role', 'menu');
+    effortSubmenu.setAttribute('data-open', '');
+    effortSubmenu.setAttribute('data-starting-style', '');
+    effortSubmenu.className = 'agy-overlay';
+    effortSubmenu.style.opacity = '0';
+    // Deliberately NO inline border-radius -> HostAdapter falls back to 10px, SvgGlassFilterEngine sets plate.style.borderRadius = '10px'
+    mockRect(effortSubmenu, { top: 440, left: 774, width: 180, height: 140 });
+
+    const popover = document.createElement('div');
+    popover.setAttribute('data-popover-popup', '');
+    popover.setAttribute('data-open', '');
+    popover.style.borderRadius = '8px';
+    mockRect(popover, { top: 500, left: 1000, width: 300, height: 180 });
+
+    modelMenu.appendChild(effortSubmenu);
+    portal.append(modelMenu, popover);
+    document.body.appendChild(portal);
+
+    const attachSpy = vi.spyOn(SoftGlassEngine.prototype, 'attachSurface');
+
+    const cfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+    });
+    const h = trackHarness({ config: cfg });
+    const ac = trackAc();
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // Every single surface attached by theme-optics MUST specify squircleExponent: 2.0
+    expect(attachSpy.mock.calls.length).toBeGreaterThanOrEqual(6);
+    for (const [, opts] of attachSpy.mock.calls) {
+      expect(opts?.params?.squircleExponent).toBe(2.0);
+    }
+
+    // All Plane 2 elements & leaf plates have circular border-radius, zero clip-path, zero c_clip_sdf
+    const effortPlate = effortSubmenu.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+    const modelPlate = modelMenu.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+    const popoverPlate = popover.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+    expect(effortPlate).not.toBeNull();
+    expect(modelPlate).not.toBeNull();
+    expect(popoverPlate).not.toBeNull();
+
+    expect(effortPlate!.style.borderRadius).toBe('10px');
+    expect(effortPlate!.style.clipPath).toBe('');
+    expect(modelPlate!.style.borderRadius).toBe('10px');
+    expect(modelPlate!.style.clipPath).toBe('');
+    expect(popoverPlate!.style.borderRadius).toBe('8px');
+    expect(popoverPlate!.style.clipPath).toBe('');
+    expect(dom.composerCard.style.borderRadius).toBe('20px');
+    expect(dom.composerCard.style.clipPath).toBe('');
+    expect(dom.bubble.style.borderRadius).toBe('20px');
+    expect(dom.bubble.style.clipPath).toBe('');
+    expect(document.querySelector('[result="c_clip_sdf"]')).toBeNull();
+
+    // Simulate Base UI closing Level-2 submenu via data-closed (even while opacity is still '1')
+    effortSubmenu.removeAttribute('data-open');
+    effortSubmenu.removeAttribute('data-starting-style');
+    effortSubmenu.style.opacity = '1';
+    effortSubmenu.setAttribute('data-closed', '');
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    raf!.flushAll();
+
+    expect(effortSubmenu.querySelector('[data-apogee-glass-plate="1"]')).toBeNull();
+    expect(effortSubmenu.getAttribute('data-apogee-glass-host')).toBeNull();
+    expect(modelMenu.querySelector('[data-apogee-glass-plate="1"]')).toBe(modelPlate);
+
+    // Abort restores exact original inline border-radius on direct hosts and removes all plates
+    ac.abort();
+    expect(dom.composerCard.style.borderRadius).toBe('20px');
+    expect(dom.bubble.style.borderRadius).toBe('20px');
+    expect(modelMenu.querySelector('[data-apogee-glass-plate="1"]')).toBeNull();
+    expect(popover.querySelector('[data-apogee-glass-plate="1"]')).toBeNull();
   });
 });

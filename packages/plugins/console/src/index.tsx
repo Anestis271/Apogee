@@ -402,7 +402,7 @@ const consolePlugin: ApogeePlugin = {
           shape: { kind: 'rect' },
           params: {
             cornerRadius: panelRadiusPx,
-            squircleExponent: 3.2,
+            squircleExponent: 2.0,
           },
           viewportCulling: false,
           label: 'console-rail',

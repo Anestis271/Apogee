@@ -361,12 +361,16 @@ function safeRect(el: HTMLElement): BoxRect | null {
   }
 }
 
-function isElementVisible(el: HTMLElement, style: CSSStyleDeclaration | null): boolean {
-  if (!el.isConnected) return false;
+function isElementVisible(
+  el: HTMLElement,
+  style: CSSStyleDeclaration | null,
+  allowZeroOpacity = false
+): boolean {
+  if (!el.isConnected || el.hidden) return false;
   if (!style) return true;
   if (style.display === 'none') return false;
   if (style.visibility === 'hidden' || style.visibility === 'collapse') return false;
-  if (style.opacity === '0') return false;
+  if (!allowZeroOpacity && style.opacity === '0') return false;
   return true;
 }
 
@@ -554,13 +558,17 @@ export class HostAdapter {
     }
   }
 
-  private isVisibleInTree(el: HTMLElement, maxAncestorCheck = 5): boolean {
+  private isVisibleInTree(
+    el: HTMLElement,
+    maxAncestorCheck = 5,
+    allowSelfZeroOpacity = false
+  ): boolean {
     if (!el.isConnected) return false;
     let cur: HTMLElement | null = el;
     for (let depth = 0; depth <= maxAncestorCheck && cur; depth += 1) {
       if (cur === this.doc.body || cur === this.doc.documentElement) break;
       const st = this.safeComputedStyle(cur);
-      if (!isElementVisible(cur, st)) return false;
+      if (!isElementVisible(cur, st, depth === 0 && allowSelfZeroOpacity)) return false;
       cur = cur.parentElement;
     }
     return true;
@@ -682,13 +690,37 @@ export class HostAdapter {
       const bodyStyle = this.safeComputedStyle(body);
       const rootStyle = this.safeComputedStyle(rootEl);
 
-      // 1. Panel radius: sidebar -> modalLayer -> conversationViewport -> composer
-      let radiusPanelPx: number | null = null;
-      for (const st of [sidebarStyle, modalStyle, viewportStyle, composerStyle]) {
-        const r = samplePositiveRadius(st, 1, 32);
-        if (r !== null) {
-          radiusPanelPx = r;
-          break;
+      // 1. Panel radius: sidebar -> native inset-shell `--card-radius` / main-content-body -> modalLayer -> conversationViewport -> composer
+      let radiusPanelPx: number | null = samplePositiveRadius(sidebarStyle, 1, 32);
+      if (radiusPanelPx === null) {
+        for (const insetShell of this.doc.querySelectorAll<HTMLElement>(INSET_SHELL_SEL)) {
+          if (insetShell.closest(OWNED)) continue;
+          const cardRadius = parsePxValue(
+            this.safeComputedStyle(insetShell)?.getPropertyValue('--card-radius')
+          );
+          if (cardRadius !== null && cardRadius >= 1 && cardRadius <= 32) {
+            radiusPanelPx = cardRadius;
+            break;
+          }
+        }
+      }
+      if (radiusPanelPx === null) {
+        for (const mainBody of this.doc.querySelectorAll<HTMLElement>(MAIN_BODY_SEL)) {
+          if (mainBody.closest(OWNED)) continue;
+          const r = samplePositiveRadius(this.safeComputedStyle(mainBody), 1, 32);
+          if (r !== null) {
+            radiusPanelPx = r;
+            break;
+          }
+        }
+      }
+      if (radiusPanelPx === null) {
+        for (const st of [modalStyle, viewportStyle, composerStyle]) {
+          const r = samplePositiveRadius(st, 1, 32);
+          if (r !== null) {
+            radiusPanelPx = r;
+            break;
+          }
         }
       }
 
@@ -1307,15 +1339,32 @@ export class HostAdapter {
     const seen = new Set<HTMLElement>();
     const hasLayout = this.hasActiveLayoutEngine();
 
-    const canAccept = (el: HTMLElement, requireNonZeroRect: boolean): BoxRect | null | false => {
+    const canAccept = (
+      el: HTMLElement,
+      requireNonZeroRect: boolean,
+      allowSelfZeroOpacity = false
+    ): BoxRect | null | false => {
       if (seen.has(el) || el.closest(OWNED)) return false;
-      if (!this.isVisibleInTree(el)) return false;
+      if (!this.isVisibleInTree(el, 5, allowSelfZeroOpacity)) return false;
       const rect = safeRect(el);
       if ((requireNonZeroRect || hasLayout) && (!rect || rect.width < 8 || rect.height < 8)) {
         return false;
       }
       return rect;
     };
+
+    const isClosedPopup = (el: HTMLElement): boolean =>
+      (el.hasAttribute('data-closed') && el.getAttribute('data-closed') !== 'false') ||
+      (el.hasAttribute('data-ending-style') && el.getAttribute('data-ending-style') !== 'false') ||
+      el.getAttribute('data-state') === 'closed' ||
+      el.closest(
+        '[role="menu"][data-closed]:not([data-closed="false"]),[data-popover-popup][data-closed]:not([data-closed="false"]),[role="menu"][data-state="closed"],[data-popover-popup][data-state="closed"]'
+      ) !== null;
+
+    const isActivelyOpeningPopup = (el: HTMLElement): boolean =>
+      !el.hidden &&
+      !isClosedPopup(el) &&
+      (el.hasAttribute('data-open') || el.getAttribute('data-state') === 'open');
 
     try {
       // 1. Flattened Prompt Composer card & standalone New Conversation Device/Project pill
@@ -1394,9 +1443,10 @@ export class HostAdapter {
         }
       }
 
-      // 4. Menus (Model Picker, DOM-child Thinking effort submenu, Permissions menu — ALWAYS leaf-plate)
+      // 4. Menus (Model Picker, DOM-child Level-2/Level-3 submenus, Permissions menu — ALWAYS leaf-plate)
       for (const menu of this.doc.querySelectorAll<HTMLElement>(MENU_POPUP_SEL)) {
-        const rect = canAccept(menu, false);
+        if (isClosedPopup(menu)) continue;
+        const rect = canAccept(menu, false, isActivelyOpeningPopup(menu));
         if (rect === false) continue;
         seen.add(menu);
         out.push({
@@ -1409,7 +1459,8 @@ export class HostAdapter {
 
       // 5. Popovers (Context Viewer — ALWAYS leaf-plate)
       for (const popover of this.doc.querySelectorAll<HTMLElement>(POPOVER_POPUP_SEL)) {
-        const rect = canAccept(popover, false);
+        if (isClosedPopup(popover)) continue;
+        const rect = canAccept(popover, false, isActivelyOpeningPopup(popover));
         if (rect === false) continue;
         seen.add(popover);
         out.push({

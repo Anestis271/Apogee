@@ -253,10 +253,11 @@
 
 /*
  * Unlock Chromium Backdrop Roots on scrolling conversation ancestors so User Message Bubbles
- * refract Plane 0 (#apogee-bg-stage) cleanly while scrolling.
+ * refract Plane 0 (#apogee-bg-stage) cleanly even while scrolled (neutralizing dynamic inline mask-image).
  */
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-backdrop-unlock='1'] {
   isolation: auto !important;
+  mask-image: none !important;
 }
 
 /*
@@ -305,18 +306,13 @@
 
 /*
  * Plane 2 Direct Soft Glass Surfaces (composer, context pill, user bubbles, overview):
- * Clears opaque host background fills to a subtle 16% scheme-adaptive readability veil
- * over the locked Soft Glass SVG backdrop-filter so text stays legible over bright
- * wallpaper highlights while preserving full crystal refraction and luminous bevel rims.
+ * Clears opaque host background fills to pure Demo anti-cull base (rgba(255, 255, 255, 0.002))
+ * over the locked Soft Glass SVG backdrop-filter with zero extra tint veil.
  */
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-glass-role] {
-  background-color: color-mix(in srgb, var(--apogee-zone-b) 16%, transparent) !important;
+  background-color: rgba(255, 255, 255, 0.002) !important;
   background-image: none !important;
   border-color: transparent !important;
-}
-
-:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='light'] [data-apogee-glass-role] {
-  background-color: color-mix(in srgb, var(--apogee-zone-a) 16%, transparent) !important;
 }
 
 /*
@@ -329,7 +325,6 @@
   background-color: transparent !important;
   background-image: none !important;
   backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
   box-shadow: none !important;
   border-color: transparent !important;
   isolation: auto !important;
@@ -346,11 +341,7 @@
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  background-color: color-mix(in srgb, var(--apogee-zone-b) 18%, transparent);
-}
-
-:root[data-apogee-active='1'][data-apogee-scheme='light'] [data-apogee-glass-plate='1'] {
-  background-color: color-mix(in srgb, var(--apogee-zone-a) 18%, transparent);
+  background-color: rgba(255, 255, 255, 0.002);
 }
 
 /*
@@ -361,7 +352,6 @@
   background-color: color-mix(in srgb, var(--apogee-bg-elevated) 44%, transparent) !important;
   background-image: none !important;
   backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
   box-shadow:
     inset 0 1px 0 var(--apogee-top-sheen),
     inset 0 0 0 1px var(--apogee-hairline-strong) !important;
@@ -375,7 +365,6 @@
   background-color: transparent !important;
   background-image: none !important;
   mask-image: none !important;
-  -webkit-mask-image: none !important;
   box-shadow: none !important;
 }
 

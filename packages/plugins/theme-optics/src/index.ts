@@ -355,20 +355,7 @@ function isOwnedOnlyChildListMutation(rec: MutationRecord): boolean {
   return checkList(rec.addedNodes) && checkList(rec.removedNodes);
 }
 
-function squircleForRole(role: SoftGlassTargetRole): number {
-  switch (role) {
-    case 'composer':
-    case 'overview':
-      return 3.2;
-    case 'composer-context-bar':
-      return 2.0;
-    case 'user-bubble':
-      return 3.4;
-    case 'menu':
-    case 'popover':
-      return 3.0;
-  }
-}
+const AGY_NATIVE_CIRCULAR_SQUIRCLE = 2.0;
 
 /**
  * Tier-0 Core Theme, Soft Glass Four-Plane Engine & VF Typography Plugin (Schema v3).
@@ -759,7 +746,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         el.setAttribute('data-apogee-glass-attached', '1');
         regionAHandle = engine.attachSurface(el, {
           shape,
-          params: { cornerRadius: 0 },
+          params: { cornerRadius: 0, squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE },
           skipFilterSdfClip: true,
           viewportCulling: false,
           label: 'region-a',
@@ -842,7 +829,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             shape: { kind: 'rect' },
             params: {
               cornerRadius: target.radiusPx,
-              squircleExponent: squircleForRole(target.role),
+              squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
             },
             viewportCulling: false,
             label: target.role,
@@ -870,7 +857,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             shape: { kind: 'rect' },
             params: {
               cornerRadius: target.radiusPx,
-              squircleExponent: squircleForRole(target.role),
+              squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
             },
             viewportCulling: isBubble,
             quantizeFilterPool: isBubble,
@@ -1003,7 +990,15 @@ const themeOpticsPlugin: ApogeePlugin = {
             childList: true,
             subtree: true,
             attributes: true,
-            attributeFilter: ['data-open', 'data-state', 'hidden', 'aria-expanded', 'style'],
+            attributeFilter: [
+              'data-open',
+              'data-closed',
+              'data-starting-style',
+              'data-state',
+              'hidden',
+              'aria-expanded',
+              'style',
+            ],
           },
           (records) => {
             if (signal.aborted || !latestCfg.wallpaper.enabled) return;

@@ -64,7 +64,7 @@
 
 /* Soft Glass active on Shadow DOM rail (refraction + bevel rim via @apogee/soft-glass) */
 .ap-rail[data-apogee-soft-glass='1'] {
-  background: color-mix(in srgb, var(--ap-surface-1) 24%, transparent);
+  background: rgba(255, 255, 255, 0.002);
   border-color: transparent;
 }
 
