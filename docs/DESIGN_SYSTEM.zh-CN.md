@@ -47,6 +47,7 @@
 - **用户消息气泡**：采用合成器锁定 SVG 柔光玻璃叶背板（外层气泡开放 `overflow: visible` 以保留 6px 外扩微光，内层 `[data-testid="user-message-content"]` 保留原生 `max-h-[9em] overflow-hidden` 文本裁剪），配合滚动祖先 `isolation: auto` 解锁 backdrop-root、共享 `IntersectionObserver` 视口剔除（`rootMargin: '260px 0px'`）、精确边界 `<filter>` 尺寸与 `4px` 量化 `SdfMapCache` PNG 复用（`sizeQuantization: 4`）以及 `rAF` 合并的 `ResizeObserver` 更新；助手回复保持平铺在 Region B 上，保证阅读零干扰。
 - **Overview 面板（`single` vs `cards` 互斥）**：仅允许外层 Overview 面板或内部卡片之一启用柔光玻璃，绝不同时双层嵌套。
 - **菜单与 Base UI 弹出层（Model Picker + DOM 子菜单、权限选择器、Context Viewer）**：叶级背板（`isolation: auto; overflow: visible`）避免父级 `clip-path` 裁切作为 DOM 子节点渲染的 `Thinking effort`（及三级 Context Window）子菜单、防止破坏 `position: fixed` 视口包含块，并保持子菜单为非嵌套柔光玻璃兄弟。
+- **弹出层零闪烁淡入淡出**：弹出动画宿主（`Overview`、菜单、`Popover` 及紧邻 Portal 动画包装器）锁定 `opacity: 1; will-change: auto` 以杜绝原生 `150ms–400ms` 过渡期间建立 Backdrop Root；原生 `transform` 动效原样保留，纯 CSS `opacity` 过渡平滑转发至非嵌套直接子节点（背板 + 局部点光源 + 内容），配合首帧前微任务同步挂载与 `[data-ending-style]` 退场保活，全程无闪现/闪黑。
 - **Shadow DOM Apogee 控制台（`.ap-rail`）**：在 `#apogee-console-host` 的 `ShadowRoot` 内由 `.ap-rail` 承载 `.ap-rail-glass-plate`（`z-index: -2`）、`local-underlay` 点光源画布（`z-index: -1`）与 `.ap-rail-inner`（`z-index: 0; overflow: hidden`），按 **`TreeScope` 挂载独立 SVG `<defs>`**（`el.getRootNode()`），在 Shadow DOM 内稳定解析 `backdrop-filter: url(#...)`、按作用域引用计数释放，并保留完整 6px 圆角外扩微光。
 - **柔光玻璃上的高亮强调项（侧边栏活跃行与 `+ New Conversation`）**：位于 Region A 柔光玻璃内部的交互强调项严禁嵌套柔光玻璃，严格保持**平铺半透明强调填充 + 原生内嵌发丝边框**。
 

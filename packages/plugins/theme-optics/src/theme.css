@@ -353,6 +353,96 @@
 }
 
 /*
+ * Backdrop-Root-Free Popup Enter / Exit Fade Forwarding:
+ * Any ancestor with `opacity < 1` or `will-change: opacity` establishes a Chromium Backdrop Root,
+ * blinding child `leaf-plate` `backdrop-filter: url(#...)` until opacity hits 1.0 (150ms–400ms pop-in).
+ * Lock popup fade hosts to `opacity: 1; will-change: auto` (preserving native `transform` transitions
+ * & Base UI `transitionend` unmount lifecycles verbatim) and forward the opacity transition onto direct
+ * children (plate + local-underlay point-light + content, excluding nested submenu leaf-plate hosts).
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-popup-fade-host] {
+  opacity: 1 !important;
+  will-change: auto !important;
+}
+
+/* Single leaf-plate popup host (Overview single, Model Picker, Submenus, Permissions, Context Viewer) */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-popup-fade-host='self'][data-apogee-popup-phase='starting']
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 0 !important;
+  transition: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-popup-fade-host='self'][data-apogee-popup-timing='overview'][data-apogee-popup-phase='entering']
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 1;
+  transition: opacity 400ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-popup-fade-host='self'][data-apogee-popup-timing='overlay'][data-apogee-popup-phase='entering']
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 1;
+  transition: opacity 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-popup-fade-host='self'][data-apogee-popup-timing='overview'][data-apogee-popup-phase='ending']
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 0 !important;
+  transition: opacity 400ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-popup-fade-host='self'][data-apogee-popup-timing='overlay'][data-apogee-popup-phase='ending']
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 0 !important;
+  transition: opacity 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Multi-card / portal animation wrapper (Overview cards outer host): forward strictly to leaf-plate children */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-popup-fade-host='ancestor'][data-apogee-popup-phase='starting']
+  [data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 0 !important;
+  transition: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-popup-fade-host='ancestor'][data-apogee-popup-timing='overview'][data-apogee-popup-phase='entering']
+  [data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 1;
+  transition: opacity 400ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-popup-fade-host='ancestor'][data-apogee-popup-timing='overlay'][data-apogee-popup-phase='entering']
+  [data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 1;
+  transition: opacity 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-popup-fade-host='ancestor'][data-apogee-popup-timing='overview'][data-apogee-popup-phase='ending']
+  [data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 0 !important;
+  transition: opacity 400ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-popup-fade-host='ancestor'][data-apogee-popup-timing='overlay'][data-apogee-popup-phase='ending']
+  [data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 0 !important;
+  transition: opacity 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/*
  * Accents resting inside Region A Soft Glass (active sidebar row & New Conversation):
  * Strictly flat translucent accent fills + native inset hairline border (NEVER nested Soft Glass).
  */

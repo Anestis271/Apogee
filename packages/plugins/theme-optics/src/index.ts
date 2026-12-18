@@ -3,6 +3,7 @@ import type {
   ComposerParts,
   HostSlotId,
   PluginContext,
+  PopupFadeHostDescriptor,
   RegionAFrame,
   SoftGlassTargetDescriptor,
   SoftGlassTargetRole,
@@ -117,6 +118,15 @@ interface ManagedPlane2Surface {
   readonly mountMode: 'direct' | 'leaf-plate';
   radiusPx: number;
   readonly handle: SurfaceHandle;
+}
+
+type PopupFadeAppliedPhase = 'starting' | 'entering' | 'ending' | 'steady';
+
+interface ManagedPopupFadeHost {
+  readonly element: HTMLElement;
+  phase: PopupFadeAppliedPhase;
+  timerId: ReturnType<typeof setTimeout> | null;
+  settleAc: AbortController | null;
 }
 
 function isLightCurated(palette: Exclude<PaletteId, 'auto'>): boolean {
@@ -401,6 +411,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     const mirroredDocs = new Set<Document>();
 
     const managedPlane2 = new Map<HTMLElement, ManagedPlane2Surface>();
+    const managedPopupFadeHosts = new Map<HTMLElement, ManagedPopupFadeHost>();
 
     let latestCfg: ApogeeConfig = ctx.getConfig();
     let latestActivity: ActivityState = ctx.perf.state;
@@ -430,6 +441,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     let primarySyncQueued = false;
     let portalSyncQueued = false;
     let subPanelSyncQueued = false;
+    let isSyncingPopupsNow = false;
 
     const isAmbientPaused = (cfg: ApogeeConfig, activity: ActivityState): boolean => {
       if ((activity === 'blurred' || activity === 'hidden') && cfg.wallpaper.pauseOnBlur) {
@@ -645,18 +657,14 @@ const themeOpticsPlugin: ApogeePlugin = {
       } catch {
         // Ignore already-disposed handle.
       }
-      if (entry.glassEl.isConnected) {
-        entry.glassEl.removeAttribute('data-apogee-glass-attached');
-      }
+      entry.glassEl.removeAttribute('data-apogee-glass-attached');
       if (entry.plateEl) {
         entry.plateEl.remove();
-        if (entry.hostEl.isConnected) {
-          entry.hostEl.removeAttribute('data-apogee-glass-host');
-          entry.hostEl.removeAttribute('data-apogee-glass-role');
-          entry.hostEl.removeAttribute('data-apogee-leaf-host-static');
-          entry.hostEl.removeAttribute('data-apogee-leaf-host-auto-z');
-        }
-      } else if (entry.hostEl.isConnected) {
+        entry.hostEl.removeAttribute('data-apogee-glass-host');
+        entry.hostEl.removeAttribute('data-apogee-glass-role');
+        entry.hostEl.removeAttribute('data-apogee-leaf-host-static');
+        entry.hostEl.removeAttribute('data-apogee-leaf-host-auto-z');
+      } else {
         entry.hostEl.removeAttribute('data-apogee-glass-role');
       }
     };
@@ -913,11 +921,187 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const clearPopupFadeSettle = (entry: ManagedPopupFadeHost) => {
+      if (entry.timerId !== null) {
+        clearTimeout(entry.timerId);
+        entry.timerId = null;
+      }
+      if (entry.settleAc) {
+        entry.settleAc.abort();
+        entry.settleAc = null;
+      }
+    };
+
+    const detachPopupFadeHost = (entry: ManagedPopupFadeHost) => {
+      clearPopupFadeSettle(entry);
+      entry.element.removeAttribute('data-apogee-popup-fade-host');
+      entry.element.removeAttribute('data-apogee-popup-timing');
+      entry.element.removeAttribute('data-apogee-popup-phase');
+    };
+
+    const detachAllPopupFadeHosts = () => {
+      for (const entry of managedPopupFadeHosts.values()) {
+        detachPopupFadeHost(entry);
+      }
+      managedPopupFadeHosts.clear();
+    };
+
+    const syncPopupFadeHosts = (descriptors: readonly PopupFadeHostDescriptor[]) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
+        detachAllPopupFadeHosts();
+        return;
+      }
+
+      const nextByEl = new Map<HTMLElement, PopupFadeHostDescriptor>();
+      for (const desc of descriptors) {
+        nextByEl.set(desc.element, desc);
+      }
+
+      for (const [el, entry] of Array.from(managedPopupFadeHosts.entries())) {
+        if (!nextByEl.has(el) || !el.isConnected) {
+          detachPopupFadeHost(entry);
+          managedPopupFadeHosts.delete(el);
+        }
+      }
+
+      const motionOff = latestCfg.theme.motion === 'off';
+
+      for (const desc of descriptors) {
+        const el = desc.element;
+        if (!el.isConnected) continue;
+
+        if (el.getAttribute('data-apogee-popup-fade-host') !== desc.mode) {
+          el.setAttribute('data-apogee-popup-fade-host', desc.mode);
+        }
+        if (el.getAttribute('data-apogee-popup-timing') !== desc.timing) {
+          el.setAttribute('data-apogee-popup-timing', desc.timing);
+        }
+
+        let entry = managedPopupFadeHosts.get(el);
+        if (!entry) {
+          entry = {
+            element: el,
+            phase: 'steady',
+            timerId: null,
+            settleAc: null,
+          };
+          managedPopupFadeHosts.set(el, entry);
+        }
+
+        if (desc.instant || motionOff) {
+          clearPopupFadeSettle(entry);
+          entry.phase = 'steady';
+          if (el.hasAttribute('data-apogee-popup-phase')) {
+            el.removeAttribute('data-apogee-popup-phase');
+          }
+          continue;
+        }
+
+        if (desc.phase === 'starting') {
+          clearPopupFadeSettle(entry);
+          entry.phase = 'starting';
+          if (el.getAttribute('data-apogee-popup-phase') !== 'starting') {
+            el.setAttribute('data-apogee-popup-phase', 'starting');
+          }
+          continue;
+        }
+
+        if (desc.phase === 'ending') {
+          clearPopupFadeSettle(entry);
+          entry.phase = 'ending';
+          if (el.getAttribute('data-apogee-popup-phase') !== 'ending') {
+            el.setAttribute('data-apogee-popup-phase', 'ending');
+          }
+          continue;
+        }
+
+        // desc.phase === 'steady'
+        if (entry.phase === 'starting') {
+          clearPopupFadeSettle(entry);
+          entry.phase = 'entering';
+          el.setAttribute('data-apogee-popup-phase', 'entering');
+
+          const activeEntry = entry;
+          const settle = () => {
+            if (managedPopupFadeHosts.get(el) !== activeEntry) return;
+            clearPopupFadeSettle(activeEntry);
+            if (activeEntry.phase !== 'entering') return;
+            activeEntry.phase = 'steady';
+            if (el.isConnected && el.getAttribute('data-apogee-popup-phase') === 'entering') {
+              el.removeAttribute('data-apogee-popup-phase');
+            }
+            if (!signal.aborted && latestCfg.wallpaper.enabled) {
+              softGlassEngine?.notifySurfacePositionChanged();
+            }
+          };
+
+          const settleAc = new AbortController();
+          activeEntry.settleAc = settleAc;
+          el.addEventListener(
+            'transitionend',
+            (ev: Event) => {
+              const prop = (ev as TransitionEvent).propertyName;
+              const isHostTransform = ev.target === el && (!prop || prop === 'transform');
+              const isPlateOpacity =
+                ev.target instanceof Element &&
+                ev.target.getAttribute('data-apogee-glass-plate') === '1' &&
+                (!prop || prop === 'opacity') &&
+                (desc.mode === 'self'
+                  ? ev.target.parentElement === el
+                  : ev.target.closest('[data-apogee-popup-fade-host]') === el);
+              if (isHostTransform || isPlateOpacity) {
+                settle();
+              }
+            },
+            { passive: true, signal: settleAc.signal }
+          );
+          const fallbackMs = desc.timing === 'overview' ? 430 : 180;
+          activeEntry.timerId = setTimeout(settle, fallbackMs);
+
+          // Kick point-light out of any Frame-0 `starting` effectiveOpacity=0 cache immediately.
+          softGlassEngine?.notifySurfacePositionChanged();
+        } else if (entry.phase !== 'entering') {
+          clearPopupFadeSettle(entry);
+          entry.phase = 'steady';
+          if (el.hasAttribute('data-apogee-popup-phase')) {
+            el.removeAttribute('data-apogee-popup-phase');
+          }
+        }
+      }
+    };
+
+    const syncPopupsNow = () => {
+      if (
+        signal.aborted ||
+        ctx.surfaceRole !== 'primary' ||
+        !latestCfg.wallpaper.enabled ||
+        isSyncingPopupsNow
+      ) {
+        return;
+      }
+      isSyncingPopupsNow = true;
+      try {
+        const targets = ctx.host.collectSoftGlassTargets();
+        const fadeHosts = ctx.host.collectPopupFadeHosts();
+        const occluders = ctx.host.collectNonGlassModalOccluders();
+        const engine = ensureSoftGlassEngine();
+        reconcilePlane2SoftGlass(targets);
+        syncPopupFadeHosts(fadeHosts);
+        if (engine) {
+          engine.setPointLightOccluderRects(occluders);
+          engine.notifySurfacePositionChanged();
+        }
+      } finally {
+        isSyncingPopupsNow = false;
+      }
+    };
+
     const teardownSoftGlassPipeline = () => {
       detachRegionAResizeObservers();
       detachComposerResizeObservers();
       detachPortalObservers();
       clearComposerAdaptation();
+      detachAllPopupFadeHosts();
       detachAllPlane2Surfaces();
       disposeRegionAGlass();
 
@@ -991,10 +1175,12 @@ const themeOpticsPlugin: ApogeePlugin = {
         portalSyncQueued = false;
         if (signal.aborted || !latestCfg.wallpaper.enabled) return;
         const targets = ctx.host.collectSoftGlassTargets();
+        const fadeHosts = ctx.host.collectPopupFadeHosts();
         const occluders = ctx.host.collectNonGlassModalOccluders();
         ctx.domHub.scheduleWrite(() => {
           if (signal.aborted || !latestCfg.wallpaper.enabled) return;
           reconcilePlane2SoftGlass(targets);
+          syncPopupFadeHosts(fadeHosts);
           softGlassEngine?.setPointLightOccluderRects(occluders);
         });
       });
@@ -1025,6 +1211,9 @@ const themeOpticsPlugin: ApogeePlugin = {
               'data-open',
               'data-closed',
               'data-starting-style',
+              'data-ending-style',
+              'data-layout',
+              'data-cards-overlay',
               'data-state',
               'hidden',
               'aria-expanded',
@@ -1033,13 +1222,21 @@ const themeOpticsPlugin: ApogeePlugin = {
           },
           (records) => {
             if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+            const relevantRecords: MutationRecord[] = [];
             for (const rec of records) {
               if (rec.target instanceof HTMLElement && rec.target.closest('[data-apogee-owned="1"]')) {
                 continue;
               }
               if (isOwnedOnlyChildListMutation(rec)) continue;
+              relevantRecords.push(rec);
+            }
+            if (relevantRecords.length === 0) return;
+            // Synchronously reconcile popup mounts/transitions in the microtask BEFORE Chromium's
+            // first paint; defer unrelated portal noise (e.g. tooltip style moves) to rAF.
+            if (ctx.host.hasPopupMutation(relevantRecords)) {
+              syncPopupsNow();
+            } else {
               schedulePortalSync();
-              return;
             }
           },
           ac.signal
@@ -1069,6 +1266,10 @@ const themeOpticsPlugin: ApogeePlugin = {
               'data-sidebar-closed',
               'data-layout',
               'data-cards-overlay',
+              'data-starting-style',
+              'data-ending-style',
+              'data-open',
+              'data-closed',
               'data-selected',
               'data-active',
               'aria-current',
@@ -1079,7 +1280,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           },
           (records) => {
             if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-            let relevant = false;
+            const relevantRecords: MutationRecord[] = [];
             let hasChildList = false;
             for (const rec of records) {
               if (rec.target instanceof HTMLElement && rec.target.closest('[data-apogee-owned="1"]')) {
@@ -1087,11 +1288,14 @@ const themeOpticsPlugin: ApogeePlugin = {
               }
               if (isOwnedOnlyChildListMutation(rec)) continue;
               if (ctx.host.isStreamingTextMutationTarget(rec.target)) continue;
-              relevant = true;
+              relevantRecords.push(rec);
               if (rec.type === 'childList') hasChildList = true;
             }
-            if (!relevant) return;
+            if (relevantRecords.length === 0) return;
             if (hasChildList) ctx.host.invalidateCache();
+            if (ctx.host.hasPopupMutation(relevantRecords)) {
+              syncPopupsNow();
+            }
             schedulePrimarySync();
           },
           ac.signal
@@ -1134,6 +1338,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         const composerParts = ctx.host.getComposerParts();
         const sidebarTargets = ctx.host.collectSidebarAccentHighlights();
         const softGlassTargets = ctx.host.collectSoftGlassTargets();
+        const popupFadeHosts = ctx.host.collectPopupFadeHosts();
         const occluders = ctx.host.collectNonGlassModalOccluders();
 
         bindRegionAResizeObservers();
@@ -1153,6 +1358,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           applyComposerAdaptation(composerParts);
           syncRegionAGlass(regionAFrame);
           reconcilePlane2SoftGlass(softGlassTargets);
+          syncPopupFadeHosts(popupFadeHosts);
           if (engine) {
             syncEnginePointLight(resolved);
             engine.setPointLightOccluderRects(occluders);
@@ -1361,7 +1567,11 @@ const themeOpticsPlugin: ApogeePlugin = {
               ensureRegionAElement();
             });
           }
-          schedulePortalSync();
+          if (ctx.host.hasPopupMutation(records)) {
+            syncPopupsNow();
+          } else {
+            schedulePortalSync();
+          }
         },
         signal
       );

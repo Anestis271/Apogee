@@ -80,6 +80,18 @@ export interface SoftGlassTargetDescriptor {
   readonly radiusPx: number;
 }
 
+export type PopupFadeTiming = 'overview' | 'overlay';
+export type PopupFadeHostMode = 'self' | 'ancestor';
+export type PopupFadeRawPhase = 'starting' | 'ending' | 'steady';
+
+export interface PopupFadeHostDescriptor {
+  readonly element: HTMLElement;
+  readonly timing: PopupFadeTiming;
+  readonly mode: PopupFadeHostMode;
+  readonly phase: PopupFadeRawPhase;
+  readonly instant: boolean;
+}
+
 export interface SidebarAccentTargets {
   readonly accents: HTMLElement[];
   readonly rowMasks: HTMLElement[];
@@ -160,6 +172,22 @@ const MENU_POPUP_SEL = [
 ].join(',');
 const POPOVER_POPUP_SEL = '[data-popover-popup].agy-overlay,[data-popover-popup]';
 const PORTAL_ROOT_SEL = `[data-base-ui-portal],[data-radix-portal],[data-floating-ui-portal],${tid('modal-root')}`;
+const POPUP_ANY_SEL = `${OVERVIEW_HOST_SEL},${OVERVIEW_CARD_SEL},${MENU_POPUP_SEL},${POPOVER_POPUP_SEL}`;
+const DETACHED_POPUP_SEL = `${OVERVIEW_HOST_SEL},${OVERVIEW_CARD_SEL},[role="menu"],${POPOVER_POPUP_SEL},[data-apogee-popup-fade-host],[data-apogee-glass-host="leaf-plate"]`;
+const POPUP_ANIM_WRAPPER_SEL =
+  '[data-starting-style],[data-ending-style],[data-apogee-popup-fade-host="ancestor"],.animate-slideIn,.animate-overview-panel';
+const PORTAL_CHILD_POPUP_SEL = `[role="menu"],[data-popover-popup],[role="dialog"],[role="alertdialog"],${OVERVIEW_HOST_SEL}`;
+const POPUP_MUTATION_ATTRS = new Set([
+  'data-starting-style',
+  'data-ending-style',
+  'data-open',
+  'data-closed',
+  'data-state',
+  'data-layout',
+  'data-cards-overlay',
+  'hidden',
+  'style',
+]);
 const SIDEBAR_ACCENT_SEL = [
   `${tid('conversation-row-sidebar')}[data-selected="true"]`,
   `${tid('conversation-row-sidebar')}[data-active="true"]`,
@@ -561,14 +589,24 @@ export class HostAdapter {
   private isVisibleInTree(
     el: HTMLElement,
     maxAncestorCheck = 5,
-    allowSelfZeroOpacity = false
+    allowSelfZeroOpacity = false,
+    allowAnimatingAncestorZeroOpacity = false
   ): boolean {
     if (!el.isConnected) return false;
     let cur: HTMLElement | null = el;
     for (let depth = 0; depth <= maxAncestorCheck && cur; depth += 1) {
       if (cur === this.doc.body || cur === this.doc.documentElement) break;
       const st = this.safeComputedStyle(cur);
-      if (!isElementVisible(cur, st, depth === 0 && allowSelfZeroOpacity)) return false;
+      const allowZeroOpacity =
+        (depth === 0 && allowSelfZeroOpacity) ||
+        (depth > 0 &&
+          allowAnimatingAncestorZeroOpacity &&
+          ((cur.hasAttribute('data-starting-style') &&
+            cur.getAttribute('data-starting-style') !== 'false') ||
+            (cur.hasAttribute('data-ending-style') &&
+              cur.getAttribute('data-ending-style') !== 'false') ||
+            cur.getAttribute('data-apogee-popup-fade-host') === 'ancestor'));
+      if (!isElementVisible(cur, st, allowZeroOpacity)) return false;
       cur = cur.parentElement;
     }
     return true;
@@ -1345,10 +1383,13 @@ export class HostAdapter {
     const canAccept = (
       el: HTMLElement,
       requireNonZeroRect: boolean,
-      allowSelfZeroOpacity = false
+      allowSelfZeroOpacity = false,
+      allowAnimatingAncestorZeroOpacity = false
     ): BoxRect | null | false => {
       if (seen.has(el) || el.closest(OWNED)) return false;
-      if (!this.isVisibleInTree(el, 5, allowSelfZeroOpacity)) return false;
+      if (!this.isVisibleInTree(el, 5, allowSelfZeroOpacity, allowAnimatingAncestorZeroOpacity)) {
+        return false;
+      }
       const rect = safeRect(el);
       if ((requireNonZeroRect || hasLayout) && (!rect || rect.width < 8 || rect.height < 8)) {
         return false;
@@ -1356,18 +1397,57 @@ export class HostAdapter {
       return rect;
     };
 
-    const isClosedPopup = (el: HTMLElement): boolean =>
-      (el.hasAttribute('data-closed') && el.getAttribute('data-closed') !== 'false') ||
-      (el.hasAttribute('data-ending-style') && el.getAttribute('data-ending-style') !== 'false') ||
-      el.getAttribute('data-state') === 'closed' ||
-      el.closest(
-        '[role="menu"][data-closed]:not([data-closed="false"]),[data-popover-popup][data-closed]:not([data-closed="false"]),[role="menu"][data-state="closed"],[data-popover-popup][data-state="closed"]'
-      ) !== null;
+    const hasTruthyAttr = (el: Element, attr: string): boolean =>
+      el.hasAttribute(attr) && el.getAttribute(attr) !== 'false';
 
-    const isActivelyOpeningPopup = (el: HTMLElement): boolean =>
+    const isAlreadyGlassPopup = (el: HTMLElement): boolean =>
+      el.getAttribute('data-apogee-glass-host') === 'leaf-plate' ||
+      el.getAttribute('data-apogee-glass-attached') === '1' ||
+      el.hasAttribute('data-apogee-popup-fade-host');
+
+    const isEndingAttachedPopup = (el: HTMLElement): boolean =>
+      hasTruthyAttr(el, 'data-ending-style') && isAlreadyGlassPopup(el);
+
+    const isClosedPopup = (el: HTMLElement): boolean => {
+      // Keep an already-attached popup mounted while its exit fade-out (`data-ending-style`) plays
+      // so it fades out smoothly with Soft Glass rather than flashing back to opaque native fill.
+      if (isEndingAttachedPopup(el)) return false;
+      if (hasTruthyAttr(el, 'data-closed') || hasTruthyAttr(el, 'data-ending-style')) return true;
+      if (el.getAttribute('data-state') === 'closed') return true;
+      const closedAnc = el.closest<HTMLElement>(
+        '[role="menu"][data-closed]:not([data-closed="false"]),[data-popover-popup][data-closed]:not([data-closed="false"]),[role="menu"][data-state="closed"],[data-popover-popup][data-state="closed"]'
+      );
+      if (closedAnc && !isEndingAttachedPopup(closedAnc)) return true;
+      return false;
+    };
+
+    const isActivelyAnimatingPopup = (el: HTMLElement): boolean =>
       !el.hidden &&
       !isClosedPopup(el) &&
-      (el.hasAttribute('data-open') || el.getAttribute('data-state') === 'open');
+      (el.hasAttribute('data-open') ||
+        hasTruthyAttr(el, 'data-starting-style') ||
+        isEndingAttachedPopup(el) ||
+        el.getAttribute('data-state') === 'open');
+
+    const isOverviewAlreadyAttached = (host: HTMLElement): boolean =>
+      isAlreadyGlassPopup(host) ||
+      host.querySelector('[data-apogee-glass-host="leaf-plate"]') !== null;
+
+    const isOverviewClosed = (host: HTMLElement): boolean => {
+      if (hasTruthyAttr(host, 'data-ending-style') && isOverviewAlreadyAttached(host)) {
+        return false;
+      }
+      if (hasTruthyAttr(host, 'data-closed') || hasTruthyAttr(host, 'data-ending-style')) {
+        return true;
+      }
+      return host.getAttribute('data-state') === 'closed';
+    };
+
+    const isOverviewHostAnimating = (host: HTMLElement): boolean =>
+      !host.hidden &&
+      !isOverviewClosed(host) &&
+      (hasTruthyAttr(host, 'data-starting-style') ||
+        (hasTruthyAttr(host, 'data-ending-style') && isOverviewAlreadyAttached(host)));
 
     try {
       // 1. Flattened Prompt Composer card & standalone New Conversation Device/Project pill
@@ -1414,7 +1494,9 @@ export class HostAdapter {
 
       // 3. Overview Panel (`single` vs `cards` strictly mutually exclusive)
       for (const host of this.doc.querySelectorAll<HTMLElement>(OVERVIEW_HOST_SEL)) {
-        if (host.closest(OWNED) || !this.isVisibleInTree(host)) continue;
+        if (host.closest(OWNED) || isOverviewClosed(host)) continue;
+        const overviewAnimating = isOverviewHostAnimating(host);
+        if (!this.isVisibleInTree(host, 5, overviewAnimating, overviewAnimating)) continue;
         const panel = host.querySelector<HTMLElement>(OVERVIEW_PANEL_SEL);
         const layout = panel?.getAttribute('data-layout');
         const isCardsLayout =
@@ -1422,7 +1504,8 @@ export class HostAdapter {
 
         if (isCardsLayout) {
           for (const card of host.querySelectorAll<HTMLElement>(OVERVIEW_CARD_SEL)) {
-            const rect = canAccept(card, false);
+            const cardAnimating = overviewAnimating || hasTruthyAttr(card, 'data-starting-style');
+            const rect = canAccept(card, false, cardAnimating, cardAnimating);
             if (rect === false) continue;
             seen.add(card);
             out.push({
@@ -1433,7 +1516,7 @@ export class HostAdapter {
             });
           }
         } else if (layout === 'single' || panel !== null || !isCardsLayout) {
-          const rect = canAccept(host, false);
+          const rect = canAccept(host, false, overviewAnimating, overviewAnimating);
           if (rect !== false) {
             seen.add(host);
             out.push({
@@ -1449,7 +1532,8 @@ export class HostAdapter {
       // 4. Menus (Model Picker, DOM-child Level-2/Level-3 submenus, Permissions menu — ALWAYS leaf-plate)
       for (const menu of this.doc.querySelectorAll<HTMLElement>(MENU_POPUP_SEL)) {
         if (isClosedPopup(menu)) continue;
-        const rect = canAccept(menu, false, isActivelyOpeningPopup(menu));
+        const anim = isActivelyAnimatingPopup(menu);
+        const rect = canAccept(menu, false, anim, anim);
         if (rect === false) continue;
         seen.add(menu);
         out.push({
@@ -1463,7 +1547,8 @@ export class HostAdapter {
       // 5. Popovers (Context Viewer — ALWAYS leaf-plate)
       for (const popover of this.doc.querySelectorAll<HTMLElement>(POPOVER_POPUP_SEL)) {
         if (isClosedPopup(popover)) continue;
-        const rect = canAccept(popover, false, isActivelyOpeningPopup(popover));
+        const anim = isActivelyAnimatingPopup(popover);
+        const rect = canAccept(popover, false, anim, anim);
         if (rect === false) continue;
         seen.add(popover);
         out.push({
@@ -1477,6 +1562,198 @@ export class HostAdapter {
       return out;
     } catch {
       return out;
+    }
+  }
+
+  /**
+   * Collects active popup animation hosts whose native `opacity: 0 <-> 1` enter/exit transitions
+   * would otherwise create a Chromium Backdrop Root blinding child `leaf-plate` Soft Glass filters
+   * for the entire 150ms–400ms transition duration.
+   *
+   * - `mode: 'self'`: the element is itself a `leaf-plate` host (Overview `single`, Menus, Popovers).
+   * - `mode: 'ancestor'`: the element wraps inner `leaf-plate` hosts (Overview `cards` outer wrapper
+   *   or a portal animation wrapper carrying `data-starting-style` / `.animate-slideIn`).
+   */
+  collectPopupFadeHosts(): PopupFadeHostDescriptor[] {
+    const out: PopupFadeHostDescriptor[] = [];
+    const seen = new Set<HTMLElement>();
+
+    const hasTruthyAttr = (el: Element, attr: string): boolean =>
+      el.hasAttribute(attr) && el.getAttribute(attr) !== 'false';
+
+    const resolvePhase = (el: HTMLElement): PopupFadeRawPhase => {
+      if (hasTruthyAttr(el, 'data-starting-style')) return 'starting';
+      if (hasTruthyAttr(el, 'data-ending-style')) return 'ending';
+      return 'steady';
+    };
+
+    const addHost = (
+      el: HTMLElement,
+      timing: PopupFadeTiming,
+      mode: PopupFadeHostMode
+    ): void => {
+      if (seen.has(el) || !el.isConnected || el.closest(OWNED)) return;
+      if (el === this.doc.body || el === this.doc.documentElement) return;
+      seen.add(el);
+      out.push({
+        element: el,
+        timing,
+        mode,
+        phase: resolvePhase(el),
+        instant: hasTruthyAttr(el, 'data-instant'),
+      });
+    };
+
+    const isAlreadyGlassPopup = (el: HTMLElement): boolean =>
+      el.getAttribute('data-apogee-glass-host') === 'leaf-plate' ||
+      el.getAttribute('data-apogee-glass-attached') === '1' ||
+      el.hasAttribute('data-apogee-popup-fade-host');
+
+    const isEndingAttachedPopup = (el: HTMLElement): boolean =>
+      hasTruthyAttr(el, 'data-ending-style') && isAlreadyGlassPopup(el);
+
+    const isClosedWithoutEnding = (el: HTMLElement): boolean => {
+      if (isEndingAttachedPopup(el)) return false;
+      if (hasTruthyAttr(el, 'data-closed') || hasTruthyAttr(el, 'data-ending-style')) return true;
+      if (el.getAttribute('data-state') === 'closed') return true;
+      const closedAnc = el.closest<HTMLElement>(
+        '[role="menu"][data-closed]:not([data-closed="false"]),[data-popover-popup][data-closed]:not([data-closed="false"]),[role="menu"][data-state="closed"],[data-popover-popup][data-state="closed"]'
+      );
+      if (closedAnc && !isEndingAttachedPopup(closedAnc)) return true;
+      return false;
+    };
+
+    const isOverviewAlreadyAttached = (host: HTMLElement): boolean =>
+      isAlreadyGlassPopup(host) ||
+      host.querySelector('[data-apogee-glass-host="leaf-plate"]') !== null;
+
+    const isOverviewClosed = (host: HTMLElement): boolean => {
+      if (hasTruthyAttr(host, 'data-ending-style') && isOverviewAlreadyAttached(host)) {
+        return false;
+      }
+      if (hasTruthyAttr(host, 'data-closed') || hasTruthyAttr(host, 'data-ending-style')) {
+        return true;
+      }
+      return host.getAttribute('data-state') === 'closed';
+    };
+
+    try {
+      // 1. Overview Panel hosts (`single` = self, `cards` = ancestor)
+      const hasLayout = this.hasActiveLayoutEngine();
+      for (const host of this.doc.querySelectorAll<HTMLElement>(OVERVIEW_HOST_SEL)) {
+        if (host.closest(OWNED) || isOverviewClosed(host)) continue;
+        const anim =
+          !host.hidden &&
+          (hasTruthyAttr(host, 'data-starting-style') ||
+            (hasTruthyAttr(host, 'data-ending-style') && isOverviewAlreadyAttached(host)));
+        if (!this.isVisibleInTree(host, 5, anim, anim)) continue;
+        if (hasLayout) {
+          const rect = safeRect(host);
+          if (!rect || rect.width < 8 || rect.height < 8) continue;
+        }
+        const panel = host.querySelector<HTMLElement>(OVERVIEW_PANEL_SEL);
+        const layout = panel?.getAttribute('data-layout');
+        const isCardsLayout =
+          layout === 'cards' || host.getAttribute('data-cards-overlay') === 'true';
+        addHost(host, 'overview', isCardsLayout ? 'ancestor' : 'self');
+      }
+
+      // 2. Menus & Popovers (and any immediate portal animation wrapper above them)
+      for (const popup of this.doc.querySelectorAll<HTMLElement>(
+        `${MENU_POPUP_SEL},${POPOVER_POPUP_SEL}`
+      )) {
+        if (popup.closest(OWNED) || isClosedWithoutEnding(popup)) continue;
+        const anim =
+          !popup.hidden &&
+          (popup.hasAttribute('data-open') ||
+            hasTruthyAttr(popup, 'data-starting-style') ||
+            (hasTruthyAttr(popup, 'data-ending-style') && isAlreadyGlassPopup(popup)) ||
+            popup.getAttribute('data-state') === 'open');
+        if (!this.isVisibleInTree(popup, 5, anim, anim)) continue;
+        if (hasLayout) {
+          const rect = safeRect(popup);
+          if (!rect || rect.width < 8 || rect.height < 8) continue;
+        }
+
+        addHost(popup, 'overlay', 'self');
+
+        // Also neutralize any near non-popup wrapper (up to 2 ancestors inside portal) carrying
+        // `data-starting-style` / `data-ending-style` / `.animate-slideIn` so it never forms a Backdrop Root.
+        let anc = popup.parentElement;
+        for (let depth = 0; depth < 2 && anc; depth += 1) {
+          if (anc === this.doc.body || anc === this.doc.documentElement || anc.closest(OWNED)) {
+            break;
+          }
+          if (
+            !anc.matches(`${MENU_POPUP_SEL},${POPOVER_POPUP_SEL},${OVERVIEW_HOST_SEL}`) &&
+            anc.matches(POPUP_ANIM_WRAPPER_SEL)
+          ) {
+            addHost(anc, 'overlay', 'ancestor');
+          }
+          anc = anc.parentElement;
+        }
+      }
+
+      return out;
+    } catch {
+      return out;
+    }
+  }
+
+  /**
+   * Fast, zero-reflow check determining whether a batch of MutationRecords touches an Overview
+   * panel, Base UI / Radix / Floating UI menu, or popover lifecycle (mount/unmount/transition attr)
+   * so `theme-optics` can reconcile Soft Glass synchronously in the microtask before first paint.
+   */
+  hasPopupMutation(records: readonly MutationRecord[]): boolean {
+    try {
+      const nodeTouchesPopup = (
+        node: Node,
+        allowDetachedMatch: boolean,
+        targetInsidePortal: boolean
+      ): boolean => {
+        if (!(node instanceof Element)) return false;
+        if (node.getAttribute('data-apogee-owned') === '1') return false;
+        if (node.closest(OWNED)) return false;
+        if (node.matches(`${POPUP_ANY_SEL},${PORTAL_ROOT_SEL}`)) return true;
+        if (allowDetachedMatch || targetInsidePortal) {
+          if (node.matches(DETACHED_POPUP_SEL)) return true;
+          if (node.querySelector(DETACHED_POPUP_SEL) !== null) return true;
+        }
+        return node.querySelector(POPUP_ANY_SEL) !== null;
+      };
+
+      for (let i = 0; i < records.length; i += 1) {
+        const rec = records[i];
+        if (rec.target instanceof Element && rec.target.closest(OWNED)) continue;
+        if (rec.type === 'attributes') {
+          if (!rec.attributeName || !POPUP_MUTATION_ATTRS.has(rec.attributeName)) continue;
+          if (rec.target instanceof Element) {
+            if (
+              rec.target.matches(POPUP_ANY_SEL) ||
+              rec.target.closest(POPUP_ANY_SEL) !== null ||
+              rec.target.querySelector(POPUP_ANY_SEL) !== null ||
+              rec.target.hasAttribute('data-apogee-popup-fade-host')
+            ) {
+              return true;
+            }
+          }
+          continue;
+        }
+        if (rec.type === 'childList') {
+          const targetInsidePortal =
+            rec.target instanceof Element && rec.target.closest(PORTAL_ROOT_SEL) !== null;
+          for (let j = 0; j < rec.addedNodes.length; j += 1) {
+            if (nodeTouchesPopup(rec.addedNodes[j], false, targetInsidePortal)) return true;
+          }
+          for (let j = 0; j < rec.removedNodes.length; j += 1) {
+            if (nodeTouchesPopup(rec.removedNodes[j], true, targetInsidePortal)) return true;
+          }
+        }
+      }
+      return false;
+    } catch {
+      return false;
     }
   }
 
@@ -1551,8 +1828,8 @@ export class HostAdapter {
           if (!(child instanceof HTMLElement) || child.closest(OWNED)) continue;
           if (child.id === 'root' || child.classList.contains('agy-shell')) continue;
           if (
-            child.matches('[role="menu"],[data-popover-popup],[role="dialog"],[role="alertdialog"]') ||
-            child.querySelector('[role="menu"],[data-popover-popup],[role="dialog"],[role="alertdialog"]') !== null
+            child.matches(PORTAL_CHILD_POPUP_SEL) ||
+            child.querySelector(PORTAL_CHILD_POPUP_SEL) !== null
           ) {
             out.add(child);
           }
