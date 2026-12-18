@@ -362,6 +362,7 @@
  */
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-popup-fade-host] {
   opacity: 1 !important;
+  transition-property: transform !important;
   will-change: auto !important;
 }
 

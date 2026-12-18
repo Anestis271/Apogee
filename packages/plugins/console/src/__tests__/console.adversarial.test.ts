@@ -1384,7 +1384,8 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
 
       sharedWithTheme.setPointLightCursor(1180, 260, true, true);
       expect(shadow.querySelector('.sg-point-light-local')).not.toBeNull();
-      expect(document.querySelectorAll('.sg-point-light-root-dodge, .sg-point-light-root-overlay')).toHaveLength(2);
+      expect(document.querySelectorAll('.sg-point-light-root-dodge')).toHaveLength(0);
+      expect(document.querySelectorAll('.sg-point-light-root-overlay')).toHaveLength(1);
       expect(document.querySelectorAll('.sg-point-light-overlay, .sg-point-light-dodge')).toHaveLength(0);
 
       // Abort Console while open & lit -> removes ONLY Console's ShadowRoot local canvas & host; root-underlay stays intact!
@@ -1395,7 +1396,8 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       expect(document.getElementById(CONSOLE_HOST_ID)).toBeNull();
       expect(document.getElementById(TRIGGER_STYLE_ID)).toBeNull();
       expect(shadow.querySelectorAll('.sg-point-light-local, [data-apogee-owned="1"]')).toHaveLength(0);
-      expect(document.querySelectorAll('.sg-point-light-root-dodge, .sg-point-light-root-overlay')).toHaveLength(2);
+      expect(document.querySelectorAll('.sg-point-light-root-dodge')).toHaveLength(0);
+      expect(document.querySelectorAll('.sg-point-light-root-overlay')).toHaveLength(1);
 
       // Release theme-optics' simulated shared ref -> 0 residue everywhere
       regionHandle.dispose();

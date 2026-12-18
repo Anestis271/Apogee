@@ -605,7 +605,7 @@ export class HostAdapter {
             cur.getAttribute('data-starting-style') !== 'false') ||
             (cur.hasAttribute('data-ending-style') &&
               cur.getAttribute('data-ending-style') !== 'false') ||
-            cur.getAttribute('data-apogee-popup-fade-host') === 'ancestor'));
+            cur.hasAttribute('data-apogee-popup-fade-host')));
       if (!isElementVisible(cur, st, allowZeroOpacity)) return false;
       cur = cur.parentElement;
     }
@@ -1426,7 +1426,7 @@ export class HostAdapter {
       !isClosedPopup(el) &&
       (el.hasAttribute('data-open') ||
         hasTruthyAttr(el, 'data-starting-style') ||
-        isEndingAttachedPopup(el) ||
+        isAlreadyGlassPopup(el) ||
         el.getAttribute('data-state') === 'open');
 
     const isOverviewAlreadyAttached = (host: HTMLElement): boolean =>
@@ -1446,8 +1446,7 @@ export class HostAdapter {
     const isOverviewHostAnimating = (host: HTMLElement): boolean =>
       !host.hidden &&
       !isOverviewClosed(host) &&
-      (hasTruthyAttr(host, 'data-starting-style') ||
-        (hasTruthyAttr(host, 'data-ending-style') && isOverviewAlreadyAttached(host)));
+      (hasTruthyAttr(host, 'data-starting-style') || isOverviewAlreadyAttached(host));
 
     try {
       // 1. Flattened Prompt Composer card & standalone New Conversation Device/Project pill
@@ -1644,8 +1643,7 @@ export class HostAdapter {
         if (host.closest(OWNED) || isOverviewClosed(host)) continue;
         const anim =
           !host.hidden &&
-          (hasTruthyAttr(host, 'data-starting-style') ||
-            (hasTruthyAttr(host, 'data-ending-style') && isOverviewAlreadyAttached(host)));
+          (hasTruthyAttr(host, 'data-starting-style') || isOverviewAlreadyAttached(host));
         if (!this.isVisibleInTree(host, 5, anim, anim)) continue;
         if (hasLayout) {
           const rect = safeRect(host);
@@ -1667,7 +1665,7 @@ export class HostAdapter {
           !popup.hidden &&
           (popup.hasAttribute('data-open') ||
             hasTruthyAttr(popup, 'data-starting-style') ||
-            (hasTruthyAttr(popup, 'data-ending-style') && isAlreadyGlassPopup(popup)) ||
+            isAlreadyGlassPopup(popup) ||
             popup.getAttribute('data-state') === 'open');
         if (!this.isVisibleInTree(popup, 5, anim, anim)) continue;
         if (hasLayout) {

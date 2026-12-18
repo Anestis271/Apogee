@@ -1459,8 +1459,6 @@ export class GlassPointLightEngine {
   private ctx2dFallback: CanvasRenderingContext2D | null = null;
 
   private rootRimLayer: WebGL2LayerState | null = null;
-  private rootDodgeLayer: WebGL2LayerState | null = null;
-  private rootDodgeInitFailed = false;
   private rootUnderlayInitialized = false;
   private rootFallbackCanvas: HTMLCanvasElement | null = null;
   private rootCtx2dFallback: CanvasRenderingContext2D | null = null;
@@ -1926,7 +1924,6 @@ export class GlassPointLightEngine {
     this.deleteSurfaceTextureFromLayer(this.rimLayer, el);
     this.deleteSurfaceTextureFromLayer(this.dodgeLayer, el);
     this.deleteSurfaceTextureFromLayer(this.rootRimLayer, el);
-    this.deleteSurfaceTextureFromLayer(this.rootDodgeLayer, el);
     this.deleteSurfaceTextureFromLayer(this.localGlLayer, el);
     this.surfaces.delete(el);
     this.orderDirty = true;
@@ -1972,9 +1969,6 @@ export class GlassPointLightEngine {
     if (this.rootRimLayer) {
       this.rootRimLayer.lutDirty = true;
     }
-    if (this.rootDodgeLayer) {
-      this.rootDodgeLayer.lutDirty = true;
-    }
     if (this.localGlLayer) {
       this.localGlLayer.lutDirty = true;
     }
@@ -2008,9 +2002,6 @@ export class GlassPointLightEngine {
     if (this.config.volumetricDodge <= 0.001) {
       if (this.dodgeLayer) {
         this.clearWebGL2Layer(this.dodgeLayer);
-      }
-      if (this.rootDodgeLayer) {
-        this.clearWebGL2Layer(this.rootDodgeLayer);
       }
     }
 
@@ -2407,10 +2398,6 @@ export class GlassPointLightEngine {
   }
 
   private disposeRootUnderlayLayers(): void {
-    if (this.rootDodgeLayer) {
-      this.disposeWebGL2Layer(this.rootDodgeLayer);
-      this.rootDodgeLayer = null;
-    }
     if (this.rootRimLayer) {
       this.disposeWebGL2Layer(this.rootRimLayer);
       this.rootRimLayer = null;
@@ -2422,7 +2409,6 @@ export class GlassPointLightEngine {
     this.rootCtx2dFallback = null;
     this.rootFallbackCleared = true;
     this.rootUnderlayInitialized = false;
-    this.rootDodgeInitFailed = false;
     this.updateBackendLabel();
   }
 
@@ -2466,16 +2452,7 @@ export class GlassPointLightEngine {
       return;
     }
     if (anchorEl && anchorEl.isConnected && anchorEl.parentNode) {
-      if (this.rootDodgeLayer && this.rootRimLayer) {
-        if (this.rootDodgeLayer.canvas.previousSibling !== anchorEl) {
-          anchorEl.after(this.rootDodgeLayer.canvas);
-          this.viewportDirty = true;
-        }
-        if (this.rootRimLayer.canvas.previousSibling !== this.rootDodgeLayer.canvas) {
-          this.rootDodgeLayer.canvas.after(this.rootRimLayer.canvas);
-          this.viewportDirty = true;
-        }
-      } else if (this.rootRimLayer) {
+      if (this.rootRimLayer) {
         if (this.rootRimLayer.canvas.previousSibling !== anchorEl) {
           anchorEl.after(this.rootRimLayer.canvas);
           this.viewportDirty = true;
@@ -2487,9 +2464,6 @@ export class GlassPointLightEngine {
         }
       }
       return;
-    }
-    if (this.rootDodgeLayer) {
-      this.mountCanvasIfDisconnected(this.rootDodgeLayer.canvas);
     }
     if (this.rootRimLayer) {
       this.mountCanvasIfDisconnected(this.rootRimLayer.canvas);
@@ -2509,7 +2483,7 @@ export class GlassPointLightEngine {
     if (this.fallbackCanvas) {
       this.mountCanvasIfDisconnected(this.fallbackCanvas);
     }
-    if (this.rootRimLayer || this.rootDodgeLayer || this.rootFallbackCanvas) {
+    if (this.rootRimLayer || this.rootFallbackCanvas) {
       this.ensureRootUnderlayMounted(this.getFirstRootUnderlayAnchor());
     }
   }
@@ -2802,7 +2776,8 @@ export class GlassPointLightEngine {
       }
     }
 
-    // 2. Plane 1 Root-Underlay pipeline (z-index: -1 immediately after Region A, strictly before #root)
+    // 2. Plane 1 Root-Underlay pipeline (single-pass uRenderRole=3 premultiplied hardware-additive
+    //    at z-index: -1 immediately after Region A, matching Plane 2 & Console 1:1 across all backgrounds)
     if (hasRootUnderlay) {
       if (!this.rootUnderlayInitialized) {
         this.rootUnderlayInitialized = true;
@@ -2846,25 +2821,6 @@ export class GlassPointLightEngine {
             this.rootFallbackCanvas = null;
             this.rootCtx2dFallback = null;
           }
-        }
-      }
-      if (
-        this.rootRimLayer &&
-        !this.rootDodgeLayer &&
-        !this.rootDodgeInitFailed &&
-        this.config.volumetricDodge > 0.001
-      ) {
-        const dodge = this.initWebGL2Layer(
-          'sg-point-light-root-dodge',
-          DEFAULT_POINT_LIGHT_ROOT_UNDERLAY_Z_INDEX,
-          'color-dodge',
-          'root-anchor',
-          rootAnchor
-        );
-        if (dodge) {
-          this.rootDodgeLayer = dodge;
-        } else {
-          this.rootDodgeInitFailed = true;
         }
       }
     }
@@ -2922,7 +2878,6 @@ export class GlassPointLightEngine {
 
     resizeLayer(this.dodgeLayer);
     resizeLayer(this.rimLayer);
-    resizeLayer(this.rootDodgeLayer);
     resizeLayer(this.rootRimLayer);
 
     if (
@@ -3252,7 +3207,6 @@ export class GlassPointLightEngine {
       this.ctx2dFallback.clearRect(0, 0, this.fbWidth, this.fbHeight);
       this.fallbackCleared = true;
     }
-    this.clearWebGL2Layer(this.rootDodgeLayer);
     this.clearWebGL2Layer(this.rootRimLayer);
     if (this.rootCtx2dFallback && !this.rootFallbackCleared) {
       this.rootCtx2dFallback.clearRect(0, 0, this.fbWidth, this.fbHeight);
@@ -3404,28 +3358,16 @@ export class GlassPointLightEngine {
       }
     }
 
-    // 2. Plane 1 Root-Underlay pipeline (z-index: -1 right after Region A, strictly before #root)
+    // 2. Plane 1 Root-Underlay pipeline (single-pass uRenderRole=3 premultiplied hardware-additive
+    //    at z-index: -1 right after Region A, matching Plane 2 & Console 1:1 across all backgrounds)
     if (rootCandidates.length > 0) {
       this.ensureRootUnderlayMounted(rootCandidates[0].element);
       if (this.rootRimLayer) {
-        const useRootDodge =
-          this.config.volumetricDodge > 0.001 && this.rootDodgeLayer !== null;
-        if (useRootDodge && this.rootDodgeLayer) {
-          this.renderLayerWebGL2(
-            this.rootDodgeLayer,
-            rootCandidates,
-            1,
-            true,
-            false
-          );
-        } else {
-          this.clearWebGL2Layer(this.rootDodgeLayer);
-        }
         this.renderLayerWebGL2(
           this.rootRimLayer,
           rootCandidates,
-          0,
-          useRootDodge,
+          3,
+          true,
           false
         );
         renderedCount += rootCandidates.length;
@@ -3439,7 +3381,6 @@ export class GlassPointLightEngine {
         renderedCount += rootCandidates.length;
       }
     } else {
-      this.clearWebGL2Layer(this.rootDodgeLayer);
       this.clearWebGL2Layer(this.rootRimLayer);
       if (this.rootCtx2dFallback && !this.rootFallbackCleared) {
         this.rootCtx2dFallback.clearRect(0, 0, this.fbWidth, this.fbHeight);
@@ -3616,7 +3557,7 @@ export class GlassPointLightEngine {
   private renderLayerWebGL2(
     layer: WebGL2LayerState,
     candidates: ManagedLightSurface[],
-    role: 0 | 1,
+    role: 0 | 1 | 3,
     hasDodgeLayer: boolean,
     applyOccluders: boolean
   ): void {
@@ -3653,7 +3594,7 @@ export class GlassPointLightEngine {
     gl.bindTexture(gl.TEXTURE_2D, layer.lutTexture);
     gl.uniform1i(uniforms.uLutTex, 1);
 
-    const effectiveDodge = hasDodgeLayer ? this.config.volumetricDodge : 0;
+    const effectiveDodge = role === 3 || hasDodgeLayer ? this.config.volumetricDodge : 0;
 
     const baseIntensity = this.config.intensity * this.envelope;
 
@@ -3744,7 +3685,7 @@ export class GlassPointLightEngine {
         bottom: managed.clipBottom,
       };
 
-      if (role === 0) {
+      if (role === 0 || role === 3) {
         let overlapsLower = false;
         for (let j = 0; j < drawnBoxes.length; j++) {
           if (boxesOverlap(curBox, drawnBoxes[j])) {
@@ -3782,7 +3723,7 @@ export class GlassPointLightEngine {
         }
         gl.uniform1f(uniforms.uQuadPad, rimPad);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        gl.uniform1i(uniforms.uRenderRole, 0);
+        gl.uniform1i(uniforms.uRenderRole, role);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
         drawnBoxes.push(curBox);
       } else {

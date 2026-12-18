@@ -10,6 +10,7 @@ import {
   POINT_LIGHT_PRESETS,
   SOFT_GLASS_PRESETS,
   SdfMapCache,
+  SvgGlassFilterEngine,
   clearSoftGlassModuleCaches,
   computeEffectiveBevelWidth,
   computeEffectiveRimLensing,
@@ -9117,6 +9118,14 @@ interface UnderlayDrawRecord {
   collimation: number;
   openEdges: [number, number, number, number];
   intensity: number;
+  volumetricDodge: number;
+  frostedScatter: number;
+  bevelSpecular: number;
+  rimWidth: number;
+  roughness: number;
+  orthogonalDim: number;
+  lightZ: number;
+  lightRadius: number;
   blendFunc: [number, number] | null;
   blendFuncSeparate: [number, number, number, number] | null;
   hasNaNUniform: boolean;
@@ -9194,6 +9203,14 @@ function installUnderlayGraphicsMock(options?: {
       let currentCollimation = 0;
       let currentQuadPad = 0;
       let currentIntensity = 0;
+      let currentVolumetricDodge = Number.NaN;
+      let currentFrostedScatter = Number.NaN;
+      let currentBevelSpecular = Number.NaN;
+      let currentRimWidth = Number.NaN;
+      let currentRoughness = Number.NaN;
+      let currentOrthogonalDim = Number.NaN;
+      let currentLightZ = Number.NaN;
+      let currentLightRadius = Number.NaN;
       let currentQuadRect: [number, number, number, number] = [0, 0, 0, 0];
       let currentOpenEdges: [number, number, number, number] = [0, 0, 0, 0];
       let currentViewportUniform: [number, number] | null = null;
@@ -9352,6 +9369,14 @@ function installUnderlayGraphicsMock(options?: {
           if (name === 'uCollimation') currentCollimation = val;
           if (name === 'uQuadPad') currentQuadPad = val;
           if (name === 'uIntensity') currentIntensity = val;
+          if (name === 'uVolumetricDodge') currentVolumetricDodge = val;
+          if (name === 'uFrostedScatter') currentFrostedScatter = val;
+          if (name === 'uBevelSpecular') currentBevelSpecular = val;
+          if (name === 'uRimWidth') currentRimWidth = val;
+          if (name === 'uRoughness') currentRoughness = val;
+          if (name === 'uOrthogonalDim') currentOrthogonalDim = val;
+          if (name === 'uLightZ') currentLightZ = val;
+          if (name === 'uLightRadius') currentLightRadius = val;
         }),
         uniform2f: vi.fn((loc: WebGLUniformLocation | null, x: number, y: number) => {
           checkFinite(x, y);
@@ -9389,6 +9414,14 @@ function installUnderlayGraphicsMock(options?: {
             collimation: currentCollimation,
             openEdges: [...currentOpenEdges],
             intensity: currentIntensity,
+            volumetricDodge: currentVolumetricDodge,
+            frostedScatter: currentFrostedScatter,
+            bevelSpecular: currentBevelSpecular,
+            rimWidth: currentRimWidth,
+            roughness: currentRoughness,
+            orthogonalDim: currentOrthogonalDim,
+            lightZ: currentLightZ,
+            lightRadius: currentLightRadius,
             blendFunc: currentBlendFunc ? [...currentBlendFunc] : null,
             blendFuncSeparate: currentBlendFuncSeparate ? [...currentBlendFuncSeparate] : null,
             hasNaNUniform,
@@ -9558,19 +9591,13 @@ describe('Adversarial: Under-Content Native-Stacking Point Light Architecture (r
         expect(Number(c.style.zIndex)).toBeLessThan(DEFAULT_POINT_LIGHT_DODGE_Z_INDEX);
       }
 
-      // Exact sibling ordering: #apogee-bg-stage -> #apogee-region-a-glass -> root-dodge -> root-overlay -> #root
-      const rootDodge = document.querySelector<HTMLCanvasElement>('canvas.sg-point-light-root-dodge');
+      // Exact sibling ordering: #apogee-bg-stage -> #apogee-region-a-glass -> root-overlay -> #root
+      // (ZERO color-dodge root canvas so Region A matches Plane 2/Console 1:1 across dark & light backgrounds)
+      expect(document.querySelectorAll('canvas.sg-point-light-root-dodge')).toHaveLength(0);
       const rootOverlay = document.querySelector<HTMLCanvasElement>('canvas.sg-point-light-root-overlay');
-      expect(rootDodge).not.toBeNull();
       expect(rootOverlay).not.toBeNull();
-      expect(regionA.nextElementSibling).toBe(rootDodge);
-      expect(rootDodge!.nextElementSibling).toBe(rootOverlay);
+      expect(regionA.nextElementSibling).toBe(rootOverlay);
       expect(rootOverlay!.nextElementSibling).toBe(rootEl);
-
-      expect(rootDodge!.style.zIndex).toBe('-1');
-      expect(rootDodge!.style.mixBlendMode).toBe('color-dodge');
-      expect(rootDodge!.style.pointerEvents).toBe('none');
-      expect(rootDodge!.getAttribute('data-apogee-owned')).toBe('1');
 
       expect(rootOverlay!.style.zIndex).toBe('-1');
       expect(['', 'normal']).toContain(rootOverlay!.style.mixBlendMode);
@@ -9580,36 +9607,33 @@ describe('Adversarial: Under-Content Native-Stacking Point Light Architecture (r
       // setOverlayZIndex MUST NOT alter root-underlay z-index (-1)
       engine.setPointLightZIndex(2147483500, 2147483499);
       engine.setPointLightCursor(270, 52, true, true);
-      expect(rootDodge!.style.zIndex).toBe('-1');
       expect(rootOverlay!.style.zIndex).toBe('-1');
 
-      // DOM order shift: intruder inserted between regionA and root-dodge -> must re-anchor right after regionA
+      // DOM order shift: intruder inserted between regionA and root-overlay -> must re-anchor right after regionA
       const intruder = document.createElement('div');
       intruder.id = 'host-intruder';
-      document.body.insertBefore(intruder, rootDodge);
+      document.body.insertBefore(intruder, rootOverlay);
       expect(regionA.nextElementSibling).toBe(intruder);
 
       engine.notifySurfaceOrderChanged();
       engine.setPointLightCursor(264, 48, true, true);
-      expect(regionA.nextElementSibling).toBe(rootDodge);
-      expect(rootDodge!.nextElementSibling).toBe(rootOverlay);
+      expect(regionA.nextElementSibling).toBe(rootOverlay);
       expect(rootOverlay!.nextElementSibling).toBe(intruder);
 
-      // Anchor moved before stage -> root canvases follow anchor to its new sibling position
+      // Anchor moved before stage -> root canvas follows anchor to its new sibling position
       document.body.insertBefore(regionA, stage);
       engine.notifySurfaceOrderChanged();
       engine.setPointLightCursor(262, 47, true, true);
-      expect(regionA.nextElementSibling).toBe(rootDodge);
-      expect(rootDodge!.nextElementSibling).toBe(rootOverlay);
+      expect(regionA.nextElementSibling).toBe(rootOverlay);
       expect(rootOverlay!.nextElementSibling).toBe(stage);
 
-      // Layer switch: root-underlay -> local-underlay disposes & removes root canvases cleanly
+      // Layer switch: root-underlay -> local-underlay disposes & removes root canvas cleanly
       const loseBeforeSwitch = gfx.loseContextCalls;
       handle.setOptions({ pointLightLayer: 'local-underlay' });
       engine.setPointLightCursor(262, 47, true, true);
       expect(document.querySelectorAll('.sg-point-light-root-dodge, .sg-point-light-root-overlay')).toHaveLength(0);
       expect(document.querySelectorAll('.sg-point-light-dodge, .sg-point-light-overlay')).toHaveLength(0);
-      expect(gfx.loseContextCalls).toBeGreaterThanOrEqual(loseBeforeSwitch + 2);
+      expect(gfx.loseContextCalls).toBeGreaterThanOrEqual(loseBeforeSwitch + 1);
       expect(regionA.nextElementSibling?.classList.contains('sg-point-light-local')).toBe(true);
 
       // Switch back: local-underlay -> root-underlay removes local canvas and re-mounts root-underlay right after anchor
@@ -9617,21 +9641,18 @@ describe('Adversarial: Under-Content Native-Stacking Point Light Architecture (r
       engine.setPointLightCursor(262, 47, true, true);
       expect(document.querySelectorAll('.sg-point-light-local')).toHaveLength(0);
       expect(document.querySelectorAll('.sg-point-light-dodge, .sg-point-light-overlay')).toHaveLength(0);
-      const rootDodge2 = document.querySelector<HTMLCanvasElement>('canvas.sg-point-light-root-dodge');
+      expect(document.querySelectorAll('canvas.sg-point-light-root-dodge')).toHaveLength(0);
       const rootOverlay2 = document.querySelector<HTMLCanvasElement>('canvas.sg-point-light-root-overlay');
-      expect(rootDodge2).not.toBeNull();
       expect(rootOverlay2).not.toBeNull();
-      expect(regionA.nextElementSibling).toBe(rootDodge2);
-      expect(rootDodge2!.nextElementSibling).toBe(rootOverlay2);
-      expect(rootDodge2!.style.zIndex).toBe('-1');
+      expect(regionA.nextElementSibling).toBe(rootOverlay2);
       expect(rootOverlay2!.style.zIndex).toBe('-1');
 
-      // Detaching last root-underlay surface disposes & removes root canvases cleanly
+      // Detaching last root-underlay surface disposes & removes root canvas cleanly
       const loseBeforeDetach = gfx.loseContextCalls;
       handle.dispose();
       expect(document.querySelectorAll('.sg-point-light-root-dodge, .sg-point-light-root-overlay')).toHaveLength(0);
       expect(document.querySelectorAll('canvas')).toHaveLength(0);
-      expect(gfx.loseContextCalls).toBeGreaterThanOrEqual(loseBeforeDetach + 2);
+      expect(gfx.loseContextCalls).toBeGreaterThanOrEqual(loseBeforeDetach + 1);
       expect(gfx.getImageDataCalls).toBe(0);
     } finally {
       engine.dispose();
@@ -9685,7 +9706,8 @@ describe('Adversarial: Under-Content Native-Stacking Point Light Architecture (r
         document.querySelectorAll('.sg-point-light-dodge, .sg-point-light-overlay'),
         'overlay canvases must be removed when last overlay surface detaches'
       ).toHaveLength(0);
-      expect(document.querySelectorAll('.sg-point-light-root-dodge, .sg-point-light-root-overlay')).toHaveLength(2);
+      expect(document.querySelectorAll('.sg-point-light-root-dodge')).toHaveLength(0);
+      expect(document.querySelectorAll('.sg-point-light-root-overlay')).toHaveLength(1);
     } finally {
       engine.dispose();
     }
@@ -10213,8 +10235,8 @@ describe('Adversarial: Under-Content Native-Stacking Point Light Architecture (r
         // ZERO top-level overlay canvases
         expect(document.querySelectorAll('.sg-point-light-overlay, .sg-point-light-dodge')).toHaveLength(0);
 
-        // Total WebGL2 contexts: 2 root-underlay + 1 shared offscreen local-underlay = 3
-        expect(gfx.webgl2Canvases).toHaveLength(3);
+        // Total WebGL2 contexts: 1 single-pass root-underlay + 1 shared offscreen local-underlay = 2
+        expect(gfx.webgl2Canvases).toHaveLength(2);
         const offscreenCanvas = gfx.webgl2Canvases.find((c) => !c.isConnected)!;
         expect(offscreenCanvas).toBeDefined();
         expect(offscreenCanvas.width).toBeLessThanOrEqual(4096);
@@ -10223,12 +10245,12 @@ describe('Adversarial: Under-Content Native-Stacking Point Light Architecture (r
         const localDraws = gfx.draws.filter((d) => d.canvas === offscreenCanvas);
         const rootDraws = gfx.draws.filter((d) => d.canvas !== offscreenCanvas);
 
-        // Root-underlay drew ONLY Region A (uShapeKind === 2, collimation === 0, role 0 & 1)
-        expect(rootDraws.length).toBeGreaterThanOrEqual(2);
+        // Root-underlay drew ONLY Region A with unified single-pass uRenderRole === 3 (matching local-underlay 1:1)
+        expect(rootDraws).toHaveLength(1);
         for (const rd of rootDraws) {
           expect(rd.shapeKind).toBe(2);
           expect(rd.collimation).toBe(0);
-          expect([0, 1]).toContain(rd.renderRole);
+          expect(rd.renderRole).toBe(3);
           expect(rd.hasNaNUniform).toBe(false);
         }
 
@@ -10504,5 +10526,447 @@ describe('Adversarial: Under-Content Native-Stacking Point Light Architecture (r
 
     expect(SOFT_GLASS_BASE_OPTICS).toEqual(baseOpticsSnapshot);
     expect(DEFAULT_POINT_LIGHT_CONFIG).toEqual(pointLightSnapshot);
+  });
+
+  it('enforces unified single-pass uRenderRole === 3 parity between Plane 1 (root-underlay) and Plane 2 (local-underlay): zero .sg-point-light-root-dodge across volumetricDodge=0.8 and 0->1->0 toggles, single anchored canvas at z-index -1 normal blend, and exact uniform parity', () => {
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true });
+
+    const stage = document.createElement('div');
+    stage.id = 'apogee-bg-stage';
+    const rootAnchor = document.createElement('div');
+    rootAnchor.id = 'apogee-region-a-glass';
+    rootAnchor.style.position = 'fixed';
+    rootAnchor.style.zIndex = '-1';
+    mockRect(rootAnchor, { top: 0, left: 0, width: 1440, height: 900 });
+
+    const host = document.createElement('div');
+    const localPlate = document.createElement('div');
+    localPlate.setAttribute('data-apogee-glass-plate', '1');
+    mockRect(localPlate, { top: 80, left: 100, width: 320, height: 120 });
+    host.appendChild(localPlate);
+
+    document.body.append(stage, rootAnchor, host);
+
+    const customCfg = {
+      enabled: true,
+      intensity: 1.37,
+      volumetricDodge: 0.8,
+      frostedScatter: 0.42,
+      bevelSpecular: 1.65,
+      rimWidth: 2.35,
+      bevelRoughness: 0.31,
+      orthogonalDim: 0.28,
+      zHeight: 74,
+      radius: 360,
+    };
+
+    // 1. Direct GlassPointLightEngine verification
+    const pl = new GlassPointLightEngine(document, customCfg);
+    try {
+      pl.syncSurface({
+        element: rootAnchor,
+        enabled: true,
+        pointLightLayer: 'root-underlay',
+        culledByViewport: false,
+        localWidth: 1440,
+        localHeight: 900,
+        quantizedWidth: 1440,
+        quantizedHeight: 900,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        bevelWidth: 24,
+        shape: {
+          kind: 'l-panel',
+          orientation: 'top-left',
+          armWidth: 260,
+          armHeight: 46,
+          innerCornerRadius: 12,
+          openEdges: { top: true, right: true, bottom: true, left: true },
+        },
+      });
+      pl.syncSurface({
+        element: localPlate,
+        enabled: true,
+        pointLightLayer: 'local-underlay',
+        culledByViewport: false,
+        localWidth: 320,
+        localHeight: 120,
+        quantizedWidth: 320,
+        quantizedHeight: 120,
+        cornerRadius: 16,
+        squircleExponent: 2.0,
+        bevelWidth: 24,
+        shape: { kind: 'rect' },
+      });
+
+      const assertParityForDodge = (expectedDodge: number, stepLabel: string) => {
+        gfx!.draws.length = 0;
+        pl.setCursor(220, 110, true, true);
+
+        // MUST NEVER create or mount .sg-point-light-root-dodge or any color-dodge canvas
+        expect(
+          document.querySelectorAll('.sg-point-light-root-dodge, .sg-point-light-dodge'),
+          `${stepLabel}: zero color-dodge canvases`
+        ).toHaveLength(0);
+        for (const c of Array.from(document.querySelectorAll<HTMLCanvasElement>('canvas'))) {
+          expect(c.style.mixBlendMode, `${stepLabel}: no canvas may use color-dodge`).not.toBe('color-dodge');
+        }
+
+        // Exactly ONE root-underlay canvas anchored right after rootAnchor at z-index: -1, normal blend
+        const rootOverlays = Array.from(
+          document.querySelectorAll<HTMLCanvasElement>('canvas.sg-point-light-root-overlay')
+        );
+        expect(rootOverlays, `${stepLabel}: exactly one root-overlay canvas`).toHaveLength(1);
+        const rootCanvas = rootOverlays[0];
+        expect(rootAnchor.nextElementSibling, `${stepLabel}: anchored immediately after rootAnchor`).toBe(
+          rootCanvas
+        );
+        expect(rootCanvas.style.zIndex).toBe('-1');
+        expect(['', 'normal']).toContain(rootCanvas.style.mixBlendMode);
+
+        // Partition draws: root-underlay vs detached offscreen local-underlay
+        const offscreenCanvas = gfx!.webgl2Canvases.find((c) => !c.isConnected)!;
+        expect(offscreenCanvas, `${stepLabel}: offscreen local WebGL2 canvas`).toBeDefined();
+        const rootDraws = gfx!.draws.filter((d) => d.canvas === rootCanvas);
+        const localDraws = gfx!.draws.filter((d) => d.canvas === offscreenCanvas);
+        expect(rootDraws, `${stepLabel}: 1 root-underlay draw`).toHaveLength(1);
+        expect(localDraws, `${stepLabel}: 1 local-underlay draw`).toHaveLength(1);
+
+        const rd = rootDraws[0];
+        const ld = localDraws[0];
+
+        // Unified uRenderRole === 3 (NEVER 0 or 1!)
+        expect(rd.renderRole, `${stepLabel}: root uRenderRole === 3`).toBe(3);
+        expect(ld.renderRole, `${stepLabel}: local uRenderRole === 3`).toBe(3);
+        expect(gfx!.draws.some((d) => d.renderRole === 0 || d.renderRole === 1)).toBe(false);
+
+        // Exact uniform parity between root-underlay and local-underlay
+        expect(rd.volumetricDodge, `${stepLabel}: uVolumetricDodge`).toBeCloseTo(expectedDodge, 5);
+        expect(rd.volumetricDodge).toBeCloseTo(ld.volumetricDodge, 6);
+        expect(rd.intensity, `${stepLabel}: uIntensity`).toBeCloseTo(customCfg.intensity, 5);
+        expect(rd.intensity).toBeCloseTo(ld.intensity, 6);
+        expect(rd.frostedScatter, `${stepLabel}: uFrostedScatter`).toBeCloseTo(customCfg.frostedScatter, 5);
+        expect(rd.frostedScatter).toBeCloseTo(ld.frostedScatter, 6);
+        expect(rd.bevelSpecular, `${stepLabel}: uBevelSpecular`).toBeCloseTo(customCfg.bevelSpecular, 5);
+        expect(rd.bevelSpecular).toBeCloseTo(ld.bevelSpecular, 6);
+        expect(rd.rimWidth, `${stepLabel}: uRimWidth`).toBeCloseTo(customCfg.rimWidth, 5);
+        expect(rd.rimWidth).toBeCloseTo(ld.rimWidth, 6);
+        expect(rd.quadPad, `${stepLabel}: root uQuadPad === 6`).toBe(6);
+        expect(ld.quadPad, `${stepLabel}: local uQuadPad === 6`).toBe(6);
+        expect(rd.blendFunc).toEqual([1, 0x0303]); // ONE, ONE_MINUS_SRC_ALPHA
+        expect(ld.blendFunc).toEqual([1, 0x0303]);
+        expect(rd.hasNaNUniform).toBe(false);
+        expect(ld.hasNaNUniform).toBe(false);
+      };
+
+      // Initial volumetricDodge = 0.8
+      assertParityForDodge(0.8, 'init-0.8');
+
+      // Dynamic toggle 0 -> 1 -> 0 via updateConfig()
+      for (const nextDodge of [0, 1, 0] as const) {
+        pl.updateConfig({ volumetricDodge: nextDodge });
+        assertParityForDodge(nextDodge, `toggle-${nextDodge}`);
+      }
+
+      // Opacity attenuation parity (0.65 on both surfaces -> identical uIntensity)
+      rootAnchor.style.opacity = '0.65';
+      localPlate.style.opacity = '0.65';
+      pl.notifyPositionChanged();
+      gfx.draws.length = 0;
+      pl.setCursor(220, 110, true, true);
+      const rootCanvas = document.querySelector<HTMLCanvasElement>('canvas.sg-point-light-root-overlay')!;
+      const offscreenCanvas = gfx.webgl2Canvases.find((c) => !c.isConnected)!;
+      const rdOp = gfx.draws.find((d) => d.canvas === rootCanvas)!;
+      const ldOp = gfx.draws.find((d) => d.canvas === offscreenCanvas)!;
+      expect(rdOp.intensity).toBeCloseTo(customCfg.intensity * 0.65, 4);
+      expect(rdOp.intensity).toBeCloseTo(ldOp.intensity, 5);
+      expect(gfx.getImageDataCalls).toBe(0);
+    } finally {
+      pl.dispose();
+    }
+
+    // 2. End-to-end SvgGlassFilterEngine verification with identical config & dynamic updatePointLight()
+    rootAnchor.style.opacity = '1';
+    localPlate.style.opacity = '1';
+    const svgEngine = new SvgGlassFilterEngine(document, { pointLight: customCfg });
+    try {
+      svgEngine.attachSurface(rootAnchor, {
+        shape: {
+          kind: 'l-panel',
+          orientation: 'top-left',
+          armWidth: 260,
+          armHeight: 46,
+          innerCornerRadius: 12,
+          openEdges: { top: true, right: true, bottom: true, left: true },
+        },
+        params: { cornerRadius: 0, squircleExponent: 2.0 },
+        skipFilterSdfClip: true,
+        viewportCulling: false,
+        pointLightLayer: 'root-underlay',
+      });
+      svgEngine.attachSurface(localPlate, {
+        shape: { kind: 'rect' },
+        params: { cornerRadius: 16, squircleExponent: 2.0 },
+        viewportCulling: false,
+        pointLightLayer: 'local-underlay',
+      });
+
+      for (const nextDodge of [0.8, 0, 1, 0] as const) {
+        svgEngine.updatePointLight({ volumetricDodge: nextDodge });
+        gfx.draws.length = 0;
+        svgEngine.setPointLightCursor(220, 110, true, true);
+
+        expect(document.querySelectorAll('.sg-point-light-root-dodge')).toHaveLength(0);
+        const rootCanvas = document.querySelector<HTMLCanvasElement>('canvas.sg-point-light-root-overlay');
+        expect(rootCanvas).not.toBeNull();
+        expect(rootAnchor.nextElementSibling).toBe(rootCanvas);
+        expect(rootCanvas!.style.zIndex).toBe('-1');
+        expect(['', 'normal']).toContain(rootCanvas!.style.mixBlendMode);
+
+        const rd = gfx.draws.find((d) => d.canvas === rootCanvas)!;
+        const ld = gfx.draws.find((d) => !d.canvas.isConnected)!;
+        expect(rd.renderRole).toBe(3);
+        expect(ld.renderRole).toBe(3);
+        expect(rd.volumetricDodge).toBeCloseTo(nextDodge, 5);
+        expect(rd.volumetricDodge).toBeCloseTo(ld.volumetricDodge, 6);
+        expect(rd.intensity).toBeCloseTo(ld.intensity, 6);
+        expect(rd.frostedScatter).toBeCloseTo(ld.frostedScatter, 6);
+        expect(rd.bevelSpecular).toBeCloseTo(ld.bevelSpecular, 6);
+        expect(rd.rimWidth).toBeCloseTo(ld.rimWidth, 6);
+        expect(rd.quadPad).toBe(6);
+        expect(ld.quadPad).toBe(6);
+      }
+      expect(gfx.getImageDataCalls).toBe(0);
+    } finally {
+      svgEngine.dispose();
+    }
+    expect(document.querySelectorAll('canvas')).toHaveLength(0);
+  });
+
+  it('overlapping root-underlay surfaces emit upper-surface SDF occlusion pass (uRenderRole === 2, uQuadPad === 0) followed by unified uRenderRole === 3 pass (uQuadPad === 6) with zero color-dodge canvases and zero getImageData calls', () => {
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true });
+
+    const lowerRoot = document.createElement('div');
+    lowerRoot.style.position = 'fixed';
+    lowerRoot.style.zIndex = '-2';
+    mockRect(lowerRoot, { top: 0, left: 0, width: 640, height: 480 });
+
+    const upperRoot = document.createElement('div');
+    upperRoot.style.position = 'fixed';
+    upperRoot.style.zIndex = '-1';
+    mockRect(upperRoot, { top: 80, left: 100, width: 320, height: 220 });
+
+    const disjointRoot = document.createElement('div');
+    disjointRoot.style.position = 'fixed';
+    disjointRoot.style.zIndex = '-1';
+    mockRect(disjointRoot, { top: 80, left: 720, width: 220, height: 180 });
+
+    document.body.append(lowerRoot, upperRoot, disjointRoot);
+
+    const pl = new GlassPointLightEngine(document, {
+      enabled: true,
+      intensity: 1.2,
+      volumetricDodge: 0.8,
+      radius: 420,
+    });
+
+    try {
+      const registerRoot = (el: HTMLElement, w: number, h: number) => {
+        pl.syncSurface({
+          element: el,
+          enabled: true,
+          pointLightLayer: 'root-underlay',
+          culledByViewport: false,
+          localWidth: w,
+          localHeight: h,
+          quantizedWidth: w,
+          quantizedHeight: h,
+          cornerRadius: 12,
+          squircleExponent: 2.0,
+          bevelWidth: 24,
+          shape: { kind: 'rect' },
+        });
+      };
+
+      registerRoot(lowerRoot, 640, 480);
+      registerRoot(upperRoot, 320, 220);
+      registerRoot(disjointRoot, 220, 180);
+
+      // Cursor placed in the overlap region of lowerRoot + upperRoot (out of range of disjointRoot? No, 720 - 200 = 520 < 420*1.45=609 -> all 3 lit!)
+      gfx.draws.length = 0;
+      pl.setCursor(200, 160, true, true);
+
+      // Zero color-dodge canvases anywhere & exactly ONE .sg-point-light-root-overlay
+      expect(document.querySelectorAll('.sg-point-light-root-dodge, .sg-point-light-dodge')).toHaveLength(0);
+      const rootOverlays = document.querySelectorAll<HTMLCanvasElement>('canvas.sg-point-light-root-overlay');
+      expect(rootOverlays).toHaveLength(1);
+      expect(rootOverlays[0].style.zIndex).toBe('-1');
+      expect(['', 'normal']).toContain(rootOverlays[0].style.mixBlendMode);
+
+      const draws = gfx.draws.filter((d) => d.canvas === rootOverlays[0]);
+      // Expected exact sequence:
+      // 0: lowerRoot  -> role 3, quadPad 6
+      // 1: upperRoot  -> role 2 (SDF occlusion!), quadPad 0, blendFunc [ZERO, ONE_MINUS_SRC_ALPHA]
+      // 2: upperRoot  -> role 3 (unified single-pass), quadPad 6, blendFunc [ONE, ONE_MINUS_SRC_ALPHA]
+      // 3: disjointRoot -> role 3, quadPad 6 (does NOT overlap lowerRoot or upperRoot -> no role 2!)
+      expect(draws).toHaveLength(4);
+      expect(draws.map((d) => d.renderRole)).toEqual([3, 2, 3, 3]);
+      expect(draws.some((d) => d.renderRole === 0 || d.renderRole === 1)).toBe(false);
+
+      // Lower root draw
+      expect(draws[0].quadRect).toEqual([0, 0, 640, 480]);
+      expect(draws[0].quadPad).toBe(6);
+      expect(draws[0].blendFunc).toEqual([1, 0x0303]);
+
+      // Upper root occlusion pass (role 2, uQuadPad = 0, ZERO / ONE_MINUS_SRC_ALPHA)
+      expect(draws[1].quadRect).toEqual([100, 80, 320, 220]);
+      expect(draws[1].renderRole).toBe(2);
+      expect(draws[1].quadPad).toBe(0);
+      expect(draws[1].blendFunc).toEqual([0, 0x0303]);
+
+      // Upper root unified role 3 pass (uQuadPad = 6, ONE / ONE_MINUS_SRC_ALPHA)
+      expect(draws[2].quadRect).toEqual([100, 80, 320, 220]);
+      expect(draws[2].renderRole).toBe(3);
+      expect(draws[2].quadPad).toBe(6);
+      expect(draws[2].blendFunc).toEqual([1, 0x0303]);
+      expect(draws[2].volumetricDodge).toBeCloseTo(0.8, 5);
+
+      // Disjoint third surface: no occlusion pass, direct role 3 with uQuadPad = 6
+      expect(draws[3].quadRect).toEqual([720, 80, 220, 180]);
+      expect(draws[3].renderRole).toBe(3);
+      expect(draws[3].quadPad).toBe(6);
+
+      expect(gfx.getImageDataCalls).toBe(0);
+    } finally {
+      pl.dispose();
+    }
+    expect(document.querySelectorAll('canvas')).toHaveLength(0);
+  });
+
+  it('legacy standalone pointLightLayer: "overlay" remains unaffected: supports dual-layer role 1 (color-dodge) + role 0 (normal) when volumetricDodge > 0.001, toggles cleanly on 0 <-> 0.8, and disposes cleanly when no "overlay" surface remains', () => {
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true });
+
+    const rootAnchor = document.createElement('div');
+    rootAnchor.id = 'apogee-region-a-glass';
+    mockRect(rootAnchor, { top: 0, left: 0, width: 1440, height: 900 });
+
+    const legacyCard = document.createElement('div');
+    mockRect(legacyCard, { top: 140, left: 160, width: 280, height: 140 });
+
+    document.body.append(rootAnchor, legacyCard);
+
+    // Part A: Start overlay with volumetricDodge = 0 -> lazily mounts ONLY .sg-point-light-overlay (role 0),
+    // then updatePointLight({ volumetricDodge: 0.8 }) -> mounts .sg-point-light-dodge (role 1) + role 0!
+    const svgEngine = new SvgGlassFilterEngine(document, {
+      pointLight: {
+        enabled: true,
+        intensity: 1.15,
+        volumetricDodge: 0,
+      },
+    });
+    try {
+      const rootHandle = svgEngine.attachSurface(rootAnchor, {
+        shape: {
+          kind: 'l-panel',
+          orientation: 'top-left',
+          armWidth: 260,
+          armHeight: 46,
+          innerCornerRadius: 12,
+          openEdges: { top: true, right: true, bottom: true, left: true },
+        },
+        params: { cornerRadius: 0, squircleExponent: 2.0 },
+        skipFilterSdfClip: true,
+        viewportCulling: false,
+        pointLightLayer: 'root-underlay',
+      });
+
+      const overlayHandle = svgEngine.attachSurface(legacyCard, {
+        shape: { kind: 'rect' },
+        params: { cornerRadius: 16, squircleExponent: 2.0 },
+        viewportCulling: false,
+        pointLightLayer: 'overlay',
+      });
+
+      // Step 1: volumetricDodge = 0 -> overlay has ONLY .sg-point-light-overlay (role 0), ZERO .sg-point-light-dodge
+      gfx.draws.length = 0;
+      svgEngine.setPointLightCursor(240, 180, true, true);
+      expect(document.querySelectorAll('.sg-point-light-dodge')).toHaveLength(0);
+      expect(document.querySelectorAll('.sg-point-light-root-dodge')).toHaveLength(0);
+      const overlayCanvas = document.querySelector<HTMLCanvasElement>('.sg-point-light-overlay');
+      const rootCanvas = document.querySelector<HTMLCanvasElement>('.sg-point-light-root-overlay');
+      expect(overlayCanvas).not.toBeNull();
+      expect(rootCanvas).not.toBeNull();
+      expect(overlayCanvas!.style.zIndex).toBe(String(DEFAULT_POINT_LIGHT_OVERLAY_Z_INDEX));
+
+      const step1OverlayDraws = gfx.draws.filter((d) => d.canvas === overlayCanvas);
+      const step1RootDraws = gfx.draws.filter((d) => d.canvas === rootCanvas);
+      expect(step1OverlayDraws).toHaveLength(1);
+      expect(step1OverlayDraws[0].renderRole).toBe(0);
+      expect(step1OverlayDraws[0].quadPad).toBe(6);
+      expect(step1OverlayDraws[0].volumetricDodge).toBe(0);
+      expect(step1RootDraws).toHaveLength(1);
+      expect(step1RootDraws[0].renderRole).toBe(3);
+
+      // Step 2: updatePointLight({ volumetricDodge: 0.8 }) -> overlay mounts dual-layer role 1 (dodge) + role 0 (rim),
+      // while root-underlay STILL has zero .sg-point-light-root-dodge and stays single-pass role 3!
+      svgEngine.updatePointLight({ volumetricDodge: 0.8 });
+      gfx.draws.length = 0;
+      svgEngine.setPointLightCursor(245, 182, true, true);
+
+      const dodgeCanvas = document.querySelector<HTMLCanvasElement>('.sg-point-light-dodge');
+      expect(dodgeCanvas).not.toBeNull();
+      expect(dodgeCanvas!.style.mixBlendMode).toBe('color-dodge');
+      expect(dodgeCanvas!.style.zIndex).toBe(String(DEFAULT_POINT_LIGHT_DODGE_Z_INDEX));
+      expect(document.querySelectorAll('.sg-point-light-root-dodge')).toHaveLength(0);
+
+      const step2DodgeDraws = gfx.draws.filter((d) => d.canvas === dodgeCanvas);
+      const step2RimDraws = gfx.draws.filter((d) => d.canvas === overlayCanvas);
+      const step2RootDraws = gfx.draws.filter((d) => d.canvas === rootCanvas);
+
+      expect(step2DodgeDraws).toHaveLength(1);
+      expect(step2DodgeDraws[0].renderRole).toBe(1);
+      expect(step2DodgeDraws[0].quadPad).toBe(0);
+      expect(step2DodgeDraws[0].volumetricDodge).toBeCloseTo(0.8, 5);
+
+      expect(step2RimDraws).toHaveLength(1);
+      expect(step2RimDraws[0].renderRole).toBe(0);
+      expect(step2RimDraws[0].quadPad).toBe(6);
+      expect(step2RimDraws[0].volumetricDodge).toBeCloseTo(0.8, 5);
+
+      expect(step2RootDraws).toHaveLength(1);
+      expect(step2RootDraws[0].renderRole).toBe(3);
+      expect(step2RootDraws[0].quadPad).toBe(6);
+      expect(step2RootDraws[0].volumetricDodge).toBeCloseTo(0.8, 5);
+
+      // Step 3: Toggle back to volumetricDodge = 0 -> dodge canvas clears (0 role-1 draws), rim draws role 0
+      gfx.clears.length = 0;
+      gfx.draws.length = 0;
+      svgEngine.updatePointLight({ volumetricDodge: 0 });
+      expect(gfx.clears.some((c) => c.canvas === dodgeCanvas)).toBe(true);
+      expect(gfx.draws.filter((d) => d.canvas === dodgeCanvas)).toHaveLength(0);
+      expect(gfx.draws.filter((d) => d.canvas === overlayCanvas).every((d) => d.renderRole === 0)).toBe(true);
+
+      // Step 4: Re-enable volumetricDodge = 0.8 and dispose the sole overlay surface ->
+      // BOTH .sg-point-light-dodge & .sg-point-light-overlay dispose & unmount cleanly while root-underlay keeps running!
+      svgEngine.updatePointLight({ volumetricDodge: 0.8 });
+      const loseBefore = gfx.loseContextCalls;
+      overlayHandle.dispose();
+
+      expect(document.querySelectorAll('.sg-point-light-dodge, .sg-point-light-overlay')).toHaveLength(0);
+      expect(gfx.loseContextCalls).toBeGreaterThanOrEqual(loseBefore + 2);
+      expect(document.querySelectorAll('.sg-point-light-root-overlay')).toHaveLength(1);
+
+      gfx.draws.length = 0;
+      svgEngine.setPointLightCursor(240, 46, true, true);
+      expect(gfx.draws).toHaveLength(1);
+      expect(gfx.draws[0].canvas).toBe(rootCanvas);
+      expect(gfx.draws[0].renderRole).toBe(3);
+
+      rootHandle.dispose();
+      expect(document.querySelectorAll('canvas')).toHaveLength(0);
+      expect(gfx.getImageDataCalls).toBe(0);
+    } finally {
+      svgEngine.dispose();
+    }
   });
 });

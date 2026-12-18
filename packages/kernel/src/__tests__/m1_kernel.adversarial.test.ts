@@ -2503,4 +2503,363 @@ describe('Zero-Flash Popup Soft Glass & Fade Host Invariants (HostAdapter)', () 
       ])
     ).toBe(true);
   });
+
+  it('starting -> entering transient opacity:0 resilience: collectSoftGlassTargets() & collectPopupFadeHosts() keep already-attached Overview (single & cards), Menu, Popover, and wrapped portal popups after data-starting-style is removed while style.opacity remains "0"', () => {
+    mockRect(document.body, { top: 0, left: 0, width: 1911, height: 1002 });
+
+    // 1. Overview `single` (NO data-open): already attached, data-starting-style removed while opacity is STILL '0'
+    const overviewSingle = document.createElement('div');
+    overviewSingle.setAttribute('data-testid', 'overview-panel-host-sibling');
+    overviewSingle.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    overviewSingle.setAttribute('data-apogee-popup-fade-host', 'self');
+    overviewSingle.setAttribute('data-apogee-popup-timing', 'overview');
+    overviewSingle.setAttribute('data-apogee-popup-phase', 'starting');
+    overviewSingle.style.opacity = '0';
+    mockRect(overviewSingle, { top: 58, left: 1520, width: 320, height: 390 });
+    const overviewSinglePanel = document.createElement('div');
+    overviewSinglePanel.setAttribute('data-testid', 'overview-panel');
+    overviewSinglePanel.setAttribute('data-layout', 'single');
+    overviewSingle.appendChild(overviewSinglePanel);
+
+    // 2. Overview `cards` (data-layout="cards"): outer host stamped ancestor + cards stamped leaf-plate,
+    //    data-starting-style removed while outer host AND inner card STILL have opacity: '0'
+    const overviewCardsHost = document.createElement('div');
+    overviewCardsHost.setAttribute('data-testid', 'overview-panel-host-sibling');
+    overviewCardsHost.setAttribute('data-apogee-popup-fade-host', 'ancestor');
+    overviewCardsHost.setAttribute('data-apogee-popup-timing', 'overview');
+    overviewCardsHost.setAttribute('data-apogee-popup-phase', 'starting');
+    overviewCardsHost.style.opacity = '0';
+    mockRect(overviewCardsHost, { top: 58, left: 1160, width: 340, height: 320 });
+    const overviewCardsPanel = document.createElement('div');
+    overviewCardsPanel.setAttribute('data-testid', 'overview-panel');
+    overviewCardsPanel.setAttribute('data-layout', 'cards');
+    const overviewCardA = document.createElement('div');
+    overviewCardA.setAttribute('data-testid', 'overview-panel-overview-card');
+    overviewCardA.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    mockRect(overviewCardA, { top: 70, left: 1170, width: 300, height: 120 });
+    const overviewCardB = document.createElement('div');
+    overviewCardB.setAttribute('data-testid', 'overview-panel-overview-card');
+    overviewCardB.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    overviewCardB.style.opacity = '0';
+    mockRect(overviewCardB, { top: 200, left: 1170, width: 300, height: 120 });
+    overviewCardsPanel.append(overviewCardA, overviewCardB);
+    overviewCardsHost.appendChild(overviewCardsPanel);
+
+    // 3. Overview `cards` via [data-cards-overlay="true"] without data-starting-style while opacity: '0'
+    const overlayCardsHost = document.createElement('div');
+    overlayCardsHost.setAttribute('data-testid', 'overview-panel-host-overlay');
+    overlayCardsHost.setAttribute('data-cards-overlay', 'true');
+    overlayCardsHost.setAttribute('data-apogee-popup-fade-host', 'ancestor');
+    overlayCardsHost.style.opacity = '0';
+    mockRect(overlayCardsHost, { top: 58, left: 780, width: 340, height: 200 });
+    const overlayCard = document.createElement('div');
+    overlayCard.setAttribute('data-testid', 'overview-panel-overview-card');
+    overlayCard.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    mockRect(overlayCard, { top: 70, left: 790, width: 300, height: 110 });
+    overlayCardsHost.appendChild(overlayCard);
+
+    // 4. Menus & Popovers (both WITH data-open and WITHOUT data-open!) already attached,
+    //    data-starting-style removed while opacity is STILL '0'
+    const portal = document.createElement('div');
+    portal.setAttribute('data-base-ui-portal', '');
+
+    const menuWithOpen = document.createElement('div');
+    menuWithOpen.setAttribute('role', 'menu');
+    menuWithOpen.setAttribute('data-open', '');
+    menuWithOpen.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    menuWithOpen.setAttribute('data-apogee-popup-fade-host', 'self');
+    menuWithOpen.style.opacity = '0';
+    mockRect(menuWithOpen, { top: 300, left: 100, width: 240, height: 180 });
+
+    const menuWithoutOpen = document.createElement('div');
+    menuWithoutOpen.setAttribute('role', 'menu');
+    menuWithoutOpen.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    menuWithoutOpen.setAttribute('data-apogee-popup-fade-host', 'self');
+    menuWithoutOpen.style.opacity = '0';
+    mockRect(menuWithoutOpen, { top: 300, left: 360, width: 240, height: 180 });
+
+    const popoverWithOpen = document.createElement('div');
+    popoverWithOpen.setAttribute('data-popover-popup', '');
+    popoverWithOpen.setAttribute('data-open', '');
+    popoverWithOpen.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    popoverWithOpen.setAttribute('data-apogee-popup-fade-host', 'self');
+    popoverWithOpen.style.opacity = '0';
+    mockRect(popoverWithOpen, { top: 520, left: 100, width: 260, height: 160 });
+
+    const popoverFadeHostOnly = document.createElement('div');
+    popoverFadeHostOnly.setAttribute('data-popover-popup', '');
+    popoverFadeHostOnly.setAttribute('data-apogee-popup-fade-host', 'self');
+    popoverFadeHostOnly.style.opacity = '0';
+    mockRect(popoverFadeHostOnly, { top: 520, left: 380, width: 260, height: 160 });
+
+    // 5. Portal animation wrapper stamped ancestor whose data-starting-style was removed while opacity: '0'
+    const animWrapper = document.createElement('div');
+    animWrapper.setAttribute('data-apogee-popup-fade-host', 'ancestor');
+    animWrapper.style.opacity = '0';
+    mockRect(animWrapper, { top: 520, left: 680, width: 240, height: 160 });
+    const wrappedMenu = document.createElement('div');
+    wrappedMenu.setAttribute('role', 'menu');
+    wrappedMenu.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    wrappedMenu.setAttribute('data-apogee-popup-fade-host', 'self');
+    wrappedMenu.style.opacity = '0';
+    mockRect(wrappedMenu, { top: 520, left: 680, width: 240, height: 160 });
+    animWrapper.appendChild(wrappedMenu);
+
+    portal.append(menuWithOpen, menuWithoutOpen, popoverWithOpen, popoverFadeHostOnly, animWrapper);
+    document.body.append(overviewSingle, overviewCardsHost, overlayCardsHost, portal);
+
+    const adapter = new HostAdapter(document);
+    const targets = adapter.collectSoftGlassTargets();
+    const targetByEl = new Map(targets.map((t) => [t.element, t]));
+    const fadeHosts = adapter.collectPopupFadeHosts();
+    const fadeByEl = new Map(fadeHosts.map((d) => [d.element, d]));
+
+    // Soft glass targets must retain ALL attached popups without dropping or nesting Overview cards host
+    expect(targetByEl.get(overviewSingle)).toMatchObject({ role: 'overview', mountMode: 'leaf-plate' });
+    expect(targetByEl.has(overviewCardsHost)).toBe(false);
+    expect(targetByEl.get(overviewCardA)).toMatchObject({ role: 'overview', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(overviewCardB)).toMatchObject({ role: 'overview', mountMode: 'leaf-plate' });
+    expect(targetByEl.has(overlayCardsHost)).toBe(false);
+    expect(targetByEl.get(overlayCard)).toMatchObject({ role: 'overview', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(menuWithOpen)).toMatchObject({ role: 'menu', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(menuWithoutOpen)).toMatchObject({ role: 'menu', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(popoverWithOpen)).toMatchObject({ role: 'popover', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(popoverFadeHostOnly)).toMatchObject({ role: 'popover', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(wrappedMenu)).toMatchObject({ role: 'menu', mountMode: 'leaf-plate' });
+
+    // Popup fade hosts must retain ALL hosts with phase='steady' (driving theme-optics starting -> entering!)
+    expect(fadeByEl.get(overviewSingle)).toEqual({
+      element: overviewSingle,
+      timing: 'overview',
+      mode: 'self',
+      phase: 'steady',
+      instant: false,
+    });
+    expect(fadeByEl.get(overviewCardsHost)).toEqual({
+      element: overviewCardsHost,
+      timing: 'overview',
+      mode: 'ancestor',
+      phase: 'steady',
+      instant: false,
+    });
+    expect(fadeByEl.get(overlayCardsHost)).toEqual({
+      element: overlayCardsHost,
+      timing: 'overview',
+      mode: 'ancestor',
+      phase: 'steady',
+      instant: false,
+    });
+    expect(fadeByEl.get(menuWithOpen)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'steady' });
+    expect(fadeByEl.get(menuWithoutOpen)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'steady' });
+    expect(fadeByEl.get(popoverWithOpen)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'steady' });
+    expect(fadeByEl.get(popoverFadeHostOnly)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'steady' });
+    expect(fadeByEl.get(wrappedMenu)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'steady' });
+    expect(fadeByEl.get(animWrapper)).toMatchObject({ timing: 'overlay', mode: 'ancestor', phase: 'steady' });
+  });
+
+  it('adversarial counter-cases: strictly excludes hidden, display:none, visibility:hidden, data-closed, data-state="closed", sub-8px rect (even when already attached), and un-attached plain opacity:0 popups', () => {
+    mockRect(document.body, { top: 0, left: 0, width: 1911, height: 1002 });
+
+    const portal = document.createElement('div');
+    portal.setAttribute('data-base-ui-portal', '');
+
+    const makeAttachedOverviewSingle = () => {
+      const host = document.createElement('div');
+      host.setAttribute('data-testid', 'overview-panel-host-sibling');
+      host.setAttribute('data-apogee-glass-host', 'leaf-plate');
+      host.setAttribute('data-apogee-popup-fade-host', 'self');
+      host.style.opacity = '0';
+      mockRect(host, { top: 58, left: 100, width: 320, height: 300 });
+      const panel = document.createElement('div');
+      panel.setAttribute('data-testid', 'overview-panel');
+      panel.setAttribute('data-layout', 'single');
+      host.appendChild(panel);
+      return host;
+    };
+
+    const makeAttachedOverviewCards = () => {
+      const host = document.createElement('div');
+      host.setAttribute('data-testid', 'overview-panel-host-sibling');
+      host.setAttribute('data-apogee-popup-fade-host', 'ancestor');
+      host.style.opacity = '0';
+      mockRect(host, { top: 58, left: 100, width: 320, height: 300 });
+      const panel = document.createElement('div');
+      panel.setAttribute('data-testid', 'overview-panel');
+      panel.setAttribute('data-layout', 'cards');
+      const card = document.createElement('div');
+      card.setAttribute('data-testid', 'overview-panel-overview-card');
+      card.setAttribute('data-apogee-glass-host', 'leaf-plate');
+      mockRect(card, { top: 70, left: 110, width: 300, height: 120 });
+      panel.appendChild(card);
+      host.appendChild(panel);
+      return { host, card };
+    };
+
+    const makeAttachedMenu = () => {
+      const el = document.createElement('div');
+      el.setAttribute('role', 'menu');
+      el.setAttribute('data-apogee-glass-host', 'leaf-plate');
+      el.setAttribute('data-apogee-popup-fade-host', 'self');
+      el.style.opacity = '0';
+      mockRect(el, { top: 100, left: 100, width: 220, height: 160 });
+      return el;
+    };
+
+    const makeAttachedPopover = () => {
+      const el = document.createElement('div');
+      el.setAttribute('data-popover-popup', '');
+      el.setAttribute('data-apogee-glass-host', 'leaf-plate');
+      el.setAttribute('data-apogee-popup-fade-host', 'self');
+      el.style.opacity = '0';
+      mockRect(el, { top: 100, left: 100, width: 220, height: 160 });
+      return el;
+    };
+
+    const excludedAll: Array<{ label: string; el: HTMLElement }> = [];
+    const registerDisqualifiers = (
+      kind: string,
+      apply: (host: HTMLElement, card?: HTMLElement) => void
+    ) => {
+      const ovSingle = makeAttachedOverviewSingle();
+      apply(ovSingle);
+      document.body.appendChild(ovSingle);
+      excludedAll.push({ label: `${kind}:overview-single`, el: ovSingle });
+
+      const ovCards = makeAttachedOverviewCards();
+      apply(ovCards.host, ovCards.card);
+      document.body.appendChild(ovCards.host);
+      excludedAll.push({ label: `${kind}:overview-cards-host`, el: ovCards.host });
+      excludedAll.push({ label: `${kind}:overview-cards-card`, el: ovCards.card });
+
+      const menu = makeAttachedMenu();
+      apply(menu);
+      portal.appendChild(menu);
+      excludedAll.push({ label: `${kind}:menu`, el: menu });
+
+      const pop = makeAttachedPopover();
+      apply(pop);
+      portal.appendChild(pop);
+      excludedAll.push({ label: `${kind}:popover`, el: pop });
+    };
+
+    registerDisqualifiers('hidden', (el) => {
+      el.hidden = true;
+    });
+    registerDisqualifiers('display-none', (el) => {
+      el.style.display = 'none';
+    });
+    registerDisqualifiers('visibility-hidden', (el) => {
+      el.style.visibility = 'hidden';
+    });
+    registerDisqualifiers('data-closed', (el) => {
+      el.setAttribute('data-closed', '');
+    });
+    registerDisqualifiers('data-state-closed', (el) => {
+      el.setAttribute('data-state', 'closed');
+    });
+    registerDisqualifiers('sub-8px', (el, card) => {
+      mockRect(el, { top: 100, left: 100, width: 7, height: 160 });
+      if (card) mockRect(card, { top: 100, left: 100, width: 200, height: 7 });
+    });
+
+    // Un-attached (never-glass) plain opacity: 0 Overview (single & cards), Menu, Popover without data-starting-style / data-open
+    const plainSingle = document.createElement('div');
+    plainSingle.setAttribute('data-testid', 'overview-panel-host-sibling');
+    plainSingle.style.opacity = '0';
+    mockRect(plainSingle, { top: 58, left: 100, width: 320, height: 300 });
+    const plainSinglePanel = document.createElement('div');
+    plainSinglePanel.setAttribute('data-testid', 'overview-panel');
+    plainSinglePanel.setAttribute('data-layout', 'single');
+    plainSingle.appendChild(plainSinglePanel);
+
+    const plainCardsHost = document.createElement('div');
+    plainCardsHost.setAttribute('data-testid', 'overview-panel-host-sibling');
+    plainCardsHost.style.opacity = '0';
+    mockRect(plainCardsHost, { top: 58, left: 100, width: 320, height: 300 });
+    const plainCardsPanel = document.createElement('div');
+    plainCardsPanel.setAttribute('data-testid', 'overview-panel');
+    plainCardsPanel.setAttribute('data-layout', 'cards');
+    const plainCard = document.createElement('div');
+    plainCard.setAttribute('data-testid', 'overview-panel-overview-card');
+    mockRect(plainCard, { top: 70, left: 110, width: 300, height: 120 });
+    plainCardsPanel.appendChild(plainCard);
+    plainCardsHost.appendChild(plainCardsPanel);
+
+    const plainMenu = document.createElement('div');
+    plainMenu.setAttribute('role', 'menu');
+    plainMenu.style.opacity = '0';
+    mockRect(plainMenu, { top: 100, left: 100, width: 220, height: 160 });
+
+    const plainPopover = document.createElement('div');
+    plainPopover.setAttribute('data-popover-popup', '');
+    plainPopover.style.opacity = '0';
+    mockRect(plainPopover, { top: 100, left: 100, width: 220, height: 160 });
+
+    portal.append(plainMenu, plainPopover);
+    document.body.append(plainSingle, plainCardsHost, portal);
+
+    excludedAll.push(
+      { label: 'unattached-opacity-0:overview-single', el: plainSingle },
+      { label: 'unattached-opacity-0:overview-cards-host', el: plainCardsHost },
+      { label: 'unattached-opacity-0:overview-cards-card', el: plainCard },
+      { label: 'unattached-opacity-0:menu', el: plainMenu },
+      { label: 'unattached-opacity-0:popover', el: plainPopover }
+    );
+
+    const adapter = new HostAdapter(document);
+    const glassEls = new Set(adapter.collectSoftGlassTargets().map((t) => t.element));
+    const fadeEls = new Set(adapter.collectPopupFadeHosts().map((d) => d.element));
+
+    for (const { label, el } of excludedAll) {
+      expect(glassEls.has(el), `collectSoftGlassTargets must exclude ${label}`).toBe(false);
+      expect(fadeEls.has(el), `collectPopupFadeHosts must exclude ${label}`).toBe(false);
+    }
+  });
+
+  it('starting -> entering transient opacity:0 on an already-attached parent Menu MUST NOT drop its already-attached DOM-child Submenu', () => {
+    mockRect(document.body, { top: 0, left: 0, width: 1911, height: 1002 });
+
+    const portal = document.createElement('div');
+    portal.setAttribute('data-base-ui-portal', '');
+
+    const parentMenu = document.createElement('div');
+    parentMenu.setAttribute('role', 'menu');
+    parentMenu.setAttribute('data-open', '');
+    parentMenu.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    parentMenu.setAttribute('data-apogee-popup-fade-host', 'self');
+    parentMenu.setAttribute('data-apogee-popup-timing', 'overlay');
+    parentMenu.setAttribute('data-apogee-popup-phase', 'starting');
+    parentMenu.style.opacity = '0';
+    mockRect(parentMenu, { top: 300, left: 400, width: 280, height: 220 });
+
+    const childSubmenu = document.createElement('div');
+    childSubmenu.setAttribute('role', 'menu');
+    childSubmenu.setAttribute('data-open', '');
+    childSubmenu.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    childSubmenu.setAttribute('data-apogee-popup-fade-host', 'self');
+    childSubmenu.setAttribute('data-apogee-popup-timing', 'overlay');
+    childSubmenu.setAttribute('data-apogee-popup-phase', 'starting');
+    childSubmenu.style.opacity = '0';
+    mockRect(childSubmenu, { top: 320, left: 684, width: 180, height: 120 });
+
+    parentMenu.appendChild(childSubmenu);
+    portal.appendChild(parentMenu);
+    document.body.appendChild(portal);
+
+    const adapter = new HostAdapter(document);
+    const glassEls = new Set(adapter.collectSoftGlassTargets().map((t) => t.element));
+    const fadeByEl = new Map(adapter.collectPopupFadeHosts().map((d) => [d.element, d]));
+
+    expect(glassEls.has(parentMenu)).toBe(true);
+    expect(glassEls.has(childSubmenu)).toBe(true);
+    expect(fadeByEl.get(parentMenu)).toMatchObject({ mode: 'self', phase: 'steady' });
+    expect(fadeByEl.get(childSubmenu)).toMatchObject({ mode: 'self', phase: 'steady' });
+
+    // Counter-case: if parentMenu closes (data-closed without data-ending-style), submenu MUST be excluded
+    parentMenu.setAttribute('data-closed', '');
+    const closedGlassEls = new Set(adapter.collectSoftGlassTargets().map((t) => t.element));
+    const closedFadeEls = new Set(adapter.collectPopupFadeHosts().map((d) => d.element));
+    expect(closedGlassEls.has(childSubmenu)).toBe(false);
+    expect(closedFadeEls.has(childSubmenu)).toBe(false);
+  });
 });
