@@ -411,6 +411,7 @@ const themeOpticsPlugin: ApogeePlugin = {
 
     let softGlassEngine: SoftGlassEngine | null = null;
     let ownsEngineRef = false;
+    let lastPointLightPatchKey: string | null = null;
     let regionAEl: HTMLDivElement | null = null;
     let regionAHandle: SurfaceHandle | null = null;
     let lastRegionAFrame: RegionAFrame | null = null;
@@ -485,7 +486,11 @@ const themeOpticsPlugin: ApogeePlugin = {
     const syncEnginePointLight = (resolved: ResolvedPalette) => {
       if (!softGlassEngine || softGlassEngine.isDisposed()) return;
       const patch = buildPointLightPatch(latestCfg, latestAdaptive, resolved);
-      softGlassEngine.updatePointLight(patch);
+      const patchKey = JSON.stringify(patch);
+      if (patchKey !== lastPointLightPatchKey) {
+        lastPointLightPatchKey = patchKey;
+        softGlassEngine.updatePointLight(patch);
+      }
       const shouldSuspend =
         latestCfg.theme.motion === 'off' ||
         latestActivity === 'blurred' ||
@@ -567,7 +572,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
       }
       stampedComposerOuter = parts.outer;
-      if (parts.outer) {
+      if (parts.outer && parts.outer.getAttribute('data-apogee-composer-outer') !== '1') {
         parts.outer.setAttribute('data-apogee-composer-outer', '1');
       }
 
@@ -577,7 +582,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
       }
       stampedComposerFrost = parts.frostOverlay;
-      if (parts.frostOverlay) {
+      if (parts.frostOverlay && parts.frostOverlay.getAttribute('data-apogee-composer-frost') !== '1') {
         parts.frostOverlay.setAttribute('data-apogee-composer-frost', '1');
       }
 
@@ -587,7 +592,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
       }
       stampedComposerSnow = parts.snowOverlay;
-      if (parts.snowOverlay) {
+      if (parts.snowOverlay && parts.snowOverlay.getAttribute('data-apogee-composer-snow') !== '1') {
         parts.snowOverlay.setAttribute('data-apogee-composer-snow', '1');
       }
 
@@ -601,7 +606,10 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
       }
       stampedComposerContextWrapper = nextContextWrapper;
-      if (nextContextWrapper) {
+      if (
+        nextContextWrapper &&
+        nextContextWrapper.getAttribute('data-apogee-composer-context-wrapper') !== '1'
+      ) {
         nextContextWrapper.setAttribute('data-apogee-composer-context-wrapper', '1');
       }
 
@@ -906,9 +914,11 @@ const themeOpticsPlugin: ApogeePlugin = {
       if (ownsEngineRef) {
         ownsEngineRef = false;
         softGlassEngine = null;
+        lastPointLightPatchKey = null;
         releaseSharedSoftGlassEngine(doc);
       } else {
         softGlassEngine = null;
+        lastPointLightPatchKey = null;
       }
     };
 
@@ -917,11 +927,9 @@ const themeOpticsPlugin: ApogeePlugin = {
         detachRegionAResizeObservers();
         return;
       }
-      const candidates = [
-        ctx.host.getSlot('sidebar'),
-        ctx.host.getSlot('titleBar'),
-        ctx.host.getSlot('shell'),
-      ].filter((el): el is HTMLElement => el !== null && el.isConnected);
+      const candidates = ctx.host
+        .getLayoutResizeTargets()
+        .filter((el): el is HTMLElement => el.isConnected);
       if (sameElementList(observedRegionAResizeEls, candidates)) return;
 
       detachRegionAResizeObservers();
@@ -934,10 +942,25 @@ const themeOpticsPlugin: ApogeePlugin = {
         ctx.domHub.observeResize(
           el,
           () => {
+            if (signal.aborted || !latestCfg.wallpaper.enabled) return;
             schedulePrimarySync();
+            softGlassEngine?.notifySurfacePositionChanged();
           },
           ac.signal
         );
+        const onLayoutTransitionSettled = (ev: Event) => {
+          if (ev.target !== el || signal.aborted || !latestCfg.wallpaper.enabled) return;
+          schedulePrimarySync();
+          softGlassEngine?.notifySurfacePositionChanged();
+        };
+        el.addEventListener('transitionend', onLayoutTransitionSettled, {
+          passive: true,
+          signal: ac.signal,
+        });
+        el.addEventListener('transitioncancel', onLayoutTransitionSettled, {
+          passive: true,
+          signal: ac.signal,
+        });
       }
     };
 
@@ -1107,6 +1130,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           if (engine) {
             syncEnginePointLight(resolved);
             engine.setPointLightOccluderRects(occluders);
+            engine.notifySurfacePositionChanged();
           }
         });
       });
@@ -1123,67 +1147,85 @@ const themeOpticsPlugin: ApogeePlugin = {
       const root = targetDoc.documentElement;
       if (!root) return;
 
-      root.setAttribute('data-apogee-active', '1');
-      root.setAttribute('data-apogee-palette', resolved.kind === 'adaptive' ? 'auto' : resolved.id);
-      root.setAttribute('data-apogee-scheme', resolved.scheme);
-      root.setAttribute('data-apogee-surface-role', surfaceRole);
-      root.setAttribute('data-apogee-motion', cfg.theme.motion);
+      const setAttrIfChanged = (name: string, value: string) => {
+        if (root.getAttribute(name) !== value) {
+          root.setAttribute(name, value);
+        }
+      };
+      const removeAttrIfPresent = (name: string) => {
+        if (root.hasAttribute(name)) {
+          root.removeAttribute(name);
+        }
+      };
+      const setPropIfChanged = (prop: string, value: string) => {
+        if (root.style.getPropertyValue(prop) !== value) {
+          root.style.setProperty(prop, value);
+        }
+      };
+
+      setAttrIfChanged('data-apogee-active', '1');
+      setAttrIfChanged('data-apogee-palette', resolved.kind === 'adaptive' ? 'auto' : resolved.id);
+      setAttrIfChanged('data-apogee-scheme', resolved.scheme);
+      setAttrIfChanged('data-apogee-surface-role', surfaceRole);
+      setAttrIfChanged('data-apogee-motion', cfg.theme.motion);
 
       if (stageActive) {
-        root.setAttribute('data-apogee-stage-active', '1');
+        setAttrIfChanged('data-apogee-stage-active', '1');
       } else {
-        root.removeAttribute('data-apogee-stage-active');
+        removeAttrIfPresent('data-apogee-stage-active');
       }
 
       if (surfaceRole === 'sub-panel' && cfg.wallpaper.enabled) {
-        root.setAttribute('data-apogee-stage-passthrough', '1');
+        setAttrIfChanged('data-apogee-stage-passthrough', '1');
       } else {
-        root.removeAttribute('data-apogee-stage-passthrough');
+        removeAttrIfPresent('data-apogee-stage-passthrough');
       }
 
       if (cfg.theme.horizonAura && surfaceRole === 'primary') {
-        root.setAttribute('data-apogee-horizon-aura', '1');
+        setAttrIfChanged('data-apogee-horizon-aura', '1');
       } else {
-        root.removeAttribute('data-apogee-horizon-aura');
+        removeAttrIfPresent('data-apogee-horizon-aura');
       }
 
       if (ambientPaused) {
-        root.setAttribute('data-apogee-ambient-paused', '1');
+        setAttrIfChanged('data-apogee-ambient-paused', '1');
       } else {
-        root.removeAttribute('data-apogee-ambient-paused');
+        removeAttrIfPresent('data-apogee-ambient-paused');
       }
 
       // Apply or clear discrete OKLCH adaptive tokens (never animated via @property).
       if (resolved.kind === 'adaptive') {
         const t = resolved.tokens;
-        root.style.setProperty('--apogee-zone-a', t.zoneA);
-        root.style.setProperty('--apogee-zone-b', t.zoneB);
-        root.style.setProperty('--apogee-bg-elevated', t.elevated);
-        root.style.setProperty('--apogee-ink', t.ink);
-        root.style.setProperty('--apogee-ink-muted', t.inkMuted);
-        root.style.setProperty('--apogee-accent', t.accent);
-        root.style.setProperty('--apogee-on-accent', t.onAccent);
-        root.style.setProperty('--apogee-accent-soft', t.accentSoft);
-        root.style.setProperty('--apogee-hairline', t.hairline);
-        root.style.setProperty('--apogee-hairline-strong', t.hairlineStrong);
-        root.style.setProperty(
+        setPropIfChanged('--apogee-zone-a', t.zoneA);
+        setPropIfChanged('--apogee-zone-b', t.zoneB);
+        setPropIfChanged('--apogee-bg-elevated', t.elevated);
+        setPropIfChanged('--apogee-ink', t.ink);
+        setPropIfChanged('--apogee-ink-muted', t.inkMuted);
+        setPropIfChanged('--apogee-accent', t.accent);
+        setPropIfChanged('--apogee-on-accent', t.onAccent);
+        setPropIfChanged('--apogee-accent-soft', t.accentSoft);
+        setPropIfChanged('--apogee-hairline', t.hairline);
+        setPropIfChanged('--apogee-hairline-strong', t.hairlineStrong);
+        setPropIfChanged(
           '--apogee-top-sheen',
           resolved.scheme === 'light' ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.06)'
         );
-        root.style.setProperty('--apogee-gradient-start', t.gradientStart);
-        root.style.setProperty('--apogee-gradient-end', t.gradientEnd);
+        setPropIfChanged('--apogee-gradient-start', t.gradientStart);
+        setPropIfChanged('--apogee-gradient-end', t.gradientEnd);
       } else {
         for (const prop of ADAPTIVE_CSS_PROPS) {
-          root.style.removeProperty(prop);
+          if (root.style.getPropertyValue(prop) !== '') {
+            root.style.removeProperty(prop);
+          }
         }
       }
 
       // Platform-aware VF typography custom properties
-      root.style.setProperty(
+      setPropIfChanged(
         '--apogee-font-sans',
         buildFontSansStack(cfg.typography.preferVfCjk, isMacPlatform())
       );
-      root.style.setProperty('--apogee-font-mono', buildFontMonoStack(cfg.typography.monoFamily));
+      setPropIfChanged('--apogee-font-mono', buildFontMonoStack(cfg.typography.monoFamily));
     };
 
     const clearRootTokens = (targetDoc: Document) => {
@@ -1225,7 +1267,9 @@ const themeOpticsPlugin: ApogeePlugin = {
         for (const [slotId, surfaceTag] of SURFACE_BINDINGS) {
           const el = ctx.host.getSlot(slotId);
           if (el) {
-            el.setAttribute('data-apogee-surface', surfaceTag);
+            if (el.getAttribute('data-apogee-surface') !== surfaceTag) {
+              el.setAttribute('data-apogee-surface', surfaceTag);
+            }
             stampedSurfaces.add(el);
           }
         }
@@ -1298,17 +1342,33 @@ const themeOpticsPlugin: ApogeePlugin = {
     }
 
     // Observe host theme class/attribute changes on <html> and <body> for instant dark/light flip.
+    // Filter explicitly against merged DomEventHub MutationObserver records so Apogee's own
+    // `data-apogee-palette`/`data-apogee-scheme` or `body` childList mutations never re-trigger loops.
     ctx.domHub.observeMutations(
       html,
       { attributes: true, attributeFilter: ['class', 'data-theme'] },
-      () => applyVisualTargets(latestCfg, latestActivity),
+      (records) => {
+        if (
+          records.some(
+            (r) =>
+              r.type === 'attributes' &&
+              (r.attributeName === 'class' || r.attributeName === 'data-theme')
+          )
+        ) {
+          applyVisualTargets(latestCfg, latestActivity);
+        }
+      },
       signal
     );
     if (doc.body) {
       ctx.domHub.observeMutations(
         doc.body,
         { attributes: true, attributeFilter: ['class'] },
-        () => applyVisualTargets(latestCfg, latestActivity),
+        (records) => {
+          if (records.some((r) => r.type === 'attributes' && r.attributeName === 'class')) {
+            applyVisualTargets(latestCfg, latestActivity);
+          }
+        },
         signal
       );
     }

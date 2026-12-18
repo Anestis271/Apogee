@@ -131,6 +131,7 @@ const MAIN_HEADER_SEL = '[data-main-content-header="true"],[data-main-content-he
 const MAIN_BODY_SEL = '[data-main-content-body="true"],[data-main-content-body]';
 const REGION_B_BODY_SEL = `${MAIN_BODY_SEL},[data-side-panel-body]`;
 const SIDEBAR_NAV_SEL = 'div[role="navigation"].bg-sidebar,nav.bg-sidebar,[role="navigation"].bg-sidebar';
+const SIDEBAR_SPLIT_SEL = tid('sidebar-split');
 const AUX_SPLIT_SEL = tid('aux-pane-split');
 const TITLEBAR_MORE_SEL = tid('titlebar-more-actions');
 const TITLEBAR_TOOLBAR_SEL = tid('pane-titlebar-toolbar');
@@ -439,6 +440,17 @@ function isOpaqueOrNearOpaque(style: CSSStyleDeclaration | null): boolean {
   return parseCssColorAlpha(style.backgroundColor) >= 0.7;
 }
 
+function hasPositiveTransitionDuration(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  for (const part of raw.split(',')) {
+    const n = Number.parseFloat(part.trim());
+    if (Number.isFinite(n) && n > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export class HostAdapter {
   private readonly doc: Document;
   private readonly cache = new Map<HostSlotId, WeakRef<HTMLElement>>();
@@ -630,6 +642,17 @@ export class HostAdapter {
     return null;
   }
 
+  private findLeftSidebarPane(): HTMLElement | null {
+    for (const split of this.doc.querySelectorAll<HTMLElement>(SIDEBAR_SPLIT_SEL)) {
+      if (split.closest(OWNED)) continue;
+      const first = split.firstElementChild;
+      if (first instanceof HTMLElement && !first.closest(OWNED)) {
+        return first;
+      }
+    }
+    return null;
+  }
+
   /**
    * Samples native Antigravity geometry & typography tokens from matched host slots
    * with calibrated fallbacks. Never throws on detached or restricted documents.
@@ -800,9 +823,54 @@ export class HostAdapter {
         sheet.hasAttribute('data-sidebar-closed') &&
         sidebarClosedAttr !== 'false';
 
-      // 1. Measure left sidebar arm width (0 when closed; includes 1px sash to meet .agy-sheet seamlessly).
+      // Inspect animated left sidebar pane (`sidebar-split > :first-child`) for active CSS slide transition.
+      const leftPane = this.findLeftSidebarPane();
+      const leftPaneStyle = leftPane ? this.safeComputedStyle(leftPane) : null;
+      const leftPaneHasTransition =
+        leftPaneStyle !== null &&
+        leftPaneStyle.display !== 'none' &&
+        leftPaneStyle.transitionProperty !== 'none' &&
+        hasPositiveTransitionDuration(leftPaneStyle.transitionDuration);
+      let leftPaneRawWidth: number | null = null;
+      if (leftPane && leftPaneHasTransition) {
+        try {
+          const pr = leftPane.getBoundingClientRect();
+          if (
+            Number.isFinite(pr.width) &&
+            pr.width >= 0 &&
+            Number.isFinite(pr.height) &&
+            pr.height > 0
+          ) {
+            leftPaneRawWidth = pr.width;
+          }
+        } catch {
+          leftPaneRawWidth = null;
+        }
+      }
+
+      // 1. Measure left sidebar arm width (0 when settled closed; tracks live width during active 500ms slide;
+      //    includes 1px sash to meet .agy-sheet seamlessly).
       let sidebarWidth = 0;
-      if (!isSidebarExplicitlyClosed) {
+      if (isSidebarExplicitlyClosed) {
+        if (
+          leftPaneHasTransition &&
+          leftPaneRawWidth !== null &&
+          sheetRect &&
+          sheetRect.left >= 2 &&
+          sheetRect.left < viewportWidth * 0.65 &&
+          Math.abs(sheetRect.left - leftPaneRawWidth) <= 4
+        ) {
+          sidebarWidth = Math.round(sheetRect.left);
+        }
+      } else if (
+        leftPaneHasTransition &&
+        leftPaneRawWidth !== null &&
+        sheetRect &&
+        sheetRect.left < viewportWidth * 0.65 &&
+        Math.abs(sheetRect.left - leftPaneRawWidth) <= 4
+      ) {
+        sidebarWidth = sheetRect.left >= 2 ? Math.round(sheetRect.left) : 0;
+      } else {
         for (const nav of this.doc.querySelectorAll<HTMLElement>(SIDEBAR_NAV_SEL)) {
           if (nav.closest(OWNED)) continue;
           if (!this.isVisibleInTree(nav)) continue;
@@ -1484,6 +1552,42 @@ export class HostAdapter {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Returns deduplicated, non-owned animated split-pane and chrome elements whose resizes shift
+   * Region A (`#apogee-region-a-glass`) and Plane 2 Soft Glass surfaces across the viewport.
+   */
+  getLayoutResizeTargets(): HTMLElement[] {
+    const out = new Set<HTMLElement>();
+    const addSafe = (el: Element | null | undefined) => {
+      if (!(el instanceof HTMLElement)) return;
+      if (!el.isConnected || el.closest(OWNED)) return;
+      out.add(el);
+    };
+    try {
+      let foundSidebarSplit = false;
+      for (const split of this.doc.querySelectorAll<HTMLElement>(SIDEBAR_SPLIT_SEL)) {
+        if (split.closest(OWNED)) continue;
+        foundSidebarSplit = true;
+        addSafe(split.firstElementChild);
+        addSafe(split.lastElementChild);
+      }
+      if (!foundSidebarSplit) {
+        addSafe(this.getSlot('sidebar'));
+      }
+      addSafe(this.findSheetElement());
+      for (const auxSplit of this.doc.querySelectorAll<HTMLElement>(AUX_SPLIT_SEL)) {
+        if (auxSplit.closest(OWNED)) continue;
+        addSafe(auxSplit.firstElementChild);
+        addSafe(auxSplit.lastElementChild);
+      }
+      addSafe(this.getSlot('titleBar'));
+      addSafe(this.getSlot('shell'));
+    } catch {
+      // Ignore query errors on detached documents.
+    }
+    return Array.from(out);
   }
 
   /**

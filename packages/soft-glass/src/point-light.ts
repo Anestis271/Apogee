@@ -27,6 +27,50 @@ export const DEFAULT_POINT_LIGHT_DODGE_Z_INDEX = 2147483009;
 export const DEFAULT_POINT_LIGHT_OVERLAY_Z_INDEX = 2147483010;
 
 const MAX_ANALYTICAL_EXCLUDE_RECTS = 4;
+const MAX_TRANSITION_TRACK_MS = 900;
+
+const TRACKED_TRANSITION_EXACT_PROPS = new Set([
+  'all',
+  'width',
+  'height',
+  'left',
+  'right',
+  'top',
+  'bottom',
+  'margin',
+  'padding',
+  'inset',
+  'transform',
+  '-webkit-transform',
+  'opacity',
+  'visibility',
+  'flex',
+  'grid',
+  'translate',
+  'scale',
+]);
+
+function isTrackedTransitionProperty(propertyName: string | undefined): boolean {
+  if (propertyName === undefined) {
+    return true;
+  }
+  const prop = propertyName.trim().toLowerCase();
+  if (!prop) {
+    return false;
+  }
+  if (TRACKED_TRANSITION_EXACT_PROPS.has(prop)) {
+    return true;
+  }
+  return (
+    prop.startsWith('margin-') ||
+    prop.startsWith('padding-') ||
+    prop.startsWith('inset-') ||
+    prop.startsWith('flex-') ||
+    prop.startsWith('grid-') ||
+    prop.startsWith('min-') ||
+    prop.startsWith('max-')
+  );
+}
 
 export interface PointLightSurfaceDescriptor {
   element: HTMLElement;
@@ -78,6 +122,7 @@ interface ManagedLightSurface {
   clipTop: number;
   clipRight: number;
   clipBottom: number;
+  effectiveOpacity: number;
 }
 
 interface UniformLocations {
@@ -747,7 +792,15 @@ function buildColorLutBytes(
 }
 
 function isClippingOverflow(val: string): boolean {
-  return val === 'auto' || val === 'scroll' || val === 'hidden' || val === 'clip';
+  if (!val) return false;
+  const trimmed = val.trim().toLowerCase();
+  if (!trimmed) return false;
+  if (!trimmed.includes(' ')) {
+    return trimmed === 'auto' || trimmed === 'scroll' || trimmed === 'hidden' || trimmed === 'clip';
+  }
+  return trimmed
+    .split(/\s+/)
+    .some((tok) => tok === 'auto' || tok === 'scroll' || tok === 'hidden' || tok === 'clip');
 }
 
 function boxesOverlap(a: ScreenBox, b: ScreenBox): boolean {
@@ -1082,8 +1135,13 @@ export class GlassPointLightEngine {
 
   private rafId: number | null = null;
   private lastFrameTs = 0;
+  private loopHasPrevFrameTs = false;
   private smoothedFps = 0;
   private visibleLitSurfaces = 0;
+  private activeTransitions = 0;
+  private transitionTrackingActive = false;
+  private transitionTrackUntilTs = 0;
+  private transitionTrackRemainingMs = 0;
   private listenersAttached = false;
   private suspended = false;
   private disposed = false;
@@ -1092,6 +1150,10 @@ export class GlassPointLightEngine {
     if (this.disposed || this.suspended) {
       return;
     }
+    if (this.rafId === null) {
+      this.markAllAncestorsDirty();
+    }
+    this.allGeometryDirty = true;
     this.setCursorInternal(ev.clientX, ev.clientY, true, false);
   };
 
@@ -1099,6 +1161,8 @@ export class GlassPointLightEngine {
     if (this.disposed || this.suspended) {
       return;
     }
+    this.allGeometryDirty = true;
+    this.markAllAncestorsDirty();
     this.setCursorInternal(ev.clientX, ev.clientY, true, false);
   };
 
@@ -1151,6 +1215,42 @@ export class GlassPointLightEngine {
     if (!this.suspended && this.envelope > 0.001 && this.config.enabled) {
       this.ensureLoopRunning();
     }
+  };
+
+  private readonly onTransitionRun = (ev: Event): void => {
+    if (this.disposed) {
+      return;
+    }
+    const prop = (ev as TransitionEvent).propertyName;
+    if (!isTrackedTransitionProperty(prop)) {
+      return;
+    }
+    this.beginTransitionTrack();
+  };
+
+  private readonly onTransitionFinish = (ev: Event): void => {
+    if (this.disposed) {
+      return;
+    }
+    const prop = (ev as TransitionEvent).propertyName;
+    if (!isTrackedTransitionProperty(prop)) {
+      return;
+    }
+    this.endTransitionTrack();
+  };
+
+  private readonly onAnimationStart = (): void => {
+    if (this.disposed) {
+      return;
+    }
+    this.beginTransitionTrack();
+  };
+
+  private readonly onAnimationFinish = (): void => {
+    if (this.disposed) {
+      return;
+    }
+    this.endTransitionTrack();
   };
 
   constructor(
@@ -1317,6 +1417,7 @@ export class GlassPointLightEngine {
     }
     this.suspended = suspended;
     if (suspended) {
+      this.clearTransitionTracking();
       this.stopLoop();
       this.clearOverlay();
       return;
@@ -1371,6 +1472,7 @@ export class GlassPointLightEngine {
         clipTop: 0,
         clipRight: 0,
         clipBottom: 0,
+        effectiveOpacity: 1,
       };
       this.surfaces.set(descriptor.element, managed);
       this.orderDirty = true;
@@ -1400,18 +1502,20 @@ export class GlassPointLightEngine {
       const managed = this.surfaces.get(el);
       if (managed) {
         managed.geometryDirty = true;
+        managed.ancestorsDirty = true;
       } else {
         return;
       }
     } else {
       this.allGeometryDirty = true;
+      this.markAllAncestorsDirty();
     }
 
     if (
       !this.suspended &&
       this.config.enabled &&
-      this.hasCursor &&
-      (this.envelope > 0.001 || this.targetEnvelope > 0)
+      this.surfaces.size > 0 &&
+      (this.envelope > 0.001 || (this.hasCursor && this.targetEnvelope > 0))
     ) {
       if (this.rafId === null && this.envelope > 0.001) {
         this.renderFrame();
@@ -1432,6 +1536,7 @@ export class GlassPointLightEngine {
     this.orderDirty = true;
 
     if (this.surfaces.size === 0) {
+      this.clearTransitionTracking();
       this.stopLoop();
       this.clearOverlay();
     } else if (!this.suspended && this.envelope > 0.002) {
@@ -1463,6 +1568,7 @@ export class GlassPointLightEngine {
     }
 
     if (!this.config.enabled) {
+      this.clearTransitionTracking();
       this.stopLoop();
       this.envelope = 0;
       this.visibleLitSurfaces = 0;
@@ -1532,6 +1638,7 @@ export class GlassPointLightEngine {
       return;
     }
     this.disposed = true;
+    this.clearTransitionTracking();
     this.stopLoop();
     this.removeListeners();
 
@@ -1558,6 +1665,78 @@ export class GlassPointLightEngine {
     this.fallbackCanvas = null;
     this.ctx2dFallback = null;
     this.backend = 'none';
+  }
+
+  private nowMs(): number {
+    const win = this.doc.defaultView ?? globalThis;
+    return win.performance && typeof win.performance.now === 'function'
+      ? win.performance.now()
+      : Date.now();
+  }
+
+  private markAllAncestorsDirty(): void {
+    for (const s of this.surfaces.values()) {
+      s.ancestorsDirty = true;
+    }
+  }
+
+  private clearTransitionTracking(): void {
+    this.activeTransitions = 0;
+    this.transitionTrackingActive = false;
+    this.transitionTrackUntilTs = 0;
+    this.transitionTrackRemainingMs = 0;
+  }
+
+  private beginTransitionTrack(): void {
+    if (this.disposed) {
+      return;
+    }
+    const now = this.nowMs();
+    this.activeTransitions += 1;
+    this.transitionTrackingActive = true;
+    this.transitionTrackUntilTs = Math.max(
+      this.transitionTrackUntilTs,
+      now + MAX_TRANSITION_TRACK_MS
+    );
+    this.transitionTrackRemainingMs = MAX_TRANSITION_TRACK_MS;
+    this.allGeometryDirty = true;
+    this.markAllAncestorsDirty();
+
+    if (
+      !this.suspended &&
+      this.config.enabled &&
+      this.surfaces.size > 0 &&
+      (this.envelope > 0.001 || (this.hasCursor && this.targetEnvelope > 0))
+    ) {
+      this.ensureLoopRunning();
+    }
+  }
+
+  private endTransitionTrack(): void {
+    if (this.disposed) {
+      return;
+    }
+    if (this.activeTransitions > 0) {
+      this.activeTransitions -= 1;
+    }
+    this.allGeometryDirty = true;
+    this.markAllAncestorsDirty();
+
+    if (this.activeTransitions === 0) {
+      this.transitionTrackingActive = false;
+      this.transitionTrackUntilTs = 0;
+      this.transitionTrackRemainingMs = 0;
+    }
+
+    if (
+      !this.suspended &&
+      this.config.enabled &&
+      this.surfaces.size > 0 &&
+      this.envelope > 0.001 &&
+      this.rafId === null
+    ) {
+      this.renderFrame();
+    }
   }
 
   private setCursorInternal(
@@ -1590,6 +1769,10 @@ export class GlassPointLightEngine {
             return;
           }
         }
+        if (!this.transitionTrackingActive) {
+          this.stopLoop();
+          return;
+        }
       }
     }
 
@@ -1612,6 +1795,30 @@ export class GlassPointLightEngine {
       capture: true,
       passive: true,
     });
+    this.doc.addEventListener('transitionrun', this.onTransitionRun, {
+      capture: true,
+      passive: true,
+    });
+    this.doc.addEventListener('transitionend', this.onTransitionFinish, {
+      capture: true,
+      passive: true,
+    });
+    this.doc.addEventListener('transitioncancel', this.onTransitionFinish, {
+      capture: true,
+      passive: true,
+    });
+    this.doc.addEventListener('animationstart', this.onAnimationStart, {
+      capture: true,
+      passive: true,
+    });
+    this.doc.addEventListener('animationend', this.onAnimationFinish, {
+      capture: true,
+      passive: true,
+    });
+    this.doc.addEventListener('animationcancel', this.onAnimationFinish, {
+      capture: true,
+      passive: true,
+    });
     root.addEventListener('pointerenter', this.onPointerEnter, { passive: true });
     root.addEventListener('pointerleave', this.onPointerLeave, { passive: true });
     if (win) {
@@ -1630,6 +1837,12 @@ export class GlassPointLightEngine {
     const win = this.doc.defaultView;
     this.doc.removeEventListener('pointermove', this.onPointerMove);
     this.doc.removeEventListener('scroll', this.onDocumentScroll, true);
+    this.doc.removeEventListener('transitionrun', this.onTransitionRun, true);
+    this.doc.removeEventListener('transitionend', this.onTransitionFinish, true);
+    this.doc.removeEventListener('transitioncancel', this.onTransitionFinish, true);
+    this.doc.removeEventListener('animationstart', this.onAnimationStart, true);
+    this.doc.removeEventListener('animationend', this.onAnimationFinish, true);
+    this.doc.removeEventListener('animationcancel', this.onAnimationFinish, true);
     if (root) {
       root.removeEventListener('pointerenter', this.onPointerEnter);
       root.removeEventListener('pointerleave', this.onPointerLeave);
@@ -2019,46 +2232,93 @@ export class GlassPointLightEngine {
   private refreshSurfaceGeometry(managed: ManagedLightSurface): void {
     const el = managed.element;
     const view = this.doc.defaultView;
+    const needClipAncestors = managed.ancestorsDirty;
+    const ancestors: HTMLElement[] = needClipAncestors ? [] : managed.clipAncestors;
+    let effOpacity = 1;
 
-    if (managed.ancestorsDirty) {
-      const ancestors: HTMLElement[] = [];
-      if (view && typeof view.getComputedStyle === 'function') {
-        let isFixed = false;
-        try {
-          isFixed = view.getComputedStyle(el).position === 'fixed';
-        } catch {
-          isFixed = false;
+    if (view && typeof view.getComputedStyle === 'function') {
+      const HtmlEl = view.HTMLElement ?? HTMLElement;
+      let elCs: CSSStyleDeclaration | null = null;
+      try {
+        elCs = view.getComputedStyle(el);
+      } catch {
+        elCs = null;
+      }
+
+      let isFixed = false;
+      if (elCs) {
+        isFixed = elCs.position === 'fixed';
+        if (
+          elCs.display === 'none' ||
+          elCs.visibility === 'hidden' ||
+          elCs.visibility === 'collapse'
+        ) {
+          effOpacity = 0;
+        } else if (elCs.opacity) {
+          const op = Number.parseFloat(elCs.opacity);
+          if (Number.isFinite(op)) {
+            effOpacity *= clamp(op, 0, 1);
+          }
         }
-        const HtmlEl = view.HTMLElement ?? HTMLElement;
-        let cur: Element | null = getComposedParentElement(el);
-        while (cur && cur !== this.doc.body && cur !== this.doc.documentElement) {
-          if (cur instanceof HtmlEl) {
-            let cs: CSSStyleDeclaration | null = null;
-            try {
-              cs = view.getComputedStyle(cur);
-            } catch {
-              cs = null;
-            }
-            if (cs) {
-              if (!isFixed || isFixedContainingBlock(cs)) {
-                if (
-                  isClippingOverflow(cs.overflowX) ||
-                  isClippingOverflow(cs.overflowY)
-                ) {
-                  ancestors.push(cur);
-                }
-                if (isFixed && isFixedContainingBlock(cs)) {
-                  isFixed = false;
-                }
+      }
+
+      let cur: Element | null = getComposedParentElement(el);
+      while (cur && cur !== this.doc.documentElement) {
+        if (!needClipAncestors && effOpacity <= 0.005) {
+          break;
+        }
+        let cs: CSSStyleDeclaration | null = null;
+        try {
+          cs = view.getComputedStyle(cur);
+        } catch {
+          cs = null;
+        }
+        if (cs) {
+          if (effOpacity > 0.005) {
+            if (
+              cs.display === 'none' ||
+              cs.visibility === 'hidden' ||
+              cs.visibility === 'collapse'
+            ) {
+              effOpacity = 0;
+            } else if (cs.opacity) {
+              const op = Number.parseFloat(cs.opacity);
+              if (Number.isFinite(op)) {
+                effOpacity *= clamp(op, 0, 1);
               }
             }
           }
-          cur = getComposedParentElement(cur);
+          if (
+            needClipAncestors &&
+            cur !== this.doc.body &&
+            cur instanceof HtmlEl &&
+            (!isFixed || isFixedContainingBlock(cs))
+          ) {
+            if (
+              isClippingOverflow(cs.overflowX) ||
+              isClippingOverflow(cs.overflowY) ||
+              isClippingOverflow(cs.overflow)
+            ) {
+              ancestors.push(cur);
+            }
+            if (isFixed && isFixedContainingBlock(cs)) {
+              isFixed = false;
+            }
+          }
         }
+        cur = getComposedParentElement(cur);
       }
-      managed.clipAncestors = ancestors;
+
+      if (needClipAncestors) {
+        managed.clipAncestors = ancestors;
+        managed.ancestorsDirty = false;
+      }
+    } else if (needClipAncestors) {
+      managed.clipAncestors = [];
       managed.ancestorsDirty = false;
     }
+
+    managed.effectiveOpacity = effOpacity <= 0.005 ? 0 : clamp(effOpacity, 0, 1);
 
     const r = el.getBoundingClientRect();
     managed.rectLeft = r.left;
@@ -2105,11 +2365,8 @@ export class GlassPointLightEngine {
     if (typeof raf !== 'function') {
       return;
     }
-    const nowFn = (): number =>
-      win.performance && typeof win.performance.now === 'function'
-        ? win.performance.now()
-        : Date.now();
-    this.lastFrameTs = nowFn();
+    this.lastFrameTs = this.nowMs();
+    this.loopHasPrevFrameTs = false;
 
     const tick = (now: number): void => {
       if (this.disposed || this.suspended || !this.config.enabled) {
@@ -2118,7 +2375,15 @@ export class GlassPointLightEngine {
         return;
       }
 
-      const rawDt = Math.max(0.0005, (now - this.lastFrameTs) / 1000);
+      let frameElapsedMs: number;
+      if (!this.loopHasPrevFrameTs) {
+        this.loopHasPrevFrameTs = true;
+        const diff = now - this.lastFrameTs;
+        frameElapsedMs = diff >= 0 && diff <= 1000 ? diff : 16;
+      } else {
+        frameElapsedMs = Math.max(0, now - this.lastFrameTs);
+      }
+      const rawDt = Math.max(0.0005, frameElapsedMs / 1000);
       const dt = Math.min(rawDt, 0.1);
       this.lastFrameTs = now;
 
@@ -2136,10 +2401,32 @@ export class GlassPointLightEngine {
 
       if (this.envelope <= 0.002 && this.targetEnvelope === 0) {
         this.envelope = 0;
+        this.clearTransitionTracking();
+        this.allGeometryDirty = true;
         this.clearOverlay();
         this.rafId = null;
         this.smoothedFps = 0;
         return;
+      }
+
+      let stillTrackingTransitions = false;
+      if (this.transitionTrackingActive) {
+        this.transitionTrackRemainingMs = Math.max(
+          0,
+          this.transitionTrackRemainingMs - Math.min(frameElapsedMs, 100)
+        );
+        if (
+          this.transitionTrackRemainingMs > 0 &&
+          this.nowMs() < this.transitionTrackUntilTs
+        ) {
+          stillTrackingTransitions = true;
+          this.allGeometryDirty = true;
+          this.markAllAncestorsDirty();
+        } else {
+          this.clearTransitionTracking();
+          this.allGeometryDirty = true;
+          this.markAllAncestorsDirty();
+        }
       }
 
       this.renderFrame();
@@ -2148,13 +2435,17 @@ export class GlassPointLightEngine {
         Math.hypot(this.targetX - this.currentX, this.targetY - this.currentY) < 0.08;
       const envConverged = Math.abs(this.targetEnvelope - this.envelope) < 0.002;
 
-      if (posConverged && envConverged) {
+      if (posConverged && envConverged && !stillTrackingTransitions) {
+        const needsSnapRender =
+          this.currentX !== this.targetX ||
+          this.currentY !== this.targetY ||
+          this.envelope !== this.targetEnvelope;
         this.currentX = this.targetX;
         this.currentY = this.targetY;
         this.envelope = this.targetEnvelope;
         if (this.envelope <= 0.001) {
           this.clearOverlay();
-        } else {
+        } else if (needsSnapRender) {
           this.renderFrame();
         }
         this.rafId = null;
@@ -2245,6 +2536,7 @@ export class GlassPointLightEngine {
       }
 
       if (
+        managed.effectiveOpacity <= 0.005 ||
         managed.rectWidth < 1 ||
         managed.rectHeight < 1 ||
         managed.clipRight - managed.clipLeft < 1 ||
@@ -2474,11 +2766,13 @@ export class GlassPointLightEngine {
     const effectiveDodge =
       this.dodgeLayer !== null ? this.config.volumetricDodge : 0;
 
+    const baseIntensity = this.config.intensity * this.envelope;
+
     gl.uniform2f(uniforms.uViewportSize, this.vpWidth, this.vpHeight);
     gl.uniform2f(uniforms.uLightPos, this.currentX, this.currentY);
     gl.uniform1f(uniforms.uLightZ, this.config.zHeight);
     gl.uniform1f(uniforms.uLightRadius, this.config.radius);
-    gl.uniform1f(uniforms.uIntensity, this.config.intensity * this.envelope);
+    gl.uniform1f(uniforms.uIntensity, baseIntensity);
     gl.uniform1f(uniforms.uBevelSpecular, this.config.bevelSpecular);
     gl.uniform1f(uniforms.uRoughness, this.config.bevelRoughness);
     gl.uniform1f(uniforms.uFrostedScatter, this.config.frostedScatter);
@@ -2533,6 +2827,7 @@ export class GlassPointLightEngine {
       // Non-convex frames (`l-panel`, `hollow-rect`) use localized collimation = 0 so local
       // cursor rays illuminate inner walls and 270-deg reflex fillets crisply without bbox-center dimming.
       gl.uniform1f(uniforms.uCollimation, isNonConvex ? 0.0 : this.config.collimation);
+      gl.uniform1f(uniforms.uIntensity, baseIntensity * managed.effectiveOpacity);
 
       const scY = this.fbHeight - scBotCss;
       gl.scissor(scX, scY, scW, scH);
@@ -2562,8 +2857,8 @@ export class GlassPointLightEngine {
         }
 
         // Upper-card SDF occlusion pass on normal canvas: suppresses lower card's hairline rim & dim
-        // beneath overlapping upper popovers without introducing alpha bleed.
-        if (overlapsLower) {
+        // beneath overlapping upper popovers without introducing alpha bleed (skip while nearly transparent).
+        if (overlapsLower && managed.effectiveOpacity > 0.05) {
           gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
           gl.uniform1i(uniforms.uRenderRole, 2);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
@@ -2679,6 +2974,7 @@ export class GlassPointLightEngine {
       tctx.fillRect(0, 0, buf.width, buf.height);
 
       ctx.save();
+      ctx.globalAlpha = managed.effectiveOpacity;
       ctx.beginPath();
       ctx.rect(
         managed.clipLeft * dpr,

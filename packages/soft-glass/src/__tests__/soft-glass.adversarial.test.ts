@@ -44,10 +44,20 @@ function setViewportSize(width: number, height: number): void {
   Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: height });
 }
 
+interface RecordedDrawCall {
+  renderRole: number;
+  quadRect: [number, number, number, number];
+  intensity: number;
+  scissor: [number, number, number, number] | null;
+  shapeKind: number;
+  collimation: number;
+}
+
 interface RecordedUniformCalls {
   collimationByShapeKind: Array<{ shapeKind: number; collimation: number }>;
   renderRoles: number[];
   scissorClearCount: number;
+  draws?: RecordedDrawCall[];
 }
 
 function installMockWebGL2(recorded: RecordedUniformCalls): () => void {
@@ -66,6 +76,9 @@ function installMockWebGL2(recorded: RecordedUniformCalls): () => void {
     let currentShapeKind = 0;
     let currentRenderRole = 0;
     let currentCollimation = 0;
+    let currentIntensity = 0;
+    let currentQuadRect: [number, number, number, number] = [0, 0, 0, 0];
+    let currentScissor: [number, number, number, number] | null = null;
     let scissorEnabled = false;
     let nextUniformId = 1;
     const uniformNames = new Map<object, string>();
@@ -137,10 +150,15 @@ function installMockWebGL2(recorded: RecordedUniformCalls): () => void {
         if (cap === 0x0c11) scissorEnabled = true;
       }),
       disable: vi.fn((cap: number) => {
-        if (cap === 0x0c11) scissorEnabled = false;
+        if (cap === 0x0c11) {
+          scissorEnabled = false;
+          currentScissor = null;
+        }
       }),
       viewport: vi.fn(),
-      scissor: vi.fn(),
+      scissor: vi.fn((x: number, y: number, w: number, h: number) => {
+        currentScissor = [x, y, w, h];
+      }),
       clearColor: vi.fn(),
       clear: vi.fn(() => {
         if (scissorEnabled) {
@@ -156,9 +174,13 @@ function installMockWebGL2(recorded: RecordedUniformCalls): () => void {
       uniform1f: vi.fn((loc: WebGLUniformLocation | null, val: number) => {
         const name = loc ? uniformNames.get(loc) : undefined;
         if (name === 'uCollimation') currentCollimation = val;
+        if (name === 'uIntensity') currentIntensity = val;
       }),
       uniform2f: vi.fn(),
-      uniform4f: vi.fn(),
+      uniform4f: vi.fn((loc: WebGLUniformLocation | null, x: number, y: number, z: number, w: number) => {
+        const name = loc ? uniformNames.get(loc) : undefined;
+        if (name === 'uQuadRect') currentQuadRect = [x, y, z, w];
+      }),
       uniform4fv: vi.fn(),
       uniform1fv: vi.fn(),
       drawArrays: vi.fn(() => {
@@ -169,6 +191,14 @@ function installMockWebGL2(recorded: RecordedUniformCalls): () => void {
             collimation: currentCollimation,
           });
         }
+        recorded.draws?.push({
+          renderRole: currentRenderRole,
+          quadRect: [...currentQuadRect],
+          intensity: currentIntensity,
+          scissor: currentScissor ? [...currentScissor] : null,
+          shapeKind: currentShapeKind,
+          collimation: currentCollimation,
+        });
       }),
       getExtension: vi.fn(() => ({ loseContext: vi.fn() })),
     };
@@ -576,5 +606,344 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
     standalonePl.setOccluderRects([{ left: 10, top: 10, width: 50, height: 50 }]);
     standalonePl.dispose();
     expect(() => standalonePl.dispose()).not.toThrow();
+  });
+
+  it('tracks position-only layout shifts via CSS transitions/animations, pointer events, and notifySurfacePositionChanged(), ignores irrelevant transitions, and enforces bounded 0 FPS sleep', () => {
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCaf = globalThis.cancelAnimationFrame;
+    let nextRafId = 1;
+    let simNow = 1000;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      rafCallbacks.delete(id);
+    }) as typeof cancelAnimationFrame;
+
+    const stepRaf = (stepMs = 40): boolean => {
+      if (rafCallbacks.size === 0) return false;
+      simNow += stepMs;
+      const batch = Array.from(rafCallbacks.entries());
+      rafCallbacks.clear();
+      for (const [, cb] of batch) cb(simNow);
+      return true;
+    };
+
+    const flushRaf = (maxSteps = 40, stepMs = 40): number => {
+      let ran = 0;
+      while (ran < maxSteps && stepRaf(stepMs)) {
+        ran += 1;
+      }
+      return ran;
+    };
+
+    const dispatchTransition = (target: EventTarget, type: string, propertyName?: string) => {
+      const ev = new Event(type, { bubbles: true });
+      if (propertyName !== undefined) {
+        Object.defineProperty(ev, 'propertyName', { value: propertyName });
+      }
+      target.dispatchEvent(ev);
+    };
+
+    const recorded: RecordedUniformCalls = {
+      collimationByShapeKind: [],
+      renderRoles: [],
+      scissorClearCount: 0,
+      draws: [],
+    };
+    restoreWebGL = installMockWebGL2(recorded);
+
+    let engine: ReturnType<typeof createSoftGlassEngine> | null = null;
+    try {
+      const clipAncestor = document.createElement('div');
+      clipAncestor.style.overflow = 'hidden';
+      mockRect(clipAncestor, { top: 0, left: 0, width: 600, height: 600 });
+
+      const card = document.createElement('div');
+      mockRect(card, { top: 100, left: 100, width: 240, height: 120 });
+      clipAncestor.appendChild(card);
+      document.body.appendChild(clipAncestor);
+
+      engine = createSoftGlassEngine(document);
+      engine.attachSurface(card, { preset: 'ide-dark-card', viewportCulling: false });
+
+      // Initial settled cursor -> 0 FPS idle after immediate render
+      engine.setPointLightCursor(220, 160, true, true);
+      expect(rafCallbacks.size).toBe(0);
+      expect(engine.getPointLightStats().active).toBe(false);
+      expect(engine.getPointLightStats().fps).toBe(0);
+
+      const initialRimDraws = recorded.draws!.filter((d) => d.renderRole === 0);
+      expect(initialRimDraws).toHaveLength(1);
+      expect(initialRimDraws[0].quadRect).toEqual([100, 100, 240, 120]);
+      expect(initialRimDraws[0].scissor).toEqual([100, 900 - 220, 240, 120]);
+
+      // 1. Irrelevant CSS transitions MUST NOT wake the loop
+      for (const prop of ['color', 'background-color', 'border-color']) {
+        dispatchTransition(card, 'transitionrun', prop);
+        expect(rafCallbacks.size).toBe(0);
+        expect(engine.getPointLightStats().active).toBe(false);
+        expect(engine.getPointLightStats().fps).toBe(0);
+      }
+
+      // 2. Position-only horizontal shift + ancestor clip update via notifySurfacePositionChanged()
+      mockRect(card, { top: 100, left: 320, width: 240, height: 120 });
+      mockRect(clipAncestor, { top: 0, left: 0, width: 500, height: 600 });
+      recorded.draws!.length = 0;
+      engine.notifySurfacePositionChanged();
+
+      const notifyDraws = recorded.draws!.filter((d) => d.renderRole === 0);
+      expect(notifyDraws).toHaveLength(1);
+      expect(notifyDraws[0].quadRect).toEqual([320, 100, 240, 120]);
+      // Clipped horizontally by clipAncestor right=500 -> width = 180
+      expect(notifyDraws[0].scissor).toEqual([320, 900 - 220, 180, 120]);
+
+      // 3. Position-only vertical shift + ancestor clip via pointermove
+      mockRect(card, { top: 260, left: 320, width: 240, height: 120 });
+      mockRect(clipAncestor, { top: 0, left: 0, width: 600, height: 340 });
+      recorded.draws!.length = 0;
+      const pm = new Event('pointermove', { bubbles: true }) as PointerEvent;
+      Object.defineProperty(pm, 'clientX', { value: 360 });
+      Object.defineProperty(pm, 'clientY', { value: 290 });
+      document.dispatchEvent(pm);
+      flushRaf(60);
+
+      const pmRim = recorded.draws!.filter((d) => d.renderRole === 0).at(-1)!;
+      expect(pmRim.quadRect).toEqual([320, 260, 240, 120]);
+      // Clipped vertically by clipAncestor bottom=340 -> height = 80
+      expect(pmRim.scissor).toEqual([320, 900 - 340, 240, 80]);
+      expect(engine.getPointLightStats().active).toBe(false);
+      expect(engine.getPointLightStats().fps).toBe(0);
+
+      // 4. Position-only shift via pointerenter on documentElement
+      mockRect(card, { top: 140, left: 200, width: 240, height: 120 });
+      mockRect(clipAncestor, { top: 0, left: 0, width: 600, height: 600 });
+      recorded.draws!.length = 0;
+      const pe = new Event('pointerenter', { bubbles: false }) as PointerEvent;
+      Object.defineProperty(pe, 'clientX', { value: 300 });
+      Object.defineProperty(pe, 'clientY', { value: 200 });
+      document.documentElement.dispatchEvent(pe);
+      flushRaf(60);
+
+      const peRim = recorded.draws!.filter((d) => d.renderRole === 0).at(-1)!;
+      expect(peRim.quadRect).toEqual([200, 140, 240, 120]);
+      expect(peRim.scissor).toEqual([200, 900 - 260, 240, 120]);
+      expect(engine.getPointLightStats().active).toBe(false);
+
+      // 5. Layout CSS transition lifecycle: transitionrun -> mid-shift -> transitionend -> 0 FPS
+      dispatchTransition(card, 'transitionrun', 'left');
+      expect(rafCallbacks.size).toBe(1);
+      expect(engine.getPointLightStats().active).toBe(true);
+
+      mockRect(card, { top: 140, left: 260, width: 240, height: 120 });
+      recorded.draws!.length = 0;
+      stepRaf(40);
+      expect(recorded.draws!.filter((d) => d.renderRole === 0).at(-1)!.quadRect).toEqual([260, 140, 240, 120]);
+      expect(engine.getPointLightStats().active).toBe(true);
+
+      mockRect(card, { top: 140, left: 310, width: 240, height: 120 });
+      recorded.draws!.length = 0;
+      dispatchTransition(card, 'transitionend', 'left');
+      flushRaf(10);
+      expect(recorded.draws!.filter((d) => d.renderRole === 0).at(-1)!.quadRect).toEqual([310, 140, 240, 120]);
+      expect(engine.getPointLightStats().active).toBe(false);
+      expect(engine.getPointLightStats().fps).toBe(0);
+
+      // transitioncancel also settles geometry & stops loop
+      dispatchTransition(card, 'transitionrun', 'transform');
+      expect(engine.getPointLightStats().active).toBe(true);
+      mockRect(card, { top: 160, left: 310, width: 240, height: 120 });
+      recorded.draws!.length = 0;
+      dispatchTransition(card, 'transitioncancel', 'transform');
+      flushRaf(10);
+      expect(recorded.draws!.filter((d) => d.renderRole === 0).at(-1)!.quadRect).toEqual([310, 160, 240, 120]);
+      expect(engine.getPointLightStats().active).toBe(false);
+
+      // animationstart -> animationend -> animationcancel
+      card.dispatchEvent(new Event('animationstart', { bubbles: true }));
+      expect(engine.getPointLightStats().active).toBe(true);
+      mockRect(card, { top: 180, left: 330, width: 240, height: 120 });
+      recorded.draws!.length = 0;
+      card.dispatchEvent(new Event('animationend', { bubbles: true }));
+      flushRaf(10);
+      expect(recorded.draws!.filter((d) => d.renderRole === 0).at(-1)!.quadRect).toEqual([330, 180, 240, 120]);
+      expect(engine.getPointLightStats().active).toBe(false);
+
+      card.dispatchEvent(new Event('animationstart', { bubbles: true }));
+      mockRect(card, { top: 190, left: 340, width: 240, height: 120 });
+      recorded.draws!.length = 0;
+      card.dispatchEvent(new Event('animationcancel', { bubbles: true }));
+      flushRaf(10);
+      expect(recorded.draws!.filter((d) => d.renderRole === 0).at(-1)!.quadRect).toEqual([340, 190, 240, 120]);
+      expect(engine.getPointLightStats().active).toBe(false);
+
+      // 6. Bounded 0 FPS sleep guarantee: orphaned transitionrun / animationstart NEVER receiving end/cancel
+      dispatchTransition(card, 'transitionrun', 'left');
+      // Unrelated color transitionend must not cancel it early, nor leave it stuck forever
+      dispatchTransition(card, 'transitionend', 'color');
+      expect(engine.getPointLightStats().active).toBe(true);
+
+      const framesForTransition = flushRaf(40, 40);
+      expect(framesForTransition).toBeLessThan(40);
+      expect(engine.getPointLightStats().active).toBe(false);
+      expect(engine.getPointLightStats().fps).toBe(0);
+
+      card.dispatchEvent(new Event('animationstart', { bubbles: true }));
+      expect(engine.getPointLightStats().active).toBe(true);
+      const framesForAnimation = flushRaf(40, 40);
+      expect(framesForAnimation).toBeLessThan(40);
+      expect(engine.getPointLightStats().active).toBe(false);
+      expect(engine.getPointLightStats().fps).toBe(0);
+    } finally {
+      engine?.dispose();
+      rafCallbacks.clear();
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCaf;
+    }
+  });
+
+  it('suppresses WebGL2 draws & hard occlusion for opacity:0 / visibility:hidden|collapse / hidden ancestors, scales uIntensity proportionally, and removes all listeners on dispose()', () => {
+    const recorded: RecordedUniformCalls = {
+      collimationByShapeKind: [],
+      renderRoles: [],
+      scissorClearCount: 0,
+      draws: [],
+    };
+    restoreWebGL = installMockWebGL2(recorded);
+
+    const lower = document.createElement('div');
+    lower.style.position = 'relative';
+    lower.style.zIndex = '1';
+    mockRect(lower, { top: 100, left: 100, width: 400, height: 300 });
+
+    const upperParent = document.createElement('div');
+    upperParent.style.position = 'relative';
+    upperParent.style.zIndex = '20';
+    const upper = document.createElement('div');
+    mockRect(upper, { top: 120, left: 120, width: 300, height: 200 });
+    upperParent.appendChild(upper);
+
+    const shadowHost = document.createElement('div');
+    shadowHost.style.position = 'relative';
+    shadowHost.style.zIndex = '30';
+    const sr = shadowHost.attachShadow({ mode: 'open' });
+    const shadowCard = document.createElement('div');
+    mockRect(shadowCard, { top: 140, left: 140, width: 220, height: 140 });
+    sr.appendChild(shadowCard);
+
+    document.body.append(lower, upperParent, shadowHost);
+
+    const engine = createSoftGlassEngine(document);
+    engine.attachSurface(lower, { preset: 'ide-dark-card', viewportCulling: false });
+    engine.attachSurface(upper, { preset: 'ide-dark-card', viewportCulling: false });
+    engine.attachSurface(shadowCard, { preset: 'ide-dark-card', viewportCulling: false });
+
+    // Baseline all visible: upper & shadowCard emit occlusion (uRenderRole === 2) + intensity at 1.0
+    shadowHost.style.opacity = '0'; // keep shadowCard hidden while testing upper baseline
+    engine.setPointLightCursor(250, 200, true, true);
+
+    const upperFullRim = recorded.draws!.find(
+      (d) => d.renderRole === 0 && d.quadRect[0] === 120
+    );
+    const upperFullDodge = recorded.draws!.find(
+      (d) => d.renderRole === 1 && d.quadRect[0] === 120
+    );
+    expect(upperFullRim).toBeDefined();
+    expect(upperFullDodge).toBeDefined();
+    expect(recorded.draws!.some((d) => d.renderRole === 2 && d.quadRect[0] === 120)).toBe(true);
+    // Shadow host opacity: 0 -> zero draw calls & zero occlusion for shadowCard
+    expect(recorded.draws!.some((d) => d.quadRect[0] === 140)).toBe(false);
+
+    // 1. Fractional opacity 0.4 scales uIntensity proportionally in both rim & dodge layers
+    upper.style.opacity = '0.4';
+    recorded.draws!.length = 0;
+    engine.notifySurfacePositionChanged(upper);
+    const upperFracRim = recorded.draws!.find((d) => d.renderRole === 0 && d.quadRect[0] === 120);
+    const upperFracDodge = recorded.draws!.find((d) => d.renderRole === 1 && d.quadRect[0] === 120);
+    expect(upperFracRim).toBeDefined();
+    expect(upperFracDodge).toBeDefined();
+    expect(upperFracRim!.intensity).toBeCloseTo(upperFullRim!.intensity * 0.4, 4);
+    expect(upperFracDodge!.intensity).toBeCloseTo(upperFullDodge!.intensity * 0.4, 4);
+
+    // Near-transparent opacity 0.03 (> 0.005, <= 0.05): still draws proportionally, skips hard occlusion uRenderRole === 2
+    upper.style.opacity = '0.03';
+    recorded.draws!.length = 0;
+    engine.notifySurfacePositionChanged(upper);
+    const upperFaintRim = recorded.draws!.find((d) => d.renderRole === 0 && d.quadRect[0] === 120);
+    expect(upperFaintRim).toBeDefined();
+    expect(upperFaintRim!.intensity).toBeCloseTo(upperFullRim!.intensity * 0.03, 4);
+    expect(recorded.draws!.some((d) => d.renderRole === 2)).toBe(false);
+
+    // 2. Invisible surface states emit zero draw calls and zero uRenderRole === 2 occlusion
+    const assertUpperSuppressed = () => {
+      recorded.draws!.length = 0;
+      engine.notifySurfacePositionChanged();
+      expect(recorded.draws!.some((d) => d.quadRect[0] === 120)).toBe(false);
+      expect(recorded.draws!.some((d) => d.renderRole === 2)).toBe(false);
+      expect(engine.getPointLightStats().visibleLitSurfaces).toBe(1);
+    };
+
+    upper.style.opacity = '0';
+    assertUpperSuppressed();
+
+    upper.style.opacity = '1';
+    upper.style.visibility = 'hidden';
+    assertUpperSuppressed();
+
+    upper.style.visibility = 'collapse';
+    assertUpperSuppressed();
+
+    upper.style.visibility = 'visible';
+    upperParent.style.opacity = '0';
+    assertUpperSuppressed();
+
+    // 3. Zero-residue listener removal on dispose()
+    const docRemoveSpy = vi.spyOn(document, 'removeEventListener');
+    const rootRemoveSpy = vi.spyOn(document.documentElement, 'removeEventListener');
+    const winRemoveSpy = vi.spyOn(window, 'removeEventListener');
+
+    engine.dispose();
+
+    const docRemovedTypes = docRemoveSpy.mock.calls.map((c) => `${String(c[0])}:${String(c[2] ?? false)}`);
+    expect(docRemovedTypes).toContain('pointermove:false');
+    expect(docRemovedTypes).toContain('scroll:true');
+    expect(docRemovedTypes).toContain('transitionrun:true');
+    expect(docRemovedTypes).toContain('transitionend:true');
+    expect(docRemovedTypes).toContain('transitioncancel:true');
+    expect(docRemovedTypes).toContain('animationstart:true');
+    expect(docRemovedTypes).toContain('animationend:true');
+    expect(docRemovedTypes).toContain('animationcancel:true');
+    expect(rootRemoveSpy.mock.calls.map((c) => c[0])).toEqual(
+      expect.arrayContaining(['pointerenter', 'pointerleave'])
+    );
+    expect(winRemoveSpy.mock.calls.map((c) => c[0])).toEqual(
+      expect.arrayContaining(['mouseout', 'blur', 'resize'])
+    );
+
+    // Subsequent events post-dispose must cause zero errors and zero DOM/listener activity
+    const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame');
+    for (const [target, type] of [
+      [document, 'pointermove'],
+      [document, 'scroll'],
+      [upper, 'transitionrun'],
+      [upper, 'transitionend'],
+      [upper, 'transitioncancel'],
+      [upper, 'animationstart'],
+      [upper, 'animationend'],
+      [upper, 'animationcancel'],
+      [document.documentElement, 'pointerenter'],
+      [document.documentElement, 'pointerleave'],
+      [window, 'mouseout'],
+      [window, 'blur'],
+      [window, 'resize'],
+    ] as const) {
+      expect(() => target.dispatchEvent(new Event(type, { bubbles: true }))).not.toThrow();
+    }
+    expect(rafSpy).not.toHaveBeenCalled();
+    expect(document.body.querySelectorAll('canvas')).toHaveLength(0);
   });
 });

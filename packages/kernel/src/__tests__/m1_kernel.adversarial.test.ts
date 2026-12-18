@@ -1028,6 +1028,153 @@ describe('Schema v3 Adversarial: HostAdapter Edge Cases & GatewayModuleLoader Cr
     expect(targets).not.toContain(ownedProjectHeader);
   });
 
+  it('getLayoutResizeTargets() returns deduplicated non-owned animated split panes, sheet, titleBar, and shell while excluding OWNED elements', () => {
+    const shell = document.createElement('div');
+    shell.className = 'agy-shell';
+
+    const sidebarSplit = document.createElement('div');
+    sidebarSplit.setAttribute('data-testid', 'sidebar-split');
+    const leftPane = document.createElement('aside');
+    const sash = document.createElement('div');
+    const sheet = document.createElement('div');
+    sheet.className = 'agy-sheet';
+    sidebarSplit.append(leftPane, sash, sheet);
+
+    const header = document.createElement('div');
+    header.setAttribute('data-main-content-header', 'true');
+
+    // aux-pane-split shares `sheet` as firstElementChild and has an owned trap as lastElementChild
+    const auxSplit = document.createElement('div');
+    auxSplit.setAttribute('data-testid', 'aux-pane-split');
+    const auxPane = document.createElement('aside');
+    const ownedAuxTrap = document.createElement('div');
+    ownedAuxTrap.setAttribute('data-apogee-owned', '1');
+    // Put auxPane as a real split with 2 children first, plus test owned exclusion separately
+    auxSplit.append(sheet, auxPane);
+
+    const ownedSplitTrap = document.createElement('div');
+    ownedSplitTrap.id = 'apogee-stage-root';
+    const fakeSplit = document.createElement('div');
+    fakeSplit.setAttribute('data-testid', 'sidebar-split');
+    const fakeChildA = document.createElement('div');
+    const fakeChildB = document.createElement('div');
+    fakeSplit.append(fakeChildA, fakeChildB);
+    const ownedAuxSplit = document.createElement('div');
+    ownedAuxSplit.setAttribute('data-testid', 'aux-pane-split');
+    const ownedAuxChild = document.createElement('div');
+    ownedAuxSplit.appendChild(ownedAuxChild);
+    ownedSplitTrap.append(fakeSplit, ownedAuxSplit);
+
+    // Also place an owned direct child inside a non-owned aux-pane-split
+    const secondAuxSplit = document.createElement('div');
+    secondAuxSplit.setAttribute('data-testid', 'aux-pane-split');
+    const realSecondPane = document.createElement('div');
+    secondAuxSplit.append(realSecondPane, ownedAuxTrap);
+
+    shell.append(sidebarSplit, header, auxSplit, secondAuxSplit);
+    document.body.append(shell, ownedSplitTrap);
+
+    const adapter = new HostAdapter(document);
+    const targets = adapter.getLayoutResizeTargets();
+
+    // Must contain leftPane, sheet (deduplicated!), auxPane, realSecondPane, header, shell
+    expect(targets).toContain(leftPane);
+    expect(targets).toContain(sheet);
+    expect(targets).toContain(auxPane);
+    expect(targets).toContain(realSecondPane);
+    expect(targets).toContain(header);
+    expect(targets).toContain(shell);
+    expect(new Set(targets).size).toBe(targets.length);
+    expect(targets.filter((el) => el === sheet)).toHaveLength(1);
+
+    // Strictly excludes every Apogee-owned node
+    expect(targets).not.toContain(ownedAuxTrap);
+    expect(targets).not.toContain(ownedSplitTrap);
+    expect(targets).not.toContain(fakeChildA);
+    expect(targets).not.toContain(fakeChildB);
+    expect(targets).not.toContain(ownedAuxChild);
+
+    // When no non-owned sidebar-split exists, falls back to non-owned sidebar slot while still ignoring owned split
+    sidebarSplit.remove();
+    const fallbackSidebar = document.createElement('aside');
+    fallbackSidebar.className = 'part sidebar';
+    shell.appendChild(fallbackSidebar);
+    adapter.invalidateCache();
+
+    const fallbackTargets = adapter.getLayoutResizeTargets();
+    expect(fallbackTargets).toContain(fallbackSidebar);
+    expect(fallbackTargets).not.toContain(fakeChildA);
+    expect(fallbackTargets).not.toContain(fakeChildB);
+  });
+
+  it('measureRegionAFrame() under data-sidebar-closed collapses to 0 when settled or un-animated and tracks live animated width during active CSS transition', () => {
+    setViewportSize(1600, 900);
+
+    const insetShell = document.createElement('div');
+    insetShell.className = 'agy-inset-shell';
+    insetShell.style.setProperty('--card-radius', '12px');
+
+    const sidebarSplit = document.createElement('div');
+    sidebarSplit.setAttribute('data-testid', 'sidebar-split');
+    const leftPane = document.createElement('div');
+    const sheet = document.createElement('div');
+    sheet.className = 'agy-sheet';
+    sheet.setAttribute('data-sidebar-closed', '');
+
+    const header = document.createElement('div');
+    header.setAttribute('data-main-content-header', 'true');
+    mockRect(header, { top: 0, left: 200, width: 1400, height: 46 });
+    sheet.appendChild(header);
+
+    sidebarSplit.append(leftPane, sheet);
+    insetShell.appendChild(sidebarSplit);
+    document.body.appendChild(insetShell);
+
+    const adapter = new HostAdapter(document);
+
+    // 1. Active CSS transition matching sheetRect.left >= 2 -> tracks live Math.round(sheetRect.left)
+    leftPane.style.transitionProperty = 'width';
+    leftPane.style.transitionDuration = '0.5s';
+    mockRect(leftPane, { top: 0, left: 0, width: 184, height: 900 });
+    mockRect(sheet, { top: 0, left: 185.6, width: 1414.4, height: 900 });
+    expect(adapter.measureRegionAFrame()?.sidebarWidth).toBe(186);
+
+    // Also supports millisecond duration (e.g. 500ms)
+    leftPane.style.transitionDuration = '500ms';
+    mockRect(leftPane, { top: 0, left: 0, width: 140, height: 900 });
+    mockRect(sheet, { top: 0, left: 141.2, width: 1458.8, height: 900 });
+    expect(adapter.measureRegionAFrame()?.sidebarWidth).toBe(141);
+
+    // 2. Settled closed (sheetRect.left < 2) even with positive transitionDuration -> 0
+    mockRect(leftPane, { top: 0, left: 0, width: 0.5, height: 900 });
+    mockRect(sheet, { top: 0, left: 1.5, width: 1598.5, height: 900 });
+    expect(adapter.measureRegionAFrame()?.sidebarWidth).toBe(0);
+
+    // 3. No CSS transition configured (0s, empty, or transitionProperty: none) -> 0 even if sheetRect.left >= 2
+    mockRect(leftPane, { top: 0, left: 0, width: 200, height: 900 });
+    mockRect(sheet, { top: 0, left: 200, width: 1400, height: 900 });
+
+    leftPane.style.transitionDuration = '0s';
+    expect(adapter.measureRegionAFrame()?.sidebarWidth).toBe(0);
+
+    leftPane.style.transitionDuration = '';
+    expect(adapter.measureRegionAFrame()?.sidebarWidth).toBe(0);
+
+    leftPane.style.transitionDuration = '0.5s';
+    leftPane.style.transitionProperty = 'none';
+    expect(adapter.measureRegionAFrame()?.sidebarWidth).toBe(0);
+
+    // 4. Left pane width mismatch > 4px or hidden left pane -> 0
+    leftPane.style.transitionProperty = 'width';
+    mockRect(leftPane, { top: 0, left: 0, width: 10, height: 900 });
+    mockRect(sheet, { top: 0, left: 200, width: 1400, height: 900 });
+    expect(adapter.measureRegionAFrame()?.sidebarWidth).toBe(0);
+
+    mockRect(leftPane, { top: 0, left: 0, width: 200, height: 900 });
+    leftPane.style.display = 'none';
+    expect(adapter.measureRegionAFrame()?.sidebarWidth).toBe(0);
+  });
+
   it('GatewayModuleLoader falls back to ?token= simple GET when X-Apogee-Token CORS preflight fails, handles self-cycles, and cleans in-flight blobs after dispose()', async () => {
     const calls: Array<{ url: string; hasTokenHeader: boolean }> = [];
     const createdUrls: string[] = [];

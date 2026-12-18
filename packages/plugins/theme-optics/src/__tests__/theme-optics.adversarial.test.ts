@@ -897,4 +897,184 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     expect(dom.composerOuter.style.getPropertyValue('--apogee-composer-card-offset-top')).toBe('');
     expect(overviewCard.getAttribute('data-apogee-glass-attached')).toBeNull();
   });
+
+  it('8. syncs Region A & notifies SoftGlassEngine on sidebar-split/aux-pane-split resize & transitionend/transitioncancel without feedback loops, and removes all listeners on abort', async () => {
+    const origResizeObserver = globalThis.ResizeObserver;
+    const observedEls = new Set<Element>();
+    const unobservedEls: Element[] = [];
+    const roCallbacks: ResizeObserverCallback[] = [];
+
+    class MockResizeObserver implements ResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        roCallbacks.push(cb);
+      }
+      observe(target: Element): void {
+        observedEls.add(target);
+      }
+      unobserve(target: Element): void {
+        observedEls.delete(target);
+        unobservedEls.push(target);
+      }
+      disconnect(): void {
+        observedEls.clear();
+      }
+    }
+
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+
+      // Wrap sidebarNav + sheet inside [data-testid="sidebar-split"] and add [data-testid="aux-pane-split"]
+      const sidebarSplit = document.createElement('div');
+      sidebarSplit.setAttribute('data-testid', 'sidebar-split');
+      const leftPane = document.createElement('div');
+      leftPane.appendChild(dom.sidebarNav);
+      mockRect(leftPane, { top: 0, left: 0, width: 315, height: 1002 });
+
+      const auxSplit = document.createElement('div');
+      auxSplit.setAttribute('data-testid', 'aux-pane-split');
+      const auxMain = document.createElement('div');
+      const auxPane = document.createElement('aside');
+      mockRect(auxMain, { top: 46, left: 316, width: 1295, height: 956 });
+      mockRect(auxPane, { top: 46, left: 1611, width: 300, height: 956 });
+      auxMain.append(dom.convView, dom.composerOuter);
+      auxSplit.append(auxMain, auxPane);
+      dom.mainBody.replaceChildren(auxSplit);
+
+      dom.insetShell.replaceChildren(sidebarSplit);
+      sidebarSplit.append(leftPane, dom.sheet);
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+
+      const leftRemoveSpy = vi.spyOn(leftPane, 'removeEventListener');
+      const auxRemoveSpy = vi.spyOn(auxPane, 'removeEventListener');
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(20);
+      await Promise.resolve();
+      await Promise.resolve();
+      raf!.flushAll(20);
+
+      // Must settle cleanly with zero runaway rAF loop
+      expect(raf!.pendingCount()).toBe(0);
+      expect(observedEls.has(leftPane)).toBe(true);
+      expect(observedEls.has(auxPane)).toBe(true);
+      expect(observedEls.has(dom.sheet)).toBe(true);
+
+      const engine = getSharedSoftGlassEngine(document);
+      const notifySpy = vi.spyOn(engine, 'notifySurfacePositionChanged');
+      const regionA = document.getElementById(REGION_A_GLASS_ID)!;
+      expect(regionA.style.height).toBe('1002px');
+
+      try {
+        // 1. ResizeObserver firing on leftPane (sidebar-split child) resizes Region A & notifies SoftGlassEngine
+        mockRect(leftPane, { top: 0, left: 0, width: 240, height: 1002 });
+        mockRect(dom.sidebarNav, { top: 0, left: 0, width: 240, height: 1002 });
+        mockRect(dom.sheet, { top: 0, left: 241, width: 1670, height: 1002 });
+        mockRect(dom.header, { top: 0, left: 241, width: 1670, height: 46 });
+
+        notifySpy.mockClear();
+        for (const cb of roCallbacks) {
+          cb([{ target: leftPane } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        }
+        const resizeFlushes = raf!.flushAll(20);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(raf!.pendingCount()).toBe(0);
+        expect(resizeFlushes).toBeLessThan(10);
+        expect(notifySpy).toHaveBeenCalled();
+
+        // 2. ResizeObserver firing on auxPane (aux-pane-split child) notifies SoftGlassEngine without looping
+        notifySpy.mockClear();
+        mockRect(auxPane, { top: 46, left: 1511, width: 400, height: 956 });
+        for (const cb of roCallbacks) {
+          cb([{ target: auxPane } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        }
+        const auxFlushes = raf!.flushAll(20);
+        await Promise.resolve();
+        expect(raf!.pendingCount()).toBe(0);
+        expect(auxFlushes).toBeLessThan(10);
+        expect(notifySpy).toHaveBeenCalled();
+
+        // 3. Bubbling transitionend from a child inside leftPane MUST NOT trigger layout resync
+        notifySpy.mockClear();
+        dom.sidebarNav.dispatchEvent(new Event('transitionend', { bubbles: true }));
+        expect(raf!.pendingCount()).toBe(0);
+        expect(notifySpy).not.toHaveBeenCalled();
+
+        // 4. transitionend on observed leftPane closes sidebar -> resyncs Region A to 46px & notifies SoftGlassEngine
+        dom.sheet.setAttribute('data-sidebar-closed', '');
+        mockRect(leftPane, { top: 0, left: 0, width: 0, height: 1002 });
+        mockRect(dom.sheet, { top: 0, left: 0, width: 1911, height: 1002 });
+        mockRect(dom.header, { top: 0, left: 0, width: 1911, height: 46 });
+
+        notifySpy.mockClear();
+        leftPane.dispatchEvent(new Event('transitionend', { bubbles: true }));
+        raf!.flushAll(20);
+        await Promise.resolve();
+        await Promise.resolve();
+        raf!.flushAll(20);
+        await Promise.resolve();
+        expect(raf!.pendingCount()).toBe(0);
+        expect(notifySpy).toHaveBeenCalled();
+        expect(regionA.style.height).toBe('46px');
+
+        // 5. transitioncancel on observed auxPane while sidebar re-opens -> resyncs Region A to 1002px & notifies SoftGlassEngine
+        dom.sheet.removeAttribute('data-sidebar-closed');
+        mockRect(leftPane, { top: 0, left: 0, width: 315, height: 1002 });
+        mockRect(dom.sidebarNav, { top: 0, left: 0, width: 315, height: 1002 });
+        mockRect(dom.sheet, { top: 0, left: 316, width: 1595, height: 1002 });
+        mockRect(dom.header, { top: 0, left: 316, width: 1595, height: 46 });
+
+        notifySpy.mockClear();
+        auxPane.dispatchEvent(new Event('transitioncancel', { bubbles: true }));
+        raf!.flushAll(20);
+        await Promise.resolve();
+        await Promise.resolve();
+        raf!.flushAll(20);
+        await Promise.resolve();
+        expect(raf!.pendingCount()).toBe(0);
+        expect(notifySpy).toHaveBeenCalled();
+        expect(regionA.style.height).toBe('1002px');
+
+        // 6. Abort cleans up all resize & transition listeners with zero residue
+        notifySpy.mockClear();
+        unobservedEls.length = 0;
+        ac.abort();
+
+        expect(unobservedEls).toContain(leftPane);
+        expect(unobservedEls).toContain(auxPane);
+        expect(observedEls.has(leftPane)).toBe(false);
+        expect(observedEls.has(auxPane)).toBe(false);
+        expect(leftRemoveSpy.mock.calls.map((c) => c[0])).toEqual(
+          expect.arrayContaining(['transitionend', 'transitioncancel'])
+        );
+        expect(auxRemoveSpy.mock.calls.map((c) => c[0])).toEqual(
+          expect.arrayContaining(['transitionend', 'transitioncancel'])
+        );
+
+        // Post-abort resize/transition events must cause zero callbacks & zero rAF work
+        for (const cb of roCallbacks) {
+          cb([{ target: leftPane } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        }
+        leftPane.dispatchEvent(new Event('transitionend', { bubbles: true }));
+        leftPane.dispatchEvent(new Event('transitioncancel', { bubbles: true }));
+        auxPane.dispatchEvent(new Event('transitionend', { bubbles: true }));
+        auxPane.dispatchEvent(new Event('transitioncancel', { bubbles: true }));
+        raf!.flushAll(10);
+        expect(notifySpy).not.toHaveBeenCalled();
+        expect(raf!.pendingCount()).toBe(0);
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+    } finally {
+      globalThis.ResizeObserver = origResizeObserver;
+    }
+  });
 });
