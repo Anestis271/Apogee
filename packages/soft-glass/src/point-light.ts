@@ -617,12 +617,17 @@ void main() {
   float intEnv = pow(uInt, 2.65) * uFrostedScatter;
 
   // 2. Collimated directional rim vector:
-  //    - Convex rect cards: cardCenter -> lightPos collimates light across the entire facing edge
-  //      and wraps gracefully around both adjacent squircle corners.
-  //    - Non-convex frames (l-panel / hollow-rect): host sets uCollimation = 0.0 so pure local
-  //      rays illuminate the entire sidebar inner edge, titlebar bottom edge, and 270-deg fillet!
-  vec2 cardCenter = uQuadRect.xy + uQuadRect.zw * 0.5;
-  vec2 cToLight = uLightPos - cardCenter;
+  //    - Convex rect cards: project cardCenter onto the rect's medial axis (clamped within
+  //      halfSize - min(halfSize.x, halfSize.y)) so 1:1 square cards match cardCenter verbatim
+  //      while wide/tall bars (960x80 composer, 766x40 bubbles, 340x800 console) keep the rim
+  //      hotspot locked directly under the cursor along straight edges and wrap smoothly at corners.
+  //    - Non-convex frames (l-panel / hollow-rect) & open-edge bars: host sets uCollimation = 0.0
+  //      so pure local rays illuminate inner walls and 270-deg reflex fillets crisply.
+  vec2 halfSize = uQuadRect.zw * 0.5;
+  vec2 cardCenter = uQuadRect.xy + halfSize;
+  vec2 excessHalf = max(vec2(0.0), halfSize - vec2(min(halfSize.x, halfSize.y)));
+  vec2 localCenter = cardCenter + clamp(uLightPos - cardCenter, -excessHalf, excessHalf);
+  vec2 cToLight = uLightPos - localCenter;
   vec2 effDir2D = toLight2D + uCollimation * cToLight;
   float effLen = length(effDir2D);
   vec2 uEff = effLen > 1e-4 ? (effDir2D / effLen) : vec2(0.0);

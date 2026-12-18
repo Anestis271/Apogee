@@ -6559,4 +6559,603 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       }
     }
   });
+
+  it('projects cardCenter onto the medial axis for wide/tall vs square rects, preserves corner wrap, locks uCollimation=0.8 on closed rects and 0.0 on non-convex/open-edge surfaces, with zero ESSL struct-ternary violations', () => {
+    expect(DEFAULT_POINT_LIGHT_CONFIG.collimation).toBe(0.8);
+
+    const recorded: RecordedUniformCalls = {
+      collimationByShapeKind: [],
+      renderRoles: [],
+      scissorClearCount: 0,
+      draws: [],
+      shaderSources: [],
+    };
+    restoreWebGL = installMockWebGL2(recorded);
+
+    interface TestRect {
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+    }
+
+    const squareRect: TestRect = { left: 200, top: 150, width: 410, height: 410 };
+    const composerRect: TestRect = { left: 240, top: 760, width: 960, height: 80 };
+    const bubbleRect: TestRect = { left: 320, top: 300, width: 766, height: 40 };
+    const consoleRect: TestRect = { left: 1060, top: 48, width: 340, height: 800 };
+    const lPanelRect: TestRect = { left: 0, top: 0, width: 1440, height: 900 };
+    const hollowRect: TestRect = { left: 400, top: 200, width: 400, height: 300 };
+    const openTopRect: TestRect = { left: 300, top: 100, width: 500, height: 48 };
+    const openSidesRect: TestRect = { left: 310, top: 580, width: 520, height: 64 };
+
+    const mountSurface = (rect: TestRect): HTMLDivElement => {
+      const el = document.createElement('div');
+      mockRect(el, rect);
+      document.body.appendChild(el);
+      return el;
+    };
+
+    const squareEl = mountSurface(squareRect);
+    const composerEl = mountSurface(composerRect);
+    const bubbleEl = mountSurface(bubbleRect);
+    const consoleEl = mountSurface(consoleRect);
+    const lPanelEl = mountSurface(lPanelRect);
+    const hollowEl = mountSurface(hollowRect);
+    const openTopEl = mountSurface(openTopRect);
+    const openSidesEl = mountSurface(openSidesRect);
+
+    const makeDesc = (
+      element: HTMLElement,
+      rect: TestRect,
+      shape?: SoftGlassShape,
+      cornerRadius = 16
+    ) => ({
+      element,
+      enabled: true,
+      culledByViewport: false,
+      localWidth: rect.width,
+      localHeight: rect.height,
+      quantizedWidth: rect.width,
+      quantizedHeight: rect.height,
+      cornerRadius,
+      squircleExponent: 2.8,
+      bevelWidth: 24,
+      shape,
+    });
+
+    const engine = new GlassPointLightEngine(document);
+    try {
+      engine.syncSurface(makeDesc(squareEl, squareRect));
+      engine.syncSurface(makeDesc(composerEl, composerRect, { kind: 'rect' }));
+      engine.syncSurface(
+        makeDesc(bubbleEl, bubbleRect, {
+          kind: 'rect',
+          openEdges: { top: false, right: false, bottom: false, left: false },
+        })
+      );
+      engine.syncSurface(makeDesc(consoleEl, consoleRect, { kind: 'rect' }));
+      engine.syncSurface(
+        makeDesc(
+          lPanelEl,
+          lPanelRect,
+          {
+            kind: 'l-panel',
+            orientation: 'top-left',
+            armWidth: 260,
+            armHeight: 46,
+            innerCornerRadius: 12,
+          },
+          0
+        )
+      );
+      engine.syncSurface(
+        makeDesc(hollowEl, hollowRect, {
+          kind: 'hollow-rect',
+          inset: 32,
+          innerCornerRadius: 12,
+        })
+      );
+      engine.syncSurface(
+        makeDesc(openTopEl, openTopRect, {
+          kind: 'rect',
+          openEdges: { top: true },
+        })
+      );
+      engine.syncSurface(
+        makeDesc(openSidesEl, openSidesRect, {
+          kind: 'rect',
+          openEdges: { left: true, right: true },
+        })
+      );
+
+      // Cursor positioned so every surface lies within radius * 1.45 (= 667px)
+      engine.setCursor(720, 450, true, true);
+      expect(engine.getStats().backend).toBe('webgl2');
+      expect(engine.getStats().visibleLitSurfaces).toBe(8);
+    } finally {
+      engine.dispose();
+    }
+
+    // 1. Capture live fragment shaders passed to gl.shaderSource (one per WebGL2 canvas layer)
+    const fragmentSources = (recorded.shaderSources ?? []).filter((src) =>
+      /\buniform\s+float\s+uCollimation\s*;/.test(src)
+    );
+    expect(fragmentSources).toHaveLength(2);
+    expect(fragmentSources[0]).toBe(fragmentSources[1]);
+
+    const fsRaw = fragmentSources[0];
+    expect(fsRaw).toMatch(/^#version 300 es\r?\n/);
+
+    // Strip GLSL comments so comment text cannot spoof executable shader assertions
+    const fsCode = fsRaw
+      .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+      .replace(/\/\/[^\n]*/g, '');
+
+    // 2. Verify executable medial-axis projection equations & forbid raw (uLightPos - cardCenter) cToLight
+    const requiredSteps = [
+      /\bvec2\s+halfSize\s*=\s*uQuadRect\.zw\s*\*\s*0\.5\s*;/,
+      /\bvec2\s+cardCenter\s*=\s*uQuadRect\.xy\s*\+\s*halfSize\s*;/,
+      /\bvec2\s+excessHalf\s*=\s*max\s*\(\s*vec2\s*\(\s*0\.0\s*\)\s*,\s*halfSize\s*-\s*vec2\s*\(\s*min\s*\(\s*halfSize\.x\s*,\s*halfSize\.y\s*\)\s*\)\s*\)\s*;/,
+      /\bvec2\s+localCenter\s*=\s*cardCenter\s*\+\s*clamp\s*\(\s*uLightPos\s*-\s*cardCenter\s*,\s*-excessHalf\s*,\s*excessHalf\s*\)\s*;/,
+      /\bvec2\s+cToLight\s*=\s*uLightPos\s*-\s*localCenter\s*;/,
+      /\bvec2\s+effDir2D\s*=\s*toLight2D\s*\+\s*uCollimation\s*\*\s*cToLight\s*;/,
+      /\bfloat\s+ndotl\s*=\s*dot\s*\(\s*Nout\s*,\s*uEff\s*\)\s*;/,
+    ];
+    let prevOffset = -1;
+    for (const re of requiredSteps) {
+      const m = re.exec(fsCode);
+      expect(m, `live fragment shader missing executable statement ${re}`).not.toBeNull();
+      expect(m!.index).toBeGreaterThan(prevOffset);
+      prevOffset = m!.index;
+    }
+    expect(fsCode).not.toMatch(/\bcToLight\s*=\s*uLightPos\s*-\s*cardCenter\b/);
+
+    // Verify zero ESSL 3.00 struct-valued ternary violations on the captured live fragment shader
+    const structNames = new Set<string>();
+    for (const m of fsCode.matchAll(/\bstruct\s+([A-Za-z_]\w*)\s*\{/g)) {
+      structNames.add(m[1]);
+    }
+    expect(structNames.size).toBeGreaterThanOrEqual(1);
+
+    const structTokens = new Set<string>(structNames);
+    for (const st of structNames) {
+      // Functions returning struct & variables/parameters declared with struct type
+      for (const m of fsCode.matchAll(new RegExp(`\\b${st}\\b\\s+([A-Za-z_]\\w*)`, 'g'))) {
+        structTokens.add(m[1]);
+      }
+    }
+    const unwrapParens = (expr: string): string => {
+      let cur = expr.trim();
+      while (cur.startsWith('(') && cur.endsWith(')')) {
+        let d = 0;
+        let all = true;
+        for (let k = 0; k < cur.length; k += 1) {
+          if (cur[k] === '(') d += 1;
+          else if (cur[k] === ')') {
+            d -= 1;
+            if (d === 0 && k < cur.length - 1) {
+              all = false;
+              break;
+            }
+          }
+        }
+        if (!all) break;
+        cur = cur.slice(1, -1).trim();
+      }
+      return cur;
+    };
+    const isStructExpr = (branch: string): boolean => {
+      const e = unwrapParens(branch);
+      const bare = e.match(/^([A-Za-z_]\w*)$/);
+      if (bare) return structTokens.has(bare[1]);
+      const call = e.match(/^([A-Za-z_]\w*)\s*\(/);
+      if (call) {
+        let d = 0;
+        let close = -1;
+        for (let k = e.indexOf('('); k < e.length; k += 1) {
+          if (e[k] === '(') d += 1;
+          else if (e[k] === ')') {
+            d -= 1;
+            if (d === 0) {
+              close = k;
+              break;
+            }
+          }
+        }
+        if (close === e.length - 1) return structTokens.has(call[1]);
+      }
+      return false;
+    };
+    const structTernaryViolations: string[] = [];
+    for (let q = 0; q < fsCode.length; q += 1) {
+      if (fsCode[q] !== '?') continue;
+      let pD = 0;
+      let bD = 0;
+      let cD = 0;
+      let nestQ = 0;
+      let colon = -1;
+      for (let j = q + 1; j < fsCode.length; j += 1) {
+        const ch = fsCode[j];
+        if (ch === '(') pD += 1;
+        else if (ch === ')') {
+          if (pD === 0) break;
+          pD -= 1;
+        } else if (ch === '[') bD += 1;
+        else if (ch === ']') {
+          if (bD === 0) break;
+          bD -= 1;
+        } else if (ch === '{') cD += 1;
+        else if (ch === '}') {
+          if (cD === 0) break;
+          cD -= 1;
+        } else if (pD === 0 && bD === 0 && cD === 0) {
+          if (ch === '?') nestQ += 1;
+          else if (ch === ':') {
+            if (nestQ > 0) nestQ -= 1;
+            else {
+              colon = j;
+              break;
+            }
+          }
+        }
+      }
+      expect(colon, `unmatched '?' in fragment shader at offset ${q}`).toBeGreaterThan(q);
+      const trueBr = fsCode.slice(q + 1, colon).trim();
+      pD = 0;
+      bD = 0;
+      cD = 0;
+      nestQ = 0;
+      let endIdx = fsCode.length;
+      for (let j = colon + 1; j < fsCode.length; j += 1) {
+        const ch = fsCode[j];
+        if (ch === '(') pD += 1;
+        else if (ch === ')') {
+          if (pD === 0) {
+            endIdx = j;
+            break;
+          }
+          pD -= 1;
+        } else if (ch === '[') bD += 1;
+        else if (ch === ']') {
+          if (bD === 0) {
+            endIdx = j;
+            break;
+          }
+          bD -= 1;
+        } else if (ch === '{') cD += 1;
+        else if (ch === '}') {
+          if (cD === 0) {
+            endIdx = j;
+            break;
+          }
+          cD -= 1;
+        } else if (pD === 0 && bD === 0 && cD === 0) {
+          if (ch === '?') nestQ += 1;
+          else if (ch === ':') {
+            if (nestQ > 0) nestQ -= 1;
+            else {
+              endIdx = j;
+              break;
+            }
+          } else if (ch === ';' || ch === ',') {
+            endIdx = j;
+            break;
+          }
+        }
+      }
+      const falseBr = fsCode.slice(colon + 1, endIdx).trim();
+      if (isStructExpr(trueBr)) structTernaryViolations.push(`true branch: ${trueBr}`);
+      if (isStructExpr(falseBr)) structTernaryViolations.push(`false branch: ${falseBr}`);
+    }
+    expect(structTernaryViolations).toEqual([]);
+
+    // 3. Verify live uCollimation uniform bindings across closed rects vs non-convex / open-edge surfaces
+    const draws = recorded.draws ?? [];
+    const drawsFor = (rect: TestRect) =>
+      draws.filter(
+        (d) =>
+          d.quadRect[0] === rect.left &&
+          d.quadRect[1] === rect.top &&
+          d.quadRect[2] === rect.width &&
+          d.quadRect[3] === rect.height
+      );
+
+    for (const [label, rect] of [
+      ['square 410x410', squareRect],
+      ['composer 960x80', composerRect],
+      ['bubble 766x40', bubbleRect],
+      ['console 340x800', consoleRect],
+    ] as const) {
+      const surfaceDraws = drawsFor(rect);
+      expect(surfaceDraws.some((d) => d.renderRole === 0), `${label}: missing rim draw`).toBe(true);
+      expect(surfaceDraws.some((d) => d.renderRole === 1), `${label}: missing dodge draw`).toBe(true);
+      for (const d of surfaceDraws) {
+        expect(d.shapeKind, `${label}: expected analytical rect shapeKind=3`).toBe(3);
+        expect(d.collimation, `${label}: closed rect must bind uCollimation=0.8`).toBeCloseTo(0.8, 6);
+      }
+    }
+
+    for (const [label, rect, expectedKind] of [
+      ['l-panel', lPanelRect, 2],
+      ['hollow-rect', hollowRect, 1],
+      ['open-top rect', openTopRect, 3],
+      ['open-sides rect', openSidesRect, 3],
+    ] as const) {
+      const surfaceDraws = drawsFor(rect);
+      expect(surfaceDraws.some((d) => d.renderRole === 0), `${label}: missing rim draw`).toBe(true);
+      expect(surfaceDraws.some((d) => d.renderRole === 1), `${label}: missing dodge draw`).toBe(true);
+      for (const d of surfaceDraws) {
+        expect(d.shapeKind, `${label}: unexpected shapeKind`).toBe(expectedKind);
+        expect(d.collimation, `${label}: non-convex/open-edge surface must bind uCollimation=0.0`).toBe(0);
+      }
+    }
+
+    // 4. Evaluate exact shader medial-axis collimation math across square, wide, and tall rects
+    const clampNum = (v: number, lo: number, hi: number): number =>
+      v < lo ? lo : v > hi ? hi : v;
+
+    const evalShaderCollimation = (
+      rect: TestRect,
+      lightPos: readonly [number, number],
+      worldPos: readonly [number, number],
+      nOut: readonly [number, number],
+      collimation = DEFAULT_POINT_LIGHT_CONFIG.collimation
+    ) => {
+      const halfX = rect.width * 0.5;
+      const halfY = rect.height * 0.5;
+      const cardCenterX = rect.left + halfX;
+      const cardCenterY = rect.top + halfY;
+      const minHalf = Math.min(halfX, halfY);
+      const excessHalfX = Math.max(0, halfX - minHalf);
+      const excessHalfY = Math.max(0, halfY - minHalf);
+      const localCenterX =
+        cardCenterX + clampNum(lightPos[0] - cardCenterX, -excessHalfX, excessHalfX);
+      const localCenterY =
+        cardCenterY + clampNum(lightPos[1] - cardCenterY, -excessHalfY, excessHalfY);
+      const cToLightX = lightPos[0] - localCenterX;
+      const cToLightY = lightPos[1] - localCenterY;
+      const toLightX = lightPos[0] - worldPos[0];
+      const toLightY = lightPos[1] - worldPos[1];
+      const effX = toLightX + collimation * cToLightX;
+      const effY = toLightY + collimation * cToLightY;
+      const effLen = Math.hypot(effX, effY);
+      const uEffX = effLen > 1e-4 ? effX / effLen : 0;
+      const uEffY = effLen > 1e-4 ? effY / effLen : 0;
+      const ndotl = nOut[0] * uEffX + nOut[1] * uEffY;
+      return {
+        cardCenter: [cardCenterX, cardCenterY] as const,
+        excessHalf: [excessHalfX, excessHalfY] as const,
+        localCenter: [localCenterX, localCenterY] as const,
+        cToLight: [cToLightX, cToLightY] as const,
+        ndotl,
+      };
+    };
+
+    // 4a. Square 410x410: localCenter === cardCenter identically for all cursor coordinates
+    const squareCursors: ReadonlyArray<readonly [number, number]> = [
+      [-500, -300],
+      [0, 0],
+      [squareRect.left, squareRect.top],
+      [squareRect.left + 205, squareRect.top + 205],
+      [squareRect.left + 410, squareRect.top + 410],
+      [squareRect.left + 73, squareRect.top + 389],
+      [2500, 1800],
+    ];
+    for (const cursor of squareCursors) {
+      const res = evalShaderCollimation(squareRect, cursor, cursor, [0, 1]);
+      expect(res.excessHalf).toEqual([0, 0]);
+      expect(res.localCenter[0]).toBe(res.cardCenter[0]);
+      expect(res.localCenter[1]).toBe(res.cardCenter[1]);
+      expect(res.cToLight[0]).toBe(cursor[0] - res.cardCenter[0]);
+      expect(res.cToLight[1]).toBe(cursor[1] - res.cardCenter[1]);
+    }
+
+    // 4b. Ultra-wide 960x80 Composer: zero horizontal drift along straight bottom/top edges,
+    //     clamped end-square centers preserving corner wrap on rounded ends
+    const compLeft = composerRect.left;
+    const compRight = composerRect.left + composerRect.width;
+    const compTop = composerRect.top;
+    const compBottom = composerRect.top + composerRect.height;
+    const compMidY = compTop + 40;
+
+    for (const cursorX of [
+      compLeft + 40,
+      compLeft + 80,
+      compLeft + 210,
+      compLeft + 480,
+      compRight - 210,
+      compRight - 80,
+      compRight - 40,
+    ]) {
+      const atCursor = evalShaderCollimation(
+        composerRect,
+        [cursorX, compBottom],
+        [cursorX, compBottom],
+        [0, 1]
+      );
+      expect(atCursor.localCenter).toEqual([cursorX, compMidY]);
+      expect(atCursor.cToLight[0]).toBe(0);
+      expect(atCursor.cToLight[1]).toBe(40);
+      expect(atCursor.ndotl).toBeCloseTo(1.0, 12);
+
+      // Peak strictly at px === uLightPos.x across entire straight edge (zero horizontal drift)
+      for (const delta of [0.5, 2, 12, 48, 180]) {
+        const leftSample = evalShaderCollimation(
+          composerRect,
+          [cursorX, compBottom],
+          [cursorX - delta, compBottom],
+          [0, 1]
+        );
+        const rightSample = evalShaderCollimation(
+          composerRect,
+          [cursorX, compBottom],
+          [cursorX + delta, compBottom],
+          [0, 1]
+        );
+        expect(leftSample.ndotl).toBeLessThan(atCursor.ndotl);
+        expect(rightSample.ndotl).toBeLessThan(atCursor.ndotl);
+        expect(leftSample.ndotl).toBeCloseTo(rightSample.ndotl, 12);
+      }
+
+      // Straight top edge (0, -1) equally drift-free
+      const topPeak = evalShaderCollimation(
+        composerRect,
+        [cursorX, compTop],
+        [cursorX, compTop],
+        [0, -1]
+      );
+      expect(topPeak.cToLight[0]).toBe(0);
+      expect(topPeak.cToLight[1]).toBe(-40);
+      expect(topPeak.ndotl).toBeCloseTo(1.0, 12);
+      expect(
+        evalShaderCollimation(composerRect, [cursorX, compTop], [cursorX + 10, compTop], [0, -1])
+          .ndotl
+      ).toBeLessThan(1.0);
+    }
+
+    // Regression proof: raw (uLightPos - cardCenter) on 960x80 collapses ndotl under off-center cursor
+    {
+      const offX = compLeft + 80;
+      const rawCToLightX = offX - (compLeft + 480);
+      const rawCToLightY = compBottom - compMidY;
+      const rawEffX = 0.8 * rawCToLightX;
+      const rawEffY = 0.8 * rawCToLightY;
+      const rawNdotlAtCursor = rawEffY / Math.hypot(rawEffX, rawEffY);
+      expect(rawNdotlAtCursor).toBeLessThan(0.15);
+    }
+
+    // Rounded right & left ends on 960x80 clamp localCenter to end-square centers and preserve corner wrap
+    const invSqrt2 = Math.SQRT1_2;
+    for (const rightX of [compRight - 39, compRight - 15, compRight, compRight + 35]) {
+      const r = evalShaderCollimation(composerRect, [rightX, compBottom], [rightX, compBottom], [0, 1]);
+      expect(r.localCenter).toEqual([compRight - 40, compMidY]);
+      expect(r.cToLight[0]).toBeGreaterThan(0);
+    }
+    expect(
+      evalShaderCollimation(
+        composerRect,
+        [compRight, compBottom],
+        [compRight, compBottom],
+        [invSqrt2, invSqrt2]
+      ).ndotl
+    ).toBeCloseTo(1.0, 12);
+    expect(
+      evalShaderCollimation(composerRect, [compRight, compMidY], [compRight, compMidY], [1, 0]).ndotl
+    ).toBeCloseTo(1.0, 12);
+
+    for (const leftX of [compLeft - 35, compLeft, compLeft + 15, compLeft + 39]) {
+      const l = evalShaderCollimation(composerRect, [leftX, compBottom], [leftX, compBottom], [0, 1]);
+      expect(l.localCenter).toEqual([compLeft + 40, compMidY]);
+      expect(l.cToLight[0]).toBeLessThan(0);
+    }
+    expect(
+      evalShaderCollimation(
+        composerRect,
+        [compLeft, compBottom],
+        [compLeft, compBottom],
+        [-invSqrt2, invSqrt2]
+      ).ndotl
+    ).toBeCloseTo(1.0, 12);
+
+    // 4c. Ultra-wide 766x40 Bubble: zero horizontal drift on [left+20, right-20] and clamped ends
+    const bubLeft = bubbleRect.left;
+    const bubRight = bubbleRect.left + bubbleRect.width;
+    const bubBottom = bubbleRect.top + bubbleRect.height;
+    const bubMidY = bubbleRect.top + 20;
+    for (const cursorX of [bubLeft + 20, bubLeft + 90, bubLeft + 383, bubRight - 90, bubRight - 20]) {
+      const peak = evalShaderCollimation(bubbleRect, [cursorX, bubBottom], [cursorX, bubBottom], [0, 1]);
+      expect(peak.localCenter).toEqual([cursorX, bubMidY]);
+      expect(peak.cToLight[0]).toBe(0);
+      expect(peak.cToLight[1]).toBe(20);
+      expect(peak.ndotl).toBeCloseTo(1.0, 12);
+      expect(
+        evalShaderCollimation(bubbleRect, [cursorX, bubBottom], [cursorX - 5, bubBottom], [0, 1]).ndotl
+      ).toBeLessThan(1.0);
+      expect(
+        evalShaderCollimation(bubbleRect, [cursorX, bubBottom], [cursorX + 5, bubBottom], [0, 1]).ndotl
+      ).toBeLessThan(1.0);
+    }
+    expect(
+      evalShaderCollimation(bubbleRect, [bubLeft - 10, bubBottom], [bubLeft, bubBottom], [-invSqrt2, invSqrt2])
+        .localCenter
+    ).toEqual([bubLeft + 20, bubMidY]);
+    expect(
+      evalShaderCollimation(bubbleRect, [bubRight + 10, bubBottom], [bubRight, bubBottom], [invSqrt2, invSqrt2])
+        .localCenter
+    ).toEqual([bubRight - 20, bubMidY]);
+    expect(
+      evalShaderCollimation(bubbleRect, [bubRight, bubBottom], [bubRight, bubBottom], [invSqrt2, invSqrt2])
+        .ndotl
+    ).toBeCloseTo(1.0, 12);
+
+    // 4d. Tall 340x800 Console: zero vertical drift along straight vertical edges [top+170, bottom-170]
+    //     and clamped top/bottom end-square centers
+    const conLeft = consoleRect.left;
+    const conRight = consoleRect.left + consoleRect.width;
+    const conTop = consoleRect.top;
+    const conBottom = consoleRect.top + consoleRect.height;
+    const conMidX = conLeft + 170;
+
+    for (const cursorY of [
+      conTop + 170,
+      conTop + 210,
+      conTop + 400,
+      conBottom - 210,
+      conBottom - 170,
+    ]) {
+      for (const [edgeX, normal] of [
+        [conLeft, [-1, 0] as const],
+        [conRight, [1, 0] as const],
+      ] as const) {
+        const peak = evalShaderCollimation(consoleRect, [edgeX, cursorY], [edgeX, cursorY], normal);
+        expect(peak.localCenter).toEqual([conMidX, cursorY]);
+        expect(peak.cToLight[1]).toBe(0);
+        expect(peak.cToLight[0]).toBe(edgeX - conMidX);
+        expect(peak.ndotl).toBeCloseTo(1.0, 12);
+
+        for (const delta of [1, 10, 60, 180]) {
+          const above = evalShaderCollimation(
+            consoleRect,
+            [edgeX, cursorY],
+            [edgeX, cursorY - delta],
+            normal
+          );
+          const below = evalShaderCollimation(
+            consoleRect,
+            [edgeX, cursorY],
+            [edgeX, cursorY + delta],
+            normal
+          );
+          expect(above.ndotl).toBeLessThan(peak.ndotl);
+          expect(below.ndotl).toBeLessThan(peak.ndotl);
+          expect(above.ndotl).toBeCloseTo(below.ndotl, 12);
+        }
+      }
+    }
+
+    // Top & bottom rounded ends on 340x800 clamp localCenter.y to end-square centers
+    for (const topY of [conTop - 25, conTop, conTop + 80, conTop + 169]) {
+      const t = evalShaderCollimation(consoleRect, [conLeft, topY], [conLeft, topY], [-1, 0]);
+      expect(t.localCenter).toEqual([conMidX, conTop + 170]);
+      expect(t.cToLight[1]).toBeLessThan(0);
+    }
+    expect(
+      evalShaderCollimation(consoleRect, [conLeft, conTop], [conLeft, conTop], [-invSqrt2, -invSqrt2])
+        .ndotl
+    ).toBeCloseTo(1.0, 12);
+
+    for (const botY of [conBottom - 169, conBottom - 80, conBottom, conBottom + 25]) {
+      const b = evalShaderCollimation(consoleRect, [conRight, botY], [conRight, botY], [1, 0]);
+      expect(b.localCenter).toEqual([conMidX, conBottom - 170]);
+      expect(b.cToLight[1]).toBeGreaterThan(0);
+    }
+    expect(
+      evalShaderCollimation(
+        consoleRect,
+        [conRight, conBottom],
+        [conRight, conBottom],
+        [invSqrt2, invSqrt2]
+      ).ndotl
+    ).toBeCloseTo(1.0, 12);
+  });
 });
