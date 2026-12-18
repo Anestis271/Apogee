@@ -16,6 +16,8 @@ import {
 import {
   computeEffectiveBevelWidth,
   computeSquircleCornerSpan,
+  evaluateShapeSdf,
+  evaluateSquircleSdf,
   getPointLightNormalBuffer,
   resolveHollowGeometry,
   resolveLPanelGeometry,
@@ -29,6 +31,7 @@ export const DEFAULT_POINT_LIGHT_OVERLAY_Z_INDEX = 2147483010;
 
 const MAX_ANALYTICAL_EXCLUDE_RECTS = 4;
 const MAX_TRANSITION_TRACK_MS = 900;
+const OUTER_HALO_PAD = 6;
 
 const TRACKED_TRANSITION_EXACT_PROPS = new Set([
   'all',
@@ -123,6 +126,10 @@ interface ManagedLightSurface {
   clipTop: number;
   clipRight: number;
   clipBottom: number;
+  ancClipLeft: number;
+  ancClipTop: number;
+  ancClipRight: number;
+  ancClipBottom: number;
   effectiveOpacity: number;
 }
 
@@ -130,6 +137,7 @@ interface UniformLocations {
   uNormalTex: WebGLUniformLocation | null;
   uLutTex: WebGLUniformLocation | null;
   uQuadRect: WebGLUniformLocation | null;
+  uQuadPad: WebGLUniformLocation | null;
   uViewportSize: WebGLUniformLocation | null;
   uLightPos: WebGLUniformLocation | null;
   uLightZ: WebGLUniformLocation | null;
@@ -140,6 +148,7 @@ interface UniformLocations {
   uFrostedScatter: WebGLUniformLocation | null;
   uRimWidth: WebGLUniformLocation | null;
   uCollimation: WebGLUniformLocation | null;
+  uLightInside: WebGLUniformLocation | null;
   uOrthogonalDim: WebGLUniformLocation | null;
   uVolumetricDodge: WebGLUniformLocation | null;
   uSdfRangePx: WebGLUniformLocation | null;
@@ -180,14 +189,18 @@ out vec2 vWorldPos;
 
 uniform vec4 uQuadRect;
 uniform vec2 uViewportSize;
+uniform float uQuadPad;
 
 void main() {
-  vec2 worldPos = uQuadRect.xy + aUv * uQuadRect.zw;
+  vec2 pad = vec2(uQuadPad);
+  vec2 drawOrigin = uQuadRect.xy - pad;
+  vec2 drawSize = uQuadRect.zw + pad * 2.0;
+  vec2 worldPos = drawOrigin + aUv * drawSize;
   vec2 ndc = vec2(
     (worldPos.x / max(1.0, uViewportSize.x)) * 2.0 - 1.0,
     1.0 - (worldPos.y / max(1.0, uViewportSize.y)) * 2.0
   );
-  vCssUv = aUv;
+  vCssUv = (worldPos - uQuadRect.xy) / max(vec2(1.0), uQuadRect.zw);
   vWorldPos = worldPos;
   gl_Position = vec4(ndc, 0.0, 1.0);
 }
@@ -230,6 +243,7 @@ uniform float uRoughness;
 uniform float uFrostedScatter;
 uniform float uRimWidth;
 uniform float uCollimation;
+uniform float uLightInside;
 uniform float uOrthogonalDim;
 uniform float uVolumetricDodge;
 uniform float uSdfRangePx;
@@ -514,14 +528,64 @@ SdfRes evalLPanelSdf(vec2 p, vec2 size) {
   return SdfRes(canonical.dist, outN);
 }
 
+float evalAnalyticalSignedDepth(vec2 localPos, vec2 localSize) {
+  SdfRes res;
+  if (uShapeKind == 1) {
+    res = evalHollowRectSdf(localPos, localSize);
+  } else if (uShapeKind == 2) {
+    res = evalLPanelSdf(localPos, localSize);
+  } else {
+    res = evalOpenRectSdf(
+      localPos,
+      localSize,
+      uShapeParams1.x,
+      uShapeParams1.z,
+      uOpenEdges
+    );
+  }
+  float d = -res.dist;
+  if (uExcludeCount > 0 && d > -6.0) {
+    for (int i = 0; i < 4; i++) {
+      if (i >= uExcludeCount) {
+        break;
+      }
+      vec4 ex = uExcludeRects[i];
+      vec2 exSize = max(vec2(1.0), ex.zw);
+      float exSpan = min(max(0.0, uExcludeRadii[i]), min(exSize.x, exSize.y) * 0.5);
+      SdfRes dEx = evalSquircleSdf(localPos - ex.xy, exSize, exSpan, 2.0);
+      if (dEx.dist < d) {
+        d = dEx.dist;
+      }
+    }
+  }
+  return d;
+}
+
+float evalRimHairlineAt(float d, float peakD, float sigOut, float sigIn) {
+  float rimSig = d < peakD ? sigOut : sigIn;
+  float ratio = (d - peakD) / rimSig;
+  return exp(-0.5 * ratio * ratio);
+}
+
+float evalOuterMicroHaloAt(float d, float cov) {
+  if (d >= 1.5 || d <= -5.6) {
+    return 0.0;
+  }
+  float outDist = max(0.0, -d);
+  float fadeEnd = smoothstep(-5.5, -2.4, d);
+  return (1.0 - cov) * exp(-outDist / 1.95) * fadeEnd * 0.34;
+}
+
 void main() {
   float depth;
   vec2 Nout;
   float edgeMask;
   float chamferSheen;
+  vec2 localSize = max(vec2(1.0), uQuadRect.zw);
+  vec2 localPos = vCssUv * localSize;
 
   if (uShapeKind == 0) {
-    vec4 sampleN = texture(uNormalTex, vCssUv);
+    vec4 sampleN = texture(uNormalTex, clamp(vCssUv, vec2(0.0), vec2(1.0)));
     depth = (sampleN.a - uZeroLevel) * (2.0 * uSdfRangePx);
     vec2 n2d = (sampleN.rg * 255.0 - 127.5) / 127.5;
     float nLen = length(n2d);
@@ -530,8 +594,6 @@ void main() {
     Nout = nLen > 0.05 ? (n2d / nLen) : vec2(0.0);
     chamferSheen = sampleN.b;
   } else {
-    vec2 localSize = max(vec2(1.0), uQuadRect.zw);
-    vec2 localPos = vCssUv * localSize;
     SdfRes res;
     if (uShapeKind == 1) {
       res = evalHollowRectSdf(localPos, localSize);
@@ -551,7 +613,7 @@ void main() {
     depth = glassDepth;
     bool nearExclude = false;
 
-    if (uExcludeCount > 0 && glassDepth > -2.0) {
+    if (uExcludeCount > 0 && glassDepth > -6.0) {
       for (int i = 0; i < 4; i++) {
         if (i >= uExcludeCount) {
           break;
@@ -579,16 +641,73 @@ void main() {
       : 0.0;
   }
 
-  // Exact 0.85px Valve-SDF AA boundary matching <filter> final clip (strict 0.000 at depth <= -0.425px)
-  float cleanMask = clamp(depth / 0.85 + 0.5, 0.0, 1.0);
-  if (cleanMask <= 0.001) {
-    outColor = vec4(0.0);
+  // Compute screen-space derivatives in uniform control flow BEFORE any early return
+  vec2 dpx = dFdx(localPos);
+  vec2 dpy = dFdy(localPos);
+  float fw = fwidth(depth);
+  float aaHalf = clamp(max(0.60, fw * 0.55), 0.60, 1.35);
+
+  float peakD = 0.85;
+  float sigOut = max(0.65, uRimWidth * 0.42);
+  float sigIn = max(0.85, uRimWidth * 0.62);
+
+  float cleanMask;
+  float rimHairline;
+  float rimOuterHalo = 0.0;
+
+  if (uShapeKind != 0 && abs(depth) < 3.0) {
+    // 4x Rotated Grid Analytic Supersampling (RGSS) strictly within +/-3px of the silhouette:
+    // eliminates 1x-DPR 45-deg corner stair-steps with zero blur and zero interior cost.
+    float aaSub = clamp(max(0.45, fw * 0.42), 0.45, 0.95);
+    float d0 = evalAnalyticalSignedDepth(localPos + dpx * 0.125 + dpy * 0.375, localSize);
+    float d1 = evalAnalyticalSignedDepth(localPos - dpx * 0.125 - dpy * 0.375, localSize);
+    float d2 = evalAnalyticalSignedDepth(localPos + dpx * 0.375 - dpy * 0.125, localSize);
+    float d3 = evalAnalyticalSignedDepth(localPos - dpx * 0.375 + dpy * 0.125, localSize);
+
+    float c0 = smoothstep(-aaSub, aaSub, d0);
+    float c1 = smoothstep(-aaSub, aaSub, d1);
+    float c2 = smoothstep(-aaSub, aaSub, d2);
+    float c3 = smoothstep(-aaSub, aaSub, d3);
+    cleanMask = 0.25 * (c0 + c1 + c2 + c3);
+
+    float h0 = evalRimHairlineAt(d0, peakD, sigOut, sigIn) * c0;
+    float h1 = evalRimHairlineAt(d1, peakD, sigOut, sigIn) * c1;
+    float h2 = evalRimHairlineAt(d2, peakD, sigOut, sigIn) * c2;
+    float h3 = evalRimHairlineAt(d3, peakD, sigOut, sigIn) * c3;
+    rimHairline = 0.25 * (h0 + h1 + h2 + h3) * edgeMask;
+
+    if (uRenderRole == 0) {
+      float o0 = evalOuterMicroHaloAt(d0, c0);
+      float o1 = evalOuterMicroHaloAt(d1, c1);
+      float o2 = evalOuterMicroHaloAt(d2, c2);
+      float o3 = evalOuterMicroHaloAt(d3, c3);
+      rimOuterHalo = 0.25 * (o0 + o1 + o2 + o3) * edgeMask;
+    }
+  } else {
+    cleanMask = smoothstep(-aaHalf, aaHalf, depth);
+    rimHairline = evalRimHairlineAt(depth, peakD, sigOut, sigIn) * cleanMask * edgeMask;
+    if (uShapeKind != 0 && uRenderRole == 0 && depth < 0.0) {
+      rimOuterHalo = evalOuterMicroHaloAt(depth, cleanMask) * edgeMask;
+    }
+  }
+
+  // Pass 2: Upper-card SDF occlusion on normal canvas (strictly inside glass silhouette, never blooms)
+  if (uRenderRole == 2) {
+    if (cleanMask <= 0.001) {
+      outColor = vec4(0.0);
+      return;
+    }
+    outColor = vec4(0.0, 0.0, 0.0, cleanMask * 0.96);
     return;
   }
 
-  // Pass 2: Upper-card SDF occlusion on normal canvas (preserves dst.a === 0 outside overlap)
-  if (uRenderRole == 2) {
-    outColor = vec4(0.0, 0.0, 0.0, cleanMask * 0.96);
+  if (uRenderRole == 1) {
+    if (cleanMask <= 0.001) {
+      outColor = vec4(0.0);
+      return;
+    }
+  } else if (cleanMask <= 0.001 && rimOuterHalo <= 0.001) {
+    outColor = vec4(0.0);
     return;
   }
 
@@ -634,31 +753,43 @@ void main() {
 
   float ndotl = dot(Nout, uEff);
 
-  // 3. Razor-sharp outer hairline rim profile (peaks flush at depth ~ 0.45px)
-  float peakD = 0.45;
-  float sigOut = max(0.60, uRimWidth * 0.40);
-  float sigIn = max(0.80, uRimWidth * 0.62);
-  float rimSig = depth < peakD ? sigOut : sigIn;
-  float rimHairline = exp(-0.5 * pow((depth - peakD) / rimSig, 2.0)) * edgeMask;
-  // Subtle secondary inner glass chamfer transition bridging hairline into interior
-  float rimProfile = rimHairline + chamferSheen * edgeMask * 0.075 * clamp(uRimWidth / 2.2, 0.35, 1.35);
+  // 3. Sub-pixel AA inner hairline profile + chamfer sheen (already pre-weighted by cleanMask)
+  float rimProfileIn =
+    rimHairline +
+    chamferSheen * cleanMask * edgeMask * 0.075 * clamp(uRimWidth / 2.2, 0.35, 1.35);
+
+  vec2 uLocal = dist2D > 1e-4 ? (toLight2D / dist2D) : vec2(0.0);
+  float ndotlLocal = dot(Nout, uLocal);
 
   // Smooth corner wrap controlled by roughness (higher roughness -> broader wrap over 45-deg corners)
   float rClamp = clamp(uRoughness, 0.04, 0.85);
   float wrap = mix(0.02, 0.30, rClamp);
   float wrapExp = mix(2.15, 1.05, rClamp);
-  float rimFacing = pow(clamp((ndotl + wrap) / (1.0 + wrap), 0.0, 1.0), wrapExp);
+  float rimFacingOut = pow(clamp((ndotl + wrap) / (1.0 + wrap), 0.0, 1.0), wrapExp);
+
+  // Physical internal glass-slab waveguide / TIR edge highlight when cursor hovers inside the panel:
+  // - Strictly gated by uLightInside (0.0 outside -> 100% original external optics, zero false far-edge glow)
+  // - Driven by pure local inward direction (-ndotlLocal) so only the nearest facing edge segment illuminates
+  // - Bridged across dist2D -> 0 by a compact 3D overhead crest term (zero dead spot or pop on edge crossing)
+  float rimFacingIn = pow(clamp((-ndotlLocal + wrap) / (1.0 + wrap), 0.0, 1.0), wrapExp);
+  float rimInTerm = rimFacingIn * 0.52 * uLightInside;
+  float crestSigma = max(10.0, uLightZ * 0.22);
+  float rimCrest = exp(-0.5 * pow(dist2D / crestSigma, 2.0)) * mix(0.76, 0.52, uLightInside);
+  float rimFacing = max(max(rimFacingOut, rimInTerm), rimCrest);
 
   float uRim = clamp(1.0 - rEff / max(1.0, uLightRadius * 1.28), 0.0, 1.0);
   float rimDist = pow(uRim, 1.20);
 
-  // Faint opposing-edge dipole reflection (+2.5% physical glass internal bounce)
+  // Faint opposing-edge dipole reflection (+2.5% physical glass internal bounce when cursor is outside)
   float rimOpp =
     pow(max(0.0, -ndotl), 2.5) *
     0.025 *
+    (1.0 - uLightInside) *
     clamp(1.0 - dist2D / max(1.0, uLightRadius * 1.45), 0.0, 1.0);
 
-  float rimEnergy = rimProfile * (rimFacing * rimDist * 0.56 * uBevelSpecular + rimOpp * min(1.0, uBevelSpecular)) * uIntensity;
+  float rimDrive = (rimFacing * rimDist * 0.56 * uBevelSpecular + rimOpp * min(1.0, uBevelSpecular)) * uIntensity;
+  float rimEnergyIn = rimProfileIn * rimDrive;
+  float rimEnergyOut = rimOuterHalo * rimDrive;
 
   // 2D angular-convolved LUT lookup:
   // U = azimuth angle (GL_REPEAT), V = radial elevation from light center (GL_CLAMP_TO_EDGE).
@@ -678,10 +809,14 @@ void main() {
   float tpdfDither = (ign1 + ign2 - 1.0) * (0.65 / 255.0);
 
   // Layer 1 (mix-blend-mode: color-dodge):
-  // Vibrant self-illuminating glass transmittance with C-infinity soft-shoulder compression
-  // (keeps intensity=1.0 calibrated response ~1:1 while avoiding hard flat-top clipping at 3.0).
+  // Vibrant self-illuminating glass transmittance strictly inside cleanMask (zero exterior dodge bleed).
   if (uRenderRole == 1) {
-    float rawDodge = (intEnv * 0.58 * uIntensity + rimEnergy * 0.26) * uVolumetricDodge;
+    float rimEnergyUnmasked =
+      (evalRimHairlineAt(depth, peakD, sigOut, sigIn) +
+        chamferSheen * 0.075 * clamp(uRimWidth / 2.2, 0.35, 1.35)) *
+      edgeMask *
+      rimDrive;
+    float rawDodge = (intEnv * 0.58 * uIntensity + rimEnergyUnmasked * 0.26) * uVolumetricDodge;
     float dodgeCap = 0.74;
     float dodgeAmt = rawDodge / sqrt(1.0 + (rawDodge * rawDodge) / (dodgeCap * dodgeCap));
     vec3 dodgeRaw = lightColor * dodgeAmt;
@@ -692,11 +827,15 @@ void main() {
   }
 
   // Layer 2 (mix-blend-mode: normal premultiplied):
-  // RGB = pure hardware-additive crystalline hairline specular + subtle white sheen floor
-  // A   = orthogonal rim contrast darkening on edges perpendicular to an off-center side light
+  // RGB = pure hardware-additive crystalline hairline specular (4x RGSS inner core + delicate
+  //       pure-chroma outward optical diffraction halo) + subtle white sheen floor inside glass
+  // A   = orthogonal rim contrast darkening strictly inside glass silhouette
   vec3 rimTint = mix(lightColor, vec3(1.0, 0.996, 0.985), 0.24);
   float whiteFloor = mix(0.30, 0.065, uVolumetricDodge);
-  vec3 addRaw = rimTint * (rimEnergy * 0.78) + lightColor * (intEnv * whiteFloor * uIntensity);
+  vec3 addRaw =
+    rimTint * (rimEnergyIn * 0.78) +
+    lightColor * (rimEnergyOut * 0.85) +
+    lightColor * (intEnv * whiteFloor * uIntensity * cleanMask);
   float addPeak = max(addRaw.r, max(addRaw.g, addRaw.b));
   float addCap = 0.98;
   float addScale = addPeak > 1e-4 ? (1.0 / sqrt(1.0 + (addPeak * addPeak) / (addCap * addCap))) : 1.0;
@@ -709,7 +848,10 @@ void main() {
   float offCenter = uCollimation > 0.001 ? clamp(cLen / (halfSpan * 0.70), 0.0, 1.0) : 1.0;
   vec2 cDir = uCollimation > 0.001 ? (cLen > 1e-4 ? (cToLight / cLen) : vec2(0.0)) : uEff;
   float ndotlGlobal = dot(Nout, cDir);
-  float orthBell = exp(-0.5 * pow(ndotlGlobal / 0.34, 2.0)) * (1.0 - clamp(rimFacing * 2.2, 0.0, 1.0));
+  float orthBell =
+    exp(-0.5 * pow(ndotlGlobal / 0.34, 2.0)) *
+    (1.0 - clamp(rimFacing * 2.2, 0.0, 1.0)) *
+    (1.0 - uLightInside * 0.75);
   float uOrth = clamp(1.0 - dist2D / max(1.0, uLightRadius * 1.45), 0.0, 1.0);
   float rimDim =
     rimHairline *
@@ -719,12 +861,70 @@ void main() {
     uOrthogonalDim *
     clamp(uIntensity, 0.0, 1.4);
 
-  outColor = vec4(addRgb * cleanMask, clamp(rimDim * cleanMask, 0.0, 0.35));
+  outColor = vec4(addRgb, clamp(rimDim * cleanMask, 0.0, 0.35));
 }
 `;
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const span = edge1 - edge0;
+  if (Math.abs(span) < 1e-6) {
+    return x >= edge1 ? 1 : 0;
+  }
+  const t = clamp((x - edge0) / span, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function computeLightInsideFactor(
+  lx: number,
+  ly: number,
+  managed: ManagedLightSurface
+): number {
+  const w = Math.max(1, managed.rectWidth);
+  const h = Math.max(1, managed.rectHeight);
+  const localX = lx - managed.rectLeft;
+  const localY = ly - managed.rectTop;
+  if (localX < -8 || localX > w + 8 || localY < -8 || localY > h + 8) {
+    return 0;
+  }
+  const desc = managed.descriptor;
+  const sdf = evaluateShapeSdf(
+    localX,
+    localY,
+    w,
+    h,
+    desc.cornerRadius,
+    desc.squircleExponent,
+    desc.shape
+  );
+  let lightDist = sdf.distance;
+  const excludeList = desc.excludeRects;
+  if (excludeList && excludeList.length > 0) {
+    const scaleX = w / Math.max(1, desc.localWidth);
+    const scaleY = h / Math.max(1, desc.localHeight);
+    const radScale = Math.min(scaleX, scaleY);
+    for (let i = 0; i < excludeList.length; i++) {
+      const ex = excludeList[i];
+      const exW = Math.max(1, ex.width * scaleX);
+      const exH = Math.max(1, ex.height * scaleY);
+      const exSpan = Math.min(Math.max(0, (ex.radius ?? 0) * radScale), Math.min(exW, exH) * 0.5);
+      const exSdf = evaluateSquircleSdf(
+        localX - ex.x * scaleX,
+        localY - ex.y * scaleY,
+        exW,
+        exH,
+        exSpan,
+        2.0
+      );
+      if (-exSdf.distance > lightDist) {
+        lightDist = -exSdf.distance;
+      }
+    }
+  }
+  return smoothstep(8, -18, lightDist);
 }
 
 function parseHexColorRgb(hex: string): [number, number, number] {
@@ -1600,6 +1800,10 @@ export class GlassPointLightEngine {
         clipTop: 0,
         clipRight: 0,
         clipBottom: 0,
+        ancClipLeft: 0,
+        ancClipTop: 0,
+        ancClipRight: 0,
+        ancClipBottom: 0,
         effectiveOpacity: 1,
       };
       this.surfaces.set(descriptor.element, managed);
@@ -2138,6 +2342,7 @@ export class GlassPointLightEngine {
       uNormalTex: gl.getUniformLocation(prog, 'uNormalTex'),
       uLutTex: gl.getUniformLocation(prog, 'uLutTex'),
       uQuadRect: gl.getUniformLocation(prog, 'uQuadRect'),
+      uQuadPad: gl.getUniformLocation(prog, 'uQuadPad'),
       uViewportSize: gl.getUniformLocation(prog, 'uViewportSize'),
       uLightPos: gl.getUniformLocation(prog, 'uLightPos'),
       uLightZ: gl.getUniformLocation(prog, 'uLightZ'),
@@ -2148,6 +2353,7 @@ export class GlassPointLightEngine {
       uFrostedScatter: gl.getUniformLocation(prog, 'uFrostedScatter'),
       uRimWidth: gl.getUniformLocation(prog, 'uRimWidth'),
       uCollimation: gl.getUniformLocation(prog, 'uCollimation'),
+      uLightInside: gl.getUniformLocation(prog, 'uLightInside'),
       uOrthogonalDim: gl.getUniformLocation(prog, 'uOrthogonalDim'),
       uVolumetricDodge: gl.getUniformLocation(prog, 'uVolumetricDodge'),
       uSdfRangePx: gl.getUniformLocation(prog, 'uSdfRangePx'),
@@ -2455,10 +2661,10 @@ export class GlassPointLightEngine {
     managed.rectWidth = r.width;
     managed.rectHeight = r.height;
 
-    let cLeft = Math.max(0, r.left);
-    let cTop = Math.max(0, r.top);
-    let cRight = Math.min(this.vpWidth, r.right);
-    let cBottom = Math.min(this.vpHeight, r.bottom);
+    let ancLeft = 0;
+    let ancTop = 0;
+    let ancRight = this.vpWidth;
+    let ancBottom = this.vpHeight;
 
     for (let i = 0; i < managed.clipAncestors.length; i++) {
       const anc = managed.clipAncestors[i];
@@ -2472,16 +2678,20 @@ export class GlassPointLightEngine {
       const innerB =
         anc.clientHeight > 0 ? innerT + anc.clientHeight : ar.bottom - padT;
 
-      if (innerL > cLeft) cLeft = innerL;
-      if (innerT > cTop) cTop = innerT;
-      if (innerR < cRight) cRight = innerR;
-      if (innerB < cBottom) cBottom = innerB;
+      if (innerL > ancLeft) ancLeft = innerL;
+      if (innerT > ancTop) ancTop = innerT;
+      if (innerR < ancRight) ancRight = innerR;
+      if (innerB < ancBottom) ancBottom = innerB;
     }
 
-    managed.clipLeft = cLeft;
-    managed.clipTop = cTop;
-    managed.clipRight = cRight;
-    managed.clipBottom = cBottom;
+    managed.ancClipLeft = ancLeft;
+    managed.ancClipTop = ancTop;
+    managed.ancClipRight = ancRight;
+    managed.ancClipBottom = ancBottom;
+    managed.clipLeft = Math.max(ancLeft, r.left);
+    managed.clipTop = Math.max(ancTop, r.top);
+    managed.clipRight = Math.min(ancRight, r.right);
+    managed.clipBottom = Math.min(ancBottom, r.bottom);
     managed.geometryDirty = false;
   }
 
@@ -2969,6 +3179,10 @@ export class GlassPointLightEngine {
         uniforms.uCollimation,
         isNonConvex || hasOpenEdges ? 0.0 : this.config.collimation
       );
+      gl.uniform1f(
+        uniforms.uLightInside,
+        computeLightInsideFactor(this.currentX, this.currentY, managed)
+      );
       gl.uniform1f(uniforms.uIntensity, baseIntensity * managed.effectiveOpacity);
 
       const scY = this.fbHeight - scBotCss;
@@ -2998,21 +3212,42 @@ export class GlassPointLightEngine {
           }
         }
 
-        // Upper-card SDF occlusion pass on normal canvas: suppresses lower card's hairline rim & dim
-        // beneath overlapping upper popovers without introducing alpha bleed (skip while nearly transparent).
+        // Upper-card SDF occlusion pass on normal canvas: strictly inside glass silhouette (uQuadPad = 0)
         if (overlapsLower && managed.effectiveOpacity > 0.05) {
+          gl.uniform1f(uniforms.uQuadPad, 0);
+          gl.scissor(scX, scY, scW, scH);
           gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
           gl.uniform1i(uniforms.uRenderRole, 2);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
         }
 
+        // Rim + delicate outward optical micro-bloom pass: expand quad & scissor by OUTER_HALO_PAD
+        // clamped strictly to scroll/overflow ancestors so bloom never leaks past scroll viewports.
+        const rimPad = useAnalytical ? OUTER_HALO_PAD : 0;
+        if (rimPad > 0) {
+          const haloLeft = Math.max(managed.ancClipLeft, managed.rectLeft - rimPad);
+          const haloTop = Math.max(managed.ancClipTop, managed.rectTop - rimPad);
+          const haloRight = Math.min(managed.ancClipRight, managed.rectLeft + managed.rectWidth + rimPad);
+          const haloBottom = Math.min(managed.ancClipBottom, managed.rectTop + managed.rectHeight + rimPad);
+          const hScX = Math.max(0, Math.floor(haloLeft * dpr));
+          const hScRight = Math.min(this.fbWidth, Math.ceil(haloRight * dpr));
+          const hScTopCss = Math.max(0, Math.floor(haloTop * dpr));
+          const hScBotCss = Math.min(this.fbHeight, Math.ceil(haloBottom * dpr));
+          const hScW = Math.max(0, hScRight - hScX);
+          const hScH = Math.max(0, hScBotCss - hScTopCss);
+          if (hScW > 0 && hScH > 0) {
+            gl.scissor(hScX, this.fbHeight - hScBotCss, hScW, hScH);
+          }
+        }
+        gl.uniform1f(uniforms.uQuadPad, rimPad);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         gl.uniform1i(uniforms.uRenderRole, 0);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
         drawnBoxes.push(curBox);
       } else {
-        // Color-dodge canvas: premultiplied SRC_OVER naturally lets upper surfaces overwrite lower
-        // surfaces' volumetric dodge values in a single draw call!
+        // Color-dodge canvas: strictly inside glass silhouette (uQuadPad = 0)
+        gl.uniform1f(uniforms.uQuadPad, 0);
+        gl.scissor(scX, scY, scW, scH);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         gl.uniform1i(uniforms.uRenderRole, 1);
         gl.drawArrays(gl.TRIANGLES, 0, 6);

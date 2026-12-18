@@ -68,10 +68,12 @@ interface RecordedTexUpload {
 interface RecordedDrawCall {
   renderRole: number;
   quadRect: [number, number, number, number];
+  quadPad?: number;
   intensity: number;
   scissor: [number, number, number, number] | null;
   shapeKind: number;
   collimation: number;
+  lightInside?: number;
   openEdges?: [number, number, number, number];
 }
 
@@ -100,6 +102,8 @@ function installMockWebGL2(recorded: RecordedUniformCalls): () => void {
     let currentShapeKind = 0;
     let currentRenderRole = 0;
     let currentCollimation = 0;
+    let currentLightInside = Number.NaN;
+    let currentQuadPad = Number.NaN;
     let currentIntensity = 0;
     let currentQuadRect: [number, number, number, number] = [0, 0, 0, 0];
     let currentOpenEdges: [number, number, number, number] = [0, 0, 0, 0];
@@ -222,6 +226,8 @@ function installMockWebGL2(recorded: RecordedUniformCalls): () => void {
       uniform1f: vi.fn((loc: WebGLUniformLocation | null, val: number) => {
         const name = loc ? uniformNames.get(loc) : undefined;
         if (name === 'uCollimation') currentCollimation = val;
+        if (name === 'uLightInside') currentLightInside = val;
+        if (name === 'uQuadPad') currentQuadPad = val;
         if (name === 'uIntensity') currentIntensity = val;
       }),
       uniform2f: vi.fn(),
@@ -243,10 +249,12 @@ function installMockWebGL2(recorded: RecordedUniformCalls): () => void {
         recorded.draws?.push({
           renderRole: currentRenderRole,
           quadRect: [...currentQuadRect],
+          quadPad: currentQuadPad,
           intensity: currentIntensity,
           scissor: currentScissor ? [...currentScissor] : null,
           shapeKind: currentShapeKind,
           collimation: currentCollimation,
+          lightInside: currentLightInside,
           openEdges: [...currentOpenEdges],
         });
       }),
@@ -872,9 +880,12 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
       expect(engine.getPointLightStats().fps).toBe(0);
 
       const initialRimDraws = recorded.draws!.filter((d) => d.renderRole === 0);
+      const initialDodgeDraws = recorded.draws!.filter((d) => d.renderRole === 1);
       expect(initialRimDraws).toHaveLength(1);
       expect(initialRimDraws[0].quadRect).toEqual([100, 100, 240, 120]);
-      expect(initialRimDraws[0].scissor).toEqual([100, 900 - 220, 240, 120]);
+      // Rim pass expands scissor by OUTER_HALO_PAD=6 (clamped to clipAncestor); dodge stays strictly unpadded
+      expect(initialRimDraws[0].scissor).toEqual([94, 900 - 226, 252, 132]);
+      expect(initialDodgeDraws[0].scissor).toEqual([100, 900 - 220, 240, 120]);
 
       // 1. Irrelevant CSS transitions MUST NOT wake the loop
       for (const prop of ['color', 'background-color', 'border-color']) {
@@ -891,10 +902,12 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
       engine.notifySurfacePositionChanged();
 
       const notifyDraws = recorded.draws!.filter((d) => d.renderRole === 0);
+      const notifyDodgeDraws = recorded.draws!.filter((d) => d.renderRole === 1);
       expect(notifyDraws).toHaveLength(1);
       expect(notifyDraws[0].quadRect).toEqual([320, 100, 240, 120]);
-      // Clipped horizontally by clipAncestor right=500 -> width = 180
-      expect(notifyDraws[0].scissor).toEqual([320, 900 - 220, 180, 120]);
+      // Clipped horizontally by clipAncestor right=500 -> rim [314..500] = 186, dodge [320..500] = 180
+      expect(notifyDraws[0].scissor).toEqual([314, 900 - 226, 186, 132]);
+      expect(notifyDodgeDraws[0].scissor).toEqual([320, 900 - 220, 180, 120]);
 
       // 3. Position-only vertical shift + ancestor clip via pointermove
       mockRect(card, { top: 260, left: 320, width: 240, height: 120 });
@@ -907,9 +920,11 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
       flushRaf(60);
 
       const pmRim = recorded.draws!.filter((d) => d.renderRole === 0).at(-1)!;
+      const pmDodge = recorded.draws!.filter((d) => d.renderRole === 1).at(-1)!;
       expect(pmRim.quadRect).toEqual([320, 260, 240, 120]);
-      // Clipped vertically by clipAncestor bottom=340 -> height = 80
-      expect(pmRim.scissor).toEqual([320, 900 - 340, 240, 80]);
+      // Clipped vertically by clipAncestor bottom=340 -> rim [254..340] = 86, dodge [260..340] = 80
+      expect(pmRim.scissor).toEqual([314, 900 - 340, 252, 86]);
+      expect(pmDodge.scissor).toEqual([320, 900 - 340, 240, 80]);
       expect(engine.getPointLightStats().active).toBe(false);
       expect(engine.getPointLightStats().fps).toBe(0);
 
@@ -924,8 +939,10 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
       flushRaf(60);
 
       const peRim = recorded.draws!.filter((d) => d.renderRole === 0).at(-1)!;
+      const peDodge = recorded.draws!.filter((d) => d.renderRole === 1).at(-1)!;
       expect(peRim.quadRect).toEqual([200, 140, 240, 120]);
-      expect(peRim.scissor).toEqual([200, 900 - 260, 240, 120]);
+      expect(peRim.scissor).toEqual([194, 900 - 266, 252, 132]);
+      expect(peDodge.scissor).toEqual([200, 900 - 260, 240, 120]);
       expect(engine.getPointLightStats().active).toBe(false);
 
       // 5. Layout CSS transition lifecycle: transitionrun -> mid-shift -> transitionend -> 0 FPS
@@ -7157,5 +7174,1925 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
         [invSqrt2, invSqrt2]
       ).ndotl
     ).toBeCloseTo(1.0, 12);
+  });
+
+  it('binds uLightInside across closed rects, open-outer l-panel, hollow-rect & excludeRect cutouts, locks defaults, and verifies TIR waveguide + 3D crest shader continuity', () => {
+    setViewportSize(1870, 1032);
+
+    // 0. Locked defaults remain strictly untouched and deeply frozen
+    expect(Object.keys(SOFT_GLASS_BASE_OPTICS)).toHaveLength(37);
+    expect(Object.isFrozen(SOFT_GLASS_BASE_OPTICS)).toBe(true);
+    expect(SOFT_GLASS_BASE_OPTICS).toEqual({
+      blurRadius: 15.0,
+      ambientScatterMix: 0.8,
+      ambientScatterRadius: 140,
+      linearLight: false,
+      saturation: 1.44,
+      brightness: 1.05,
+      contrast: 1.0,
+      frostLift: 0.102,
+      frostGamma: 2.0,
+      tintColor: '#ffffff',
+      tintOpacity: 0,
+      bloomStrength: 0.1,
+      bloomThreshold: 0.56,
+      bloomRadius: 0,
+      rimWidth: 2.02,
+      rimInnerHaloWidth: 3.0,
+      rimSampleBlur: 6.5,
+      rimInwardShift: 125,
+      rimLensingBlur: 32,
+      rimLensingMix: 0.74,
+      rimAmbientMix: 0.16,
+      rimBrightness: 1.3,
+      rimLift: 0.05,
+      rimSaturation: 1.36,
+      rimIntensity: 0.96,
+      rimDirectionalAngle: 145,
+      rimDirectionalBias: 1,
+      rimSpecularBoost: 0.34,
+      refractionStrength: 185,
+      bevelWidth: 24,
+      chromaticDispersion: 4.5,
+      blueNoiseStrength: 0.008,
+      outerShadowOpacity: 0,
+      webgpuBlurPasses: 4,
+      webgpuBlurOffset: 1.65,
+      webgpuVibrancy: 1.35,
+      webgpuBloomStrength: 0.32,
+    });
+    expect(Object.isFrozen(DEFAULT_POINT_LIGHT_CONFIG)).toBe(true);
+    expect(Object.isFrozen(DEFAULT_POINT_LIGHT_CONFIG.sectorStops)).toBe(true);
+    for (const stop of DEFAULT_POINT_LIGHT_CONFIG.sectorStops) {
+      expect(Object.isFrozen(stop)).toBe(true);
+    }
+    expect(DEFAULT_POINT_LIGHT_CONFIG).toEqual(POINT_LIGHT_PRESETS['prism-sectoral']);
+    expect(DEFAULT_POINT_LIGHT_CONFIG).toEqual({
+      enabled: true,
+      zHeight: 96,
+      radius: 460,
+      intensity: 1.08,
+      bevelSpecular: 1.25,
+      bevelRoughness: 0.22,
+      frostedScatter: 0.56,
+      rimWidth: 2.1,
+      collimation: 0.8,
+      orthogonalDim: 0.12,
+      volumetricDodge: 0.8,
+      colorMode: 'sectoral',
+      solidColor: '#fffdf7',
+      sectorStops: [
+        { angleDeg: 0, color: '#ff6b8b' },
+        { angleDeg: 60, color: '#ffca64' },
+        { angleDeg: 120, color: '#88f27a' },
+        { angleDeg: 180, color: '#4de8e0' },
+        { angleDeg: 240, color: '#6e9bff' },
+        { angleDeg: 300, color: '#d97bff' },
+      ],
+      sectorRotationDeg: 0,
+      damping: 18,
+    });
+
+    const recorded: RecordedUniformCalls = {
+      collimationByShapeKind: [],
+      renderRoles: [],
+      scissorClearCount: 0,
+      draws: [],
+      shaderSources: [],
+    };
+    restoreWebGL = installMockWebGL2(recorded);
+
+    interface TestRect {
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+    }
+
+    const mountSurface = (rect: TestRect): HTMLDivElement => {
+      const el = document.createElement('div');
+      mockRect(el, rect);
+      document.body.appendChild(el);
+      return el;
+    };
+
+    const readLightInsideForRect = (
+      setCursorFn: (x: number, y: number) => void,
+      rect: TestRect,
+      x: number,
+      y: number,
+      label: string
+    ): { lightInside: number; shapeKind: number; collimation: number } => {
+      recorded.draws!.length = 0;
+      setCursorFn(x, y);
+      const matching = recorded.draws!.filter(
+        (d) =>
+          d.quadRect[0] === rect.left &&
+          d.quadRect[1] === rect.top &&
+          d.quadRect[2] === rect.width &&
+          d.quadRect[3] === rect.height
+      );
+      const rimDraw = matching.find((d) => d.renderRole === 0);
+      const dodgeDraw = matching.find((d) => d.renderRole === 1);
+      expect(rimDraw, `${label}: missing uRenderRole=0 rim draw`).toBeDefined();
+      expect(dodgeDraw, `${label}: missing uRenderRole=1 dodge draw`).toBeDefined();
+      expect(Number.isFinite(rimDraw!.lightInside), `${label}: uLightInside must be bound`).toBe(true);
+      expect(dodgeDraw!.lightInside, `${label}: rim & dodge passes must bind identical uLightInside`).toBe(
+        rimDraw!.lightInside
+      );
+      return {
+        lightInside: rimDraw!.lightInside!,
+        shapeKind: rimDraw!.shapeKind,
+        collimation: rimDraw!.collimation,
+      };
+    };
+
+    const composerRect: TestRect = { left: 455, top: 880, width: 960, height: 80 };
+    const regionARect: TestRect = { left: 0, top: 0, width: 1870, height: 1032 };
+    const hollowRect: TestRect = { left: 100, top: 100, width: 400, height: 300 };
+    const excludeRectBox: TestRect = { left: 600, top: 100, width: 400, height: 300 };
+    const fiveExcludeBox: TestRect = { left: 1100, top: 100, width: 400, height: 300 };
+
+    const regionAShape: SoftGlassShape = {
+      kind: 'l-panel',
+      orientation: 'top-left',
+      armWidth: 257,
+      armHeight: 46,
+      innerCornerRadius: 12,
+      openEdges: { top: true, right: true, bottom: true, left: true },
+    };
+
+    const composerEl = mountSurface(composerRect);
+    const regionAEl = mountSurface(regionARect);
+    const hollowEl = mountSurface(hollowRect);
+    const excludeEl = mountSurface(excludeRectBox);
+    const fiveExcludeEl = mountSurface(fiveExcludeBox);
+
+    const sidebarTrajectoryValues = new Map<number, number>();
+    let composerOutsideTopLightInside = Number.NaN;
+
+    const plEngine = new GlassPointLightEngine(document);
+    try {
+      // 1a. Closed rect (960x80 Composer, r=20)
+      plEngine.syncSurface({
+        element: composerEl,
+        enabled: true,
+        culledByViewport: false,
+        localWidth: composerRect.width,
+        localHeight: composerRect.height,
+        quantizedWidth: composerRect.width,
+        quantizedHeight: composerRect.height,
+        cornerRadius: 20,
+        squircleExponent: 2.8,
+        bevelWidth: 24,
+        shape: { kind: 'rect' },
+      });
+
+      const probeComposer = (x: number, y: number, label: string) =>
+        readLightInsideForRect(
+          (cx, cy) => plEngine.setCursor(cx, cy, true, true),
+          composerRect,
+          x,
+          y,
+          `composer ${label}`
+        );
+
+      // Deep inside (>= 18px from all edges) => uLightInside === 1.0
+      for (const [label, x, y] of [
+        ['center (depth=40)', composerRect.left + 480, composerRect.top + 40],
+        ['top inner plateau (depth=18)', composerRect.left + 200, composerRect.top + 18],
+        ['bottom inner plateau (depth=18)', composerRect.left + 760, composerRect.top + 62],
+        ['left inner plateau (depth=40)', composerRect.left + 40, composerRect.top + 40],
+      ] as const) {
+        const res = probeComposer(x, y, label);
+        expect(res.shapeKind).toBe(3);
+        expect(res.collimation).toBeCloseTo(0.8, 6);
+        expect(res.lightInside, label).toBe(1.0);
+      }
+
+      // On the boundary (depth = 0): straight edges AND 45-deg rounded corner arc => strictly in (0.15, 0.35)
+      const cornerArcInset45 = 20 * (1 - Math.SQRT1_2);
+      expect(
+        Math.abs(
+          evaluateShapeSdf(
+            cornerArcInset45,
+            cornerArcInset45,
+            composerRect.width,
+            composerRect.height,
+            20,
+            2.8,
+            { kind: 'rect' }
+          ).distance
+        )
+      ).toBeLessThan(1e-6);
+
+      for (const [label, x, y] of [
+        ['top straight edge', composerRect.left + 480, composerRect.top],
+        ['bottom straight edge', composerRect.left + 480, composerRect.top + 80],
+        ['left straight edge', composerRect.left, composerRect.top + 40],
+        ['right straight edge', composerRect.left + 960, composerRect.top + 40],
+        ['top-left 45-deg corner arc', composerRect.left + cornerArcInset45, composerRect.top + cornerArcInset45],
+      ] as const) {
+        const res = probeComposer(x, y, label);
+        expect(res.lightInside, `${label} > 0.15`).toBeGreaterThan(0.15);
+        expect(res.lightInside, `${label} < 0.35`).toBeLessThan(0.35);
+      }
+
+      // Outside (>= 8px outside), including inside the bounding box yet >= 8px outside rounded corner arcs!
+      expect(
+        evaluateShapeSdf(0.1, 0.1, composerRect.width, composerRect.height, 20, 2.8, { kind: 'rect' })
+          .distance
+      ).toBeGreaterThanOrEqual(8);
+
+      for (const [label, x, y] of [
+        ['8px above top edge', composerRect.left + 480, composerRect.top - 8],
+        ['70px above top edge', composerRect.left + 480, composerRect.top - 70],
+        ['24px below bottom edge', composerRect.left + 480, composerRect.top + 80 + 24],
+        ['8px left of left edge', composerRect.left - 8, composerRect.top + 40],
+        ['16px right of right edge', composerRect.left + 960 + 16, composerRect.top + 40],
+        ['inside bbox, outside top-left r=20 corner arc', composerRect.left + 0.1, composerRect.top + 0.1],
+        ['inside bbox, outside top-right r=20 corner arc', composerRect.left + 960 - 0.1, composerRect.top + 0.1],
+        ['inside bbox, outside bottom-left r=20 corner arc', composerRect.left + 0.1, composerRect.top + 80 - 0.1],
+        ['inside bbox, outside bottom-right r=20 corner arc', composerRect.left + 960 - 0.1, composerRect.top + 80 - 0.1],
+      ] as const) {
+        const res = probeComposer(x, y, label);
+        expect(res.lightInside, label).toBe(0.0);
+        if (label === '70px above top edge') {
+          composerOutsideTopLightInside = res.lightInside;
+        }
+      }
+
+      // 1b. Open-outer l-panel (Region A 1870x1032, armW=257, armH=46, rIn=12, openEdges: all 4)
+      plEngine.detachSurface(composerEl);
+      plEngine.syncSurface({
+        element: regionAEl,
+        enabled: true,
+        culledByViewport: false,
+        localWidth: regionARect.width,
+        localHeight: regionARect.height,
+        quantizedWidth: regionARect.width,
+        quantizedHeight: regionARect.height,
+        cornerRadius: 0,
+        squircleExponent: 2.8,
+        bevelWidth: 24,
+        shape: regionAShape,
+      });
+
+      const probeRegionA = (x: number, y: number, label: string) =>
+        readLightInsideForRect(
+          (cx, cy) => plEngine.setCursor(cx, cy, true, true),
+          regionARect,
+          x,
+          y,
+          `regionA ${label}`
+        );
+
+      // Inside left sidebar & top titlebar (plus near open outer screen edges) => uLightInside === 1.0
+      for (const [label, x, y] of [
+        ['inside left sidebar', 120, 500],
+        ['inside top titlebar', 900, 20],
+        ['near open left screen edge', 4, 500],
+        ['near open top screen edge', 900, 4],
+      ] as const) {
+        const res = probeRegionA(x, y, label);
+        expect(res.shapeKind).toBe(2);
+        expect(res.collimation).toBe(0);
+        expect(res.lightInside, label).toBe(1.0);
+      }
+
+      // Inside Region B chat notch => uLightInside === 0.0
+      for (const [label, x, y] of [
+        ['Region B chat center', 800, 500],
+        ['Region B near inner concave corner', 275, 65],
+      ] as const) {
+        const res = probeRegionA(x, y, label);
+        expect(res.lightInside, label).toBe(0.0);
+      }
+
+      // Monotonic crossing of sidebar inner edge x = 257: 230 -> 245 -> 257 -> 265 -> 280
+      const crossingXs = [230, 245, 257, 265, 280] as const;
+      const crossingVals = crossingXs.map((x) => {
+        const v = probeRegionA(x, 500, `crossing x=${x}`).lightInside;
+        sidebarTrajectoryValues.set(x, v);
+        return v;
+      });
+      expect(crossingVals[0]).toBe(1.0); // x = 230
+      expect(crossingVals[1]).toBeLessThan(1.0); // x = 245
+      expect(crossingVals[1]).toBeGreaterThan(crossingVals[2]);
+      expect(crossingVals[2]).toBeGreaterThan(0.15); // x = 257 (depth = 0)
+      expect(crossingVals[2]).toBeLessThan(0.35);
+      expect(crossingVals[3]).toBe(0.0); // x = 265 (depth = -8)
+      expect(crossingVals[4]).toBe(0.0); // x = 280
+      for (let i = 0; i < crossingVals.length - 1; i++) {
+        expect(crossingVals[i]).toBeGreaterThanOrEqual(crossingVals[i + 1]);
+      }
+
+      // Intermediate outer-ramp point x = 261 (lightSdf = +4) proves smooth Hermite tail, no hard cliff at 0
+      const x261Val = probeRegionA(261, 500, 'outer ramp x=261').lightInside;
+      expect(x261Val).toBeGreaterThan(0.0);
+      expect(x261Val).toBeLessThan(crossingVals[2]);
+
+      // Capture additional trajectory points for live shader numerical evaluation
+      for (const x of [180, 240, 244, 248, 252, 255, 256, 258, 260, 340]) {
+        sidebarTrajectoryValues.set(x, probeRegionA(x, 500, `traj x=${x}`).lightInside);
+      }
+      expect(sidebarTrajectoryValues.get(180)).toBe(1.0);
+      expect(sidebarTrajectoryValues.get(340)).toBe(0.0);
+
+      // 1c. Cutouts: hollow-rect hole & rect with excludeRects (both analytical <=4 and fallback >4)
+      plEngine.detachSurface(regionAEl);
+      plEngine.syncSurface({
+        element: hollowEl,
+        enabled: true,
+        culledByViewport: false,
+        localWidth: hollowRect.width,
+        localHeight: hollowRect.height,
+        quantizedWidth: hollowRect.width,
+        quantizedHeight: hollowRect.height,
+        cornerRadius: 20,
+        squircleExponent: 2.8,
+        bevelWidth: 24,
+        shape: { kind: 'hollow-rect', inset: 48, innerCornerRadius: 12 },
+      });
+
+      const probeHollow = (x: number, y: number, label: string) =>
+        readLightInsideForRect(
+          (cx, cy) => plEngine.setCursor(cx, cy, true, true),
+          hollowRect,
+          x,
+          y,
+          `hollow ${label}`
+        );
+
+      expect(probeHollow(hollowRect.left + 200, hollowRect.top + 150, 'hole center').lightInside).toBe(0.0);
+      expect(probeHollow(hollowRect.left + 60, hollowRect.top + 150, 'hole inner edge +12px').lightInside).toBe(0.0);
+      const hollowLeftFrame = probeHollow(hollowRect.left + 24, hollowRect.top + 150, 'solid left bar');
+      const hollowTopFrame = probeHollow(hollowRect.left + 200, hollowRect.top + 24, 'solid top bar');
+      expect(hollowLeftFrame.shapeKind).toBe(1);
+      expect(hollowLeftFrame.lightInside).toBeGreaterThan(0.5);
+      expect(hollowTopFrame.lightInside).toBeGreaterThan(0.5);
+
+      plEngine.detachSurface(hollowEl);
+      plEngine.syncSurface({
+        element: excludeEl,
+        enabled: true,
+        culledByViewport: false,
+        localWidth: excludeRectBox.width,
+        localHeight: excludeRectBox.height,
+        quantizedWidth: excludeRectBox.width,
+        quantizedHeight: excludeRectBox.height,
+        cornerRadius: 16,
+        squircleExponent: 2.8,
+        bevelWidth: 24,
+        shape: { kind: 'rect' },
+        excludeRects: [{ x: 120, y: 80, width: 160, height: 140, radius: 10 }],
+      });
+
+      const probeExclude = (x: number, y: number, label: string) =>
+        readLightInsideForRect(
+          (cx, cy) => plEngine.setCursor(cx, cy, true, true),
+          excludeRectBox,
+          x,
+          y,
+          `excludeRect ${label}`
+        );
+
+      expect(
+        probeExclude(excludeRectBox.left + 200, excludeRectBox.top + 150, 'cutout center').lightInside
+      ).toBe(0.0);
+      expect(
+        probeExclude(excludeRectBox.left + 130, excludeRectBox.top + 150, '10px inside cutout').lightInside
+      ).toBe(0.0);
+      expect(
+        probeExclude(excludeRectBox.left + 60, excludeRectBox.top + 150, 'solid left glass').lightInside
+      ).toBeGreaterThan(0.5);
+      expect(
+        probeExclude(excludeRectBox.left + 340, excludeRectBox.top + 150, 'solid right glass').lightInside
+      ).toBeGreaterThan(0.5);
+
+      // 5 excludeRects (> 4 triggers uShapeKind=0 texture fallback) MUST still honor cutout uLightInside=0.0
+      plEngine.detachSurface(excludeEl);
+      plEngine.syncSurface({
+        element: fiveExcludeEl,
+        enabled: true,
+        culledByViewport: false,
+        localWidth: fiveExcludeBox.width,
+        localHeight: fiveExcludeBox.height,
+        quantizedWidth: fiveExcludeBox.width,
+        quantizedHeight: fiveExcludeBox.height,
+        cornerRadius: 16,
+        squircleExponent: 2.8,
+        bevelWidth: 24,
+        shape: { kind: 'rect' },
+        excludeRects: [
+          { x: 30, y: 30, width: 50, height: 50, radius: 4 },
+          { x: 100, y: 30, width: 50, height: 50, radius: 4 },
+          { x: 170, y: 30, width: 50, height: 50, radius: 4 },
+          { x: 240, y: 30, width: 50, height: 50, radius: 4 },
+          { x: 140, y: 140, width: 120, height: 100, radius: 8 },
+        ],
+      });
+      const fallbackCutout = readLightInsideForRect(
+        (cx, cy) => plEngine.setCursor(cx, cy, true, true),
+        fiveExcludeBox,
+        fiveExcludeBox.left + 200,
+        fiveExcludeBox.top + 190,
+        '5th excludeRect fallback'
+      );
+      expect(fallbackCutout.shapeKind).toBe(0);
+      expect(fallbackCutout.lightInside).toBe(0.0);
+      const fallbackSolid = readLightInsideForRect(
+        (cx, cy) => plEngine.setCursor(cx, cy, true, true),
+        fiveExcludeBox,
+        fiveExcludeBox.left + 60,
+        fiveExcludeBox.top + 220,
+        '5-excludeRect solid glass'
+      );
+      expect(fallbackSolid.shapeKind).toBe(0);
+      expect(fallbackSolid.lightInside).toBeGreaterThan(0.5);
+    } finally {
+      plEngine.dispose();
+    }
+
+    // End-to-end SoftGlassEngine public facade verification (excludeRects + hollow-rect)
+    const facadeEngine = createSoftGlassEngine(document);
+    try {
+      facadeEngine.attachSurface(excludeEl, {
+        preset: 'ide-dark-card',
+        viewportCulling: false,
+        excludeRects: [{ x: 120, y: 80, width: 160, height: 140, radius: 10 }],
+      });
+      expect(
+        readLightInsideForRect(
+          (cx, cy) => facadeEngine.setPointLightCursor(cx, cy, true, true),
+          excludeRectBox,
+          excludeRectBox.left + 200,
+          excludeRectBox.top + 150,
+          'SoftGlassEngine exclude cutout'
+        ).lightInside
+      ).toBe(0.0);
+      expect(
+        readLightInsideForRect(
+          (cx, cy) => facadeEngine.setPointLightCursor(cx, cy, true, true),
+          excludeRectBox,
+          excludeRectBox.left + 60,
+          excludeRectBox.top + 150,
+          'SoftGlassEngine solid glass'
+        ).lightInside
+      ).toBeGreaterThan(0.5);
+    } finally {
+      facadeEngine.dispose();
+    }
+
+    // 2. Capture live fragment shader passed to gl.shaderSource & verify TIR / crest / orthBell equations
+    const fragmentSources = (recorded.shaderSources ?? []).filter((src) =>
+      /\buniform\s+float\s+uLightInside\s*;/.test(src)
+    );
+    expect(fragmentSources.length).toBeGreaterThanOrEqual(2);
+    expect(fragmentSources[0]).toBe(fragmentSources[1]);
+
+    const fsRaw = fragmentSources[0];
+    expect(fsRaw).toMatch(/^#version 300 es\r?\n/);
+
+    // Strip GLSL comments so comments cannot spoof executable code assertions
+    const fsCode = fsRaw
+      .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+      .replace(/\/\/[^\n]*/g, '');
+
+    const requiredShaderPatterns: ReadonlyArray<readonly [string, RegExp]> = [
+      ['uniform float uLightInside;', /\buniform\s+float\s+uLightInside\s*;/],
+      [
+        'rimFacingIn TIR inward projection',
+        /\bfloat\s+rimFacingIn\s*=\s*pow\s*\(\s*clamp\s*\(\s*\(\s*-ndotlLocal\s*\+\s*wrap\s*\)\s*\/\s*\(\s*1\.0\s*\+\s*wrap\s*\)\s*,\s*0\.0\s*,\s*1\.0\s*\)\s*,\s*wrapExp\s*\)\s*;/,
+      ],
+      ['rimInTerm uLightInside gating', /\bfloat\s+rimInTerm\s*=\s*rimFacingIn\s*\*\s*0\.52\s*\*\s*uLightInside\s*;/],
+      ['crestSigma', /\bfloat\s+crestSigma\s*=\s*max\s*\(\s*10\.0\s*,\s*uLightZ\s*\*\s*0\.22\s*\)\s*;/],
+      [
+        'rimCrest 3D overhead bridge',
+        /\bfloat\s+rimCrest\s*=\s*exp\s*\(\s*-0\.5\s*\*\s*pow\s*\(\s*dist2D\s*\/\s*crestSigma\s*,\s*2\.0\s*\)\s*\)\s*\*\s*mix\s*\(\s*0\.76\s*,\s*0\.52\s*,\s*uLightInside\s*\)\s*;/,
+      ],
+      [
+        'rimFacing max merge',
+        /\bfloat\s+rimFacing\s*=\s*max\s*\(\s*max\s*\(\s*rimFacingOut\s*,\s*rimInTerm\s*\)\s*,\s*rimCrest\s*\)\s*;/,
+      ],
+      [
+        'rimOpp (1.0 - uLightInside) gating',
+        /\bfloat\s+rimOpp\s*=\s*pow\s*\(\s*max\s*\(\s*0\.0\s*,\s*-ndotl\s*\)\s*,\s*2\.5\s*\)\s*\*\s*0\.025\s*\*\s*\(\s*1\.0\s*-\s*uLightInside\s*\)\s*\*\s*clamp\s*\(\s*1\.0\s*-\s*dist2D\s*\/\s*max\s*\(\s*1\.0\s*,\s*uLightRadius\s*\*\s*1\.45\s*\)\s*,\s*0\.0\s*,\s*1\.0\s*\)\s*;/,
+      ],
+      [
+        'orthBell (1.0 - uLightInside * 0.75) attenuation',
+        /\bfloat\s+orthBell\s*=\s*exp\s*\(\s*-0\.5\s*\*\s*pow\s*\(\s*ndotlGlobal\s*\/\s*0\.34\s*,\s*2\.0\s*\)\s*\)\s*\*\s*\(\s*1\.0\s*-\s*clamp\s*\(\s*rimFacing\s*\*\s*2\.2\s*,\s*0\.0\s*,\s*1\.0\s*\)\s*\)\s*\*\s*\(\s*1\.0\s*-\s*uLightInside\s*\*\s*0\.75\s*\)\s*;/,
+      ],
+    ];
+    for (const [desc, re] of requiredShaderPatterns) {
+      expect(fsCode, `live fragment shader missing ${desc}`).toMatch(re);
+    }
+
+    // Zero ESSL 3.00 struct-valued ternary violations on the captured live fragment shader
+    const structNames = new Set<string>();
+    for (const m of fsCode.matchAll(/\bstruct\s+([A-Za-z_]\w*)\s*\{/g)) {
+      structNames.add(m[1]);
+    }
+    expect(structNames.size).toBeGreaterThanOrEqual(1);
+    const structTokens = new Set<string>(structNames);
+    for (const st of structNames) {
+      for (const m of fsCode.matchAll(new RegExp(`\\b${st}\\b\\s+([A-Za-z_]\\w*)`, 'g'))) {
+        structTokens.add(m[1]);
+      }
+    }
+    const isStructBranch = (raw: string): boolean => {
+      let cur = raw.trim();
+      while (cur.startsWith('(') && cur.endsWith(')')) {
+        let depth = 0;
+        let wrapsAll = true;
+        for (let k = 0; k < cur.length; k += 1) {
+          if (cur[k] === '(') depth += 1;
+          else if (cur[k] === ')') {
+            depth -= 1;
+            if (depth === 0 && k < cur.length - 1) {
+              wrapsAll = false;
+              break;
+            }
+          }
+        }
+        if (!wrapsAll) break;
+        cur = cur.slice(1, -1).trim();
+      }
+      const ident = cur.match(/^([A-Za-z_]\w*)$/);
+      if (ident) return structTokens.has(ident[1]);
+      const call = cur.match(/^([A-Za-z_]\w*)\s*\(/);
+      if (call) {
+        let depth = 0;
+        let close = -1;
+        for (let k = cur.indexOf('('); k < cur.length; k += 1) {
+          if (cur[k] === '(') depth += 1;
+          else if (cur[k] === ')') {
+            depth -= 1;
+            if (depth === 0) {
+              close = k;
+              break;
+            }
+          }
+        }
+        if (close === cur.length - 1) return structTokens.has(call[1]);
+      }
+      return false;
+    };
+    const structTernaryErrors: string[] = [];
+    for (let q = 0; q < fsCode.length; q += 1) {
+      if (fsCode[q] !== '?') continue;
+      let pD = 0;
+      let bD = 0;
+      let cD = 0;
+      let nestQ = 0;
+      let colon = -1;
+      for (let j = q + 1; j < fsCode.length; j += 1) {
+        const ch = fsCode[j];
+        if (ch === '(') pD += 1;
+        else if (ch === ')') {
+          if (pD === 0) break;
+          pD -= 1;
+        } else if (ch === '[') bD += 1;
+        else if (ch === ']') {
+          if (bD === 0) break;
+          bD -= 1;
+        } else if (ch === '{') cD += 1;
+        else if (ch === '}') {
+          if (cD === 0) break;
+          cD -= 1;
+        } else if (pD === 0 && bD === 0 && cD === 0) {
+          if (ch === '?') nestQ += 1;
+          else if (ch === ':') {
+            if (nestQ > 0) nestQ -= 1;
+            else {
+              colon = j;
+              break;
+            }
+          }
+        }
+      }
+      expect(colon, `unmatched '?' at offset ${q}`).toBeGreaterThan(q);
+      const trueBr = fsCode.slice(q + 1, colon).trim();
+      pD = 0;
+      bD = 0;
+      cD = 0;
+      nestQ = 0;
+      let endIdx = fsCode.length;
+      for (let j = colon + 1; j < fsCode.length; j += 1) {
+        const ch = fsCode[j];
+        if (ch === '(') pD += 1;
+        else if (ch === ')') {
+          if (pD === 0) {
+            endIdx = j;
+            break;
+          }
+          pD -= 1;
+        } else if (ch === '[') bD += 1;
+        else if (ch === ']') {
+          if (bD === 0) {
+            endIdx = j;
+            break;
+          }
+          bD -= 1;
+        } else if (ch === '{') cD += 1;
+        else if (ch === '}') {
+          if (cD === 0) {
+            endIdx = j;
+            break;
+          }
+          cD -= 1;
+        } else if (pD === 0 && bD === 0 && cD === 0) {
+          if (ch === '?') nestQ += 1;
+          else if (ch === ':') {
+            if (nestQ > 0) nestQ -= 1;
+            else {
+              endIdx = j;
+              break;
+            }
+          } else if (ch === ';' || ch === ',') {
+            endIdx = j;
+            break;
+          }
+        }
+      }
+      const falseBr = fsCode.slice(colon + 1, endIdx).trim();
+      if (isStructBranch(trueBr)) structTernaryErrors.push(`true: ${trueBr}`);
+      if (isStructBranch(falseBr)) structTernaryErrors.push(`false: ${falseBr}`);
+    }
+    expect(structTernaryErrors).toEqual([]);
+
+    // 3. Numerical evaluation of the shader's rimFacing / rimOpp / orthBell along cursor crossing
+    const clampVal = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+    const mixVal = (a: number, b: number, t: number): number => a + (b - a) * t;
+
+    const evalShaderTir = (opts: {
+      quadRect: TestRect;
+      lightPos: readonly [number, number];
+      worldPos: readonly [number, number];
+      nOut: readonly [number, number];
+      collimation: number;
+      lightInside: number;
+    }) => {
+      const { quadRect, lightPos, worldPos, nOut, collimation, lightInside } = opts;
+      const uLightZ = DEFAULT_POINT_LIGHT_CONFIG.zHeight;
+      const uLightRadius = DEFAULT_POINT_LIGHT_CONFIG.radius;
+      const uRoughness = DEFAULT_POINT_LIGHT_CONFIG.bevelRoughness;
+
+      const toLightX = lightPos[0] - worldPos[0];
+      const toLightY = lightPos[1] - worldPos[1];
+      const dist2D = Math.hypot(toLightX, toLightY);
+
+      const halfX = quadRect.width * 0.5;
+      const halfY = quadRect.height * 0.5;
+      const cardCenterX = quadRect.left + halfX;
+      const cardCenterY = quadRect.top + halfY;
+      const minHalf = Math.min(halfX, halfY);
+      const excessHalfX = Math.max(0, halfX - minHalf);
+      const excessHalfY = Math.max(0, halfY - minHalf);
+      const localCenterX =
+        cardCenterX + clampVal(lightPos[0] - cardCenterX, -excessHalfX, excessHalfX);
+      const localCenterY =
+        cardCenterY + clampVal(lightPos[1] - cardCenterY, -excessHalfY, excessHalfY);
+      const cToLightX = lightPos[0] - localCenterX;
+      const cToLightY = lightPos[1] - localCenterY;
+      const effX = toLightX + collimation * cToLightX;
+      const effY = toLightY + collimation * cToLightY;
+      const effLen = Math.hypot(effX, effY);
+      const uEffX = effLen > 1e-4 ? effX / effLen : 0;
+      const uEffY = effLen > 1e-4 ? effY / effLen : 0;
+      const ndotl = nOut[0] * uEffX + nOut[1] * uEffY;
+
+      const uLocalX = dist2D > 1e-4 ? toLightX / dist2D : 0;
+      const uLocalY = dist2D > 1e-4 ? toLightY / dist2D : 0;
+      const ndotlLocal = nOut[0] * uLocalX + nOut[1] * uLocalY;
+
+      const rClamp = clampVal(uRoughness, 0.04, 0.85);
+      const wrap = mixVal(0.02, 0.30, rClamp);
+      const wrapExp = mixVal(2.15, 1.05, rClamp);
+
+      const rimFacingOut = Math.pow(clampVal((ndotl + wrap) / (1.0 + wrap), 0.0, 1.0), wrapExp);
+      const rimFacingIn = Math.pow(clampVal((-ndotlLocal + wrap) / (1.0 + wrap), 0.0, 1.0), wrapExp);
+      const rimInTerm = rimFacingIn * 0.52 * lightInside;
+      const crestSigma = Math.max(10.0, uLightZ * 0.22);
+      const rimCrest =
+        Math.exp(-0.5 * Math.pow(dist2D / crestSigma, 2.0)) * mixVal(0.76, 0.52, lightInside);
+      const rimFacing = Math.max(Math.max(rimFacingOut, rimInTerm), rimCrest);
+
+      const rimOpp =
+        Math.pow(Math.max(0.0, -ndotl), 2.5) *
+        0.025 *
+        (1.0 - lightInside) *
+        clampVal(1.0 - dist2D / Math.max(1.0, uLightRadius * 1.45), 0.0, 1.0);
+
+      const cLen = Math.hypot(cToLightX, cToLightY);
+      const cDirX = collimation > 0.001 ? (cLen > 1e-4 ? cToLightX / cLen : 0) : uEffX;
+      const cDirY = collimation > 0.001 ? (cLen > 1e-4 ? cToLightY / cLen : 0) : uEffY;
+      const ndotlGlobal = nOut[0] * cDirX + nOut[1] * cDirY;
+      const orthBell =
+        Math.exp(-0.5 * Math.pow(ndotlGlobal / 0.34, 2.0)) *
+        (1.0 - clampVal(rimFacing * 2.2, 0.0, 1.0)) *
+        (1.0 - lightInside * 0.75);
+
+      return { dist2D, rimFacingOut, rimFacingIn, rimInTerm, rimCrest, rimFacing, rimOpp, orthBell };
+    };
+
+    // 3a. Deep inside sidebar (x = 180, bound uLightInside === 1.0):
+    //     nearest facing edge (257, 500) achieves strong smooth TIR highlight (>= 0.45 vs old 0.025),
+    //     while far perpendicular segments (160px along the wall) decay cleanly (< 0.15, zero wireframe outline)
+    const uInside180 = sidebarTrajectoryValues.get(180)!;
+    expect(uInside180).toBe(1.0);
+    const nearestInside = evalShaderTir({
+      quadRect: regionARect,
+      lightPos: [180, 500],
+      worldPos: [257, 500],
+      nOut: [1, 0],
+      collimation: 0,
+      lightInside: uInside180,
+    });
+    expect(nearestInside.rimFacing).toBeGreaterThanOrEqual(0.45);
+    expect(nearestInside.rimOpp).toBe(0);
+
+    const wallOffsets = [0, 40, 80, 120, 160, 240] as const;
+    let prevWallFacing = Number.POSITIVE_INFINITY;
+    for (const dy of wallOffsets) {
+      const wallSample = evalShaderTir({
+        quadRect: regionARect,
+        lightPos: [180, 500],
+        worldPos: [257, 500 + dy],
+        nOut: [1, 0],
+        collimation: 0,
+        lightInside: uInside180,
+      });
+      expect(wallSample.rimFacing).toBeLessThan(prevWallFacing);
+      prevWallFacing = wallSample.rimFacing;
+    }
+    const farWallBelow = evalShaderTir({
+      quadRect: regionARect,
+      lightPos: [180, 500],
+      worldPos: [257, 500 + 160],
+      nOut: [1, 0],
+      collimation: 0,
+      lightInside: uInside180,
+    });
+    const farWallAbove = evalShaderTir({
+      quadRect: regionARect,
+      lightPos: [180, 500],
+      worldPos: [257, 500 - 160],
+      nOut: [1, 0],
+      collimation: 0,
+      lightInside: uInside180,
+    });
+    expect(farWallBelow.rimFacing).toBeLessThan(0.15);
+    expect(farWallAbove.rimFacing).toBeLessThan(0.15);
+    expect(farWallBelow.rimFacing).toBeCloseTo(farWallAbove.rimFacing, 12);
+
+    // Verify orthBell 75% interior attenuation on a perpendicular edge segment (ndotlGlobal = 0, rimFacing = 0)
+    const orthInside = evalShaderTir({
+      quadRect: regionARect,
+      lightPos: [180, 500],
+      worldPos: [180, 46],
+      nOut: [1, 0], // perpendicular to vertical ray (0, 454)
+      collimation: 0,
+      lightInside: 1.0,
+    });
+    const orthOutside = evalShaderTir({
+      quadRect: regionARect,
+      lightPos: [180, 500],
+      worldPos: [180, 46],
+      nOut: [1, 0],
+      collimation: 0,
+      lightInside: 0.0,
+    });
+    expect(orthOutside.orthBell).toBeGreaterThan(0.9);
+    expect(orthInside.orthBell).toBeCloseTo(orthOutside.orthBell * 0.25, 6);
+
+    // 3b. Crossing the sidebar edge (x = 257, dist2D = 0): rimFacing >= 0.65 (zero dark pinhole/dead spot)
+    const uEdge257 = sidebarTrajectoryValues.get(257)!;
+    const atEdge = evalShaderTir({
+      quadRect: regionARect,
+      lightPos: [257, 500],
+      worldPos: [257, 500],
+      nOut: [1, 0],
+      collimation: 0,
+      lightInside: uEdge257,
+    });
+    expect(atEdge.dist2D).toBe(0);
+    // Without rimCrest, dist2D=0 would collapse into a dark pinhole (< 0.01)
+    expect(Math.max(atEdge.rimFacingOut, atEdge.rimInTerm)).toBeLessThan(0.01);
+    expect(atEdge.rimCrest).toBeGreaterThanOrEqual(0.65);
+    expect(atEdge.rimFacing).toBeGreaterThanOrEqual(0.65);
+
+    // Continuous trajectory x = 180 -> 257 -> 340 never drops into a dead spot at the nearest edge point
+    for (const x of [180, 230, 240, 244, 245, 248, 252, 255, 256, 257, 258, 260, 265, 280, 340]) {
+      const sample = evalShaderTir({
+        quadRect: regionARect,
+        lightPos: [x, 500],
+        worldPos: [257, 500],
+        nOut: [1, 0],
+        collimation: 0,
+        lightInside: sidebarTrajectoryValues.get(x)!,
+      });
+      expect(sample.rimFacing, `dead-spot check at x=${x}`).toBeGreaterThanOrEqual(0.45);
+    }
+
+    // 3c. Strictly outside (lightSdf >= +8px, uLightInside = 0):
+    //     far opposing edge (dist2D >= 140px) receives exact zero TIR boost, retaining only <= 0.025 dipole bounce
+    const uOutside340 = sidebarTrajectoryValues.get(340)!;
+    expect(uOutside340).toBe(0.0);
+    const farOpposingSidebarWall = evalShaderTir({
+      quadRect: regionARect,
+      lightPos: [340, 500],
+      worldPos: [0, 500],
+      nOut: [-1, 0],
+      collimation: 0,
+      lightInside: uOutside340,
+    });
+    expect(farOpposingSidebarWall.dist2D).toBeGreaterThanOrEqual(140);
+    expect(farOpposingSidebarWall.rimInTerm).toBe(0);
+    expect(farOpposingSidebarWall.rimFacing).toBeLessThan(1e-6);
+    expect(farOpposingSidebarWall.rimOpp).toBeGreaterThan(0);
+    expect(farOpposingSidebarWall.rimOpp).toBeLessThanOrEqual(0.025);
+
+    expect(composerOutsideTopLightInside).toBe(0.0);
+    const farOpposingComposerBottom = evalShaderTir({
+      quadRect: composerRect,
+      lightPos: [composerRect.left + 480, composerRect.top - 70],
+      worldPos: [composerRect.left + 480, composerRect.top + 80],
+      nOut: [0, 1],
+      collimation: DEFAULT_POINT_LIGHT_CONFIG.collimation,
+      lightInside: composerOutsideTopLightInside,
+    });
+    expect(farOpposingComposerBottom.dist2D).toBe(150);
+    expect(farOpposingComposerBottom.rimInTerm).toBe(0);
+    expect(farOpposingComposerBottom.rimFacing).toBeLessThan(1e-6);
+    expect(farOpposingComposerBottom.rimOpp).toBeGreaterThan(0);
+    expect(farOpposingComposerBottom.rimOpp).toBeLessThanOrEqual(0.025);
+  });
+
+  it('enforces uQuadPad & ancestor-clamped scissor isolation across render roles/shapes, uniform-control-flow derivatives, and 4x RGSS + outward micro-bloom optics', () => {
+    const baseOpticsSnapshot = structuredClone(SOFT_GLASS_BASE_OPTICS);
+    const pointLightSnapshot = structuredClone(DEFAULT_POINT_LIGHT_CONFIG);
+
+    const vpW = 1440;
+    const vpH = 900;
+    setViewportSize(vpW, vpH);
+    const origDprDesc = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 });
+
+    const recorded: RecordedUniformCalls = {
+      collimationByShapeKind: [],
+      renderRoles: [],
+      scissorClearCount: 0,
+      draws: [],
+      shaderSources: [],
+    };
+    restoreWebGL = installMockWebGL2(recorded);
+
+    type RectBox = { left: number; top: number; width: number; height: number };
+
+    const findRoleDraw = (
+      draws: ReadonlyArray<RecordedDrawCall>,
+      rect: RectBox,
+      role: 0 | 1 | 2,
+      label: string
+    ): RecordedDrawCall => {
+      const hit = draws.find(
+        (d) =>
+          d.renderRole === role &&
+          d.quadRect[0] === rect.left &&
+          d.quadRect[1] === rect.top &&
+          d.quadRect[2] === rect.width &&
+          d.quadRect[3] === rect.height
+      );
+      expect(hit, `${label}: missing uRenderRole=${role} draw`).toBeDefined();
+      return hit!;
+    };
+
+    const assertAllDrawsValid = (
+      draws: ReadonlyArray<RecordedDrawCall>,
+      fbW: number,
+      fbH: number,
+      label: string
+    ): void => {
+      expect(draws.length, `${label}: expected non-empty draw list`).toBeGreaterThan(0);
+      for (let i = 0; i < draws.length; i += 1) {
+        const d = draws[i];
+        expect(Number.isFinite(d.quadPad), `${label}[${i}]: uQuadPad must be bound`).toBe(true);
+        if (d.renderRole === 1 || d.renderRole === 2 || d.shapeKind === 0) {
+          expect(
+            d.quadPad,
+            `${label}[${i}]: role=${d.renderRole} shapeKind=${d.shapeKind} must bind uQuadPad=0`
+          ).toBe(0);
+        } else {
+          expect(
+            d.quadPad,
+            `${label}[${i}]: analytical role=0 shapeKind=${d.shapeKind} must bind uQuadPad=6`
+          ).toBe(6);
+        }
+        expect(d.scissor, `${label}[${i}]: scissor must be active`).not.toBeNull();
+        const [sx, sy, sw, sh] = d.scissor!;
+        expect(sx, `${label}[${i}]: scissor x >= 0`).toBeGreaterThanOrEqual(0);
+        expect(sy, `${label}[${i}]: scissor y >= 0`).toBeGreaterThanOrEqual(0);
+        expect(sw, `${label}[${i}]: scissor w > 0`).toBeGreaterThan(0);
+        expect(sh, `${label}[${i}]: scissor h > 0`).toBeGreaterThan(0);
+        expect(sx + sw, `${label}[${i}]: scissor x+w <= fbW`).toBeLessThanOrEqual(fbW);
+        expect(sy + sh, `${label}[${i}]: scissor y+h <= fbH`).toBeLessThanOrEqual(fbH);
+      }
+    };
+
+    try {
+      // ---------------------------------------------------------------------------
+      // 1. uQuadPad & Scissor Isolation Across Render Roles, Scroll Ancestors & Shapes
+      // ---------------------------------------------------------------------------
+      const regionARect: RectBox = { left: 0, top: 0, width: vpW, height: vpH };
+      const topLeftEdgeRect: RectBox = { left: 2, top: 3, width: 180, height: 90 };
+      const bottomRightEdgeRect: RectBox = { left: 1258, top: 807, width: 180, height: 90 };
+      const scrollBoxRect: RectBox = { left: 300, top: 120, width: 420, height: 280 };
+      // Scroll ancestor has 2px border + 14px scrollbar gutter -> inner clip box [302, 122, 706, 398]
+      const scrollTopLeftBubbleRect: RectBox = { left: 296, top: 118, width: 220, height: 64 };
+      const scrollBotRightBubbleRect: RectBox = { left: 492, top: 342, width: 210, height: 54 };
+      const composerRect: RectBox = { left: 400, top: 520, width: 520, height: 80 };
+      const popoverRect: RectBox = { left: 460, top: 430, width: 260, height: 150 };
+      const hollowRect: RectBox = { left: 760, top: 440, width: 240, height: 140 };
+      const fallback5ExcludeRect: RectBox = { left: 500, top: 460, width: 320, height: 180 };
+
+      const regionAEl = document.createElement('div');
+      regionAEl.style.position = 'fixed';
+      regionAEl.style.zIndex = '-1';
+      mockRect(regionAEl, regionARect);
+
+      const topLeftEdgeEl = document.createElement('div');
+      topLeftEdgeEl.style.position = 'fixed';
+      topLeftEdgeEl.style.zIndex = '5';
+      mockRect(topLeftEdgeEl, topLeftEdgeRect);
+
+      const bottomRightEdgeEl = document.createElement('div');
+      bottomRightEdgeEl.style.position = 'fixed';
+      bottomRightEdgeEl.style.zIndex = '6';
+      mockRect(bottomRightEdgeEl, bottomRightEdgeRect);
+
+      const scrollContainer = document.createElement('div');
+      scrollContainer.style.position = 'relative';
+      scrollContainer.style.zIndex = '10';
+      scrollContainer.style.overflow = 'auto';
+      mockRect(scrollContainer, scrollBoxRect);
+      Object.defineProperty(scrollContainer, 'clientLeft', { configurable: true, value: 2 });
+      Object.defineProperty(scrollContainer, 'clientTop', { configurable: true, value: 2 });
+      Object.defineProperty(scrollContainer, 'clientWidth', { configurable: true, value: 404 });
+      Object.defineProperty(scrollContainer, 'clientHeight', { configurable: true, value: 276 });
+
+      const scrollTopLeftBubble = document.createElement('div');
+      mockRect(scrollTopLeftBubble, scrollTopLeftBubbleRect);
+      const scrollBotRightBubble = document.createElement('div');
+      mockRect(scrollBotRightBubble, scrollBotRightBubbleRect);
+      scrollContainer.append(scrollTopLeftBubble, scrollBotRightBubble);
+
+      const composerEl = document.createElement('div');
+      composerEl.style.position = 'relative';
+      composerEl.style.zIndex = '20';
+      mockRect(composerEl, composerRect);
+
+      const hollowEl = document.createElement('div');
+      hollowEl.style.position = 'relative';
+      hollowEl.style.zIndex = '25';
+      mockRect(hollowEl, hollowRect);
+
+      const popoverEl = document.createElement('div');
+      popoverEl.style.position = 'fixed';
+      popoverEl.style.zIndex = '6000';
+      mockRect(popoverEl, popoverRect);
+
+      const fallback5El = document.createElement('div');
+      fallback5El.style.position = 'fixed';
+      fallback5El.style.zIndex = '7000';
+      mockRect(fallback5El, fallback5ExcludeRect);
+
+      document.body.append(
+        regionAEl,
+        topLeftEdgeEl,
+        bottomRightEdgeEl,
+        scrollContainer,
+        composerEl,
+        hollowEl,
+        popoverEl,
+        fallback5El
+      );
+
+      const regionAShape: SoftGlassShape = {
+        kind: 'l-panel',
+        orientation: 'top-left',
+        armWidth: 257,
+        armHeight: 46,
+        innerCornerRadius: 12,
+        openEdges: { top: true, right: true, bottom: true, left: true },
+      };
+
+      const plEngine = new GlassPointLightEngine(document);
+      try {
+        plEngine.syncSurface({
+          element: regionAEl,
+          enabled: true,
+          culledByViewport: false,
+          localWidth: regionARect.width,
+          localHeight: regionARect.height,
+          quantizedWidth: regionARect.width,
+          quantizedHeight: regionARect.height,
+          cornerRadius: 0,
+          squircleExponent: 2.8,
+          bevelWidth: 24,
+          shape: regionAShape,
+        });
+        plEngine.syncSurface({
+          element: topLeftEdgeEl,
+          enabled: true,
+          culledByViewport: false,
+          localWidth: topLeftEdgeRect.width,
+          localHeight: topLeftEdgeRect.height,
+          quantizedWidth: topLeftEdgeRect.width,
+          quantizedHeight: topLeftEdgeRect.height,
+          cornerRadius: 14,
+          squircleExponent: 2.8,
+          bevelWidth: 24,
+          shape: { kind: 'rect' },
+        });
+        plEngine.syncSurface({
+          element: bottomRightEdgeEl,
+          enabled: true,
+          culledByViewport: false,
+          localWidth: bottomRightEdgeRect.width,
+          localHeight: bottomRightEdgeRect.height,
+          quantizedWidth: bottomRightEdgeRect.width,
+          quantizedHeight: bottomRightEdgeRect.height,
+          cornerRadius: 14,
+          squircleExponent: 2.8,
+          bevelWidth: 24,
+          shape: { kind: 'rect' },
+        });
+        plEngine.syncSurface({
+          element: scrollTopLeftBubble,
+          enabled: true,
+          culledByViewport: false,
+          localWidth: scrollTopLeftBubbleRect.width,
+          localHeight: scrollTopLeftBubbleRect.height,
+          quantizedWidth: scrollTopLeftBubbleRect.width,
+          quantizedHeight: scrollTopLeftBubbleRect.height,
+          cornerRadius: 16,
+          squircleExponent: 2.8,
+          bevelWidth: 24,
+          shape: { kind: 'rect' },
+        });
+        plEngine.syncSurface({
+          element: scrollBotRightBubble,
+          enabled: true,
+          culledByViewport: false,
+          localWidth: scrollBotRightBubbleRect.width,
+          localHeight: scrollBotRightBubbleRect.height,
+          quantizedWidth: scrollBotRightBubbleRect.width,
+          quantizedHeight: scrollBotRightBubbleRect.height,
+          cornerRadius: 16,
+          squircleExponent: 2.8,
+          bevelWidth: 24,
+          shape: { kind: 'rect' },
+        });
+        plEngine.syncSurface({
+          element: composerEl,
+          enabled: true,
+          culledByViewport: false,
+          localWidth: composerRect.width,
+          localHeight: composerRect.height,
+          quantizedWidth: composerRect.width,
+          quantizedHeight: composerRect.height,
+          cornerRadius: 20,
+          squircleExponent: 2.8,
+          bevelWidth: 24,
+          shape: { kind: 'rect' },
+        });
+        plEngine.syncSurface({
+          element: hollowEl,
+          enabled: true,
+          culledByViewport: false,
+          localWidth: hollowRect.width,
+          localHeight: hollowRect.height,
+          quantizedWidth: hollowRect.width,
+          quantizedHeight: hollowRect.height,
+          cornerRadius: 18,
+          squircleExponent: 2.8,
+          bevelWidth: 24,
+          shape: { kind: 'hollow-rect', inset: 36, innerCornerRadius: 10 },
+        });
+        plEngine.syncSurface({
+          element: popoverEl,
+          enabled: true,
+          culledByViewport: false,
+          localWidth: popoverRect.width,
+          localHeight: popoverRect.height,
+          quantizedWidth: popoverRect.width,
+          quantizedHeight: popoverRect.height,
+          cornerRadius: 16,
+          squircleExponent: 2.8,
+          bevelWidth: 24,
+          shape: { kind: 'rect' },
+        });
+        plEngine.syncSurface({
+          element: fallback5El,
+          enabled: true,
+          culledByViewport: false,
+          localWidth: fallback5ExcludeRect.width,
+          localHeight: fallback5ExcludeRect.height,
+          quantizedWidth: fallback5ExcludeRect.width,
+          quantizedHeight: fallback5ExcludeRect.height,
+          cornerRadius: 14,
+          squircleExponent: 2.8,
+          bevelWidth: 24,
+          shape: { kind: 'rect' },
+          excludeRects: [
+            { x: 16, y: 16, width: 32, height: 32, radius: 4 },
+            { x: 64, y: 16, width: 32, height: 32, radius: 4 },
+            { x: 112, y: 16, width: 32, height: 32, radius: 4 },
+            { x: 160, y: 16, width: 32, height: 32, radius: 4 },
+            { x: 208, y: 16, width: 32, height: 32, radius: 4 },
+          ],
+        });
+
+        // Frame A (cursor at central cluster: lights Region A, top-left edge, scroll bubbles, composer, hollow, popover, fallback5)
+        recorded.draws!.length = 0;
+        plEngine.setCursor(540, 360, true, true);
+        const frameA = [...recorded.draws!];
+        assertAllDrawsValid(frameA, vpW, vpH, 'dpr=1 central frame');
+
+        // Region A (uShapeKind=2, flush with all 4 viewport bounds): role 0 clamps strictly to [0, 0, 1440, 900]
+        const regARim = findRoleDraw(frameA, regionARect, 0, 'regionA');
+        const regADodge = findRoleDraw(frameA, regionARect, 1, 'regionA');
+        expect(regARim.shapeKind).toBe(2);
+        expect(regARim.quadPad).toBe(6);
+        expect(regARim.scissor).toEqual([0, 0, vpW, vpH]);
+        expect(regADodge.quadPad).toBe(0);
+        expect(regADodge.scissor).toEqual([0, 0, vpW, vpH]);
+
+        // Top-left near-viewport card [2, 3, 180, 90]: role 0 clamps left/top to 0 while expanding right/bottom +6
+        const tlRim = findRoleDraw(frameA, topLeftEdgeRect, 0, 'topLeftEdge');
+        const tlDodge = findRoleDraw(frameA, topLeftEdgeRect, 1, 'topLeftEdge');
+        const tlOcc = findRoleDraw(frameA, topLeftEdgeRect, 2, 'topLeftEdge');
+        expect(tlRim.quadPad).toBe(6);
+        expect(tlRim.scissor).toEqual([0, vpH - 99, 188, 99]);
+        expect(tlDodge.quadPad).toBe(0);
+        expect(tlDodge.scissor).toEqual([2, vpH - 93, 180, 90]);
+        expect(tlOcc.quadPad).toBe(0);
+        expect(tlOcc.scissor).toEqual([2, vpH - 93, 180, 90]);
+
+        // Scroll-clipped top-left bubble [296, 118, 220, 64] inside ancClip [302, 122, 706, 398]:
+        // unpadded clip = [302..516] x [122..182], halo = [302..522] x [122..188] (NEVER leaks left/top of scroll container!)
+        const sb1Rim = findRoleDraw(frameA, scrollTopLeftBubbleRect, 0, 'scrollBubbleTopLeft');
+        const sb1Dodge = findRoleDraw(frameA, scrollTopLeftBubbleRect, 1, 'scrollBubbleTopLeft');
+        const sb1Occ = findRoleDraw(frameA, scrollTopLeftBubbleRect, 2, 'scrollBubbleTopLeft');
+        expect(sb1Rim.quadPad).toBe(6);
+        expect(sb1Rim.scissor).toEqual([302, vpH - 188, 220, 66]);
+        expect(sb1Dodge.quadPad).toBe(0);
+        expect(sb1Dodge.scissor).toEqual([302, vpH - 182, 214, 60]);
+        expect(sb1Occ.quadPad).toBe(0);
+        expect(sb1Occ.scissor).toEqual([302, vpH - 182, 214, 60]);
+
+        // Scroll-clipped bottom-right bubble [492, 342, 210, 54] (right=702, bottom=396 inside ancClip [302, 122, 706, 398]):
+        // unpadded clip = [492..702] x [342..396], halo = [486..706] x [336..398] (clamped strictly at scrollbar right=706 & bottom=398!)
+        const sb2Rim = findRoleDraw(frameA, scrollBotRightBubbleRect, 0, 'scrollBubbleBotRight');
+        const sb2Dodge = findRoleDraw(frameA, scrollBotRightBubbleRect, 1, 'scrollBubbleBotRight');
+        const sb2Occ = findRoleDraw(frameA, scrollBotRightBubbleRect, 2, 'scrollBubbleBotRight');
+        expect(sb2Rim.quadPad).toBe(6);
+        expect(sb2Rim.scissor).toEqual([486, vpH - 398, 220, 62]);
+        expect(sb2Dodge.quadPad).toBe(0);
+        expect(sb2Dodge.scissor).toEqual([492, vpH - 396, 210, 54]);
+        expect(sb2Occ.quadPad).toBe(0);
+        expect(sb2Occ.scissor).toEqual([492, vpH - 396, 210, 54]);
+
+        // Overlapping Composer + Hollow-Rect + Upper Floating Popover:
+        // Upper Popover role=2 MUST run strictly before role=0 with uQuadPad=0 and exact unpadded scissor [460, 320, 260, 150]
+        const compRim = findRoleDraw(frameA, composerRect, 0, 'composer');
+        const compDodge = findRoleDraw(frameA, composerRect, 1, 'composer');
+        expect(compRim.quadPad).toBe(6);
+        expect(compRim.scissor).toEqual([394, vpH - 606, 532, 92]);
+        expect(compDodge.quadPad).toBe(0);
+        expect(compDodge.scissor).toEqual([400, vpH - 600, 520, 80]);
+
+        const hollowRim = findRoleDraw(frameA, hollowRect, 0, 'hollowRect');
+        const hollowDodge = findRoleDraw(frameA, hollowRect, 1, 'hollowRect');
+        const hollowOcc = findRoleDraw(frameA, hollowRect, 2, 'hollowRect');
+        expect(hollowRim.shapeKind).toBe(1);
+        expect(hollowRim.quadPad).toBe(6);
+        expect(hollowRim.scissor).toEqual([754, vpH - 586, 252, 152]);
+        expect(hollowDodge.quadPad).toBe(0);
+        expect(hollowDodge.scissor).toEqual([760, vpH - 580, 240, 140]);
+        expect(hollowOcc.quadPad).toBe(0);
+        expect(hollowOcc.scissor).toEqual([760, vpH - 580, 240, 140]);
+
+        const popOccIdx = frameA.findIndex(
+          (d) =>
+            d.renderRole === 2 &&
+            d.quadRect[0] === popoverRect.left &&
+            d.quadRect[1] === popoverRect.top
+        );
+        const popRimIdx = frameA.findIndex(
+          (d) =>
+            d.renderRole === 0 &&
+            d.quadRect[0] === popoverRect.left &&
+            d.quadRect[1] === popoverRect.top
+        );
+        expect(popOccIdx).toBeGreaterThan(-1);
+        expect(popRimIdx).toBe(popOccIdx + 1);
+        const popOcc = frameA[popOccIdx];
+        const popRim = frameA[popRimIdx];
+        const popDodge = findRoleDraw(frameA, popoverRect, 1, 'popover');
+        expect(popOcc.quadPad).toBe(0);
+        expect(popOcc.scissor).toEqual([460, vpH - 580, 260, 150]);
+        expect(popRim.quadPad).toBe(6);
+        expect(popRim.scissor).toEqual([454, vpH - 586, 272, 162]);
+        expect(popDodge.quadPad).toBe(0);
+        expect(popDodge.scissor).toEqual([460, vpH - 580, 260, 150]);
+
+        // Fallback uShapeKind=0 (>4 excludeRects), drawn AFTER analytical uQuadPad=6 popover in the same frame:
+        // MUST reset uQuadPad=0 & unpadded scissor even on uRenderRole=0 (zero stale carryover, zero out-of-[0,1] tex sample)
+        const fbRim = findRoleDraw(frameA, fallback5ExcludeRect, 0, 'fallback5Exclude');
+        const fbDodge = findRoleDraw(frameA, fallback5ExcludeRect, 1, 'fallback5Exclude');
+        const fbOcc = findRoleDraw(frameA, fallback5ExcludeRect, 2, 'fallback5Exclude');
+        expect(fbRim.shapeKind).toBe(0);
+        expect(fbRim.quadPad).toBe(0);
+        expect(fbRim.scissor).toEqual([500, vpH - 640, 320, 180]);
+        expect(fbDodge.shapeKind).toBe(0);
+        expect(fbDodge.quadPad).toBe(0);
+        expect(fbDodge.scissor).toEqual([500, vpH - 640, 320, 180]);
+        expect(fbOcc.shapeKind).toBe(0);
+        expect(fbOcc.quadPad).toBe(0);
+        expect(fbOcc.scissor).toEqual([500, vpH - 640, 320, 180]);
+
+        // Frame B (cursor near bottom-right viewport edge): verifies right/bottom viewport clamping at [0, fbW] x [0, fbH]
+        recorded.draws!.length = 0;
+        plEngine.setCursor(1320, 840, true, true);
+        const frameB = [...recorded.draws!];
+        assertAllDrawsValid(frameB, vpW, vpH, 'dpr=1 bottom-right frame');
+        const brRim = findRoleDraw(frameB, bottomRightEdgeRect, 0, 'bottomRightEdge');
+        const brDodge = findRoleDraw(frameB, bottomRightEdgeRect, 1, 'bottomRightEdge');
+        const brOcc = findRoleDraw(frameB, bottomRightEdgeRect, 2, 'bottomRightEdge');
+        expect(brRim.quadPad).toBe(6);
+        expect(brRim.scissor).toEqual([1252, 0, 188, 99]);
+        expect(brDodge.quadPad).toBe(0);
+        expect(brDodge.scissor).toEqual([1258, 3, 180, 90]);
+        expect(brOcc.quadPad).toBe(0);
+        expect(brOcc.scissor).toEqual([1258, 3, 180, 90]);
+
+        // Frame C (HiDPI dpr=1.5 -> fb=2160x1350): uQuadPad stays 6 CSS px, scissor scales & clamps strictly to [0, fbW]x[0, fbH]
+        Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1.5 });
+        window.dispatchEvent(new Event('resize'));
+        recorded.draws!.length = 0;
+        plEngine.setCursor(540, 360, true, true);
+        const frameHiDpi = [...recorded.draws!];
+        const fbW15 = Math.round(vpW * 1.5);
+        const fbH15 = Math.round(vpH * 1.5);
+        assertAllDrawsValid(frameHiDpi, fbW15, fbH15, 'dpr=1.5 frame');
+        const sb2HiRim = findRoleDraw(frameHiDpi, scrollBotRightBubbleRect, 0, 'scrollBubbleBotRight dpr=1.5');
+        const sb2HiDodge = findRoleDraw(frameHiDpi, scrollBotRightBubbleRect, 1, 'scrollBubbleBotRight dpr=1.5');
+        expect(sb2HiRim.quadPad).toBe(6);
+        expect(sb2HiRim.scissor).toEqual([
+          Math.floor(486 * 1.5),
+          fbH15 - Math.ceil(398 * 1.5),
+          Math.ceil(706 * 1.5) - Math.floor(486 * 1.5),
+          Math.ceil(398 * 1.5) - Math.floor(336 * 1.5),
+        ]);
+        expect(sb2HiDodge.quadPad).toBe(0);
+        expect(sb2HiDodge.scissor).toEqual([
+          Math.floor(492 * 1.5),
+          fbH15 - Math.ceil(396 * 1.5),
+          Math.ceil(702 * 1.5) - Math.floor(492 * 1.5),
+          Math.ceil(396 * 1.5) - Math.floor(342 * 1.5),
+        ]);
+      } finally {
+        plEngine.dispose();
+      }
+
+      // ---------------------------------------------------------------------------
+      // 2. Live Captured VS & FS Conformance, Uniform Control Flow & ESSL 3.00 Safety
+      // ---------------------------------------------------------------------------
+      const stripGlslComments = (src: string): string =>
+        src
+          .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+          .replace(/\/\/[^\n]*/g, '');
+
+      const extractBalancedBlock = (code: string, openBraceIdx: number): string => {
+        expect(code[openBraceIdx]).toBe('{');
+        let depth = 0;
+        for (let i = openBraceIdx; i < code.length; i += 1) {
+          if (code[i] === '{') depth += 1;
+          else if (code[i] === '}') {
+            depth -= 1;
+            if (depth === 0) {
+              return code.slice(openBraceIdx + 1, i);
+            }
+          }
+        }
+        throw new Error(`Unclosed GLSL block at offset ${openBraceIdx}`);
+      };
+
+      const vsSources = (recorded.shaderSources ?? []).filter((src) => /\bgl_Position\b/.test(src));
+      const fsSources = (recorded.shaderSources ?? []).filter((src) => /\bout\s+vec4\s+outColor\s*;/.test(src));
+      expect(vsSources.length).toBeGreaterThanOrEqual(2);
+      expect(fsSources.length).toBeGreaterThanOrEqual(2);
+      expect(vsSources[0]).toBe(vsSources[1]);
+      expect(fsSources[0]).toBe(fsSources[1]);
+
+      const vsRaw = vsSources[0];
+      const fsRaw = fsSources[0];
+      expect(vsRaw).toMatch(/^#version 300 es\r?\n/);
+      expect(fsRaw).toMatch(/^#version 300 es\r?\n/);
+
+      const vsCode = stripGlslComments(vsRaw);
+      const fsCode = stripGlslComments(fsRaw);
+
+      // Vertex shader contract: uniform float uQuadPad + symmetrical pad + unshifted vCssUv
+      expect(vsCode).toMatch(/\buniform\s+float\s+uQuadPad\s*;/);
+      expect(vsCode).toMatch(/\bvec2\s+pad\s*=\s*vec2\s*\(\s*uQuadPad\s*\)\s*;/);
+      expect(vsCode).toMatch(/\bvec2\s+drawOrigin\s*=\s*uQuadRect\.xy\s*-\s*pad\s*;/);
+      expect(vsCode).toMatch(/\bvec2\s+drawSize\s*=\s*uQuadRect\.zw\s*\+\s*pad\s*\*\s*2\.0\s*;/);
+      expect(vsCode).toMatch(
+        /\bvCssUv\s*=\s*\(\s*worldPos\s*-\s*uQuadRect\.xy\s*\)\s*\/\s*max\s*\(\s*vec2\s*\(\s*1\.0\s*\)\s*,\s*uQuadRect\.zw\s*\)\s*;/
+      );
+
+      // Fragment shader uniform-control-flow check: ALL dFdx / dFdy / fwidth calls inside main()
+      // MUST execute at brace depth 0 strictly BEFORE the first return; (and zero discard before them).
+      const mainMatch = /\bvoid\s+main\s*\(\s*\)\s*\{/.exec(fsCode);
+      expect(mainMatch, 'missing void main() in fragment shader').not.toBeNull();
+      const mainOpenBrace = mainMatch!.index + mainMatch![0].length - 1;
+      const mainBody = extractBalancedBlock(fsCode, mainOpenBrace);
+      const mainBodyStart = mainOpenBrace + 1;
+      const mainBodyEnd = mainBodyStart + mainBody.length;
+
+      const firstReturnMatch = /\breturn\b/.exec(mainBody);
+      expect(firstReturnMatch, 'main() should contain early returns for cull/roles').not.toBeNull();
+      const firstReturnIdx = firstReturnMatch!.index;
+      expect(/\bdiscard\b/.test(mainBody.slice(0, firstReturnIdx))).toBe(false);
+
+      const derivMatches = Array.from(fsCode.matchAll(/\b(dFdx|dFdy|fwidth)\s*\(/g));
+      const seenDerivFns = new Set<string>();
+      for (const m of derivMatches) {
+        seenDerivFns.add(m[1]);
+        const absIdx = m.index!;
+        expect(absIdx, `${m[1]} must reside inside main()`).toBeGreaterThanOrEqual(mainBodyStart);
+        expect(absIdx, `${m[1]} must reside inside main()`).toBeLessThan(mainBodyEnd);
+        const relIdx = absIdx - mainBodyStart;
+        expect(
+          relIdx,
+          `${m[1]} at main()+${relIdx} must appear strictly before first return at main()+${firstReturnIdx}`
+        ).toBeLessThan(firstReturnIdx);
+
+        // Verify top-level uniform control flow (brace depth === 0 inside mainBody)
+        let braceDepth = 0;
+        for (let k = 0; k < relIdx; k += 1) {
+          if (mainBody[k] === '{') braceDepth += 1;
+          else if (mainBody[k] === '}') braceDepth -= 1;
+        }
+        expect(braceDepth, `${m[1]} must not sit inside a non-uniform branch`).toBe(0);
+      }
+      expect(seenDerivFns).toEqual(new Set(['dFdx', 'dFdy', 'fwidth']));
+
+      // 4x RGSS guard, rotated-grid offsets (0.125, 0.375), peakD = 0.85, and evalOuterMicroHaloAt decay
+      expect(fsCode).toMatch(/\bfloat\s+peakD\s*=\s*0\.85\s*;/);
+
+      const rgssGuardMatch =
+        /\bif\s*\(\s*uShapeKind\s*!=\s*0\s*&&\s*abs\s*\(\s*depth\s*\)\s*<\s*3\.0\s*\)\s*\{/.exec(
+          mainBody
+        );
+      expect(rgssGuardMatch, 'missing 4x RGSS guard if (uShapeKind != 0 && abs(depth) < 3.0)').not.toBeNull();
+      const rgssOpenBrace = rgssGuardMatch!.index + rgssGuardMatch![0].length - 1;
+      const rgssBlock = extractBalancedBlock(mainBody, rgssOpenBrace);
+      expect(rgssBlock).toMatch(/localPos\s*\+\s*dpx\s*\*\s*0\.125\s*\+\s*dpy\s*\*\s*0\.375/);
+      expect(rgssBlock).toMatch(/localPos\s*-\s*dpx\s*\*\s*0\.125\s*-\s*dpy\s*\*\s*0\.375/);
+      expect(rgssBlock).toMatch(/localPos\s*\+\s*dpx\s*\*\s*0\.375\s*-\s*dpy\s*\*\s*0\.125/);
+      expect(rgssBlock).toMatch(/localPos\s*-\s*dpx\s*\*\s*0\.375\s*\+\s*dpy\s*\*\s*0\.125/);
+      expect(rgssBlock).toMatch(/\bif\s*\(\s*uRenderRole\s*==\s*0\s*\)\s*\{[\s\S]*evalOuterMicroHaloAt/);
+
+      // Ensure 4x RGSS sub-pixel taps (evalAnalyticalSignedDepth calls & 0.125/0.375 offsets) NEVER run outside that guard
+      const mainWithoutRgss =
+        mainBody.slice(0, rgssGuardMatch!.index) +
+        mainBody.slice(rgssOpenBrace + rgssBlock.length + 2);
+      expect(mainWithoutRgss).not.toMatch(/\bevalAnalyticalSignedDepth\s*\(/);
+      expect(mainWithoutRgss).not.toMatch(/\b0\.125\b/);
+      expect(mainWithoutRgss).not.toMatch(/\b0\.375\b/);
+
+      // Outer micro-halo function decays to strict 0.0 at d <= -5.5 (strictly inside uQuadPad = 6.0)
+      const haloFnMatch = /\bfloat\s+evalOuterMicroHaloAt\s*\(\s*float\s+d\s*,\s*float\s+cov\s*\)\s*\{/.exec(
+        fsCode
+      );
+      expect(haloFnMatch, 'missing evalOuterMicroHaloAt helper').not.toBeNull();
+      const haloFnBody = extractBalancedBlock(fsCode, haloFnMatch!.index + haloFnMatch![0].length - 1);
+      expect(haloFnBody).toMatch(/\bif\s*\(\s*d\s*>=\s*1\.5\s*\|\|\s*d\s*<=\s*-5\.6\s*\)\s*\{\s*return\s+0\.0\s*;\s*\}/);
+      expect(haloFnBody).toMatch(/\bfloat\s+fadeEnd\s*=\s*smoothstep\s*\(\s*-5\.5\s*,\s*-2\.4\s*,\s*d\s*\)\s*;/);
+      expect(haloFnBody).toMatch(
+        /\breturn\s*\(\s*1\.0\s*-\s*cov\s*\)\s*\*\s*exp\s*\(\s*-outDist\s*\/\s*1\.95\s*\)\s*\*\s*fadeEnd\s*\*\s*0\.34\s*;/
+      );
+
+      // Role 1 (dodge) and Role 2 (occlusion) paths never leak outward micro-halo; rimEnergyOut is multiplied by rimDrive
+      expect(mainBody).toMatch(/\bfloat\s+rimEnergyOut\s*=\s*rimOuterHalo\s*\*\s*rimDrive\s*;/);
+      expect(mainBody).toMatch(
+        /\bif\s*\(\s*uShapeKind\s*!=\s*0\s*&&\s*uRenderRole\s*==\s*0\s*&&\s*depth\s*<\s*0\.0\s*\)\s*\{\s*rimOuterHalo\s*=\s*evalOuterMicroHaloAt\s*\(\s*depth\s*,\s*cleanMask\s*\)\s*\*\s*edgeMask\s*;\s*\}/
+      );
+      const role2Match = /\bif\s*\(\s*uRenderRole\s*==\s*2\s*\)\s*\{/.exec(mainBody);
+      expect(role2Match).not.toBeNull();
+      const role2Block = extractBalancedBlock(mainBody, role2Match!.index + role2Match![0].length - 1);
+      expect(role2Block).not.toMatch(/rimOuterHalo|rimEnergyOut/);
+      const role1EarlyMatch = /\bif\s*\(\s*uRenderRole\s*==\s*1\s*\)\s*\{/.exec(mainBody);
+      expect(role1EarlyMatch).not.toBeNull();
+      const role1EarlyBlock = extractBalancedBlock(
+        mainBody,
+        role1EarlyMatch!.index + role1EarlyMatch![0].length - 1
+      );
+      expect(role1EarlyBlock).toMatch(/\bif\s*\(\s*cleanMask\s*<=\s*0\.001\s*\)/);
+      expect(role1EarlyBlock).not.toMatch(/rimOuterHalo|rimEnergyOut/);
+
+      // Zero ESSL 3.00 struct-valued ternary violations across BOTH VS and FS
+      for (const [stageName, code] of [
+        ['VS', vsCode],
+        ['FS', fsCode],
+      ] as const) {
+        const structNames = new Set<string>();
+        for (const m of code.matchAll(/\bstruct\s+([A-Za-z_]\w*)\s*\{/g)) {
+          structNames.add(m[1]);
+        }
+        const structTokens = new Set<string>(structNames);
+        for (const st of structNames) {
+          for (const m of code.matchAll(new RegExp(`\\b${st}\\b\\s+([A-Za-z_]\\w*)`, 'g'))) {
+            structTokens.add(m[1]);
+          }
+        }
+        const isStructExpr = (raw: string): boolean => {
+          let cur = raw.trim();
+          while (cur.startsWith('(') && cur.endsWith(')')) {
+            let depth = 0;
+            let wrapsAll = true;
+            for (let k = 0; k < cur.length; k += 1) {
+              if (cur[k] === '(') depth += 1;
+              else if (cur[k] === ')') {
+                depth -= 1;
+                if (depth === 0 && k < cur.length - 1) {
+                  wrapsAll = false;
+                  break;
+                }
+              }
+            }
+            if (!wrapsAll) break;
+            cur = cur.slice(1, -1).trim();
+          }
+          const ident = cur.match(/^([A-Za-z_]\w*)$/);
+          if (ident) return structTokens.has(ident[1]);
+          const call = cur.match(/^([A-Za-z_]\w*)\s*\(/);
+          if (call) {
+            let depth = 0;
+            let close = -1;
+            for (let k = cur.indexOf('('); k < cur.length; k += 1) {
+              if (cur[k] === '(') depth += 1;
+              else if (cur[k] === ')') {
+                depth -= 1;
+                if (depth === 0) {
+                  close = k;
+                  break;
+                }
+              }
+            }
+            if (close === cur.length - 1) return structTokens.has(call[1]);
+          }
+          return false;
+        };
+        const errors: string[] = [];
+        for (let q = 0; q < code.length; q += 1) {
+          if (code[q] !== '?') continue;
+          let pD = 0;
+          let bD = 0;
+          let cD = 0;
+          let nestQ = 0;
+          let colon = -1;
+          for (let j = q + 1; j < code.length; j += 1) {
+            const ch = code[j];
+            if (ch === '(') pD += 1;
+            else if (ch === ')') {
+              if (pD === 0) break;
+              pD -= 1;
+            } else if (ch === '[') bD += 1;
+            else if (ch === ']') {
+              if (bD === 0) break;
+              bD -= 1;
+            } else if (ch === '{') cD += 1;
+            else if (ch === '}') {
+              if (cD === 0) break;
+              cD -= 1;
+            } else if (pD === 0 && bD === 0 && cD === 0) {
+              if (ch === '?') nestQ += 1;
+              else if (ch === ':') {
+                if (nestQ > 0) nestQ -= 1;
+                else {
+                  colon = j;
+                  break;
+                }
+              }
+            }
+          }
+          expect(colon, `${stageName}: unmatched '?' at ${q}`).toBeGreaterThan(q);
+          const trueBr = code.slice(q + 1, colon).trim();
+          pD = 0;
+          bD = 0;
+          cD = 0;
+          nestQ = 0;
+          let endIdx = code.length;
+          for (let j = colon + 1; j < code.length; j += 1) {
+            const ch = code[j];
+            if (ch === '(') pD += 1;
+            else if (ch === ')') {
+              if (pD === 0) {
+                endIdx = j;
+                break;
+              }
+              pD -= 1;
+            } else if (ch === '[') bD += 1;
+            else if (ch === ']') {
+              if (bD === 0) {
+                endIdx = j;
+                break;
+              }
+              bD -= 1;
+            } else if (ch === '{') cD += 1;
+            else if (ch === '}') {
+              if (cD === 0) {
+                endIdx = j;
+                break;
+              }
+              cD -= 1;
+            } else if (pD === 0 && bD === 0 && cD === 0) {
+              if (ch === '?') nestQ += 1;
+              else if (ch === ':') {
+                if (nestQ > 0) nestQ -= 1;
+                else {
+                  endIdx = j;
+                  break;
+                }
+              } else if (ch === ';' || ch === ',') {
+                endIdx = j;
+                break;
+              }
+            }
+          }
+          const falseBr = code.slice(colon + 1, endIdx).trim();
+          if (isStructExpr(trueBr)) errors.push(`${stageName} true: ${trueBr}`);
+          if (isStructExpr(falseBr)) errors.push(`${stageName} false: ${falseBr}`);
+        }
+        expect(errors, `${stageName} struct-ternary violations`).toEqual([]);
+      }
+
+      // ---------------------------------------------------------------------------
+      // 3. Numerical Evaluation of 4x RGSS + Outward Micro-Halo on dpr=1 45-deg Corners
+      // ---------------------------------------------------------------------------
+      const clampNum = (v: number, lo: number, hi: number): number =>
+        v < lo ? lo : v > hi ? hi : v;
+      const smoothstepNum = (e0: number, e1: number, x: number): number => {
+        const t = clampNum((x - e0) / (e1 - e0), 0, 1);
+        return t * t * (3 - 2 * t);
+      };
+      const evalRimHairline = (d: number, peakD: number, sigOut: number, sigIn: number): number => {
+        const rimSig = d < peakD ? sigOut : sigIn;
+        const ratio = (d - peakD) / rimSig;
+        return Math.exp(-0.5 * ratio * ratio);
+      };
+      const evalOuterMicroHalo = (d: number, cov: number): number => {
+        if (d >= 1.5 || d <= -5.6) return 0;
+        const outDist = Math.max(0, -d);
+        const fadeEnd = smoothstepNum(-5.5, -2.4, d);
+        return (1 - cov) * Math.exp(-outDist / 1.95) * fadeEnd * 0.34;
+      };
+
+      const evalShaderRimAndHaloAt = (opts: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        cornerRadius: number;
+        squircleExponent: number;
+        shape: SoftGlassShape;
+        shapeKind: 0 | 1 | 2 | 3;
+        renderRole: 0 | 1 | 2;
+        rimDrive: number;
+      }) => {
+        const {
+          x,
+          y,
+          width,
+          height,
+          cornerRadius,
+          squircleExponent,
+          shape,
+          shapeKind,
+          renderRole,
+          rimDrive,
+        } = opts;
+        const sampleDepth = (px: number, py: number): number =>
+          -evaluateShapeSdf(px, py, width, height, cornerRadius, squircleExponent, shape).distance;
+
+        const centerSdf = evaluateShapeSdf(
+          x,
+          y,
+          width,
+          height,
+          cornerRadius,
+          squircleExponent,
+          shape
+        );
+        const depth = -centerSdf.distance;
+        const nLen = Math.hypot(centerSdf.nx, centerSdf.ny);
+        const edgeMask = nLen > 1e-4 ? 1 : 0;
+
+        // dpr=1 screen-space pixel derivatives: dpx=(1,0), dpy=(0,1), fwidth=|dFdx|+|dFdy|
+        const dfdx = sampleDepth(x + 0.5, y) - sampleDepth(x - 0.5, y);
+        const dfdy = sampleDepth(x, y + 0.5) - sampleDepth(x, y - 0.5);
+        const fw = Math.abs(dfdx) + Math.abs(dfdy);
+        const aaHalf = clampNum(Math.max(0.6, fw * 0.55), 0.6, 1.35);
+
+        const peakD = 0.85;
+        const uRimWidth = DEFAULT_POINT_LIGHT_CONFIG.rimWidth;
+        const sigOut = Math.max(0.65, uRimWidth * 0.42);
+        const sigIn = Math.max(0.85, uRimWidth * 0.62);
+
+        let cleanMask: number;
+        let rimHairline: number;
+        let rimOuterHalo = 0;
+
+        if (shapeKind !== 0 && Math.abs(depth) < 3.0) {
+          const aaSub = clampNum(Math.max(0.45, fw * 0.42), 0.45, 0.95);
+          const d0 = sampleDepth(x + 0.125, y + 0.375);
+          const d1 = sampleDepth(x - 0.125, y - 0.375);
+          const d2 = sampleDepth(x + 0.375, y - 0.125);
+          const d3 = sampleDepth(x - 0.375, y + 0.125);
+
+          const c0 = smoothstepNum(-aaSub, aaSub, d0);
+          const c1 = smoothstepNum(-aaSub, aaSub, d1);
+          const c2 = smoothstepNum(-aaSub, aaSub, d2);
+          const c3 = smoothstepNum(-aaSub, aaSub, d3);
+          cleanMask = 0.25 * (c0 + c1 + c2 + c3);
+
+          const h0 = evalRimHairline(d0, peakD, sigOut, sigIn) * c0;
+          const h1 = evalRimHairline(d1, peakD, sigOut, sigIn) * c1;
+          const h2 = evalRimHairline(d2, peakD, sigOut, sigIn) * c2;
+          const h3 = evalRimHairline(d3, peakD, sigOut, sigIn) * c3;
+          rimHairline = 0.25 * (h0 + h1 + h2 + h3) * edgeMask;
+
+          if (renderRole === 0) {
+            const o0 = evalOuterMicroHalo(d0, c0);
+            const o1 = evalOuterMicroHalo(d1, c1);
+            const o2 = evalOuterMicroHalo(d2, c2);
+            const o3 = evalOuterMicroHalo(d3, c3);
+            rimOuterHalo = 0.25 * (o0 + o1 + o2 + o3) * edgeMask;
+          }
+        } else {
+          cleanMask = smoothstepNum(-aaHalf, aaHalf, depth);
+          rimHairline = evalRimHairline(depth, peakD, sigOut, sigIn) * cleanMask * edgeMask;
+          if (shapeKind !== 0 && renderRole === 0 && depth < 0) {
+            rimOuterHalo = evalOuterMicroHalo(depth, cleanMask) * edgeMask;
+          }
+        }
+
+        const combinedProfile = rimHairline + rimOuterHalo;
+        const rimEnergyOut = rimOuterHalo * rimDrive;
+        const additiveRimWeight = rimHairline * 0.78 + rimOuterHalo * 0.85;
+        return { depth, cleanMask, rimHairline, rimOuterHalo, combinedProfile, rimEnergyOut, additiveRimWeight };
+      };
+
+      interface CornerProbeSpec {
+        name: string;
+        width: number;
+        height: number;
+        cornerRadius: number;
+        squircleExponent: number;
+        shape: SoftGlassShape;
+        shapeKind: 1 | 2 | 3;
+        pointAtDepth: (depth: number) => readonly [number, number];
+      }
+
+      const regionAFilletZero = 12 * (1 - Math.SQRT1_2);
+      const composerCornerZero = 20 * (1 - Math.SQRT1_2);
+      const cornerSpecs: ReadonlyArray<CornerProbeSpec> = [
+        {
+          name: 'Region A r=12 45-deg concave fillet',
+          width: 1870,
+          height: 1032,
+          cornerRadius: 0,
+          squircleExponent: 2.8,
+          shape: regionAShape,
+          shapeKind: 2,
+          // Outward normal into Region B notch is (+sqrt(1/2), +sqrt(1/2)) -> depth>0 steps (-,-) into glass
+          pointAtDepth: (d) => [
+            257 + regionAFilletZero - d * Math.SQRT1_2,
+            46 + regionAFilletZero - d * Math.SQRT1_2,
+          ],
+        },
+        {
+          name: 'Composer r=20 45-deg convex corner',
+          width: 960,
+          height: 80,
+          cornerRadius: 20,
+          squircleExponent: 2.8,
+          shape: { kind: 'rect' },
+          shapeKind: 3,
+          // Outward normal at top-left 45-deg arc is (-sqrt(1/2), -sqrt(1/2)) -> depth>0 steps (+,+) into glass
+          pointAtDepth: (d) => [
+            composerCornerZero + d * Math.SQRT1_2,
+            composerCornerZero + d * Math.SQRT1_2,
+          ],
+        },
+      ];
+
+      // Verify VS padding coordinate invariance: element corners stay pinned while quad expands by +/-uQuadPad
+      const evalVs = (
+        aUv: readonly [number, number],
+        quadRect: readonly [number, number, number, number],
+        quadPad: number
+      ) => {
+        const drawOriginX = quadRect[0] - quadPad;
+        const drawOriginY = quadRect[1] - quadPad;
+        const drawSizeX = quadRect[2] + quadPad * 2;
+        const drawSizeY = quadRect[3] + quadPad * 2;
+        const worldX = drawOriginX + aUv[0] * drawSizeX;
+        const worldY = drawOriginY + aUv[1] * drawSizeY;
+        const cssU = (worldX - quadRect[0]) / Math.max(1, quadRect[2]);
+        const cssV = (worldY - quadRect[1]) / Math.max(1, quadRect[3]);
+        return {
+          worldPos: [worldX, worldY] as const,
+          cssUv: [cssU, cssV] as const,
+          localPos: [cssU * Math.max(1, quadRect[2]), cssV * Math.max(1, quadRect[3])] as const,
+        };
+      };
+      expect(evalVs([0, 0], [400, 520, 520, 80], 0).cssUv).toEqual([0, 0]);
+      expect(evalVs([1, 1], [400, 520, 520, 80], 0).cssUv).toEqual([1, 1]);
+      expect(evalVs([0, 0], [400, 520, 520, 80], 6).localPos).toEqual([-6, -6]);
+      expect(evalVs([1, 1], [400, 520, 520, 80], 6).localPos).toEqual([526, 86]);
+
+      // Direct evalOuterMicroHaloAt boundary invariants: strict 0.0 for d <= -5.5 (before uQuadPad=6.0), d >= 1.5, and cov=1
+      for (const deadD of [-6.0, -5.6, -5.55, -5.5, 1.5, 2.0, 10.0]) {
+        expect(evalOuterMicroHalo(deadD, 0), `evalOuterMicroHalo(${deadD}, 0) === 0`).toBe(0);
+      }
+      expect(evalOuterMicroHalo(0, 1)).toBe(0);
+
+      const rollOffDepths = [
+        0.85, 0.5, 0.25, 0.0, -0.5, -1.0, -1.5, -2.0, -2.5, -2.99, -3.01, -4.0, -5.0, -5.5001, -5.6, -6.0,
+      ] as const;
+
+      for (const spec of cornerSpecs) {
+        const samplesByDepth = new Map<number, ReturnType<typeof evalShaderRimAndHaloAt>>();
+        let prevCombined = Number.POSITIVE_INFINITY;
+        let prevAdditive = Number.POSITIVE_INFINITY;
+
+        for (const targetD of rollOffDepths) {
+          const [px, py] = spec.pointAtDepth(targetD);
+          const s = evalShaderRimAndHaloAt({
+            x: px,
+            y: py,
+            width: spec.width,
+            height: spec.height,
+            cornerRadius: spec.cornerRadius,
+            squircleExponent: spec.squircleExponent,
+            shape: spec.shape,
+            shapeKind: spec.shapeKind,
+            renderRole: 0,
+            rimDrive: 1.0,
+          });
+          expect(s.depth, `${spec.name} depth accuracy at ${targetD}`).toBeCloseTo(targetD, 3);
+          if (targetD > -5.5) {
+            expect(
+              s.combinedProfile,
+              `${spec.name}: monotonic roll-off at depth=${targetD}`
+            ).toBeLessThan(prevCombined);
+            expect(
+              s.additiveRimWeight,
+              `${spec.name}: monotonic additive blend at depth=${targetD}`
+            ).toBeLessThan(prevAdditive);
+          } else {
+            expect(s.depth, `${spec.name}: dead-zone depth <= -5.5`).toBeLessThanOrEqual(-5.5);
+            expect(s.combinedProfile, `${spec.name}: zero tail at depth=${targetD}`).toBe(0);
+            expect(s.rimOuterHalo, `${spec.name}: zero halo at depth=${targetD}`).toBe(0);
+          }
+          prevCombined = s.combinedProfile;
+          prevAdditive = s.additiveRimWeight;
+          samplesByDepth.set(targetD, s);
+
+          // Dark/unlit edge (rimDrive === 0) MUST produce exact 0.0 outward halo energy
+          const unlit = evalShaderRimAndHaloAt({
+            x: px,
+            y: py,
+            width: spec.width,
+            height: spec.height,
+            cornerRadius: spec.cornerRadius,
+            squircleExponent: spec.squircleExponent,
+            shape: spec.shape,
+            shapeKind: spec.shapeKind,
+            renderRole: 0,
+            rimDrive: 0,
+          });
+          expect(unlit.rimEnergyOut, `${spec.name}: rimDrive=0 at d=${targetD}`).toBe(0);
+
+          // Fallback uShapeKind === 0 & non-rim roles (uRenderRole === 1 / 2) MUST produce exact 0.0 outward halo
+          const fallbackSample = evalShaderRimAndHaloAt({
+            x: px,
+            y: py,
+            width: spec.width,
+            height: spec.height,
+            cornerRadius: spec.cornerRadius,
+            squircleExponent: spec.squircleExponent,
+            shape: spec.shape,
+            shapeKind: 0,
+            renderRole: 0,
+            rimDrive: 1.0,
+          });
+          expect(
+            fallbackSample.rimOuterHalo,
+            `${spec.name}: shapeKind=0 outer halo must be 0 at d=${targetD}`
+          ).toBe(0);
+
+          for (const nonRimRole of [1, 2] as const) {
+            const rSample = evalShaderRimAndHaloAt({
+              x: px,
+              y: py,
+              width: spec.width,
+              height: spec.height,
+              cornerRadius: spec.cornerRadius,
+              squircleExponent: spec.squircleExponent,
+              shape: spec.shape,
+              shapeKind: spec.shapeKind,
+              renderRole: nonRimRole,
+              rimDrive: 1.0,
+            });
+            expect(
+              rSample.rimOuterHalo,
+              `${spec.name}: role=${nonRimRole} outer halo must be 0 at d=${targetD}`
+            ).toBe(0);
+            expect(
+              rSample.rimEnergyOut,
+              `${spec.name}: role=${nonRimRole} outer energy must be 0 at d=${targetD}`
+            ).toBe(0);
+          }
+        }
+
+        // Key optical anchor ranges along the 45-deg curved corner
+        const atPeak = samplesByDepth.get(0.85)!;
+        const atZero = samplesByDepth.get(0.0)!;
+        const atM1 = samplesByDepth.get(-1.0)!;
+        const atM2 = samplesByDepth.get(-2.0)!;
+        const atM55 = samplesByDepth.get(-5.5001)!;
+        const atM56 = samplesByDepth.get(-5.6)!;
+        const atM60 = samplesByDepth.get(-6.0)!;
+
+        expect(atPeak.combinedProfile, `${spec.name} peak at +0.85`).toBeGreaterThanOrEqual(0.92);
+        expect(atPeak.combinedProfile, `${spec.name} peak at +0.85`).toBeLessThanOrEqual(1.02);
+        expect(atZero.combinedProfile, `${spec.name} boundary at 0.0`).toBeGreaterThanOrEqual(0.45);
+        expect(atZero.combinedProfile, `${spec.name} boundary at 0.0`).toBeLessThanOrEqual(0.55);
+        expect(atM1.combinedProfile, `${spec.name} micro-halo at -1.0`).toBeGreaterThanOrEqual(0.18);
+        expect(atM1.combinedProfile, `${spec.name} micro-halo at -1.0`).toBeLessThanOrEqual(0.24);
+        expect(atM2.combinedProfile, `${spec.name} micro-halo at -2.0`).toBeGreaterThanOrEqual(0.1);
+        expect(atM2.combinedProfile, `${spec.name} micro-halo at -2.0`).toBeLessThanOrEqual(0.15);
+        expect(atM55.rimOuterHalo, `${spec.name} cutoff at -5.5001`).toBe(0);
+        expect(atM56.combinedProfile, `${spec.name} cutoff at -5.6`).toBe(0);
+        expect(atM56.rimOuterHalo, `${spec.name} cutoff at -5.6`).toBe(0);
+        expect(atM60.combinedProfile, `${spec.name} cutoff at quad edge -6.0`).toBe(0);
+      }
+
+      // Region A open outer window borders (depth >> 10): exact 0.0 outward micro-halo (even outside border!)
+      for (const [label, bx, by] of [
+        ['open left border inside', 2, 500],
+        ['open left border outside', -2, 500],
+        ['open top border inside', 900, 2],
+        ['open top border outside', 900, -2],
+        ['open right border inside', 1868, 20],
+        ['open bottom border inside', 120, 1030],
+      ] as const) {
+        const borderSample = evalShaderRimAndHaloAt({
+          x: bx,
+          y: by,
+          width: 1870,
+          height: 1032,
+          cornerRadius: 0,
+          squircleExponent: 2.8,
+          shape: regionAShape,
+          shapeKind: 2,
+          renderRole: 0,
+          rimDrive: 1.0,
+        });
+        expect(borderSample.depth, `Region A ${label}: depth >> 10`).toBeGreaterThan(10);
+        expect(borderSample.rimOuterHalo, `Region A ${label}: zero outward halo`).toBe(0);
+        expect(borderSample.rimEnergyOut, `Region A ${label}: zero outward energy`).toBe(0);
+      }
+
+      // Zero mutation of frozen SOFT_GLASS_BASE_OPTICS & DEFAULT_POINT_LIGHT_CONFIG
+      expect(Object.isFrozen(SOFT_GLASS_BASE_OPTICS)).toBe(true);
+      expect(Object.isFrozen(DEFAULT_POINT_LIGHT_CONFIG)).toBe(true);
+      expect(Object.isFrozen(DEFAULT_POINT_LIGHT_CONFIG.sectorStops)).toBe(true);
+      expect(SOFT_GLASS_BASE_OPTICS).toEqual(baseOpticsSnapshot);
+      expect(DEFAULT_POINT_LIGHT_CONFIG).toEqual(pointLightSnapshot);
+    } finally {
+      if (origDprDesc) {
+        Object.defineProperty(window, 'devicePixelRatio', origDprDesc);
+      } else {
+        delete (window as unknown as Record<string, unknown>).devicePixelRatio;
+      }
+    }
   });
 });
