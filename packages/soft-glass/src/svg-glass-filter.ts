@@ -17,6 +17,7 @@ import {
   type SurfaceDiagnostics,
   type SurfaceGeometryUpdate,
   type SurfaceHandle,
+  type SurfaceLiveResizeOptions,
   type SurfaceOptions,
 } from './types';
 import { GlassPointLightEngine } from './point-light';
@@ -25,11 +26,13 @@ import {
   SdfMapCache,
   type SdfMapEncodingMode,
   type SdfMaskTileResult,
+  buildOpenEdgeRibbonPathData,
   buildShapeClipPathData,
   computeEffectiveRimLensing,
   computeMaxSafeRefractionScale,
   getBlueNoiseDataUrl,
   quantizeDimension,
+  resolveOpenEdges,
   serializeShapeKey,
 } from './sdf-maps';
 
@@ -116,6 +119,7 @@ interface TreeScopeContainer {
   defsEl: SVGElement | null;
   readonly filterPool: Map<string, FilterPoolEntry>;
   readonly resizeProxyPool: Map<string, FilterPoolEntry>;
+  readonly rimBoostProxyPool: Map<string, FilterPoolEntry>;
   surfaceCount: number;
 }
 
@@ -137,11 +141,17 @@ interface SurfaceRecord {
   culledByViewport: boolean;
   hasBuiltFullFilter: boolean;
   liveResizeProxyActive: boolean;
+  liveRimProxyActive: boolean;
   externalLiveResizePinned: boolean;
   resizeSettleTimer: ReturnType<typeof setTimeout> | null;
   queuedForSettleUpgrade: boolean;
   activePoolEntry: FilterPoolEntry | null;
   activeProxyEntry: FilterPoolEntry | null;
+  activeRimBoostEntry: FilterPoolEntry | null;
+  rimProxyEl: HTMLDivElement | null;
+  specProxyEl: HTMLDivElement | null;
+  rimProxyMode: 'none' | 'nine-slice' | 'open-edge-ribbon';
+  rimProxyMaskKey: string;
   width: number;
   height: number;
   diagnostics: SurfaceDiagnostics;
@@ -438,6 +448,13 @@ function buildResizeProxyKey(params: SoftGlassParams): string {
   );
 }
 
+function buildRimBoostProxyKey(params: SoftGlassParams): string {
+  return (
+    `rbproxy|rbr${fmt(params.rimBrightness, 3)}|rlf${fmt(params.rimLift, 3)}` +
+    `|rsa${fmt(params.rimSaturation, 3)}|rin${fmt(params.rimIntensity, 3)}`
+  );
+}
+
 function restoreInlineProperty(
   style: CSSStyleDeclaration,
   prop: string,
@@ -572,6 +589,7 @@ export class SvgGlassFilterEngine {
   private surfaceSeq = 0;
   private filterPoolSeq = 0;
   private resizeProxySeq = 0;
+  private rimBoostProxySeq = 0;
   private shadowScopeSeq = 0;
   private disposed = false;
 
@@ -668,11 +686,17 @@ export class SvgGlassFilterEngine {
       culledByViewport: false,
       hasBuiltFullFilter: false,
       liveResizeProxyActive: false,
+      liveRimProxyActive: false,
       externalLiveResizePinned: false,
       resizeSettleTimer: null,
       queuedForSettleUpgrade: false,
       activePoolEntry: null,
       activeProxyEntry: null,
+      activeRimBoostEntry: null,
+      rimProxyEl: null,
+      specProxyEl: null,
+      rimProxyMode: 'none',
+      rimProxyMaskKey: '',
       width: measured.width,
       height: measured.height,
       diagnostics: {
@@ -686,6 +710,7 @@ export class SvgGlassFilterEngine {
         refractionMode: resolvedOptions.refractionMode,
         culledByViewport: false,
         liveResizeProxyActive: false,
+        liveRimProxyActive: false,
         sharedFilterRefCount: 0,
         linearRGB: baseParams.linearLight,
         displacementActive: false,
@@ -823,7 +848,7 @@ export class SvgGlassFilterEngine {
           this.rebuildSurface(record);
         }
       },
-      setLiveResizeActive: (active: boolean) => {
+      setLiveResizeActive: (active: boolean, liveOptions?: SurfaceLiveResizeOptions) => {
         if (record.disposed || this.disposed) {
           return;
         }
@@ -842,8 +867,23 @@ export class SvgGlassFilterEngine {
           }
         } else {
           record.externalLiveResizePinned = false;
+          if (liveOptions?.width !== undefined && Number.isFinite(liveOptions.width) && liveOptions.width >= 2) {
+            record.width = roundSubpixel(liveOptions.width);
+          }
+          if (liveOptions?.height !== undefined && Number.isFinite(liveOptions.height) && liveOptions.height >= 2) {
+            record.height = roundSubpixel(liveOptions.height);
+          }
           if (record.liveResizeProxyActive && !record.culledByViewport) {
-            this.scheduleResizeSettle(record);
+            if (liveOptions?.immediateSettle) {
+              this.cancelPendingResize(record);
+              if (record.resizeSettleTimer !== null) {
+                clearTimeout(record.resizeSettleTimer);
+                record.resizeSettleTimer = null;
+              }
+              this.enqueueSettleUpgrade(record);
+            } else {
+              this.scheduleResizeSettle(record);
+            }
           }
         }
       },
@@ -1080,6 +1120,7 @@ export class SvgGlassFilterEngine {
     for (const scope of this.scopes.values()) {
       scope.filterPool.clear();
       scope.resizeProxyPool.clear();
+      scope.rimBoostProxyPool.clear();
       if (scope.svgRoot && scope.svgRoot.parentNode) {
         scope.svgRoot.parentNode.removeChild(scope.svgRoot);
       }
@@ -1114,6 +1155,7 @@ export class SvgGlassFilterEngine {
       defsEl: null,
       filterPool: new Map<string, FilterPoolEntry>(),
       resizeProxyPool: new Map<string, FilterPoolEntry>(),
+      rimBoostProxyPool: new Map<string, FilterPoolEntry>(),
       surfaceCount: 0,
     };
     this.scopes.set(root, created);
@@ -1171,6 +1213,7 @@ export class SvgGlassFilterEngine {
     }
     this.evictWarmPoolEntries(scope, 0);
     this.evictWarmProxyEntries(scope, 0);
+    this.evictWarmRimBoostEntries(scope, 0);
     if (scope.isShadow) {
       if (scope.svgRoot && scope.svgRoot.parentNode) {
         scope.svgRoot.parentNode.removeChild(scope.svgRoot);
@@ -1179,6 +1222,7 @@ export class SvgGlassFilterEngine {
       scope.defsEl = null;
       scope.filterPool.clear();
       scope.resizeProxyPool.clear();
+      scope.rimBoostProxyPool.clear();
       this.scopes.delete(scope.root);
     }
   }
@@ -1519,6 +1563,386 @@ export class SvgGlassFilterEngine {
     if (targetScope) {
       this.evictWarmProxyEntries(targetScope, MAX_RESIZE_PROXY_POOL_ENTRIES);
     }
+  }
+
+  private releaseRimBoostEntry(record: SurfaceRecord, scope?: TreeScopeContainer): void {
+    const prev = record.activeRimBoostEntry;
+    if (!prev) {
+      return;
+    }
+    record.activeRimBoostEntry = null;
+    prev.refCount = Math.max(0, prev.refCount - 1);
+    this.detachEntryIfUnused(prev);
+    const targetScope = scope ?? this.scopes.get(record.treeScope);
+    if (targetScope) {
+      this.evictWarmRimBoostEntries(targetScope, MAX_RESIZE_PROXY_POOL_ENTRIES);
+    }
+  }
+
+  private evictWarmRimBoostEntries(scope: TreeScopeContainer, maxAllowed: number): void {
+    if (scope.rimBoostProxyPool.size <= maxAllowed) {
+      return;
+    }
+    for (const [key, entry] of scope.rimBoostProxyPool.entries()) {
+      if (scope.rimBoostProxyPool.size <= maxAllowed) {
+        break;
+      }
+      if (entry.refCount <= 0) {
+        scope.rimBoostProxyPool.delete(key);
+        if (entry.filterEl.parentNode) {
+          entry.filterEl.parentNode.removeChild(entry.filterEl);
+        }
+      }
+    }
+  }
+
+  private acquireRimBoostProxyEntry(
+    scope: TreeScopeContainer,
+    params: SoftGlassParams
+  ): { entry: FilterPoolEntry; poolHit: boolean } {
+    const boostKey = buildRimBoostProxyKey(params);
+    const existing = scope.rimBoostProxyPool.get(boostKey);
+    if (existing) {
+      if (scope.defsEl && existing.filterEl.parentNode !== scope.defsEl) {
+        scope.defsEl.appendChild(existing.filterEl);
+      }
+      scope.rimBoostProxyPool.delete(boostKey);
+      scope.rimBoostProxyPool.set(boostKey, existing);
+      existing.refCount += 1;
+      return { entry: existing, poolHit: true };
+    }
+
+    this.rimBoostProxySeq += 1;
+    const filterId = scope.isShadow
+      ? `${this.engineId}-${scope.scopeId}-rb${this.rimBoostProxySeq}`
+      : `${this.engineId}-rb${this.rimBoostProxySeq}`;
+
+    // Single-primitive (0 extra blur passes!) calibrated live rim boost transforming Branch-A
+    // frosted backdrop output directly into Soft Glass Branch-B background-adaptive luminous rim.
+    const filterEl = createSvgElement(this.doc, 'filter', {
+      id: filterId,
+      filterUnits: 'objectBoundingBox',
+      primitiveUnits: 'userSpaceOnUse',
+      x: '0',
+      y: '0',
+      width: '1',
+      height: '1',
+      'color-interpolation-filters': 'sRGB',
+    });
+    const rimExtraGain = params.rimIntensity > 1 ? params.rimIntensity : 1;
+    const relSat = clamp(1 + (params.rimSaturation - 1) * 0.28, 0.8, 1.4);
+    const relBrightness = clamp(params.rimBrightness * 1.18 * rimExtraGain, 0.8, 2.2);
+    const relLift = clamp(params.rimLift * 0.56 * rimExtraGain, 0, 0.16);
+    const alphaScale = clamp(params.rimIntensity, 0, 1);
+    filterEl.appendChild(
+      createSvgElement(this.doc, 'feColorMatrix', {
+        in: 'SourceGraphic',
+        type: 'matrix',
+        values: buildFusedRimColorMatrixValues(relSat, relBrightness, relLift, alphaScale),
+        result: 'rb_out',
+      })
+    );
+    if (scope.defsEl) {
+      scope.defsEl.appendChild(filterEl);
+    }
+
+    const created: FilterPoolEntry = {
+      poolKey: boostKey,
+      filterId,
+      filterEl,
+      meta: {
+        quantizedWidth: 0,
+        quantizedHeight: 0,
+        displacementActive: false,
+        chromaticDispersionActive: false,
+        rimActive: true,
+        bloomActive: false,
+        blueNoiseActive: false,
+        usedSdfMaps: false,
+        cacheHit: false,
+      },
+      refCount: 1,
+    };
+    scope.rimBoostProxyPool.set(boostKey, created);
+    this.evictWarmRimBoostEntries(scope, MAX_RESIZE_PROXY_POOL_ENTRIES);
+    return { entry: created, poolHit: false };
+  }
+
+  private teardownLiveRimProxyOverlay(
+    record: SurfaceRecord,
+    scope?: TreeScopeContainer
+  ): void {
+    record.liveRimProxyActive = false;
+    record.rimProxyMode = 'none';
+    record.rimProxyMaskKey = '';
+    record.element.removeAttribute('data-apogee-glass-rim-proxy-active');
+    if (record.rimProxyEl) {
+      record.rimProxyEl.remove();
+      record.rimProxyEl = null;
+    }
+    if (record.specProxyEl) {
+      record.specProxyEl.remove();
+      record.specProxyEl = null;
+    }
+    this.releaseRimBoostEntry(record, scope);
+  }
+
+  private syncLiveRimProxyOverlay(
+    record: SurfaceRecord,
+    scope: TreeScopeContainer,
+    params: SoftGlassParams,
+    width: number,
+    height: number
+  ): boolean {
+    const rimEnabled =
+      !record.options.disableRim &&
+      params.rimIntensity > 0.005 &&
+      params.rimWidth > 0.02;
+    const parent = record.element.parentNode;
+    if (!rimEnabled || !parent || width < 2 || height < 2) {
+      this.teardownLiveRimProxyOverlay(record, scope);
+      return false;
+    }
+
+    const shape = record.options.shape;
+    const oe = resolveOpenEdges(shape);
+    const isLeafPlate = record.element.getAttribute('data-apogee-glass-plate') === '1';
+    const isClosedRectLeaf = shape.kind === 'rect' && !oe.any && isLeafPlate;
+    const isOpenEdgeSurface =
+      shape.kind === 'l-panel' || (shape.kind === 'rect' && oe.any);
+
+    if (!isClosedRectLeaf && !isOpenEdgeSurface) {
+      this.teardownLiveRimProxyOverlay(record, scope);
+      return false;
+    }
+
+    if (isClosedRectLeaf) {
+      // Strictly cache-only lookup during live resize: guaranteed 0 toDataURL() encodes!
+      const masks = this.cache.getNineSliceRimProxyMasks(
+        {
+          cornerRadius: params.cornerRadius,
+          squircleExponent: params.squircleExponent,
+          rimWidth: params.rimWidth,
+          rimInnerHaloWidth: params.rimInnerHaloWidth,
+          rimDirectionalAngle: params.rimDirectionalAngle,
+          rimDirectionalBias: params.rimDirectionalBias,
+          dilateOuterEdge: record.options.applySquircleClip,
+        },
+        { cacheOnly: true }
+      );
+      if (!masks || !masks.rimUrl) {
+        this.teardownLiveRimProxyOverlay(record, scope);
+        return false;
+      }
+
+      const prevBoost = record.activeRimBoostEntry;
+      const acquired = this.acquireRimBoostProxyEntry(scope, params);
+      if (prevBoost && prevBoost !== acquired.entry) {
+        prevBoost.refCount = Math.max(0, prevBoost.refCount - 1);
+        this.detachEntryIfUnused(prevBoost);
+        this.evictWarmRimBoostEntries(scope, MAX_RESIZE_PROXY_POOL_ENTRIES);
+      } else if (prevBoost === acquired.entry) {
+        acquired.entry.refCount = Math.max(1, acquired.entry.refCount - 1);
+      }
+      record.activeRimBoostEntry = acquired.entry;
+
+      if (!record.rimProxyEl || record.rimProxyMode !== 'nine-slice') {
+        if (record.rimProxyEl) record.rimProxyEl.remove();
+        if (record.specProxyEl) {
+          record.specProxyEl.remove();
+          record.specProxyEl = null;
+        }
+        const rimEl = this.doc.createElement('div');
+        rimEl.setAttribute('data-apogee-owned', '1');
+        rimEl.setAttribute('data-apogee-glass-rim-proxy', '1');
+        rimEl.setAttribute('aria-hidden', 'true');
+        rimEl.style.setProperty('position', 'absolute');
+        rimEl.style.setProperty('inset', '0');
+        rimEl.style.setProperty('z-index', '-2');
+        rimEl.style.setProperty('pointer-events', 'none');
+        rimEl.style.setProperty('background-color', 'rgba(255, 255, 255, 0.002)');
+        record.rimProxyEl = rimEl;
+        record.rimProxyMode = 'nine-slice';
+        record.rimProxyMaskKey = '';
+      }
+
+      const rimEl = record.rimProxyEl;
+      const radiusVal = record.element.style.getPropertyValue('border-radius');
+      const clipVal = record.element.style.getPropertyValue('clip-path');
+      const boostUrl = `url(#${acquired.entry.filterId})`;
+      const maskKey = `${masks.rimUrl}|${masks.specUrl}|${masks.slicePx}|${radiusVal}|${clipVal}|${boostUrl}|${fmt(params.rimSpecularBoost, 3)}`;
+
+      if (record.rimProxyMaskKey !== maskKey) {
+        record.rimProxyMaskKey = maskKey;
+        if (radiusVal) rimEl.style.setProperty('border-radius', radiusVal);
+        else rimEl.style.removeProperty('border-radius');
+        if (clipVal) rimEl.style.setProperty('clip-path', clipVal);
+        else rimEl.style.removeProperty('clip-path');
+        rimEl.style.setProperty('backdrop-filter', boostUrl);
+        rimEl.style.setProperty('-webkit-backdrop-filter', boostUrl);
+        rimEl.style.setProperty('-webkit-mask-box-image-source', `url("${masks.rimUrl}")`);
+        rimEl.style.setProperty('-webkit-mask-box-image-slice', `${masks.slicePx} fill`);
+        rimEl.style.setProperty('-webkit-mask-box-image-width', `${masks.slicePx}px`);
+        rimEl.style.setProperty('-webkit-mask-box-image-repeat', 'stretch');
+      }
+
+      if (rimEl.parentNode !== parent || rimEl.previousSibling !== record.element) {
+        record.element.after(rimEl);
+      }
+
+      const specActive = params.rimSpecularBoost > 0.005 && Boolean(masks.specUrl);
+      if (specActive) {
+        if (!record.specProxyEl) {
+          const specEl = this.doc.createElement('div');
+          specEl.setAttribute('data-apogee-owned', '1');
+          specEl.setAttribute('data-apogee-glass-spec-proxy', '1');
+          specEl.setAttribute('aria-hidden', 'true');
+          specEl.style.setProperty('position', 'absolute');
+          specEl.style.setProperty('inset', '0');
+          specEl.style.setProperty('z-index', '-2');
+          specEl.style.setProperty('pointer-events', 'none');
+          record.specProxyEl = specEl;
+        }
+        const specEl = record.specProxyEl;
+        if (radiusVal) specEl.style.setProperty('border-radius', radiusVal);
+        else specEl.style.removeProperty('border-radius');
+        if (clipVal) specEl.style.setProperty('clip-path', clipVal);
+        else specEl.style.removeProperty('clip-path');
+        const specOpacity = clamp(params.rimSpecularBoost, 0, 1);
+        specEl.style.setProperty(
+          'background-color',
+          `rgba(255, 255, 255, ${fmt(specOpacity, 3)})`
+        );
+        specEl.style.setProperty('-webkit-mask-box-image-source', `url("${masks.specUrl}")`);
+        specEl.style.setProperty('-webkit-mask-box-image-slice', `${masks.slicePx} fill`);
+        specEl.style.setProperty('-webkit-mask-box-image-width', `${masks.slicePx}px`);
+        specEl.style.setProperty('-webkit-mask-box-image-repeat', 'stretch');
+        if (specEl.parentNode !== parent || specEl.previousSibling !== rimEl) {
+          rimEl.after(specEl);
+        }
+      } else if (record.specProxyEl) {
+        record.specProxyEl.remove();
+        record.specProxyEl = null;
+      }
+
+      record.liveRimProxyActive = true;
+      if (record.element.getAttribute('data-apogee-glass-rim-proxy-active') !== '1') {
+        record.element.setAttribute('data-apogee-glass-rim-proxy-active', '1');
+      }
+      return true;
+    }
+
+    // Open-edge L-panel / collapsed topbar / sidebar-only interior seam ribbon (0 PNGs, pure vector clip-path)
+    const rimRibbonPath = buildOpenEdgeRibbonPathData(
+      width,
+      height,
+      params.cornerRadius,
+      params.squircleExponent,
+      shape,
+      Math.max(1.8, params.rimWidth * 1.15)
+    );
+    if (!rimRibbonPath) {
+      this.teardownLiveRimProxyOverlay(record, scope);
+      return false;
+    }
+
+    const prevBoost = record.activeRimBoostEntry;
+    const acquired = this.acquireRimBoostProxyEntry(scope, params);
+    if (prevBoost && prevBoost !== acquired.entry) {
+      prevBoost.refCount = Math.max(0, prevBoost.refCount - 1);
+      this.detachEntryIfUnused(prevBoost);
+      this.evictWarmRimBoostEntries(scope, MAX_RESIZE_PROXY_POOL_ENTRIES);
+    } else if (prevBoost === acquired.entry) {
+      acquired.entry.refCount = Math.max(1, acquired.entry.refCount - 1);
+    }
+    record.activeRimBoostEntry = acquired.entry;
+
+    const syncBoxGeometry = (target: HTMLDivElement): void => {
+      const srcStyle = record.element.style;
+      target.style.setProperty('position', srcStyle.getPropertyValue('position') || 'fixed');
+      target.style.setProperty('top', srcStyle.getPropertyValue('top') || '0px');
+      target.style.setProperty('left', srcStyle.getPropertyValue('left') || '0px');
+      const rightVal = srcStyle.getPropertyValue('right');
+      const bottomVal = srcStyle.getPropertyValue('bottom');
+      if (rightVal) target.style.setProperty('right', rightVal);
+      else target.style.removeProperty('right');
+      if (bottomVal) target.style.setProperty('bottom', bottomVal);
+      else target.style.removeProperty('bottom');
+      target.style.setProperty('width', srcStyle.getPropertyValue('width') || `${fmt(width, 2)}px`);
+      target.style.setProperty('height', srcStyle.getPropertyValue('height') || `${fmt(height, 2)}px`);
+      target.style.setProperty('z-index', srcStyle.getPropertyValue('z-index') || '-1');
+    };
+
+    if (!record.rimProxyEl || record.rimProxyMode !== 'open-edge-ribbon') {
+      if (record.rimProxyEl) record.rimProxyEl.remove();
+      if (record.specProxyEl) {
+        record.specProxyEl.remove();
+        record.specProxyEl = null;
+      }
+      const rimEl = this.doc.createElement('div');
+      rimEl.setAttribute('data-apogee-owned', '1');
+      rimEl.setAttribute('data-apogee-glass-rim-proxy', '1');
+      rimEl.setAttribute('aria-hidden', 'true');
+      rimEl.style.setProperty('pointer-events', 'none');
+      rimEl.style.setProperty('background-color', 'rgba(255, 255, 255, 0.002)');
+      record.rimProxyEl = rimEl;
+      record.rimProxyMode = 'open-edge-ribbon';
+      record.rimProxyMaskKey = '';
+    }
+
+    const rimEl = record.rimProxyEl;
+    syncBoxGeometry(rimEl);
+    const boostUrl = `url(#${acquired.entry.filterId})`;
+    rimEl.style.setProperty('backdrop-filter', boostUrl);
+    rimEl.style.setProperty('-webkit-backdrop-filter', boostUrl);
+    rimEl.style.setProperty('clip-path', `path("${rimRibbonPath}")`);
+    if (rimEl.parentNode !== parent || rimEl.previousSibling !== record.element) {
+      record.element.after(rimEl);
+    }
+
+    const specActive = params.rimSpecularBoost > 0.005;
+    if (specActive) {
+      const specRibbonPath = buildOpenEdgeRibbonPathData(
+        width,
+        height,
+        params.cornerRadius,
+        params.squircleExponent,
+        shape,
+        Math.max(1.0, params.rimWidth * 0.65)
+      );
+      if (specRibbonPath) {
+        if (!record.specProxyEl) {
+          const specEl = this.doc.createElement('div');
+          specEl.setAttribute('data-apogee-owned', '1');
+          specEl.setAttribute('data-apogee-glass-spec-proxy', '1');
+          specEl.setAttribute('aria-hidden', 'true');
+          specEl.style.setProperty('pointer-events', 'none');
+          record.specProxyEl = specEl;
+        }
+        const specEl = record.specProxyEl;
+        syncBoxGeometry(specEl);
+        specEl.style.setProperty(
+          'background-color',
+          `rgba(255, 255, 255, ${fmt(clamp(params.rimSpecularBoost * 0.45, 0, 1), 3)})`
+        );
+        specEl.style.setProperty('clip-path', `path("${specRibbonPath}")`);
+        if (specEl.parentNode !== parent || specEl.previousSibling !== rimEl) {
+          rimEl.after(specEl);
+        }
+      } else if (record.specProxyEl) {
+        record.specProxyEl.remove();
+        record.specProxyEl = null;
+      }
+    } else if (record.specProxyEl) {
+      record.specProxyEl.remove();
+      record.specProxyEl = null;
+    }
+
+    record.liveRimProxyActive = true;
+    if (record.element.getAttribute('data-apogee-glass-rim-proxy-active') !== '1') {
+      record.element.setAttribute('data-apogee-glass-rim-proxy-active', '1');
+    }
+    return true;
   }
 
   private evictWarmPoolEntries(scope: TreeScopeContainer, maxAllowed: number): void {
@@ -1913,6 +2337,7 @@ export class SvgGlassFilterEngine {
       if (oldScope) {
         this.releasePoolEntry(record, oldScope);
         this.releaseProxyEntry(record, oldScope);
+        this.teardownLiveRimProxyOverlay(record, oldScope);
         oldScope.surfaceCount = Math.max(0, oldScope.surfaceCount - 1);
         this.cleanupScopeIfEmpty(oldScope);
       }
@@ -2056,6 +2481,7 @@ export class SvgGlassFilterEngine {
       record.liveResizeProxyActive = false;
       this.releasePoolEntry(record, scope);
       this.releaseProxyEntry(record, scope);
+      this.teardownLiveRimProxyOverlay(record, scope);
       record.element.removeAttribute('data-apogee-glass-resizing');
       record.element.style.setProperty('backdrop-filter', 'none');
       record.element.style.setProperty('-webkit-backdrop-filter', 'none');
@@ -2090,8 +2516,19 @@ export class SvgGlassFilterEngine {
         record.element.style.setProperty('backdrop-filter', filterUrl);
         record.element.style.setProperty('-webkit-backdrop-filter', filterUrl);
       }
+      const liveRimMounted = this.syncLiveRimProxyOverlay(
+        record,
+        scope,
+        params,
+        width,
+        height
+      );
+      if (liveRimMounted) {
+        meta.rimActive = true;
+      }
     } else {
       this.releaseProxyEntry(record, scope);
+      this.teardownLiveRimProxyOverlay(record, scope);
       record.element.removeAttribute('data-apogee-glass-resizing');
 
       const prevEntry = record.activePoolEntry;
@@ -2113,6 +2550,26 @@ export class SvgGlassFilterEngine {
       record.activePoolEntry = acquired.entry;
       if (width >= 2 && height >= 2) {
         record.hasBuiltFullFilter = true;
+        // Pre-warm the size-independent 9-slice SDF rim/spec mask pair once per unique
+        // cornerRadius at rest so live-resize frames stay strictly 0 toDataURL() encodes.
+        if (
+          !record.options.disableRim &&
+          params.rimIntensity > 0.005 &&
+          params.rimWidth > 0.02 &&
+          record.options.shape.kind === 'rect' &&
+          !resolveOpenEdges(record.options.shape).any &&
+          record.element.getAttribute('data-apogee-glass-plate') === '1'
+        ) {
+          this.cache.getNineSliceRimProxyMasks({
+            cornerRadius: params.cornerRadius,
+            squircleExponent: params.squircleExponent,
+            rimWidth: params.rimWidth,
+            rimInnerHaloWidth: params.rimInnerHaloWidth,
+            rimDirectionalAngle: params.rimDirectionalAngle,
+            rimDirectionalBias: params.rimDirectionalBias,
+            dilateOuterEdge: record.options.applySquircleClip,
+          });
+        }
       }
 
       filterId = acquired.entry.filterId;
@@ -2157,6 +2614,7 @@ export class SvgGlassFilterEngine {
       refractionMode: record.options.refractionMode,
       culledByViewport: record.culledByViewport,
       liveResizeProxyActive: proxyActive,
+      liveRimProxyActive: record.liveRimProxyActive,
       sharedFilterRefCount: sharedRefCount,
       linearRGB: params.linearLight,
       displacementActive: meta.displacementActive,
@@ -3775,6 +4233,7 @@ export class SvgGlassFilterEngine {
     const scope = this.scopes.get(record.treeScope);
     this.releasePoolEntry(record, scope);
     this.releaseProxyEntry(record, scope);
+    this.teardownLiveRimProxyOverlay(record, scope);
     this.pointLight.detachSurface(record.element);
 
     record.element.removeAttribute('data-apogee-glass-resizing');

@@ -352,8 +352,8 @@
   background-color: rgba(255, 255, 255, 0.002);
 }
 
-/* Subtle specular contour continuity during 180 FPS zero-PNG live-resize proxy transitions */
-[data-apogee-glass-plate='1'][data-apogee-glass-resizing='1'] {
+/* Fallback specular contour ONLY when live 9-slice SDF rim proxy is unavailable (e.g. disableRim) */
+[data-apogee-glass-plate='1'][data-apogee-glass-resizing='1']:not([data-apogee-glass-rim-proxy-active='1']) {
   box-shadow:
     inset 0 0 0 1px rgba(255, 255, 255, 0.13),
     inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;

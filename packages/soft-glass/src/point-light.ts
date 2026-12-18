@@ -2407,10 +2407,23 @@ export class GlassPointLightEngine {
     if (!ctx) {
       return null;
     }
-    if (canvas.previousSibling !== managed.element) {
-      managed.element.after(canvas);
+    const anchorTail = this.resolveGlassPlateAnchorTail(managed.element);
+    if (canvas.previousSibling !== anchorTail) {
+      anchorTail.after(canvas);
     }
     return { canvas, ctx };
+  }
+
+  private resolveGlassPlateAnchorTail(el: HTMLElement): Element {
+    let tail: Element = el;
+    while (
+      tail.nextElementSibling &&
+      (tail.nextElementSibling.getAttribute('data-apogee-glass-rim-proxy') === '1' ||
+        tail.nextElementSibling.getAttribute('data-apogee-glass-spec-proxy') === '1')
+    ) {
+      tail = tail.nextElementSibling;
+    }
+    return tail;
   }
 
   private disposeOverlayLayers(): void {
@@ -2488,14 +2501,15 @@ export class GlassPointLightEngine {
       return;
     }
     if (anchorEl && anchorEl.isConnected && anchorEl.parentNode) {
+      const anchorTail = this.resolveGlassPlateAnchorTail(anchorEl);
       if (this.rootRimLayer) {
-        if (this.rootRimLayer.canvas.previousSibling !== anchorEl) {
-          anchorEl.after(this.rootRimLayer.canvas);
+        if (this.rootRimLayer.canvas.previousSibling !== anchorTail) {
+          anchorTail.after(this.rootRimLayer.canvas);
           this.viewportDirty = true;
         }
       } else if (this.rootFallbackCanvas) {
-        if (this.rootFallbackCanvas.previousSibling !== anchorEl) {
-          anchorEl.after(this.rootFallbackCanvas);
+        if (this.rootFallbackCanvas.previousSibling !== anchorTail) {
+          anchorTail.after(this.rootFallbackCanvas);
           this.viewportDirty = true;
         }
       }
@@ -2541,7 +2555,7 @@ export class GlassPointLightEngine {
       canvas.height = 256;
     } else {
       if (mountMode === 'root-anchor' && anchorEl && anchorEl.isConnected && anchorEl.parentNode) {
-        anchorEl.after(canvas);
+        this.resolveGlassPlateAnchorTail(anchorEl).after(canvas);
         this.viewportDirty = true;
         this.allGeometryDirty = true;
       } else {
@@ -2834,7 +2848,7 @@ export class GlassPointLightEngine {
           );
           fbCanvas.style.setProperty('mix-blend-mode', 'screen');
           if (rootAnchor && rootAnchor.isConnected && rootAnchor.parentNode) {
-            rootAnchor.after(fbCanvas);
+            this.resolveGlassPlateAnchorTail(rootAnchor).after(fbCanvas);
           } else {
             this.mountCanvasIfDisconnected(fbCanvas);
           }

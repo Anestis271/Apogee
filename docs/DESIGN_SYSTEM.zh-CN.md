@@ -67,7 +67,7 @@
 
 ### 2.4 动态缩放保真与可复用 `SmoothHeight` 高度动效规范 `[Implemented]`
 
-- **1:1 拖拽与滑移保真（双态缩放代理）**：在持续布局拖拽（侧边栏宽度拖拽、右侧辅助栏分割线拖拽、窗口缩放）期间，活跃柔光玻璃通过零 PNG 共享 Branch A 内部代理滤镜（`data-apogee-glass-resizing="1"`，辅以克制的内轮廓镜面光泽）以零延迟 1:1 跟手响应，运动停稳（`110ms`）后按每帧 `rAF` 1 块表面错峰无缝恢复全量折射倒角光学。
+- **1:1 拖拽与滑移保真及无跳变实时边缘连续性**：在持续布局拖拽（侧边栏宽度拖拽、右侧辅助栏分割线拖拽、窗口缩放）及 `SmoothHeight` 高度过渡期间，活跃柔光玻璃通过零 PNG 共享 Branch A 内部代理（`data-apogee-glass-resizing="1"`）搭配单原语实时背景自适应边缘层（Plane 2 / 控制台叶背板使用精确 9-Slice SDF 边缘与 `145°` 倒角高光掩膜；Region A `l-panel` 使用仅沿内部交界的纯矢量丝带，四条贴窗外缘零边缘）保持 1:1 零延迟跟手且起止边缘视觉一致；确定时长的 `SmoothHeight` 与左侧栏滑移在动画落地当帧立即恢复全量折射光学（`immediateSettle: true`，`0ms` 延迟），手动拖拽则在停稳 `110ms` 后按每帧 `rAF` 1 块表面错峰恢复。
 - **可复用 `SmoothHeight` 高度过渡动效（`@apogee/soft-glass` `attachSmoothHeight` / `SmoothHeightController`）**：
   - **触发条件与缓动曲线**：仅对宽度不变的离散高度变化（`>= 4px`，`|ΔW| <= 1.5px`）沿 Antigravity 原生 `--ease-expo-out` 曲线（`cubic-bezier(0.16, 1, 0.3, 1)`）执行 Web Animations 过渡，静止时完整保持原生 `height: auto`；任何同步宽度变化（分栏/窗口拖拽）立刻中断过渡回归 `0ms` 1:1 跟随；`theme.motion === 'off'` 时即刻关闭。
   - **当前接入容器**：

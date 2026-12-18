@@ -761,7 +761,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       const frameChanged = !sameRegionAFrame(lastRegionAFrame, frame);
       if (!frameChanged && regionAHandle) {
         if (!liveResize && regionAHandle.getDiagnostics().liveResizeProxyActive) {
-          regionAHandle.setLiveResizeActive(false);
+          regionAHandle.setLiveResizeActive(false, { immediateSettle: true });
         }
         return;
       }
@@ -943,7 +943,18 @@ const themeOpticsPlugin: ApogeePlugin = {
               clipMode: target.role === 'composer' ? 'composer-flex' : 'overflow-clip',
               disabled: latestCfg.theme.motion === 'off',
               onAnimationStateChange: (animating) => {
-                handle.setLiveResizeActive(animating);
+                if (animating) {
+                  handle.setLiveResizeActive(true);
+                } else {
+                  const settledW = plate.offsetWidth || target.element.offsetWidth;
+                  const settledH = plate.offsetHeight || target.element.offsetHeight;
+                  handle.setLiveResizeActive(
+                    false,
+                    settledW >= 2 && settledH >= 2
+                      ? { immediateSettle: true, width: settledW, height: settledH }
+                      : { immediateSettle: true }
+                  );
+                }
                 if (!signal.aborted && latestCfg.wallpaper.enabled) {
                   softGlassEngine?.notifySurfacePositionChanged();
                 }

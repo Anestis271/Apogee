@@ -17,6 +17,7 @@ export {
 } from './point-light';
 export {
   SdfMapCache,
+  buildOpenEdgeRibbonPathData,
   buildShapeClipPathData,
   buildSquirclePathData,
   clearSoftGlassModuleCaches,
@@ -43,6 +44,8 @@ export {
   type GpuRefractionLookupResult,
   type GpuRefractionMapParams,
   type GpuRefractionShellResult,
+  type NineSliceRimProxyLookupResult,
+  type NineSliceRimProxyParams,
   type PointLightNormalBuffer,
   type PointLightNormalBufferParams,
   type ResolvedHollowGeometry,

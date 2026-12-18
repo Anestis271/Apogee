@@ -13,6 +13,7 @@ import {
   SmoothHeightController,
   SvgGlassFilterEngine,
   attachSmoothHeight,
+  buildOpenEdgeRibbonPathData,
   clearSoftGlassModuleCaches,
   computeEffectiveBevelWidth,
   computeEffectiveRimLensing,
@@ -30,6 +31,8 @@ import {
   releaseSharedSoftGlassEngine,
   resolveOpenEdges,
   serializeShapeKey,
+  type NineSliceRimProxyLookupResult,
+  type NineSliceRimProxyParams,
   type ResolvedOpenEdges,
   type SdfMaskTileResult,
   type SmoothHeightClipMode,
@@ -12654,5 +12657,1319 @@ describe('Adversarial: Dual-State Soft Glass Dynamic Resize Pipeline, Active-Onl
       pl.dispose();
     }
     expect(document.querySelectorAll('canvas')).toHaveLength(0);
+  });
+});
+
+interface ParsedSvgRibbonPath {
+  readonly subpaths: string[];
+  readonly points: Array<{ x: number; y: number }>;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
+function parseSvgRibbonPath(d: string, label: string): ParsedSvgRibbonPath {
+  expect(d, `${label}: path must be non-empty`).toBeTruthy();
+  expect(d, `${label}: path must not contain NaN/Infinity/undefined`).not.toMatch(
+    /NaN|Infinity|undefined/i
+  );
+
+  const subpaths = d
+    .trim()
+    .split(/(?=M\s)/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  expect(subpaths.length, `${label}: expected >= 1 closed subpath`).toBeGreaterThanOrEqual(1);
+  for (const sp of subpaths) {
+    expect(sp, `${label}: subpath must start with M and end with Z`).toMatch(/^M\s+[\s\S]+Z$/);
+  }
+
+  const points: Array<{ x: number; y: number }> = [];
+  const cmdRe = /([MLHVCQZ])\s*([^MLHVCQZ]*)/gi;
+  let match: RegExpExecArray | null;
+  let curX = 0;
+  let curY = 0;
+  while ((match = cmdRe.exec(d)) !== null) {
+    const cmd = match[1].toUpperCase();
+    const body = match[2].trim();
+    if (cmd === 'Z') {
+      continue;
+    }
+    const nums = body
+      .split(/[\s,]+/)
+      .filter((t) => t.length > 0)
+      .map((t) => Number(t));
+    if (cmd === 'H') {
+      expect(nums.length, `${label}: command H must have >= 1 value`).toBeGreaterThanOrEqual(1);
+      for (const x of nums) {
+        expect(Number.isFinite(x), `${label}: non-finite x in H`).toBe(true);
+        curX = x;
+        points.push({ x: curX, y: curY });
+      }
+      continue;
+    }
+    if (cmd === 'V') {
+      expect(nums.length, `${label}: command V must have >= 1 value`).toBeGreaterThanOrEqual(1);
+      for (const y of nums) {
+        expect(Number.isFinite(y), `${label}: non-finite y in V`).toBe(true);
+        curY = y;
+        points.push({ x: curX, y: curY });
+      }
+      continue;
+    }
+    expect(nums.length % 2, `${label}: command ${cmd} must have even coordinate count`).toBe(0);
+    for (let i = 0; i < nums.length; i += 2) {
+      const x = nums[i];
+      const y = nums[i + 1];
+      expect(Number.isFinite(x), `${label}: non-finite x in ${cmd}`).toBe(true);
+      expect(Number.isFinite(y), `${label}: non-finite y in ${cmd}`).toBe(true);
+      curX = x;
+      curY = y;
+      points.push({ x, y });
+    }
+  }
+
+  expect(points.length, `${label}: ribbon path must emit vertices`).toBeGreaterThanOrEqual(4);
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const pt of points) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  return { subpaths, points, minX, maxX, minY, maxY };
+}
+
+function extractBackdropFilterId(el: HTMLElement): string | null {
+  const bf = el.style.backdropFilter || el.style.getPropertyValue('-webkit-backdrop-filter') || '';
+  const m = bf.match(/url\(["']?#([^"')]+)["']?\)/);
+  return m ? m[1] : null;
+}
+
+describe('Adversarial: Live-Resize Rim Continuity (9-Slice SDF Masks, Open-Edge Ribbon, Active-Only <defs>, Point-Light Tail Ordering & immediateSettle)', () => {
+  let ro: ControlledResizeObserverHarness | null = null;
+  let io: ControlledIntersectionObserverHarness | null = null;
+  let raf: ManualRafHarness | null = null;
+  let canvasRec: Canvas2DRecorder | null = null;
+  let gfx: UnderlayGraphicsRecorder | null = null;
+  let blobTracker: BlobUrlTracker | null = null;
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1440, 900);
+    ro = installControlledResizeObserver();
+    io = installControlledIntersectionObserver();
+    raf = installSoftGlassManualRaf();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    blobTracker?.restore();
+    blobTracker = null;
+    gfx?.restore();
+    gfx = null;
+    canvasRec?.restore();
+    canvasRec = null;
+    raf?.restore();
+    raf = null;
+    io?.restore();
+    io = null;
+    ro?.restore();
+    ro = null;
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it('enforces SdfMapCache.getNineSliceRimProxyMasks cacheOnly zero-allocation contract, sizePx===slicePx*2+2 invariant, cache hits, extreme inputs, and blob-url LRU/dispose revocation', () => {
+    canvasRec = installCanvas2DRecorder('9slice');
+    const cache = new SdfMapCache(document, 'data-url', 16);
+
+    const baseParams: NineSliceRimProxyParams = {
+      cornerRadius: 20,
+      squircleExponent: 3.0,
+      rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+      rimInnerHaloWidth: SOFT_GLASS_BASE_OPTICS.rimInnerHaloWidth,
+      rimDirectionalAngle: SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle,
+      rimDirectionalBias: SOFT_GLASS_BASE_OPTICS.rimDirectionalBias,
+    };
+
+    try {
+      // 1. Cold cacheOnly lookup MUST return null with 0 canvas/PNG encodes
+      expect(cache.getNineSliceRimProxyMasks(baseParams, { cacheOnly: true })).toBeNull();
+      expect(canvasRec.getEncodeCount()).toBe(0);
+      expect(canvasRec.getImageDataCalls()).toBe(0);
+      expect(cache.getStats().entries).toBe(0);
+
+      // 2. Warm build produces sizePx === slicePx * 2 + 2 with stretchable transparent center strip
+      const built: NineSliceRimProxyLookupResult | null = cache.getNineSliceRimProxyMasks(baseParams);
+      expect(built).not.toBeNull();
+      expect(built!.cacheHit).toBe(false);
+      expect(Number.isFinite(built!.slicePx)).toBe(true);
+      expect(built!.slicePx).toBeGreaterThan(0);
+      expect(built!.sizePx).toBe(built!.slicePx * 2 + 2);
+      expect(built!.rimUrl).toMatch(/^data:image\/png;base64,/);
+      expect(built!.specUrl).toMatch(/^data:image\/png;base64,/);
+      expect(built!.rimUrl).not.toBe(built!.specUrl);
+
+      const rimFrame = canvasRec.byUrl.get(built!.rimUrl);
+      const specFrame = canvasRec.byUrl.get(built!.specUrl);
+      expect(rimFrame).toBeDefined();
+      expect(specFrame).toBeDefined();
+      expect(rimFrame!.width).toBe(built!.sizePx);
+      expect(rimFrame!.height).toBe(built!.sizePx);
+      expect(specFrame!.width).toBe(built!.sizePx);
+      expect(specFrame!.height).toBe(built!.sizePx);
+
+      // Center strip (slicePx, slicePx) is interior (zero rim alpha), while perimeter has visible rim alpha
+      const centerIdx = (built!.slicePx * rimFrame!.width + built!.slicePx) * 4;
+      expect(rimFrame!.data[centerIdx + 3]).toBe(0);
+      const topMidIdx = built!.slicePx * 4;
+      const leftMidIdx = built!.slicePx * rimFrame!.width * 4;
+      expect(Math.max(rimFrame!.data[topMidIdx + 3], rimFrame!.data[leftMidIdx + 3])).toBeGreaterThan(0);
+
+      const encodesAfterFirst = canvasRec.getEncodeCount();
+      expect(encodesAfterFirst).toBe(2);
+
+      // 3. Subsequent lookups (default & cacheOnly: true) hit cache with 0 new encodes
+      const hitDefault = cache.getNineSliceRimProxyMasks(baseParams);
+      const hitCacheOnly = cache.getNineSliceRimProxyMasks(baseParams, { cacheOnly: true });
+      expect(hitDefault).toEqual({ ...built!, cacheHit: true });
+      expect(hitCacheOnly).toEqual({ ...built!, cacheHit: true });
+      expect(canvasRec.getEncodeCount()).toBe(encodesAfterFirst);
+
+      // 4. Cache key discriminates curvature, rim width, angle, bias, and dilateOuterEdge
+      const variants: NineSliceRimProxyParams[] = [
+        { ...baseParams, cornerRadius: 12 },
+        { ...baseParams, squircleExponent: 4.0 },
+        { ...baseParams, rimWidth: 4.0 },
+        { ...baseParams, rimInnerHaloWidth: 6.0 },
+        { ...baseParams, rimDirectionalAngle: 45 },
+        { ...baseParams, rimDirectionalBias: 0.25 },
+        { ...baseParams, dilateOuterEdge: false },
+      ];
+      for (const variant of variants) {
+        expect(cache.getNineSliceRimProxyMasks(variant, { cacheOnly: true })).toBeNull();
+        const vRes = cache.getNineSliceRimProxyMasks(variant);
+        expect(vRes).not.toBeNull();
+        expect(vRes!.cacheHit).toBe(false);
+        expect(vRes!.sizePx).toBe(vRes!.slicePx * 2 + 2);
+      }
+
+      // 5. Extreme finite adversarial inputs never throw, never produce NaN or slicePx <= 0
+      const extremeInputs: NineSliceRimProxyParams[] = [
+        {
+          cornerRadius: -5,
+          squircleExponent: 0.1,
+          rimWidth: 0,
+          rimInnerHaloWidth: 100,
+          rimDirectionalAngle: 145,
+          rimDirectionalBias: 1,
+        },
+        {
+          cornerRadius: 9999,
+          squircleExponent: 999,
+          rimWidth: 999,
+          rimInnerHaloWidth: -50,
+          rimDirectionalAngle: -720,
+          rimDirectionalBias: -5,
+        },
+      ];
+      for (const bad of extremeInputs) {
+        let res: NineSliceRimProxyLookupResult | null = null;
+        expect(() => {
+          res = cache.getNineSliceRimProxyMasks(bad);
+        }).not.toThrow();
+        expect(res).not.toBeNull();
+        expect(Number.isFinite(res!.slicePx)).toBe(true);
+        expect(res!.slicePx).toBeGreaterThan(0);
+        expect(Number.isFinite(res!.sizePx)).toBe(true);
+        expect(res!.sizePx).toBe(res!.slicePx * 2 + 2);
+        expect(res!.rimUrl.length).toBeGreaterThan(0);
+        expect(res!.specUrl.length).toBeGreaterThan(0);
+      }
+      expect(canvasRec.getImageDataCalls()).toBe(0);
+    } finally {
+      cache.dispose();
+    }
+
+    // 6. Blob-URL mode: LRU eviction (> maxNineSliceEntries) & dispose() revoke every single 9-slice object URL cleanly
+    blobTracker = installBlobUrlTracker();
+    const blobCache = new SdfMapCache(document, 'blob-url', 16);
+    try {
+      const createdEntries: NineSliceRimProxyLookupResult[] = [];
+      for (let i = 0; i < 18; i += 1) {
+        const res = blobCache.getNineSliceRimProxyMasks({
+          ...baseParams,
+          cornerRadius: 2 + i * 2,
+        })!;
+        expect(res.rimUrl).toMatch(/^blob:/);
+        expect(res.specUrl).toMatch(/^blob:/);
+        createdEntries.push(res);
+      }
+
+      // Entries 0 & 1 were evicted by LRU; both rimUrl & specUrl revoked with 0 leaks / 0 double-revokes
+      expect(blobTracker.active.has(createdEntries[0].rimUrl)).toBe(false);
+      expect(blobTracker.active.has(createdEntries[0].specUrl)).toBe(false);
+      expect(blobTracker.active.has(createdEntries[1].rimUrl)).toBe(false);
+      expect(blobTracker.active.has(createdEntries[1].specUrl)).toBe(false);
+      expect(blobTracker.active.has(createdEntries[17].rimUrl)).toBe(true);
+      expect(blobTracker.active.has(createdEntries[17].specUrl)).toBe(true);
+      expect(blobCache.getStats().activeObjectUrls).toBe(blobTracker.active.size);
+      expect(blobTracker.doubleRevokes).toEqual([]);
+      expect(blobTracker.unknownRevokes).toEqual([]);
+    } finally {
+      blobCache.dispose();
+    }
+    expect(blobCache.getStats().activeObjectUrls).toBe(0);
+    expect(blobCache.getStats().entries).toBe(0);
+    expect(blobTracker.active.size).toBe(0);
+    expect(blobTracker.doubleRevokes).toEqual([]);
+    expect(blobTracker.unknownRevokes).toEqual([]);
+    expect(blobCache.getNineSliceRimProxyMasks(baseParams, { cacheOnly: true })).toBeNull();
+  });
+
+  it('sanitizes NaN / Infinity inputs in SdfMapCache.getNineSliceRimProxyMasks without producing NaN slicePx or sizePx', () => {
+    canvasRec = installCanvas2DRecorder('9slice-nan');
+    const cache = new SdfMapCache(document, 'data-url', 16);
+    try {
+      const nanCases: NineSliceRimProxyParams[] = [
+        {
+          cornerRadius: Number.NaN,
+          squircleExponent: 3.0,
+          rimWidth: 2.0,
+          rimInnerHaloWidth: 3.0,
+          rimDirectionalAngle: 145,
+          rimDirectionalBias: 1,
+        },
+        {
+          cornerRadius: 20,
+          squircleExponent: Number.NaN,
+          rimWidth: Number.NaN,
+          rimInnerHaloWidth: Number.NaN,
+          rimDirectionalAngle: Number.NaN,
+          rimDirectionalBias: Number.POSITIVE_INFINITY,
+        },
+      ];
+      for (const c of nanCases) {
+        const res = cache.getNineSliceRimProxyMasks(c);
+        expect(res).not.toBeNull();
+        expect(Number.isFinite(res!.slicePx)).toBe(true);
+        expect(res!.slicePx).toBeGreaterThan(0);
+        expect(Number.isFinite(res!.sizePx)).toBe(true);
+        expect(res!.sizePx).toBe(res!.slicePx * 2 + 2);
+      }
+    } finally {
+      cache.dispose();
+    }
+  });
+
+  it('sanitizes NaN / Infinity inputs in buildOpenEdgeRibbonPathData without emitting NaN SVG coordinates', () => {
+    const nanLPanelPath = buildOpenEdgeRibbonPathData(
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+      {
+        kind: 'l-panel',
+        orientation: 'top-left',
+        armWidth: Number.NaN,
+        armHeight: Number.NaN,
+        innerCornerRadius: Number.NaN,
+        openEdges: { top: true, right: true, bottom: true, left: true },
+      },
+      Number.NaN
+    );
+    if (nanLPanelPath !== null) {
+      expect(nanLPanelPath).not.toMatch(/NaN|Infinity|undefined/i);
+    }
+
+    const nanRectPath = buildOpenEdgeRibbonPathData(
+      Number.NaN,
+      46,
+      0,
+      2.0,
+      { kind: 'rect', openEdges: { top: true, right: true, left: true } },
+      Number.NaN
+    );
+    if (nanRectPath !== null) {
+      expect(nanRectPath).not.toMatch(/NaN|Infinity|undefined/i);
+    }
+  });
+
+  it('validates buildOpenEdgeRibbonPathData across all 4 l-panel orientations, open-edge rect strips, null shapes, and degenerate dimensions', () => {
+    const W = 1440;
+    const H = 900;
+    const armW = 280;
+    const armH = 46;
+    const fillet = 12;
+    const rw = 4;
+    const eps = 0.05;
+    const allOpen: SoftGlassOpenEdges = { top: true, right: true, bottom: true, left: true };
+
+    // 1. All 4 l-panel orientations trace strictly the interior L-seam (NEVER outer window-flush edges!)
+    const orientations: Array<'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'> = [
+      'top-left',
+      'top-right',
+      'bottom-left',
+      'bottom-right',
+    ];
+    for (const orientation of orientations) {
+      const shape: SoftGlassShape = {
+        kind: 'l-panel',
+        orientation,
+        armWidth: armW,
+        armHeight: armH,
+        innerCornerRadius: fillet,
+        openEdges: allOpen,
+      };
+      const d = buildOpenEdgeRibbonPathData(W, H, 0, 2.0, shape, rw, 24);
+      expect(d, `l-panel ${orientation}: expected non-null ribbon path`).not.toBeNull();
+      const parsed = parseSvgRibbonPath(d!, `l-panel ${orientation}`);
+
+      // Bounded strictly within [0, W] x [0, H]
+      expect(parsed.minX).toBeGreaterThanOrEqual(-eps);
+      expect(parsed.maxX).toBeLessThanOrEqual(W + eps);
+      expect(parsed.minY).toBeGreaterThanOrEqual(-eps);
+      expect(parsed.maxY).toBeLessThanOrEqual(H + eps);
+
+      if (orientation === 'top-left') {
+        // Never touches outer left (x=0) or outer top (y=0)
+        expect(parsed.minX).toBeGreaterThanOrEqual(armW - rw - eps);
+        expect(parsed.minY).toBeGreaterThanOrEqual(armH - rw - eps);
+        // Spans both interior walls (vertical seam to y=H, horizontal seam to x=W)
+        expect(parsed.maxX).toBeGreaterThanOrEqual(W - 0.5);
+        expect(parsed.maxY).toBeGreaterThanOrEqual(H - 0.5);
+        // Zero vertices deep inside the Region B cutout
+        for (const pt of parsed.points) {
+          expect(pt.x > armW + fillet + 1 && pt.y > armH + fillet + 1).toBe(false);
+        }
+        // Curves through the concave fillet region
+        expect(
+          parsed.points.some((pt) => pt.x > armW + 0.5 && pt.x < armW + fillet && pt.y > armH + 0.5 && pt.y < armH + fillet)
+        ).toBe(true);
+      } else if (orientation === 'top-right') {
+        // Never touches outer right (x=W) or outer top (y=0)
+        expect(parsed.maxX).toBeLessThanOrEqual(W - armW + rw + eps);
+        expect(parsed.minY).toBeGreaterThanOrEqual(armH - rw - eps);
+        expect(parsed.minX).toBeLessThanOrEqual(0.5);
+        expect(parsed.maxY).toBeGreaterThanOrEqual(H - 0.5);
+      } else if (orientation === 'bottom-left') {
+        // Never touches outer left (x=0) or outer bottom (y=H)
+        expect(parsed.minX).toBeGreaterThanOrEqual(armW - rw - eps);
+        expect(parsed.maxY).toBeLessThanOrEqual(H - armH + rw + eps);
+        expect(parsed.maxX).toBeGreaterThanOrEqual(W - 0.5);
+        expect(parsed.minY).toBeLessThanOrEqual(0.5);
+      } else {
+        // bottom-right: never touches outer right (x=W) or outer bottom (y=H)
+        expect(parsed.maxX).toBeLessThanOrEqual(W - armW + rw + eps);
+        expect(parsed.maxY).toBeLessThanOrEqual(H - armH + rw + eps);
+        expect(parsed.minX).toBeLessThanOrEqual(0.5);
+        expect(parsed.minY).toBeLessThanOrEqual(0.5);
+      }
+    }
+
+    // 2. Open-edge rect: ONLY closed edges traced
+    // Collapsed topbar (top/right/left open -> bottom strip ONLY)
+    const topbarPath = buildOpenEdgeRibbonPathData(
+      W,
+      46,
+      0,
+      2.0,
+      { kind: 'rect', openEdges: { top: true, right: true, left: true } },
+      rw
+    );
+    expect(topbarPath).not.toBeNull();
+    const topbarParsed = parseSvgRibbonPath(topbarPath!, 'collapsed-topbar');
+    expect(topbarParsed.minY).toBeGreaterThanOrEqual(46 - rw - eps);
+    expect(topbarParsed.maxY).toBeLessThanOrEqual(46 + eps);
+    expect(topbarParsed.minX).toBeLessThanOrEqual(eps);
+    expect(topbarParsed.maxX).toBeGreaterThanOrEqual(W - eps);
+
+    // Sidebar-only (top/bottom/left open -> right strip ONLY)
+    const sidebarPath = buildOpenEdgeRibbonPathData(
+      armW,
+      H,
+      0,
+      2.0,
+      { kind: 'rect', openEdges: { top: true, bottom: true, left: true } },
+      rw
+    );
+    expect(sidebarPath).not.toBeNull();
+    const sidebarParsed = parseSvgRibbonPath(sidebarPath!, 'sidebar-only');
+    expect(sidebarParsed.minX).toBeGreaterThanOrEqual(armW - rw - eps);
+    expect(sidebarParsed.maxX).toBeLessThanOrEqual(armW + eps);
+    expect(sidebarParsed.minY).toBeLessThanOrEqual(eps);
+    expect(sidebarParsed.maxY).toBeGreaterThanOrEqual(H - eps);
+
+    // Bottom bar (right/bottom/left open -> top strip ONLY)
+    const bottomBarPath = buildOpenEdgeRibbonPathData(
+      W,
+      46,
+      0,
+      2.0,
+      { kind: 'rect', openEdges: { right: true, bottom: true, left: true } },
+      rw
+    );
+    expect(bottomBarPath).not.toBeNull();
+    const bottomBarParsed = parseSvgRibbonPath(bottomBarPath!, 'bottom-bar');
+    expect(bottomBarParsed.minY).toBeGreaterThanOrEqual(-eps);
+    expect(bottomBarParsed.maxY).toBeLessThanOrEqual(rw + eps);
+
+    // Two open edges (top + left open -> bottom + right strips only, zero points in open top-left interior)
+    const twoEdgePath = buildOpenEdgeRibbonPathData(
+      400,
+      300,
+      0,
+      2.0,
+      { kind: 'rect', openEdges: { top: true, left: true } },
+      rw
+    );
+    expect(twoEdgePath).not.toBeNull();
+    const twoEdgeParsed = parseSvgRibbonPath(twoEdgePath!, 'two-edge-open-rect');
+    expect(twoEdgeParsed.points.some((pt) => pt.y >= 300 - rw - eps && pt.x < 10)).toBe(true);
+    expect(twoEdgeParsed.points.some((pt) => pt.x >= 400 - rw - eps && pt.y < 10)).toBe(true);
+    for (const pt of twoEdgeParsed.points) {
+      expect(pt.x < 400 - rw - 1 && pt.y < 300 - rw - 1).toBe(false);
+    }
+
+    // 3. Returns null when all 4 edges open on rect, undefined shape, closed rect, or hollow-rect
+    expect(buildOpenEdgeRibbonPathData(W, H, 0, 2.0, { kind: 'rect', openEdges: allOpen }, rw)).toBeNull();
+    expect(buildOpenEdgeRibbonPathData(W, H, 16, 2.4, undefined, rw)).toBeNull();
+    expect(buildOpenEdgeRibbonPathData(W, H, 16, 2.4, { kind: 'rect' }, rw)).toBeNull();
+    expect(buildOpenEdgeRibbonPathData(W, H, 16, 2.4, { kind: 'rect', openEdges: {} }, rw)).toBeNull();
+    expect(
+      buildOpenEdgeRibbonPathData(
+        W,
+        H,
+        16,
+        2.4,
+        { kind: 'rect', openEdges: { top: false, right: false, bottom: false, left: false } },
+        rw
+      )
+    ).toBeNull();
+    expect(
+      buildOpenEdgeRibbonPathData(W, H, 16, 2.4, { kind: 'hollow-rect', inset: 40, innerCornerRadius: 12 }, rw)
+    ).toBeNull();
+
+    // 4. Tiny / degenerate inputs never throw or emit NaN/Infinity
+    const degenerateCases: Array<{
+      w: number;
+      h: number;
+      shape: SoftGlassShape;
+      rw: number;
+      segs?: number;
+      label: string;
+    }> = [
+      {
+        w: 1,
+        h: 1,
+        shape: { kind: 'l-panel', orientation: 'top-left', armWidth: 1, armHeight: 1, innerCornerRadius: 0, openEdges: allOpen },
+        rw: 999,
+        label: 'tiny-l-panel-1x1-huge-rw',
+      },
+      {
+        w: 1,
+        h: 1,
+        shape: { kind: 'rect', openEdges: { top: true, right: true, left: true } },
+        rw: 999,
+        label: 'tiny-rect-1x1-huge-rw',
+      },
+      {
+        w: 0,
+        h: 0,
+        shape: { kind: 'l-panel', orientation: 'bottom-right', armWidth: 0, armHeight: 0, innerCornerRadius: 0, openEdges: allOpen },
+        rw: 0,
+        segs: 0,
+        label: 'zero-l-panel',
+      },
+      {
+        w: -10,
+        h: -5,
+        shape: { kind: 'rect', openEdges: { top: true } },
+        rw: -4,
+        segs: 1,
+        label: 'negative-rect',
+      },
+      {
+        w: 20,
+        h: 20,
+        shape: { kind: 'l-panel', orientation: 'top-left', armWidth: 9999, armHeight: 9999, innerCornerRadius: 9999, openEdges: allOpen },
+        rw: 4,
+        label: 'oversized-arms-and-fillet',
+      },
+    ];
+    for (const c of degenerateCases) {
+      let out: string | null = null;
+      expect(() => {
+        out = buildOpenEdgeRibbonPathData(c.w, c.h, 0, 2.0, c.shape, c.rw, c.segs);
+      }, c.label).not.toThrow();
+      if (out !== null) {
+        expect(out, `${c.label}: NaN/Infinity check`).not.toMatch(/NaN|Infinity|undefined/i);
+        parseSvgRibbonPath(out, c.label);
+      }
+    }
+  });
+
+  it('mounts zero-PNG 9-slice rim/spec proxies on closed rect leaf-plates in Light DOM & ShadowRoot, shares one objectBoundingBox feColorMatrix filter per TreeScope, excludes standalone direct rects, and cleans up across settle, culling, disableRim, scope migration & dispose', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    canvasRec = installCanvas2DRecorder('leaf-rim-proxy');
+
+    const makeLeafHost = (rect: { top: number; left: number; width: number; height: number }) => {
+      const host = document.createElement('div');
+      const plate = document.createElement('div');
+      plate.setAttribute('data-apogee-glass-plate', '1');
+      const content = document.createElement('div');
+      content.className = 'leaf-content';
+      mockRect(host, rect);
+      mockRect(plate, rect);
+      host.append(plate, content);
+      return { host, plate, content };
+    };
+
+    const leaf1 = makeLeafHost({ top: 20, left: 20, width: 320, height: 120 });
+    const leaf2 = makeLeafHost({ top: 180, left: 20, width: 360, height: 140 });
+    const leaf3 = makeLeafHost({ top: 360, left: 20, width: 400, height: 150 });
+    const leafNoRim = makeLeafHost({ top: 540, left: 20, width: 300, height: 110 });
+
+    const standaloneDirect = document.createElement('div');
+    mockRect(standaloneDirect, { top: 20, left: 460, width: 320, height: 120 });
+
+    const srHostA = document.createElement('div');
+    const srA = srHostA.attachShadow({ mode: 'open' });
+    const srLeaf = makeLeafHost({ top: 200, left: 460, width: 320, height: 140 });
+    srA.appendChild(srLeaf.host);
+
+    const srHostB = document.createElement('div');
+    const srB = srHostB.attachShadow({ mode: 'open' });
+
+    document.body.append(
+      leaf1.host,
+      leaf2.host,
+      leaf3.host,
+      leafNoRim.host,
+      standaloneDirect,
+      srHostA,
+      srHostB
+    );
+
+    const engine = createSoftGlassEngine(document, { sdfMapMode: 'data-url' });
+    try {
+      const h1 = engine.attachSurface(leaf1.plate, { preset: 'ide-dark-card', viewportCulling: true });
+      const h2 = engine.attachSurface(leaf2.plate, { preset: 'ide-dark-card', viewportCulling: false });
+      const h3 = engine.attachSurface(leaf3.plate, { preset: 'ide-dark-card', viewportCulling: false });
+      const hNoRim = engine.attachSurface(leafNoRim.plate, {
+        preset: 'ide-dark-card',
+        viewportCulling: false,
+        disableRim: true,
+      });
+      const hDirect = engine.attachSurface(standaloneDirect, {
+        preset: 'ide-dark-card',
+        viewportCulling: false,
+      });
+      const hSr = engine.attachSurface(srLeaf.plate, {
+        preset: 'ide-dark-card',
+        viewportCulling: false,
+      });
+
+      // 1. At rest: ZERO rim/spec proxies, liveRimProxyActive===false, zero rim-boost <filter> in <defs>
+      expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+      expect(srA.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+      for (const [el, h] of [
+        [leaf1.plate, h1],
+        [leaf2.plate, h2],
+        [leaf3.plate, h3],
+        [leafNoRim.plate, hNoRim],
+        [standaloneDirect, hDirect],
+        [srLeaf.plate, hSr],
+      ] as const) {
+        expect(h.getDiagnostics().liveRimProxyActive).toBe(false);
+        expect(el.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+      }
+      for (const f of Array.from(document.querySelectorAll('svg[data-apogee-owned="1"] defs > filter'))) {
+        expect(f.getAttribute('filterUnits')).toBe('userSpaceOnUse');
+      }
+      for (const f of Array.from(srA.querySelectorAll('svg[data-apogee-owned="1"] defs > filter'))) {
+        expect(f.getAttribute('filterUnits')).toBe('userSpaceOnUse');
+      }
+
+      const encodesAfterMount = canvasRec.getEncodeCount();
+      expect(encodesAfterMount).toBeGreaterThan(0);
+
+      // 2. Enter live resize via ALL 3 mechanisms (RO, updateGeometry(liveResize), setLiveResizeActive)
+      mockRect(leaf1.plate, { top: 20, left: 20, width: 350, height: 150 });
+      ro!.trigger(leaf1.plate, { borderBoxWidth: 350, borderBoxHeight: 150 });
+
+      mockRect(leaf2.plate, { top: 180, left: 20, width: 390, height: 170 });
+      h2.updateGeometry({ width: 390, height: 170, liveResize: true });
+
+      h3.setLiveResizeActive(true);
+      hNoRim.setLiveResizeActive(true);
+
+      mockRect(standaloneDirect, { top: 20, left: 460, width: 360, height: 150 });
+      ro!.trigger(standaloneDirect, { borderBoxWidth: 360, borderBoxHeight: 150 });
+      hDirect.setLiveResizeActive(true);
+
+      mockRect(srLeaf.plate, { top: 200, left: 460, width: 350, height: 170 });
+      ro!.trigger(srLeaf.plate, { borderBoxWidth: 350, borderBoxHeight: 170 });
+      raf!.flushOne();
+
+      // ZERO PNG encodes even on the VERY FIRST resize frame!
+      expect(canvasRec.getEncodeCount()).toBe(encodesAfterMount);
+      expect(canvasRec.getImageDataCalls()).toBe(0);
+
+      // Second resize frame also incurs ZERO PNG encodes and does NOT duplicate proxy nodes
+      mockRect(leaf1.plate, { top: 20, left: 20, width: 380, height: 180 });
+      ro!.trigger(leaf1.plate, { borderBoxWidth: 380, borderBoxHeight: 180 });
+      raf!.flushOne();
+      expect(canvasRec.getEncodeCount()).toBe(encodesAfterMount);
+
+      const assertValidRimProxyFilter = (root: Document | ShadowRoot, filterId: string | null, label: string) => {
+        expect(filterId, `${label}: rim proxy missing url(#...) backdropFilter`).not.toBeNull();
+        const filterEl = root.getElementById(filterId!);
+        expect(filterEl, `${label}: rim-boost <filter id="${filterId}"> missing in scope`).not.toBeNull();
+        expect(filterEl!.getAttribute('filterUnits')).toBe('objectBoundingBox');
+        expect(filterEl!.querySelectorAll('feColorMatrix')).toHaveLength(1);
+        expect(filterEl!.querySelectorAll('feGaussianBlur')).toHaveLength(0);
+        expect(filterEl!.querySelectorAll('feImage')).toHaveLength(0);
+        expect(filterEl!.children).toHaveLength(1);
+        return filterEl!;
+      };
+
+      // Inspect leaf1, leaf2, leaf3 in Light DOM
+      const lightRimIds: string[] = [];
+      for (const [label, leaf, handle] of [
+        ['leaf1', leaf1, h1],
+        ['leaf2', leaf2, h2],
+        ['leaf3', leaf3, h3],
+      ] as const) {
+        expect(handle.getDiagnostics().liveRimProxyActive, `${label}: liveRimProxyActive`).toBe(true);
+        expect(leaf.plate.getAttribute('data-apogee-glass-rim-proxy-active'), `${label}: active attr`).toBe('1');
+        const rims = leaf.host.querySelectorAll<HTMLElement>(':scope > [data-apogee-glass-rim-proxy="1"]');
+        const specs = leaf.host.querySelectorAll<HTMLElement>(':scope > [data-apogee-glass-spec-proxy="1"]');
+        expect(rims, `${label}: single rim proxy`).toHaveLength(1);
+        expect(specs, `${label}: single spec proxy`).toHaveLength(1);
+        expect(rims[0].getAttribute('data-apogee-owned')).toBe('1');
+        expect(specs[0].getAttribute('data-apogee-owned')).toBe('1');
+        expect(rims[0].style.zIndex).toBe('-2');
+        expect(specs[0].style.zIndex).toBe('-2');
+
+        const children = Array.from(leaf.host.children);
+        expect(children.indexOf(leaf.plate)).toBe(0);
+        expect(children.indexOf(rims[0])).toBeGreaterThan(0);
+        expect(children.indexOf(specs[0])).toBeGreaterThan(0);
+        expect(children.indexOf(leaf.content)).toBeGreaterThan(children.indexOf(rims[0]));
+        expect(children.indexOf(leaf.content)).toBeGreaterThan(children.indexOf(specs[0]));
+
+        const rimFilterId = extractBackdropFilterId(rims[0]);
+        assertValidRimProxyFilter(document, rimFilterId, label);
+        lightRimIds.push(rimFilterId!);
+      }
+
+      // All 3 Light DOM resizing leaf-plates share ONE SINGLE rim-boost <filter> node
+      expect(new Set(lightRimIds).size).toBe(1);
+      const lightRimFilterId = lightRimIds[0];
+
+      // ShadowRoot plate uses its OWN isolated rim-boost <filter> in srA <defs> (0 Light DOM leakage!)
+      expect(hSr.getDiagnostics().liveRimProxyActive).toBe(true);
+      expect(srLeaf.plate.getAttribute('data-apogee-glass-rim-proxy-active')).toBe('1');
+      const srRim = srLeaf.host.querySelector<HTMLElement>(':scope > [data-apogee-glass-rim-proxy="1"]')!;
+      const srSpec = srLeaf.host.querySelector<HTMLElement>(':scope > [data-apogee-glass-spec-proxy="1"]')!;
+      expect(srRim).not.toBeNull();
+      expect(srSpec).not.toBeNull();
+      expect(srRim.getAttribute('data-apogee-owned')).toBe('1');
+      expect(srSpec.getAttribute('data-apogee-owned')).toBe('1');
+      expect(srRim.style.zIndex).toBe('-2');
+      expect(srSpec.style.zIndex).toBe('-2');
+      const srRimFilterId = extractBackdropFilterId(srRim);
+      assertValidRimProxyFilter(srA, srRimFilterId, 'srLeaf');
+      expect(srRimFilterId).not.toBe(lightRimFilterId);
+      expect(document.getElementById(srRimFilterId!)).toBeNull();
+
+      // Standalone direct rect (no data-apogee-glass-plate, no openEdges) & disableRim leaf MUST NOT inject proxies
+      expect(hDirect.getDiagnostics().liveResizeProxyActive).toBe(true);
+      expect(hDirect.getDiagnostics().liveRimProxyActive).toBe(false);
+      expect(standaloneDirect.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+      expect(standaloneDirect.nextElementSibling?.getAttribute('data-apogee-glass-rim-proxy')).toBeNull();
+      expect(standaloneDirect.nextElementSibling?.getAttribute('data-apogee-glass-spec-proxy')).toBeNull();
+
+      expect(hNoRim.getDiagnostics().liveResizeProxyActive).toBe(true);
+      expect(hNoRim.getDiagnostics().liveRimProxyActive).toBe(false);
+      expect(leafNoRim.plate.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+      expect(leafNoRim.host.querySelector('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toBeNull();
+
+      // 3. Exit condition: viewport culling mid-resize removes rim/spec proxies immediately
+      io!.setIntersecting(leaf1.plate, false);
+      expect(h1.getDiagnostics().culledByViewport).toBe(true);
+      expect(h1.getDiagnostics().liveRimProxyActive).toBe(false);
+      expect(leaf1.plate.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+      expect(leaf1.host.querySelector('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toBeNull();
+      expect(document.getElementById(lightRimFilterId)).not.toBeNull(); // leaf2 & leaf3 still hold refs
+
+      // 4. Exit condition: toggling disableRim: true mid-resize removes proxies immediately
+      h2.setOptions({ disableRim: true });
+      expect(h2.getDiagnostics().liveRimProxyActive).toBe(false);
+      expect(leaf2.plate.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+      expect(leaf2.host.querySelector('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toBeNull();
+      expect(document.getElementById(lightRimFilterId)).not.toBeNull(); // leaf3 still holds last ref
+
+      // 5. Exit condition: settle last Light DOM plate -> removes proxies & detaches shared rim-boost <filter> from <defs>!
+      h3.setLiveResizeActive(false, { immediateSettle: true });
+      raf!.flushOne();
+      expect(h3.getDiagnostics().liveRimProxyActive).toBe(false);
+      expect(leaf3.plate.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+      expect(leaf3.host.querySelector('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toBeNull();
+      expect(document.getElementById(lightRimFilterId)).toBeNull();
+
+      // 6. Exit condition: TreeScope migration mid-resize (srA -> srB) cleans old srA <defs> with zero leaks
+      hSr.setLiveResizeActive(true);
+      srB.appendChild(srLeaf.host);
+      mockRect(srLeaf.plate, { top: 200, left: 460, width: 370, height: 190 });
+      hSr.updateGeometry({ width: 370, height: 190, liveResize: true });
+
+      expect(srA.getElementById(srRimFilterId!)).toBeNull();
+      expect(srA.querySelectorAll('svg[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(srA.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+
+      // In srB: either cleanly migrated rim proxy referencing srB's own <defs> OR cleanly torn down
+      if (hSr.getDiagnostics().liveRimProxyActive) {
+        const srBRim = srLeaf.host.querySelector<HTMLElement>(':scope > [data-apogee-glass-rim-proxy="1"]')!;
+        expect(srBRim).not.toBeNull();
+        const srBRimFilterId = extractBackdropFilterId(srBRim);
+        assertValidRimProxyFilter(srB, srBRimFilterId, 'srLeaf-migrated-srB');
+        expect(srBRimFilterId).not.toBe(srRimFilterId);
+      }
+
+      // 7. Exit condition: dispose() mid-resize removes proxies & detaches srB rim-boost <filter> cleanly
+      hSr.dispose();
+      expect(srLeaf.plate.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+      expect(srLeaf.host.querySelector('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toBeNull();
+      expect(srB.querySelectorAll('svg[data-apogee-owned="1"]')).toHaveLength(0);
+    } finally {
+      engine.dispose();
+    }
+    expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+    expect(document.querySelectorAll('svg[data-apogee-owned="1"]')).toHaveLength(0);
+  });
+
+  it('mounts zero-PNG clip-path ribbon rim/spec proxies for open-edge l-panel & collapsed topbar rect, updates clip-path as armWidth slides without duplicating DOM nodes, skips all-open rect, and cleans up on settle', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    canvasRec = installCanvas2DRecorder('open-edge-ribbon');
+
+    const regionA = document.createElement('div');
+    regionA.id = 'test-region-a';
+    mockRect(regionA, { top: 0, left: 0, width: 1440, height: 900 });
+
+    const topbar = document.createElement('div');
+    topbar.id = 'test-collapsed-topbar';
+    mockRect(topbar, { top: 0, left: 0, width: 1440, height: 46 });
+
+    const allOpenRect = document.createElement('div');
+    allOpenRect.id = 'test-all-open-rect';
+    mockRect(allOpenRect, { top: 0, left: 0, width: 400, height: 100 });
+
+    document.body.append(regionA, topbar, allOpenRect);
+
+    const allOpen: SoftGlassOpenEdges = { top: true, right: true, bottom: true, left: true };
+    const topbarOpen: SoftGlassOpenEdges = { top: true, right: true, left: true };
+    const makeLPanelShape = (armWidth: number): SoftGlassShape => ({
+      kind: 'l-panel',
+      orientation: 'top-left',
+      armWidth,
+      armHeight: 46,
+      innerCornerRadius: 12,
+      openEdges: allOpen,
+    });
+
+    const engine = createSoftGlassEngine(document, { sdfMapMode: 'data-url' });
+    try {
+      const hRegionA = engine.attachSurface(regionA, {
+        shape: makeLPanelShape(280),
+        params: { cornerRadius: 0 },
+        skipFilterSdfClip: true,
+        viewportCulling: false,
+      });
+      const hTopbar = engine.attachSurface(topbar, {
+        shape: { kind: 'rect', openEdges: topbarOpen },
+        params: { cornerRadius: 0 },
+        skipFilterSdfClip: true,
+        viewportCulling: false,
+      });
+      const hAllOpen = engine.attachSurface(allOpenRect, {
+        shape: { kind: 'rect', openEdges: allOpen },
+        params: { cornerRadius: 0 },
+        skipFilterSdfClip: true,
+        viewportCulling: false,
+      });
+
+      expect(hRegionA.getDiagnostics().liveRimProxyActive).toBe(false);
+      expect(hTopbar.getDiagnostics().liveRimProxyActive).toBe(false);
+      expect(hAllOpen.getDiagnostics().liveRimProxyActive).toBe(false);
+      expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+
+      const encodesAfterMount = canvasRec.getEncodeCount();
+
+      // Slide l-panel armWidth across 3 frames -> 0 PNG encodes, clip-path updates, 0 duplicate siblings!
+      const seenClips: string[] = [];
+      let rimNodeRef: HTMLElement | null = null;
+      let specNodeRef: HTMLElement | null = null;
+
+      for (const armW of [260, 220, 180]) {
+        hRegionA.updateGeometry({
+          shape: makeLPanelShape(armW),
+          width: 1440,
+          height: 900,
+          liveResize: true,
+        });
+
+        expect(canvasRec.getEncodeCount()).toBe(encodesAfterMount);
+        expect(hRegionA.getDiagnostics().liveRimProxyActive).toBe(true);
+        expect(regionA.getAttribute('data-apogee-glass-rim-proxy-active')).toBe('1');
+
+        const rimSibling = regionA.nextElementSibling as HTMLElement | null;
+        expect(rimSibling?.getAttribute('data-apogee-glass-rim-proxy')).toBe('1');
+        const specSibling = rimSibling?.nextElementSibling as HTMLElement | null;
+        expect(specSibling?.getAttribute('data-apogee-glass-spec-proxy')).toBe('1');
+
+        expect(rimSibling!.getAttribute('data-apogee-owned')).toBe('1');
+        expect(specSibling!.getAttribute('data-apogee-owned')).toBe('1');
+        expect(rimSibling!.style.clipPath).toMatch(/^path\("M [\s\S]+Z"\)$/);
+        expect(specSibling!.style.clipPath).toMatch(/^path\("M [\s\S]+Z"\)$/);
+        expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"]')).toHaveLength(1);
+        expect(document.querySelectorAll('[data-apogee-glass-spec-proxy="1"]')).toHaveLength(1);
+
+        if (rimNodeRef) {
+          expect(rimSibling).toBe(rimNodeRef);
+          expect(specSibling).toBe(specNodeRef);
+        } else {
+          rimNodeRef = rimSibling;
+          specNodeRef = specSibling;
+        }
+        seenClips.push(rimSibling!.style.clipPath);
+      }
+
+      // Every armWidth slide produced a distinct updated inner-seam ribbon clip-path
+      expect(new Set(seenClips).size).toBe(3);
+
+      const regionARimFilterId = extractBackdropFilterId(rimNodeRef!);
+      expect(regionARimFilterId).not.toBeNull();
+      const rimFilterEl = document.getElementById(regionARimFilterId!);
+      expect(rimFilterEl?.getAttribute('filterUnits')).toBe('objectBoundingBox');
+      expect(rimFilterEl?.querySelectorAll('feColorMatrix')).toHaveLength(1);
+      expect(rimFilterEl?.querySelectorAll('feGaussianBlur')).toHaveLength(0);
+      expect(rimFilterEl?.querySelectorAll('feImage')).toHaveLength(0);
+
+      // Collapsed topbar open-edge rect mounts ribbon proxy with 0 PNG encodes & shares same rim-boost filter
+      mockRect(topbar, { top: 0, left: 0, width: 1200, height: 46 });
+      hTopbar.updateGeometry({
+        shape: { kind: 'rect', openEdges: topbarOpen },
+        width: 1200,
+        height: 46,
+        liveResize: true,
+      });
+      expect(canvasRec.getEncodeCount()).toBe(encodesAfterMount);
+      expect(hTopbar.getDiagnostics().liveRimProxyActive).toBe(true);
+      const topbarRim = topbar.nextElementSibling as HTMLElement | null;
+      const topbarSpec = topbarRim?.nextElementSibling as HTMLElement | null;
+      expect(topbarRim?.getAttribute('data-apogee-glass-rim-proxy')).toBe('1');
+      expect(topbarSpec?.getAttribute('data-apogee-glass-spec-proxy')).toBe('1');
+      expect(topbarRim!.style.clipPath).toMatch(/^path\("M [\s\S]+Z"\)$/);
+      expect(extractBackdropFilterId(topbarRim!)).toBe(regionARimFilterId);
+
+      // All-open rect has NO closed edges -> MUST NOT mount broken ribbon siblings
+      mockRect(allOpenRect, { top: 0, left: 0, width: 440, height: 100 });
+      hAllOpen.updateGeometry({
+        shape: { kind: 'rect', openEdges: allOpen },
+        width: 440,
+        height: 100,
+        liveResize: true,
+      });
+      expect(canvasRec.getEncodeCount()).toBe(encodesAfterMount);
+      expect(hAllOpen.getDiagnostics().liveRimProxyActive).toBe(false);
+      expect(allOpenRect.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+      expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"]')).toHaveLength(2);
+
+      // Settle both -> ribbon siblings removed cleanly and rim-boost <filter> detached from <defs>
+      hRegionA.setLiveResizeActive(false, { immediateSettle: true });
+      hTopbar.setLiveResizeActive(false, { immediateSettle: true });
+      raf!.flushAll();
+
+      expect(hRegionA.getDiagnostics().liveRimProxyActive).toBe(false);
+      expect(hTopbar.getDiagnostics().liveRimProxyActive).toBe(false);
+      expect(regionA.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+      expect(topbar.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+      expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+      expect(document.getElementById(regionARimFilterId!)).toBeNull();
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it('anchors both local-underlay and root-underlay point-light canvases strictly AFTER rim/spec proxies during live resize (zero DOM ping-pong) and re-anchors directly after the glass plate on settle', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true });
+
+    const stage = document.createElement('div');
+    stage.id = 'test-stage';
+    const regionA = document.createElement('div');
+    regionA.id = 'test-region-a-root';
+    mockRect(regionA, { top: 0, left: 0, width: 1440, height: 900 });
+
+    const rootEl = document.createElement('div');
+    rootEl.id = 'root';
+
+    const hostPreLit = document.createElement('div');
+    const platePreLit = document.createElement('div');
+    platePreLit.setAttribute('data-apogee-glass-plate', '1');
+    const contentPreLit = document.createElement('span');
+    contentPreLit.textContent = 'pre-lit';
+    mockRect(hostPreLit, { top: 120, left: 320, width: 360, height: 120 });
+    mockRect(platePreLit, { top: 120, left: 320, width: 360, height: 120 });
+    hostPreLit.append(platePreLit, contentPreLit);
+
+    const hostLazyLit = document.createElement('div');
+    const plateLazyLit = document.createElement('div');
+    plateLazyLit.setAttribute('data-apogee-glass-plate', '1');
+    const contentLazyLit = document.createElement('span');
+    contentLazyLit.textContent = 'lazy-lit';
+    mockRect(hostLazyLit, { top: 320, left: 320, width: 360, height: 120 });
+    mockRect(plateLazyLit, { top: 320, left: 320, width: 360, height: 120 });
+    hostLazyLit.append(plateLazyLit, contentLazyLit);
+
+    rootEl.append(hostPreLit, hostLazyLit);
+    document.body.append(stage, regionA, rootEl);
+
+    const allOpen: SoftGlassOpenEdges = { top: true, right: true, bottom: true, left: true };
+    const makeLPanel = (armWidth: number): SoftGlassShape => ({
+      kind: 'l-panel',
+      orientation: 'top-left',
+      armWidth,
+      armHeight: 46,
+      innerCornerRadius: 12,
+      openEdges: allOpen,
+    });
+
+    const engine = createSoftGlassEngine(document, { sdfMapMode: 'data-url' });
+    try {
+      const hRegionA = engine.attachSurface(regionA, {
+        shape: makeLPanel(280),
+        params: { cornerRadius: 0 },
+        skipFilterSdfClip: true,
+        pointLightLayer: 'root-underlay',
+        viewportCulling: false,
+      });
+      const hPreLit = engine.attachSurface(platePreLit, {
+        preset: 'ide-dark-card',
+        pointLightLayer: 'local-underlay',
+        viewportCulling: false,
+      });
+
+      // Trigger cursor BEFORE live resize so root-underlay & pre-lit local-underlay canvases exist at rest
+      engine.setPointLightCursor(350, 150, true, true);
+      const rootCanvas = document.querySelector<HTMLCanvasElement>('.sg-point-light-root-overlay')!;
+      const preLitCanvas = hostPreLit.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+      expect(rootCanvas).not.toBeNull();
+      expect(preLitCanvas).not.toBeNull();
+
+      // At rest order: [plate, localCanvas, content] and [stage, regionA, rootCanvas, rootEl]
+      expect(Array.from(hostPreLit.children)).toEqual([platePreLit, preLitCanvas, contentPreLit]);
+      expect(stage.nextElementSibling).toBe(regionA);
+      expect(regionA.nextElementSibling).toBe(rootCanvas);
+      expect(rootCanvas.nextElementSibling).toBe(rootEl);
+
+      // Attach lazy-lit plate AFTER cursor setup and put it into live resize BEFORE next cursor draw!
+      const hLazyLit = engine.attachSurface(plateLazyLit, {
+        preset: 'ide-dark-card',
+        pointLightLayer: 'local-underlay',
+        viewportCulling: false,
+      });
+      hLazyLit.setLiveResizeActive(true);
+
+      // Put regionA and platePreLit into live resize and repeatedly move cursor + update geometry (ping-pong stress!)
+      for (const step of [
+        { armW: 250, h: 140, cx: 360, cy: 160 },
+        { armW: 220, h: 165, cx: 370, cy: 350 },
+        { armW: 190, h: 190, cx: 210, cy: 140 },
+      ]) {
+        hRegionA.updateGeometry({
+          shape: makeLPanel(step.armW),
+          width: 1440,
+          height: 900,
+          liveResize: true,
+        });
+        mockRect(platePreLit, { top: 120, left: 320, width: 360, height: step.h });
+        hPreLit.updateGeometry({ width: 360, height: step.h, liveResize: true });
+        mockRect(plateLazyLit, { top: 320, left: 320, width: 360, height: step.h });
+        hLazyLit.updateGeometry({ width: 360, height: step.h, liveResize: true });
+
+        engine.notifySurfacePositionChanged();
+        engine.setPointLightCursor(step.cx, step.cy, true, true);
+        raf!.flushOne();
+
+        // Check hostPreLit: plate -> rimProxy -> specProxy -> localCanvas -> content
+        const preRim = hostPreLit.querySelector<HTMLElement>(':scope > [data-apogee-glass-rim-proxy="1"]')!;
+        const preSpec = hostPreLit.querySelector<HTMLElement>(':scope > [data-apogee-glass-spec-proxy="1"]')!;
+        expect(preRim).not.toBeNull();
+        expect(preSpec).not.toBeNull();
+        expect(Array.from(hostPreLit.children)).toEqual([
+          platePreLit,
+          preRim,
+          preSpec,
+          preLitCanvas,
+          contentPreLit,
+        ]);
+
+        // Check hostLazyLit: plate -> rimProxy -> specProxy -> lazyLocalCanvas -> content
+        const lazyRim = hostLazyLit.querySelector<HTMLElement>(':scope > [data-apogee-glass-rim-proxy="1"]')!;
+        const lazySpec = hostLazyLit.querySelector<HTMLElement>(':scope > [data-apogee-glass-spec-proxy="1"]')!;
+        const lazyCanvas = hostLazyLit.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+        expect(lazyRim).not.toBeNull();
+        expect(lazySpec).not.toBeNull();
+        expect(lazyCanvas).not.toBeNull();
+        expect(Array.from(hostLazyLit.children)).toEqual([
+          plateLazyLit,
+          lazyRim,
+          lazySpec,
+          lazyCanvas,
+          contentLazyLit,
+        ]);
+
+        // Check document.body: stage -> regionA -> rimProxy -> specProxy -> rootCanvas -> rootEl
+        const bodyKids = Array.from(document.body.children);
+        const rIdx = bodyKids.indexOf(regionA);
+        const rRim = bodyKids[rIdx + 1] as HTMLElement | undefined;
+        const rSpec = bodyKids[rIdx + 2] as HTMLElement | undefined;
+        expect(rRim?.getAttribute('data-apogee-glass-rim-proxy')).toBe('1');
+        expect(rSpec?.getAttribute('data-apogee-glass-spec-proxy')).toBe('1');
+        expect(bodyKids[rIdx + 3]).toBe(rootCanvas);
+        expect(bodyKids[rIdx + 4]).toBe(rootEl);
+      }
+
+      // Settle all 3 -> proxies detach and point-light canvases re-anchor directly after plates/regionA
+      hRegionA.setLiveResizeActive(false, { immediateSettle: true });
+      hPreLit.setLiveResizeActive(false, { immediateSettle: true });
+      hLazyLit.setLiveResizeActive(false, { immediateSettle: true });
+      raf!.flushAll();
+      engine.setPointLightCursor(360, 200, true, true);
+
+      const lazyCanvas = hostLazyLit.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+      expect(Array.from(hostPreLit.children)).toEqual([platePreLit, preLitCanvas, contentPreLit]);
+      expect(Array.from(hostLazyLit.children)).toEqual([plateLazyLit, lazyCanvas, contentLazyLit]);
+      expect(stage.nextElementSibling).toBe(regionA);
+      expect(regionA.nextElementSibling).toBe(rootCanvas);
+      expect(rootCanvas.nextElementSibling).toBe(rootEl);
+      expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+    } finally {
+      engine.dispose();
+    }
+    expect(document.querySelectorAll('canvas')).toHaveLength(0);
+  });
+
+  it('honors setLiveResizeActive(false, { immediateSettle: true, width, height }) at 0ms + 1 rAF, cancels stale pending resizes, preserves 110ms debounce without immediateSettle, and ignores invalid/tiny settled dimensions', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    canvasRec = installCanvas2DRecorder('immediate-settle');
+
+    const hostA = document.createElement('div');
+    const plateA = document.createElement('div');
+    plateA.setAttribute('data-apogee-glass-plate', '1');
+    mockRect(plateA, { top: 20, left: 20, width: 320, height: 120 });
+    hostA.appendChild(plateA);
+
+    const hostB = document.createElement('div');
+    const plateB = document.createElement('div');
+    plateB.setAttribute('data-apogee-glass-plate', '1');
+    mockRect(plateB, { top: 260, left: 20, width: 320, height: 120 });
+    hostB.appendChild(plateB);
+
+    document.body.append(hostA, hostB);
+
+    const engine = createSoftGlassEngine(document, { sdfMapMode: 'data-url' });
+    try {
+      const hA = engine.attachSurface(plateA, { preset: 'ide-dark-card', viewportCulling: false });
+      const hB = engine.attachSurface(plateB, { preset: 'ide-dark-card', viewportCulling: false });
+
+      // 1. immediateSettle: true skips 110ms debounce completely (0ms + 1 rAF), applies settled {width, height} atomically,
+      //    and cancels any stale pending ResizeObserver update!
+      hA.setLiveResizeActive(true);
+      expect(hA.getDiagnostics().liveResizeProxyActive).toBe(true);
+      expect(hA.getDiagnostics().liveRimProxyActive).toBe(true);
+
+      // Queue a stale RO resize (333x111) AND a debounced updateGeometry (344x118) right before immediateSettle
+      mockRect(plateA, { top: 20, left: 20, width: 344, height: 118 });
+      hA.updateGeometry({ width: 344, height: 118, liveResize: true });
+      mockRect(plateA, { top: 20, left: 20, width: 333, height: 111 });
+      ro!.trigger(plateA, { borderBoxWidth: 333, borderBoxHeight: 111 });
+
+      // Release with immediateSettle + exact settled dimensions 480x210
+      mockRect(plateA, { top: 20, left: 20, width: 480, height: 210 });
+      hA.setLiveResizeActive(false, { immediateSettle: true, width: 480, height: 210 });
+
+      // 0ms timer advance + 1 single rAF flush -> IMMEDIATELY upgraded to full optics!
+      raf!.flushOne();
+      const diagA = hA.getDiagnostics();
+      expect(diagA.liveResizeProxyActive).toBe(false);
+      expect(diagA.liveRimProxyActive).toBe(false);
+      expect(diagA.width).toBe(480);
+      expect(diagA.height).toBe(210);
+      expect(diagA.rimActive).toBe(true);
+      expect(diagA.displacementActive).toBe(true);
+      expect(plateA.getAttribute('data-apogee-glass-resizing')).toBeNull();
+      expect(plateA.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+      expect(hostA.querySelector('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toBeNull();
+
+      // Advancing timers well past 110ms MUST NOT clobber 480x210 with stale 333x111 or trigger spurious rebuilds
+      const rebuildsAfterSettle = diagA.rebuildCount;
+      vi.advanceTimersByTime(300);
+      raf!.flushAll();
+      expect(hA.getDiagnostics().width).toBe(480);
+      expect(hA.getDiagnostics().height).toBe(210);
+      expect(hA.getDiagnostics().rebuildCount).toBe(rebuildsAfterSettle);
+
+      // 2. Without immediateSettle (omitted & false), MUST preserve the 110ms debounce
+      for (const opts of [undefined, { immediateSettle: false }] as const) {
+        hB.setLiveResizeActive(true);
+        expect(hB.getDiagnostics().liveResizeProxyActive).toBe(true);
+        expect(hB.getDiagnostics().liveRimProxyActive).toBe(true);
+
+        hB.setLiveResizeActive(false, opts);
+
+        // At 0ms: 1 rAF keeps proxy active
+        raf!.flushOne();
+        expect(hB.getDiagnostics().liveResizeProxyActive).toBe(true);
+        expect(hB.getDiagnostics().liveRimProxyActive).toBe(true);
+
+        // At 50ms: still debouncing on proxy
+        vi.advanceTimersByTime(50);
+        raf!.flushAll();
+        expect(hB.getDiagnostics().liveResizeProxyActive).toBe(true);
+        expect(hB.getDiagnostics().liveRimProxyActive).toBe(true);
+
+        // Past 110ms + rAF -> now settles
+        vi.advanceTimersByTime(80);
+        raf!.flushAll();
+        expect(hB.getDiagnostics().liveResizeProxyActive).toBe(false);
+        expect(hB.getDiagnostics().liveRimProxyActive).toBe(false);
+        expect(hostB.querySelector('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toBeNull();
+      }
+
+      // 3. Invalid / NaN / Infinity / negative / tiny (< 2) optional width/height ignored safely without corruption
+      const badDimensionInputs: Array<{ width?: number; height?: number; label: string }> = [
+        { width: Number.NaN, height: Number.NaN, label: 'both-NaN' },
+        { width: Number.POSITIVE_INFINITY, height: -50, label: 'inf-and-negative' },
+        { width: 1, height: 1.5, label: 'both-tiny-lt-2' },
+        { width: 0, height: 0, label: 'both-zero' },
+        { width: 512, height: Number.NaN, label: 'valid-w-NaN-h' },
+        { width: 1.9, height: 240, label: 'tiny-w-valid-h' },
+      ];
+      for (const bad of badDimensionInputs) {
+        mockRect(plateA, { top: 20, left: 20, width: 480, height: 210 });
+        hA.setLiveResizeActive(true);
+        expect(() => {
+          hA.setLiveResizeActive(false, { immediateSettle: true, width: bad.width, height: bad.height });
+          raf!.flushOne();
+        }, bad.label).not.toThrow();
+
+        const after = hA.getDiagnostics();
+        expect(after.liveResizeProxyActive, `${bad.label}: settled`).toBe(false);
+        expect(after.liveRimProxyActive, `${bad.label}: rim settled`).toBe(false);
+        expect(Number.isFinite(after.width), `${bad.label}: finite width`).toBe(true);
+        expect(Number.isFinite(after.height), `${bad.label}: finite height`).toBe(true);
+        expect(after.width, `${bad.label}: width >= 2`).toBeGreaterThanOrEqual(2);
+        expect(after.height, `${bad.label}: height >= 2`).toBeGreaterThanOrEqual(2);
+        if (
+          !(typeof bad.width === 'number' && Number.isFinite(bad.width) && bad.width >= 2) &&
+          !(typeof bad.height === 'number' && Number.isFinite(bad.height) && bad.height >= 2)
+        ) {
+          expect(after.width, `${bad.label}: preserved width`).toBe(480);
+          expect(after.height, `${bad.label}: preserved height`).toBe(210);
+        }
+      }
+
+      // 4. Idempotency & refCount integrity: repeated setLiveResizeActive(true) must NOT leak rim-boost <filter>,
+      //    and post-dispose setLiveResizeActive calls must be safe no-ops!
+      hA.setLiveResizeActive(true);
+      hA.setLiveResizeActive(true);
+      hA.setLiveResizeActive(true);
+      const rimEl = hostA.querySelector<HTMLElement>(':scope > [data-apogee-glass-rim-proxy="1"]')!;
+      expect(rimEl).not.toBeNull();
+      const rimFilterId = extractBackdropFilterId(rimEl)!;
+      expect(document.getElementById(rimFilterId)).not.toBeNull();
+
+      // Single immediateSettle release MUST drop refCount to 0 and detach the rim-boost <filter>
+      hA.setLiveResizeActive(false, { immediateSettle: true });
+      hA.setLiveResizeActive(false, { immediateSettle: true });
+      raf!.flushOne();
+      expect(hA.getDiagnostics().liveRimProxyActive).toBe(false);
+      expect(document.getElementById(rimFilterId)).toBeNull();
+
+      // Calling setLiveResizeActive after dispose() is a safe no-op with 0 leaked DOM or <defs> nodes
+      hA.dispose();
+      expect(() => {
+        hA.setLiveResizeActive(true);
+        hA.setLiveResizeActive(false, { immediateSettle: true, width: 500, height: 250 });
+        raf!.flushAll();
+      }).not.toThrow();
+      expect(hostA.querySelector('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toBeNull();
+      expect(document.getElementById(rimFilterId)).toBeNull();
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it('maintains zero Light DOM <defs> leakage for ShadowRoot-only leaf-plate live resize and handles direct plate reparenting across hosts without stranding rim/spec proxies', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    canvasRec = installCanvas2DRecorder('sr-only-reparent');
+
+    const srHost = document.createElement('div');
+    const sr = srHost.attachShadow({ mode: 'open' });
+    const hostOld = document.createElement('div');
+    const hostNew = document.createElement('div');
+    const plate = document.createElement('div');
+    plate.setAttribute('data-apogee-glass-plate', '1');
+    mockRect(plate, { top: 20, left: 20, width: 300, height: 120 });
+    hostOld.appendChild(plate);
+    sr.append(hostOld, hostNew);
+    document.body.appendChild(srHost);
+
+    const engine = createSoftGlassEngine(document, { sdfMapMode: 'data-url' });
+    try {
+      const handle = engine.attachSurface(plate, { preset: 'ide-dark-card', viewportCulling: false });
+      expect(document.body.querySelectorAll('svg[data-apogee-owned="1"]')).toHaveLength(0);
+
+      handle.setLiveResizeActive(true);
+      expect(handle.getDiagnostics().liveRimProxyActive).toBe(true);
+      expect(document.body.querySelectorAll('svg[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(sr.querySelectorAll('svg[data-apogee-owned="1"]')).toHaveLength(1);
+      expect(hostOld.querySelectorAll('[data-apogee-glass-rim-proxy="1"]')).toHaveLength(1);
+      expect(hostOld.querySelectorAll('[data-apogee-glass-spec-proxy="1"]')).toHaveLength(1);
+
+      // Adversarially reparent ONLY the plate into hostNew while rim/spec proxies are mounted in hostOld
+      hostNew.appendChild(plate);
+      mockRect(plate, { top: 20, left: 20, width: 340, height: 150 });
+      handle.updateGeometry({ width: 340, height: 150, liveResize: true });
+
+      // Zero stranded proxies in hostOld; proxies cleanly follow plate into hostNew
+      expect(hostOld.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+      expect(hostNew.querySelectorAll('[data-apogee-glass-rim-proxy="1"]')).toHaveLength(1);
+      expect(hostNew.querySelectorAll('[data-apogee-glass-spec-proxy="1"]')).toHaveLength(1);
+      expect(document.body.querySelectorAll('svg[data-apogee-owned="1"]')).toHaveLength(0);
+
+      // Detach hostNew from ShadowRoot mid-resize and dispose -> clean teardown, zero throws, 0 <svg> residue
+      hostNew.remove();
+      expect(() => handle.dispose()).not.toThrow();
+      expect(hostNew.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+      expect(sr.querySelectorAll('svg[data-apogee-owned="1"]')).toHaveLength(0);
+    } finally {
+      engine.dispose();
+    }
   });
 });

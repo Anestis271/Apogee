@@ -52,6 +52,24 @@ export interface SpecularMapParams {
   dilateOuterEdge?: boolean;
 }
 
+export interface NineSliceRimProxyParams {
+  cornerRadius: number;
+  squircleExponent: number;
+  rimWidth: number;
+  rimInnerHaloWidth: number;
+  rimDirectionalAngle: number;
+  rimDirectionalBias: number;
+  dilateOuterEdge?: boolean;
+}
+
+export interface NineSliceRimProxyLookupResult {
+  rimUrl: string;
+  specUrl: string;
+  slicePx: number;
+  sizePx: number;
+  cacheHit: boolean;
+}
+
 export interface ClipSdfMapParams {
   width: number;
   height: number;
@@ -1472,6 +1490,145 @@ export function buildShapeClipPathData(
   }
 
   return serializeClosedContour(mapped);
+}
+
+/**
+ * Generates a closed CSS `clip-path: path("...")` ribbon strictly along the interior (non-open)
+ * edges of an `l-panel` or open-edge `rect` (e.g. Region A's sidebar right edge + 12px concave
+ * inner fillet + titlebar bottom edge) so live-resize proxy frames preserve background-adaptive
+ * inner-seam rim optics with zero outer-window border artifacts and zero PNG re-encoding.
+ */
+export function buildOpenEdgeRibbonPathData(
+  width: number,
+  height: number,
+  cornerRadius: number,
+  squircleExponent: number,
+  shape: SoftGlassShape | undefined,
+  ribbonWidthPx = 4,
+  segmentsPerCorner = 24
+): string | null {
+  if (!shape) {
+    return null;
+  }
+  const safeW = Number.isFinite(width) ? width : 1;
+  const safeH = Number.isFinite(height) ? height : 1;
+  const safeR = Number.isFinite(cornerRadius) ? cornerRadius : 0;
+  const safeN = Number.isFinite(squircleExponent) ? squircleExponent : 2;
+  const safeRibbon = Number.isFinite(ribbonWidthPx) ? ribbonWidthPx : 4;
+  const safeSegs = Number.isFinite(segmentsPerCorner) ? segmentsPerCorner : 24;
+  const w = Math.max(1, safeW);
+  const h = Math.max(1, safeH);
+
+  if (shape.kind === 'l-panel') {
+    const safeArmW = Number.isFinite(shape.armWidth) ? shape.armWidth : 1;
+    const safeArmH = Number.isFinite(shape.armHeight) ? shape.armHeight : 1;
+    const safeInnerR =
+      shape.innerCornerRadius !== undefined && Number.isFinite(shape.innerCornerRadius)
+        ? shape.innerCornerRadius
+        : undefined;
+    const g = resolveLPanelGeometry(
+      w,
+      h,
+      safeR,
+      safeN,
+      shape.orientation,
+      safeArmW,
+      safeArmH,
+      safeInnerR
+    );
+    const rw = clamp(safeRibbon, 0.5, Math.max(0.5, Math.min(g.armW, g.armH) * 0.5));
+    const n = clamp(safeN, 2, 8);
+    const power = 2 / n;
+    const steps = Math.max(8, Math.min(128, Math.round(safeSegs)));
+    const halfPi = Math.PI * 0.5;
+    const unitU = new Float64Array(steps + 1);
+    const unitV = new Float64Array(steps + 1);
+    for (let i = 0; i <= steps; i++) {
+      const t = (i / steps) * halfPi;
+      const sinT = Math.sin(t);
+      const cosT = Math.cos(t);
+      unitU[i] = sinT > 0 ? Math.pow(sinT, power) : 0;
+      unitV[i] = cosT > 0 ? Math.pow(cosT, power) : 0;
+    }
+
+    const rIn = g.innerFilletSpan;
+    const cu = g.armW + rIn;
+    const cv = g.notchH - rIn;
+    const rInInner = rIn + rw;
+    const canonicalPts: Array<[number, number]> = [];
+    const push = (u: number, v: number): void => {
+      const clampedU = clamp(u, 0, w);
+      const clampedV = clamp(v, 0, h);
+      if (canonicalPts.length > 0) {
+        const prev = canonicalPts[canonicalPts.length - 1];
+        if (Math.abs(prev[0] - clampedU) < 0.005 && Math.abs(prev[1] - clampedV) < 0.005) {
+          return;
+        }
+      }
+      canonicalPts.push([clampedU, clampedV]);
+    };
+
+    // Outer edge of the interior L-seam (depth = 0): vertical wall -> concave fillet -> horizontal wall
+    push(g.armW, 0);
+    if (rIn > 0.25) {
+      push(g.armW, g.notchH - rIn);
+      for (let i = 1; i <= steps; i++) {
+        push(cu - rIn * unitV[i], cv + rIn * unitU[i]);
+      }
+    } else {
+      push(g.armW, g.notchH);
+    }
+    push(w, g.notchH);
+
+    // Inner return edge stepped `rw` px inside the glass interior (depth = rw)
+    push(w, g.notchH + rw);
+    if (rIn > 0.25) {
+      push(g.armW + rIn, g.notchH + rw);
+      for (let i = steps - 1; i >= 0; i--) {
+        push(cu - rInInner * unitV[i], cv + rInInner * unitU[i]);
+      }
+    } else {
+      push(g.armW - rw, g.notchH + rw);
+    }
+    push(g.armW - rw, 0);
+
+    const mapped: Array<[number, number]> = canonicalPts.map(([u, v]) => [
+      g.flipX ? w - u : u,
+      g.flipY ? h - v : v,
+    ]);
+    if (g.flipX !== g.flipY) {
+      mapped.reverse();
+    }
+    return serializeClosedContour(mapped);
+  }
+
+  if (shape.kind === 'rect') {
+    const oe = resolveOpenEdges(shape);
+    if (!oe.any) {
+      return null;
+    }
+    const rw = clamp(safeRibbon, 0.5, Math.max(0.5, Math.min(w, h) * 0.5));
+    const subPaths: string[] = [];
+    if (!oe.top) {
+      subPaths.push(`M 0 0 H ${w.toFixed(2)} V ${rw.toFixed(2)} H 0 Z`);
+    }
+    if (!oe.right) {
+      subPaths.push(
+        `M ${(w - rw).toFixed(2)} 0 H ${w.toFixed(2)} V ${h.toFixed(2)} H ${(w - rw).toFixed(2)} Z`
+      );
+    }
+    if (!oe.bottom) {
+      subPaths.push(
+        `M 0 ${(h - rw).toFixed(2)} H ${w.toFixed(2)} V ${h.toFixed(2)} H 0 Z`
+      );
+    }
+    if (!oe.left) {
+      subPaths.push(`M 0 0 H ${rw.toFixed(2)} V ${h.toFixed(2)} H 0 Z`);
+    }
+    return subPaths.length > 0 ? subPaths.join(' ') : null;
+  }
+
+  return null;
 }
 
 function createOffscreenCanvas(
@@ -4130,9 +4287,16 @@ interface ClipSdfCacheEntry {
   zeroLevel: number;
 }
 
+interface NineSliceRimProxyCacheEntry {
+  readonly rim: CacheEntry;
+  readonly spec: CacheEntry;
+  readonly slicePx: number;
+  readonly sizePx: number;
+}
+
 /**
  * LRU cache for procedurally generated SDF PNG textures (displacement, GPU shell maps,
- * rim lensing maps, rim mask, specular mask, Valve-SDF clip mask).
+ * rim lensing maps, rim mask, specular mask, Valve-SDF clip mask, 9-slice resize rim proxies).
  */
 export class SdfMapCache {
   private readonly doc: Document;
@@ -4143,6 +4307,7 @@ export class SdfMapCache {
   private readonly gpuRefractMap = new Map<string, GpuRefractionCacheEntry>();
   private readonly rimLensMap = new Map<string, RimLensingCacheEntry>();
   private readonly clipSdfMap = new Map<string, ClipSdfCacheEntry>();
+  private readonly nineSliceRimMap = new Map<string, NineSliceRimProxyCacheEntry>();
   private activeObjectUrls = 0;
 
   constructor(doc: Document, mode: SdfMapEncodingMode = 'data-url', maxEntries = 64) {
@@ -4424,6 +4589,149 @@ export class SdfMapCache {
     );
   }
 
+  /**
+   * Generates or retrieves size-independent 9-slice SDF rim & specular mask PNGs keyed solely on
+   * corner curvature and rim parameters (NOT surface width/height). Because straight edges have
+   * constant outward normals and corners are invariant to (W, H), these tiny (~46x46) masks are
+   * mathematically exact across all dynamically resizing rect dimensions with 0 per-frame encodes.
+   */
+  getNineSliceRimProxyMasks(
+    params: NineSliceRimProxyParams,
+    options?: { cacheOnly?: boolean }
+  ): NineSliceRimProxyLookupResult | null {
+    const clampedR = clamp(Number.isFinite(params.cornerRadius) ? params.cornerRadius : 0, 0, 64);
+    const n = clamp(Number.isFinite(params.squircleExponent) ? params.squircleExponent : 2, 2, 8);
+    const rimW = clamp(Number.isFinite(params.rimWidth) ? params.rimWidth : 0, 0, 14);
+    const haloW = clamp(
+      Number.isFinite(params.rimInnerHaloWidth) ? params.rimInnerHaloWidth : 0,
+      0,
+      24
+    );
+    const dirAngle = Number.isFinite(params.rimDirectionalAngle) ? params.rimDirectionalAngle : 145;
+    const dirBias = clamp(
+      Number.isFinite(params.rimDirectionalBias) ? params.rimDirectionalBias : 0,
+      0,
+      1
+    );
+    const dilateFlag = params.dilateOuterEdge !== false ? 1 : 0;
+    const key =
+      `9slice:r${roundKey(clampedR, 1)}` +
+      `:n${roundKey(n, 2)}` +
+      `:rw${roundKey(rimW, 2)}` +
+      `:rh${roundKey(haloW, 1)}` +
+      `:da${roundKey(dirAngle, 1)}` +
+      `:db${roundKey(dirBias, 2)}` +
+      `:dl${dilateFlag}`;
+
+    const existing = this.nineSliceRimMap.get(key);
+    if (existing) {
+      this.nineSliceRimMap.delete(key);
+      this.nineSliceRimMap.set(key, existing);
+      return {
+        rimUrl: existing.rim.url,
+        specUrl: existing.spec.url,
+        slicePx: existing.slicePx,
+        sizePx: existing.sizePx,
+        cacheHit: true,
+      };
+    }
+
+    if (options?.cacheOnly) {
+      return null;
+    }
+
+    const haloCutoff = rimW + haloW * 2.6;
+    const cornerSpan = computeSquircleCornerSpan(
+      Math.max(128, clampedR * 4),
+      Math.max(128, clampedR * 4),
+      clampedR,
+      n
+    );
+    const slicePx = Math.max(
+      8,
+      Math.ceil(Math.max(cornerSpan, rimW + 2) + Math.max(haloCutoff, 4) + 2)
+    );
+    const sizePx = slicePx * 2 + 2;
+
+    const rimTiles = renderRimMaskTiles(this.doc, {
+      width: sizePx,
+      height: sizePx,
+      cornerRadius: clampedR,
+      squircleExponent: n,
+      rimWidth: rimW,
+      rimInnerHaloWidth: haloW,
+      rimDirectionalAngle: dirAngle,
+      rimDirectionalBias: dirBias,
+      dilateOuterEdge: params.dilateOuterEdge,
+    });
+    const specTiles = renderSpecularMaskTiles(this.doc, {
+      width: sizePx,
+      height: sizePx,
+      cornerRadius: clampedR,
+      squircleExponent: n,
+      rimWidth: rimW,
+      rimDirectionalAngle: dirAngle,
+      rimDirectionalBias: dirBias,
+      dilateOuterEdge: params.dilateOuterEdge,
+    });
+
+    const rimEncoded = encodeCanvasSync(
+      rimTiles[0]?.canvas ?? createOffscreenCanvas(this.doc, 2, 2),
+      this.mode,
+      this.doc
+    );
+    const specEncoded = encodeCanvasSync(
+      specTiles[0]?.canvas ?? createOffscreenCanvas(this.doc, 2, 2),
+      this.mode,
+      this.doc
+    );
+    if (rimEncoded.isObjectUrl) {
+      this.activeObjectUrls += 1;
+    }
+    if (specEncoded.isObjectUrl) {
+      this.activeObjectUrls += 1;
+    }
+
+    const created: NineSliceRimProxyCacheEntry = {
+      rim: rimEncoded,
+      spec: specEncoded,
+      slicePx,
+      sizePx,
+    };
+    this.nineSliceRimMap.set(key, created);
+
+    const maxNineSliceEntries = Math.max(
+      1,
+      Math.min(this.maxEntries, Math.max(16, Math.floor(this.maxEntries / 2)))
+    );
+    if (this.nineSliceRimMap.size > maxNineSliceEntries) {
+      const oldestKey = this.nineSliceRimMap.keys().next().value;
+      if (oldestKey !== undefined) {
+        const evicted = this.nineSliceRimMap.get(oldestKey);
+        this.nineSliceRimMap.delete(oldestKey);
+        if (evicted) {
+          const urlApi = this.doc.defaultView?.URL ?? URL;
+          if (evicted.rim.isObjectUrl) {
+            urlApi.revokeObjectURL(evicted.rim.url);
+            this.activeObjectUrls = Math.max(0, this.activeObjectUrls - 1);
+          }
+          if (evicted.spec.isObjectUrl) {
+            urlApi.revokeObjectURL(evicted.spec.url);
+            this.activeObjectUrls = Math.max(0, this.activeObjectUrls - 1);
+          }
+        }
+      }
+    }
+
+    return {
+      rimUrl: created.rim.url,
+      specUrl: created.spec.url,
+      slicePx: created.slicePx,
+      sizePx: created.sizePx,
+      cacheHit: false,
+    };
+  }
+
   getClipSdfMap(params: ClipSdfMapParams): ClipSdfLookupResult {
     const key =
       `clipsdf:${roundKey(params.width, 2)}x${roundKey(params.height, 2)}` +
@@ -4484,7 +4792,8 @@ export class SdfMapCache {
         this.tiledMap.size +
         this.gpuRefractMap.size +
         this.rimLensMap.size +
-        this.clipSdfMap.size,
+        this.clipSdfMap.size +
+        this.nineSliceRimMap.size,
       activeObjectUrls: this.activeObjectUrls,
     };
   }
@@ -4515,6 +4824,15 @@ export class SdfMapCache {
       }
     }
     this.clipSdfMap.clear();
+    for (const ns of this.nineSliceRimMap.values()) {
+      if (ns.rim.isObjectUrl) {
+        urlApi.revokeObjectURL(ns.rim.url);
+      }
+      if (ns.spec.isObjectUrl) {
+        urlApi.revokeObjectURL(ns.spec.url);
+      }
+    }
+    this.nineSliceRimMap.clear();
     this.activeObjectUrls = 0;
   }
 

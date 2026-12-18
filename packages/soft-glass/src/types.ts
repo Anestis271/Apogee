@@ -255,6 +255,7 @@ export interface SurfaceDiagnostics {
   refractionMode: SoftGlassRefractionMode;
   culledByViewport: boolean;
   liveResizeProxyActive: boolean;
+  liveRimProxyActive: boolean;
   sharedFilterRefCount: number;
   linearRGB: boolean;
   displacementActive: boolean;
@@ -285,6 +286,18 @@ export interface FilterPoolStats {
   culledSurfaces: number;
 }
 
+export interface SurfaceLiveResizeOptions {
+  /**
+   * When releasing live-resize (`active: false`), skip the 110ms drag debounce and queue the
+   * upgrade on the very next `rAF` (ideal for deterministic `SmoothHeight` / sidebar transitions).
+   */
+  immediateSettle?: boolean;
+  /** Optional exact settled width in CSS px to apply atomically on release. */
+  width?: number;
+  /** Optional exact settled height in CSS px to apply atomically on release. */
+  height?: number;
+}
+
 export interface SurfaceHandle {
   readonly id: string;
   readonly element: HTMLElement;
@@ -293,7 +306,7 @@ export interface SurfaceHandle {
   /** Atomic geometry/shape update with optional zero-PNG live-resize proxy fast-path. */
   updateGeometry(update: SurfaceGeometryUpdate): void;
   /** Explicitly engages or releases the shared zero-PNG live-resize proxy filter (e.g. for SmoothHeight). */
-  setLiveResizeActive(active: boolean): void;
+  setLiveResizeActive(active: boolean, options?: SurfaceLiveResizeOptions): void;
   /** Zero-reflow position invalidation hook for rAF translate3d dragging. */
   notifyPositionChanged(): void;
   refresh(): void;

@@ -4940,4 +4940,562 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       vi.useRealTimers();
     }
   });
+
+  function installSvgAndWebGL2Mock() {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+    const glByCanvas = new WeakMap<HTMLCanvasElement, WebGL2RenderingContext>();
+    const ctx2dByCanvas = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+    let encodeCount = 0;
+    let getImageDataCalls = 0;
+
+    HTMLCanvasElement.prototype.getContext = vi.fn(function (
+      this: HTMLCanvasElement,
+      type: string
+    ) {
+      const canvas = this;
+      if (type === 'webgl2') {
+        if (ctx2dByCanvas.has(canvas)) return null;
+        const existing = glByCanvas.get(canvas);
+        if (existing) return existing;
+        const gl = {
+          canvas,
+          VERTEX_SHADER: 0x8b31,
+          FRAGMENT_SHADER: 0x8b30,
+          COMPILE_STATUS: 0x8b81,
+          LINK_STATUS: 0x8b82,
+          ARRAY_BUFFER: 0x8892,
+          STATIC_DRAW: 0x88e4,
+          FLOAT: 0x1406,
+          TEXTURE_2D: 0x0de1,
+          TEXTURE_MIN_FILTER: 0x2801,
+          TEXTURE_MAG_FILTER: 0x2800,
+          TEXTURE_WRAP_S: 0x2802,
+          TEXTURE_WRAP_T: 0x2803,
+          LINEAR: 0x2601,
+          REPEAT: 0x2901,
+          CLAMP_TO_EDGE: 0x812f,
+          UNPACK_ALIGNMENT: 0x0cf5,
+          RGBA: 0x1908,
+          UNSIGNED_BYTE: 0x1401,
+          TEXTURE0: 0x84c0,
+          TEXTURE1: 0x84c1,
+          SCISSOR_TEST: 0x0c11,
+          COLOR_BUFFER_BIT: 0x4000,
+          BLEND: 0x0be2,
+          ZERO: 0,
+          ONE: 1,
+          ONE_MINUS_SRC_ALPHA: 0x0303,
+          TRIANGLES: 0x0004,
+          MAX_TEXTURE_SIZE: 0x0d33,
+          createShader: vi.fn(() => ({} as WebGLShader)),
+          shaderSource: vi.fn(),
+          compileShader: vi.fn(),
+          getShaderParameter: vi.fn(() => true),
+          deleteShader: vi.fn(),
+          createProgram: vi.fn(() => ({} as WebGLProgram)),
+          attachShader: vi.fn(),
+          linkProgram: vi.fn(),
+          getProgramParameter: vi.fn(() => true),
+          deleteProgram: vi.fn(),
+          createVertexArray: vi.fn(() => ({} as WebGLVertexArrayObject)),
+          bindVertexArray: vi.fn(),
+          deleteVertexArray: vi.fn(),
+          createBuffer: vi.fn(() => ({} as WebGLBuffer)),
+          bindBuffer: vi.fn(),
+          bufferData: vi.fn(),
+          deleteBuffer: vi.fn(),
+          getAttribLocation: vi.fn(() => 0),
+          enableVertexAttribArray: vi.fn(),
+          vertexAttribPointer: vi.fn(),
+          createTexture: vi.fn(() => ({} as WebGLTexture)),
+          bindTexture: vi.fn(),
+          texParameteri: vi.fn(),
+          texImage2D: vi.fn(),
+          deleteTexture: vi.fn(),
+          pixelStorei: vi.fn(),
+          activeTexture: vi.fn(),
+          getUniformLocation: vi.fn(() => ({} as WebGLUniformLocation)),
+          useProgram: vi.fn(),
+          enable: vi.fn(),
+          disable: vi.fn(),
+          viewport: vi.fn(),
+          scissor: vi.fn(),
+          clearColor: vi.fn(),
+          clear: vi.fn(),
+          blendFunc: vi.fn(),
+          blendFuncSeparate: vi.fn(),
+          getParameter: vi.fn((p: number) => (p === 0x0d33 ? 4096 : 16)),
+          uniform1i: vi.fn(),
+          uniform1f: vi.fn(),
+          uniform2f: vi.fn(),
+          uniform4f: vi.fn(),
+          uniform4fv: vi.fn(),
+          uniform1fv: vi.fn(),
+          drawArrays: vi.fn(),
+          getExtension: vi.fn(() => ({ loseContext: vi.fn() })),
+        } as unknown as WebGL2RenderingContext;
+        glByCanvas.set(canvas, gl);
+        return gl;
+      }
+      if (type === '2d') {
+        if (glByCanvas.has(canvas)) return null;
+        const existing = ctx2dByCanvas.get(canvas);
+        if (existing) return existing;
+        const makeGrad = () => ({ addColorStop: vi.fn() });
+        const ctx2d = {
+          canvas,
+          globalAlpha: 1,
+          globalCompositeOperation: 'source-over',
+          fillStyle: '',
+          save: vi.fn(),
+          restore: vi.fn(),
+          clearRect: vi.fn(),
+          fillRect: vi.fn(),
+          fillText: vi.fn(),
+          drawImage: vi.fn(),
+          createLinearGradient: vi.fn(makeGrad),
+          createRadialGradient: vi.fn(makeGrad),
+          createImageData: vi.fn((w: number, h: number) => ({
+            width: w,
+            height: h,
+            data: new Uint8ClampedArray(Math.max(0, w) * Math.max(0, h) * 4),
+          })),
+          putImageData: vi.fn(),
+          getImageData: vi.fn(() => {
+            getImageDataCalls += 1;
+            throw new Error('getImageData is strictly forbidden on renderer main thread');
+          }),
+        } as unknown as CanvasRenderingContext2D;
+        ctx2dByCanvas.set(canvas, ctx2d);
+        return ctx2d;
+      }
+      return null;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    HTMLCanvasElement.prototype.toDataURL = vi.fn(() => {
+      encodeCount += 1;
+      return `data:image/png;base64,${btoa(`theme-rim-sdf-${encodeCount}`)}`;
+    }) as unknown as typeof HTMLCanvasElement.prototype.toDataURL;
+
+    return {
+      getEncodeCount: () => encodeCount,
+      getImageDataCalls: () => getImageDataCalls,
+      restore() {
+        HTMLCanvasElement.prototype.getContext = origGetContext;
+        HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+      },
+    };
+  }
+
+  it('32. SmoothHeight live 9-slice rim continuity & instant settle (0ms + 1 rAF): mounts rim/spec proxies strictly before local-underlay canvas & host content with 0 PNG encodes during glide, and restores full optics immediately on WAAPI finish', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const ro = installScopedResizeObserver();
+    const waapi = installThemeWaapiMock();
+    const gfx = installSvgAndWebGL2Mock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+      const composerContent = document.createElement('textarea');
+      composerContent.className = 'composer-input';
+      dom.composerCard.appendChild(composerContent);
+      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 960, height: 80 });
+      mockLayoutAndRect(dom.bubble, { top: 180, left: 520, width: 720, height: 64 });
+
+      const portal = document.createElement('div');
+      portal.setAttribute('data-base-ui-portal', '');
+      const menu = document.createElement('div');
+      menu.setAttribute('role', 'menu');
+      menu.className = 'agy-overlay surface-glass';
+      menu.style.borderRadius = '10px';
+      menu.style.overflow = 'auto';
+      const menuContent = document.createElement('div');
+      menuContent.className = 'menu-content';
+      menu.appendChild(menuContent);
+      mockLayoutAndRect(menu, { top: 420, left: 450, width: 320, height: 220 });
+      portal.appendChild(menu);
+
+      const overviewHost = document.createElement('div');
+      overviewHost.setAttribute('data-testid', 'overview-panel-host-sibling');
+      overviewHost.style.borderRadius = '12px';
+      mockLayoutAndRect(overviewHost, { top: 58, left: 1571, width: 320, height: 300 });
+      const overviewPanel = document.createElement('div');
+      overviewPanel.setAttribute('data-testid', 'overview-panel');
+      overviewPanel.setAttribute('data-layout', 'single');
+      overviewHost.appendChild(overviewPanel);
+      dom.mainBody.appendChild(overviewHost);
+      document.body.appendChild(portal);
+
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      const engine = getSharedSoftGlassEngine(document);
+      try {
+        const cases: Array<{
+          label: string;
+          container: HTMLElement;
+          content: HTMLElement;
+          width: number;
+          nextHeight: number;
+          cursor: [number, number];
+        }> = [
+          {
+            label: 'composer',
+            container: dom.composerCard,
+            content: composerContent,
+            width: 960,
+            nextHeight: 148,
+            cursor: [640, 900],
+          },
+          {
+            label: 'menu',
+            container: menu,
+            content: menuContent,
+            width: 320,
+            nextHeight: 296,
+            cursor: [540, 500],
+          },
+          {
+            label: 'overview-single',
+            container: overviewHost,
+            content: overviewPanel,
+            width: 320,
+            nextHeight: 410,
+            cursor: [1650, 180],
+          },
+        ];
+
+        for (const c of cases) {
+          const plate = c.container.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+          expect(plate, `${c.label}: plate`).not.toBeNull();
+          mockLayoutAndRect(plate, c.container.getBoundingClientRect());
+
+          // Ensure local-underlay point-light canvas is mounted & lit prior to glide
+          engine.setPointLightCursor(c.cursor[0], c.cursor[1], true, true);
+          const localCanvas = c.container.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+          expect(localCanvas, `${c.label}: local-underlay canvas`).not.toBeNull();
+          expect(plate.nextElementSibling, `${c.label}: at-rest canvas right after plate`).toBe(localCanvas);
+
+          const encodesBefore = gfx.getEncodeCount();
+          const callIdx = waapi.calls.length;
+          const rect = c.container.getBoundingClientRect();
+          mockLayoutAndRect(c.container, {
+            top: rect.top,
+            left: rect.left,
+            width: c.width,
+            height: c.nextHeight,
+          });
+          mockLayoutAndRect(plate, {
+            top: rect.top,
+            left: rect.left,
+            width: c.width,
+            height: c.nextHeight,
+          });
+          ro.trigger(c.container, c.width, c.nextHeight);
+
+          expect(waapi.calls.length, `${c.label}: WAAPI started`).toBe(callIdx + 1);
+          expect(plate.getAttribute('data-apogee-glass-resizing'), `${c.label}: resizing attr`).toBe('1');
+          expect(
+            plate.getAttribute('data-apogee-glass-rim-proxy-active'),
+            `${c.label}: rim-proxy-active attr`
+          ).toBe('1');
+
+          const rimProxy = c.container.querySelector<HTMLElement>(':scope > [data-apogee-glass-rim-proxy="1"]');
+          const specProxy = c.container.querySelector<HTMLElement>(':scope > [data-apogee-glass-spec-proxy="1"]');
+          expect(rimProxy, `${c.label}: rim proxy mounted`).not.toBeNull();
+          expect(specProxy, `${c.label}: spec proxy mounted`).not.toBeNull();
+          expect(rimProxy!.getAttribute('data-apogee-owned')).toBe('1');
+          expect(specProxy!.getAttribute('data-apogee-owned')).toBe('1');
+
+          // Mid-glide cursor move & RO tick: 0 PNG encodes and strict sibling order preserved!
+          ro.trigger(plate, c.width, c.nextHeight - 12);
+          engine.setPointLightCursor(c.cursor[0] + 10, c.cursor[1] + 8, true, true);
+          raf!.flushNext();
+
+          expect(gfx.getEncodeCount(), `${c.label}: 0 PNG encodes during SmoothHeight glide`).toBe(encodesBefore);
+          const kids = Array.from(c.container.children);
+          const idxPlate = kids.indexOf(plate);
+          const idxRim = kids.indexOf(rimProxy!);
+          const idxSpec = kids.indexOf(specProxy!);
+          const idxCanvas = kids.indexOf(localCanvas);
+          const idxContent = kids.indexOf(c.content);
+          expect(idxPlate, `${c.label}: plate first`).toBe(0);
+          expect(idxRim, `${c.label}: rim after plate`).toBeGreaterThan(idxPlate);
+          expect(idxSpec, `${c.label}: spec after plate`).toBeGreaterThan(idxPlate);
+          expect(idxCanvas, `${c.label}: local canvas strictly after rim proxy`).toBeGreaterThan(idxRim);
+          expect(idxCanvas, `${c.label}: local canvas strictly after spec proxy`).toBeGreaterThan(idxSpec);
+          expect(idxContent, `${c.label}: host content strictly after local canvas`).toBeGreaterThan(idxCanvas);
+
+          // Finish WAAPI animation -> 0ms timer advance + 1 rAF flush (NO 110ms wait!) immediately upgrades!
+          waapi.calls[callIdx].triggerFinish();
+          raf!.flushNext();
+
+          expect(c.container.getAttribute('data-apogee-smooth-height'), `${c.label}: smooth-height cleared`).toBeNull();
+          expect(c.container.style.height, `${c.label}: zero height residue`).toBe('');
+          expect(plate.getAttribute('data-apogee-glass-resizing'), `${c.label}: resizing cleared at 0ms + 1 rAF`).toBeNull();
+          expect(
+            plate.getAttribute('data-apogee-glass-rim-proxy-active'),
+            `${c.label}: rim-proxy-active cleared at 0ms + 1 rAF`
+          ).toBeNull();
+          expect(
+            c.container.querySelector('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]'),
+            `${c.label}: proxies removed`
+          ).toBeNull();
+
+          assertHasSvgBackdropFilter(plate, `${c.label}-instant-settled`);
+          const settledFilterId = plate.style.backdropFilter.match(/url\(["']?#([^"')]+)["']?\)/)![1];
+          expect(
+            document.getElementById(settledFilterId)?.getAttribute('filterUnits'),
+            `${c.label}: full userSpaceOnUse filter restored`
+          ).toBe('userSpaceOnUse');
+          expect(plate.nextElementSibling, `${c.label}: local canvas re-anchored directly after plate`).toBe(localCanvas);
+        }
+
+        // Mid-glide abort (when composer is actively animating with rim/spec proxies mounted) leaves 0 residue!
+        const composerPlate = dom.composerCard.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+        const compRect = dom.composerCard.getBoundingClientRect();
+        mockLayoutAndRect(dom.composerCard, {
+          top: compRect.top,
+          left: compRect.left,
+          width: 960,
+          height: 220,
+        });
+        mockLayoutAndRect(composerPlate, {
+          top: compRect.top,
+          left: compRect.left,
+          width: 960,
+          height: 220,
+        });
+        ro.trigger(dom.composerCard, 960, 220);
+        expect(composerPlate.getAttribute('data-apogee-glass-rim-proxy-active')).toBe('1');
+        expect(dom.composerCard.querySelector('[data-apogee-glass-rim-proxy="1"]')).not.toBeNull();
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+
+      assertZeroNestedSoftGlass();
+      expect(gfx.getImageDataCalls()).toBe(0);
+
+      ac.abort();
+      expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-rim-proxy-active]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+    } finally {
+      gfx.restore();
+      waapi.restore();
+      ro.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('33. Region A l-panel mounts live inner-seam ribbon strictly before sg-point-light-root-overlay & #root with 0 PNG encodes during sidebar-split slide, and upgrades immediately on transitionend (0ms + 1 rAF) even when final frame matches last measured frame', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const ro = installScopedResizeObserver();
+    const gfx = installSvgAndWebGL2Mock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+
+      const sidebarSplit = document.createElement('div');
+      sidebarSplit.setAttribute('data-testid', 'sidebar-split');
+      const leftPane = document.createElement('div');
+      leftPane.appendChild(dom.sidebarNav);
+      mockRect(leftPane, { top: 0, left: 0, width: 315, height: 1002 });
+
+      dom.insetShell.replaceChildren(sidebarSplit);
+      sidebarSplit.append(leftPane, dom.sheet);
+
+      const rootEl = document.createElement('div');
+      rootEl.id = 'root';
+      dom.shell.remove();
+      rootEl.appendChild(dom.shell);
+      document.body.appendChild(rootEl);
+
+      const origAttachSurface = SoftGlassEngine.prototype.attachSurface;
+      vi.spyOn(SoftGlassEngine.prototype, 'attachSurface').mockImplementation(function (
+        this: SoftGlassEngine,
+        el,
+        opts
+      ) {
+        if (el.id === REGION_A_GLASS_ID) {
+          Object.defineProperty(el, 'getBoundingClientRect', {
+            configurable: true,
+            value: () => {
+              const w = Number.parseFloat(el.style.width) || 0;
+              const hPx = Number.parseFloat(el.style.height) || 0;
+              return {
+                top: 0,
+                left: 0,
+                width: w,
+                height: hPx,
+                right: w,
+                bottom: hPx,
+                x: 0,
+                y: 0,
+                toJSON: () => ({ top: 0, left: 0, width: w, height: hPx }),
+              };
+            },
+          });
+        }
+        return origAttachSurface.call(this, el, opts);
+      });
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const wpAc = trackAc();
+      const themeAc = trackAc();
+
+      wallpaperPlugin.mount(h.ctx, wpAc.signal);
+      themeOpticsPlugin.mount(h.ctx, themeAc.signal);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      const stage = document.getElementById(STAGE_ID)!;
+      const regionA = document.getElementById(REGION_A_GLASS_ID)!;
+      expect(stage).not.toBeNull();
+      expect(regionA).not.toBeNull();
+
+      const engine = getSharedSoftGlassEngine(document);
+      try {
+        engine.setPointLightCursor(260, 46, true, true);
+        const rootOverlay = document.querySelector<HTMLCanvasElement>('.sg-point-light-root-overlay')!;
+        expect(rootOverlay).not.toBeNull();
+        expect(stage.nextElementSibling).toBe(regionA);
+        expect(regionA.nextElementSibling).toBe(rootOverlay);
+        expect(rootOverlay.nextElementSibling).toBe(rootEl);
+        expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+
+        const encodesBeforeSlide = gfx.getEncodeCount();
+        const seenClips: string[] = [];
+
+        // Slide sidebar across 3 frames -> 0 PNG encodes, ribbon mounted strictly before rootOverlay & #root!
+        for (const nextSidebarW of [280, 240, 200]) {
+          const sheetLeft = nextSidebarW + 1;
+          const sheetW = 1911 - sheetLeft;
+          mockRect(leftPane, { top: 0, left: 0, width: nextSidebarW, height: 1002 });
+          mockRect(dom.sidebarNav, { top: 0, left: 0, width: nextSidebarW, height: 1002 });
+          mockRect(dom.sheet, { top: 0, left: sheetLeft, width: sheetW, height: 1002 });
+          mockRect(dom.header, { top: 0, left: sheetLeft, width: sheetW, height: 46 });
+
+          ro.trigger(leftPane, nextSidebarW, 1002);
+          ro.trigger(dom.sheet, sheetW, 1002);
+          raf!.flushNext();
+          engine.setPointLightCursor(sheetLeft, 46, true, true);
+
+          expect(gfx.getEncodeCount()).toBe(encodesBeforeSlide);
+          expect(regionA.getAttribute('data-apogee-glass-resizing')).toBe('1');
+          expect(regionA.getAttribute('data-apogee-glass-rim-proxy-active')).toBe('1');
+
+          const bodyKids = Array.from(document.body.children);
+          const stageIdx = bodyKids.indexOf(stage);
+          const regIdx = bodyKids.indexOf(regionA);
+          const rootOverlayIdx = bodyKids.indexOf(rootOverlay);
+          const rootIdx = bodyKids.indexOf(rootEl);
+          const rimProxies = document.querySelectorAll<HTMLElement>('[data-apogee-glass-rim-proxy="1"]');
+          const specProxies = document.querySelectorAll<HTMLElement>('[data-apogee-glass-spec-proxy="1"]');
+          expect(rimProxies).toHaveLength(1);
+          expect(specProxies).toHaveLength(1);
+
+          const rimProxy = rimProxies[0];
+          const specProxy = specProxies[0];
+          const rimIdx = bodyKids.indexOf(rimProxy);
+          const specIdx = bodyKids.indexOf(specProxy);
+
+          expect(stageIdx).toBeLessThan(regIdx);
+          expect(rimIdx).toBeGreaterThan(regIdx);
+          expect(specIdx).toBeGreaterThan(regIdx);
+          expect(rootOverlayIdx).toBeGreaterThan(rimIdx);
+          expect(rootOverlayIdx).toBeGreaterThan(specIdx);
+          expect(rootIdx).toBeGreaterThan(rootOverlayIdx);
+          expect(rimProxy.getAttribute('data-apogee-owned')).toBe('1');
+          expect(specProxy.getAttribute('data-apogee-owned')).toBe('1');
+          expect(rimProxy.style.clipPath).toMatch(/^path\("M [\s\S]+Z"\)$/);
+          seenClips.push(rimProxy.style.clipPath);
+        }
+
+        expect(new Set(seenClips).size).toBe(3);
+
+        // Dispatch transitionend WITHOUT changing rects (final frame === last measured 200px frame!)
+        // Must upgrade IMMEDIATELY on next rAF(s) at 0ms — NO 110ms wait!
+        // (rAF #1 runs DomEventHub read/write -> calls setLiveResizeActive(false, { immediateSettle: true });
+        //  rAF #2 executes the queued SvgGlassFilterEngine upgrade — 0ms timer advance!)
+        dispatchTransitionEnd(leftPane, 'width', true);
+        raf!.flushNext();
+        raf!.flushNext();
+
+        expect(regionA.getAttribute('data-apogee-glass-resizing')).toBeNull();
+        expect(regionA.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+        expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+
+        const settledMatch = regionA.style.backdropFilter.match(/url\(["']?#([^"')]+)["']?\)/);
+        expect(settledMatch).not.toBeNull();
+        expect(document.getElementById(settledMatch![1])?.getAttribute('filterUnits')).toBe('userSpaceOnUse');
+        expect(stage.nextElementSibling).toBe(regionA);
+        expect(regionA.nextElementSibling).toBe(rootOverlay);
+        expect(rootOverlay.nextElementSibling).toBe(rootEl);
+
+        // Also verify transitionend instant settle when final frame DIFFERS from last measured frame
+        // (e.g. sidebar settles at 230px right on transitionend without a prior RO tick at 230px):
+        mockRect(leftPane, { top: 0, left: 0, width: 250, height: 1002 });
+        mockRect(dom.sidebarNav, { top: 0, left: 0, width: 250, height: 1002 });
+        mockRect(dom.sheet, { top: 0, left: 251, width: 1660, height: 1002 });
+        mockRect(dom.header, { top: 0, left: 251, width: 1660, height: 46 });
+        ro.trigger(leftPane, 250, 1002);
+        raf!.flushNext();
+        expect(regionA.getAttribute('data-apogee-glass-resizing')).toBe('1');
+        expect(regionA.getAttribute('data-apogee-glass-rim-proxy-active')).toBe('1');
+
+        // Final settled geometry moves to 230px right as transitionend fires (0ms elapsed!)
+        mockRect(leftPane, { top: 0, left: 0, width: 230, height: 1002 });
+        mockRect(dom.sidebarNav, { top: 0, left: 0, width: 230, height: 1002 });
+        mockRect(dom.sheet, { top: 0, left: 231, width: 1680, height: 1002 });
+        mockRect(dom.header, { top: 0, left: 231, width: 1680, height: 46 });
+        dispatchTransitionEnd(leftPane, 'width', true);
+        raf!.flushNext();
+        raf!.flushNext();
+
+        expect(regionA.getAttribute('data-apogee-glass-resizing')).toBeNull();
+        expect(regionA.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+        expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+        expect(regionA.style.clipPath).toContain('231');
+
+        // Same-frame race: RO resize + transitionend dispatched BEFORE rAF flushes MUST still settle at 0ms!
+        mockRect(leftPane, { top: 0, left: 0, width: 210, height: 1002 });
+        mockRect(dom.sidebarNav, { top: 0, left: 0, width: 210, height: 1002 });
+        mockRect(dom.sheet, { top: 0, left: 211, width: 1700, height: 1002 });
+        mockRect(dom.header, { top: 0, left: 211, width: 1700, height: 46 });
+        ro.trigger(leftPane, 210, 1002);
+        dispatchTransitionEnd(leftPane, 'width', true);
+        raf!.flushNext();
+        raf!.flushNext();
+
+        expect(regionA.getAttribute('data-apogee-glass-resizing')).toBeNull();
+        expect(regionA.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+        expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+        expect(regionA.style.clipPath).toContain('211');
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+
+      themeAc.abort();
+      wpAc.abort();
+      expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(gfx.getImageDataCalls()).toBe(0);
+    } finally {
+      gfx.restore();
+      ro.restore();
+      vi.useRealTimers();
+    }
+  });
 });
