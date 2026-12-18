@@ -15,6 +15,7 @@ import {
   type SoftGlassRefractionMode,
   type SoftGlassShape,
   type SurfaceDiagnostics,
+  type SurfaceGeometryUpdate,
   type SurfaceHandle,
   type SurfaceOptions,
 } from './types';
@@ -35,6 +36,9 @@ import {
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const BLOOM_LUT_STEPS = 32;
 const MAX_FILTER_POOL_ENTRIES = 64;
+const MAX_RESIZE_PROXY_POOL_ENTRIES = 8;
+const DEFAULT_SDF_CACHE_ENTRIES = 128;
+const RESIZE_SETTLE_DELAY_MS = 110;
 
 let globalEngineInstanceSeq = 0;
 
@@ -111,6 +115,7 @@ interface TreeScopeContainer {
   svgRoot: SVGElement | null;
   defsEl: SVGElement | null;
   readonly filterPool: Map<string, FilterPoolEntry>;
+  readonly resizeProxyPool: Map<string, FilterPoolEntry>;
   surfaceCount: number;
 }
 
@@ -120,17 +125,23 @@ interface SurfaceRecord {
   readonly savedStyles: SavedElementStyles;
   treeScope: ScopeRoot;
   appliedAntiCullBg: boolean;
+  antiCullBgChecked: boolean;
   options: ResolvedSurfaceOptions;
   useEngineBase: boolean;
   baseParams: SoftGlassParams;
   localOverrides: Partial<SoftGlassParams>;
-  resizeObserver: ResizeObserver | null;
-  pendingResizeRafId: number | null;
+  observingResize: boolean;
   pendingWidth: number | null;
   pendingHeight: number | null;
   observingIntersection: boolean;
   culledByViewport: boolean;
+  hasBuiltFullFilter: boolean;
+  liveResizeProxyActive: boolean;
+  externalLiveResizePinned: boolean;
+  resizeSettleTimer: ReturnType<typeof setTimeout> | null;
+  queuedForSettleUpgrade: boolean;
   activePoolEntry: FilterPoolEntry | null;
+  activeProxyEntry: FilterPoolEntry | null;
   width: number;
   height: number;
   diagnostics: SurfaceDiagnostics;
@@ -415,6 +426,18 @@ function buildFilterPoolKey(
   );
 }
 
+function buildResizeProxyKey(params: SoftGlassParams): string {
+  return (
+    `rproxy|l${params.linearLight ? 1 : 0}` +
+    `|br${fmt(params.blurRadius, 2)}|am${fmt(params.ambientScatterMix, 3)}|ar${fmt(params.ambientScatterRadius, 2)}` +
+    `|sa${fmt(params.saturation, 3)}|bn${fmt(params.brightness, 3)}|ct${fmt(params.contrast, 3)}` +
+    `|fl${fmt(params.frostLift, 3)}|fg${fmt(params.frostGamma, 2)}` +
+    `|tc${params.tintColor}|to${fmt(params.tintOpacity, 3)}` +
+    `|bs${fmt(params.bloomStrength, 3)}|bt${fmt(params.bloomThreshold, 3)}|bd${fmt(params.bloomRadius, 2)}` +
+    `|no${fmt(params.blueNoiseStrength, 4)}`
+  );
+}
+
 function restoreInlineProperty(
   style: CSSStyleDeclaration,
   prop: string,
@@ -539,10 +562,16 @@ export class SvgGlassFilterEngine {
   private readonly scopes = new Map<ScopeRoot, TreeScopeContainer>();
 
   private intersectionObserver: IntersectionObserver | null = null;
+  private sharedResizeObserver: ResizeObserver | null = null;
+  private readonly pendingResizeRecords = new Set<SurfaceRecord>();
+  private pendingResizeRafId: number | null = null;
+  private readonly settleUpgradeQueue: SurfaceRecord[] = [];
+  private settleUpgradeRafId: number | null = null;
   private activePreset: SoftGlassPresetName;
   private engineParams: SoftGlassParams;
   private surfaceSeq = 0;
   private filterPoolSeq = 0;
+  private resizeProxySeq = 0;
   private shadowScopeSeq = 0;
   private disposed = false;
 
@@ -563,7 +592,7 @@ export class SvgGlassFilterEngine {
     this.cache = new SdfMapCache(
       this.doc,
       options?.sdfMapMode ?? 'data-url',
-      options?.maxCacheEntries ?? 64
+      options?.maxCacheEntries ?? DEFAULT_SDF_CACHE_ENTRIES
     );
     this.pointLight = new GlassPointLightEngine(this.doc, options?.pointLight, {
       dodgeZIndex: options?.dodgeZIndex,
@@ -627,17 +656,23 @@ export class SvgGlassFilterEngine {
       savedStyles,
       treeScope,
       appliedAntiCullBg: false,
+      antiCullBgChecked: false,
       options: resolvedOptions,
       useEngineBase: !hasCustomPreset,
       baseParams,
       localOverrides: options?.params ? { ...options.params } : {},
-      resizeObserver: null,
-      pendingResizeRafId: null,
+      observingResize: false,
       pendingWidth: null,
       pendingHeight: null,
       observingIntersection: false,
       culledByViewport: false,
+      hasBuiltFullFilter: false,
+      liveResizeProxyActive: false,
+      externalLiveResizePinned: false,
+      resizeSettleTimer: null,
+      queuedForSettleUpgrade: false,
       activePoolEntry: null,
+      activeProxyEntry: null,
       width: measured.width,
       height: measured.height,
       diagnostics: {
@@ -650,6 +685,7 @@ export class SvgGlassFilterEngine {
         shapeKind: resolvedOptions.shape.kind,
         refractionMode: resolvedOptions.refractionMode,
         culledByViewport: false,
+        liveResizeProxyActive: false,
         sharedFilterRefCount: 0,
         linearRGB: baseParams.linearLight,
         displacementActive: false,
@@ -686,6 +722,14 @@ export class SvgGlassFilterEngine {
         }
         if (patch.shape !== undefined) {
           record.options.shape = cloneShape(patch.shape);
+          this.cancelPendingResize(record);
+          const nextSize = measureLocalElementSize(record.element);
+          record.width = nextSize.width;
+          record.height = nextSize.height;
+          if (!record.externalLiveResizePinned) {
+            this.cancelResizeSettle(record);
+            record.liveResizeProxyActive = false;
+          }
         }
         if (patch.refractionMode !== undefined) {
           record.options.refractionMode = patch.refractionMode;
@@ -732,11 +776,86 @@ export class SvgGlassFilterEngine {
         }
         this.rebuildSurface(record);
       },
+      updateGeometry: (update: SurfaceGeometryUpdate) => {
+        if (record.disposed || this.disposed) {
+          return;
+        }
+        this.cancelPendingResize(record);
+        if (update.shape !== undefined) {
+          record.options.shape = cloneShape(update.shape);
+        }
+        if (
+          typeof update.width === 'number' &&
+          Number.isFinite(update.width) &&
+          typeof update.height === 'number' &&
+          Number.isFinite(update.height)
+        ) {
+          record.width = roundSubpixel(update.width);
+          record.height = roundSubpixel(update.height);
+        } else {
+          const nextSize = measureLocalElementSize(record.element);
+          record.width = nextSize.width;
+          record.height = nextSize.height;
+        }
+
+        if (record.culledByViewport) {
+          record.diagnostics.width = record.width;
+          record.diagnostics.height = record.height;
+          record.diagnostics.shapeKind = record.options.shape.kind;
+          return;
+        }
+
+        const wantLiveProxy =
+          Boolean(update.liveResize) &&
+          record.hasBuiltFullFilter &&
+          record.width >= 2 &&
+          record.height >= 2;
+
+        if (wantLiveProxy) {
+          record.liveResizeProxyActive = true;
+          this.rebuildSurface(record);
+          this.scheduleResizeSettle(record);
+        } else {
+          this.cancelResizeSettle(record);
+          if (!record.externalLiveResizePinned) {
+            record.liveResizeProxyActive = false;
+          }
+          this.rebuildSurface(record);
+        }
+      },
+      setLiveResizeActive: (active: boolean) => {
+        if (record.disposed || this.disposed) {
+          return;
+        }
+        if (active) {
+          record.externalLiveResizePinned = true;
+          this.cancelResizeSettle(record);
+          if (
+            !record.culledByViewport &&
+            record.hasBuiltFullFilter &&
+            !record.liveResizeProxyActive &&
+            record.width >= 2 &&
+            record.height >= 2
+          ) {
+            record.liveResizeProxyActive = true;
+            this.rebuildSurface(record);
+          }
+        } else {
+          record.externalLiveResizePinned = false;
+          if (record.liveResizeProxyActive && !record.culledByViewport) {
+            this.scheduleResizeSettle(record);
+          }
+        }
+      },
       refresh: () => {
         if (record.disposed || this.disposed) {
           return;
         }
         this.cancelPendingResize(record);
+        this.cancelResizeSettle(record);
+        if (!record.externalLiveResizePinned) {
+          record.liveResizeProxyActive = false;
+        }
         const nextSize = measureLocalElementSize(record.element);
         record.width = nextSize.width;
         record.height = nextSize.height;
@@ -749,8 +868,11 @@ export class SvgGlassFilterEngine {
         this.pointLight.notifyPositionChanged(record.element);
       },
       getDiagnostics: () => {
-        if (record.activePoolEntry) {
-          record.diagnostics.sharedFilterRefCount = record.activePoolEntry.refCount;
+        const activeEntry = record.liveResizeProxyActive
+          ? record.activeProxyEntry
+          : record.activePoolEntry;
+        if (activeEntry) {
+          record.diagnostics.sharedFilterRefCount = activeEntry.refCount;
         }
         return { ...record.diagnostics };
       },
@@ -767,11 +889,16 @@ export class SvgGlassFilterEngine {
       return;
     }
     this.engineParams = mergeSoftGlassParams(this.engineParams, patch);
-    for (const record of this.surfaces.values()) {
-      record.baseParams = record.useEngineBase
-        ? { ...this.engineParams }
-        : mergeSoftGlassParams(record.baseParams, patch);
-      this.rebuildSurface(record);
+    this.pointLight.beginBatch();
+    try {
+      for (const record of this.surfaces.values()) {
+        record.baseParams = record.useEngineBase
+          ? { ...this.engineParams }
+          : mergeSoftGlassParams(record.baseParams, patch);
+        this.rebuildSurface(record);
+      }
+    } finally {
+      this.pointLight.endBatch();
     }
   }
 
@@ -781,10 +908,15 @@ export class SvgGlassFilterEngine {
     }
     this.activePreset = preset;
     this.engineParams = { ...SOFT_GLASS_PRESETS[preset] };
-    for (const record of this.surfaces.values()) {
-      record.useEngineBase = true;
-      record.baseParams = { ...this.engineParams };
-      this.rebuildSurface(record);
+    this.pointLight.beginBatch();
+    try {
+      for (const record of this.surfaces.values()) {
+        record.useEngineBase = true;
+        record.baseParams = { ...this.engineParams };
+        this.rebuildSurface(record);
+      }
+    } finally {
+      this.pointLight.endBatch();
     }
   }
 
@@ -880,6 +1012,11 @@ export class SvgGlassFilterEngine {
           activeUniqueFilters += 1;
         }
       }
+      for (const entry of scope.resizeProxyPool.values()) {
+        if (entry.refCount > 0) {
+          activeUniqueFilters += 1;
+        }
+      }
     }
     return {
       uniqueFilters: activeUniqueFilters,
@@ -910,6 +1047,25 @@ export class SvgGlassFilterEngine {
     }
     this.disposed = true;
 
+    const win = this.doc.defaultView ?? globalThis;
+    const caf = win.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
+    if (this.pendingResizeRafId !== null && typeof caf === 'function') {
+      caf.call(win, this.pendingResizeRafId);
+    }
+    this.pendingResizeRafId = null;
+    this.pendingResizeRecords.clear();
+
+    if (this.settleUpgradeRafId !== null && typeof caf === 'function') {
+      caf.call(win, this.settleUpgradeRafId);
+    }
+    this.settleUpgradeRafId = null;
+    this.settleUpgradeQueue.length = 0;
+
+    if (this.sharedResizeObserver) {
+      this.sharedResizeObserver.disconnect();
+      this.sharedResizeObserver = null;
+    }
+
     if (this.intersectionObserver) {
       this.intersectionObserver.disconnect();
       this.intersectionObserver = null;
@@ -923,6 +1079,7 @@ export class SvgGlassFilterEngine {
 
     for (const scope of this.scopes.values()) {
       scope.filterPool.clear();
+      scope.resizeProxyPool.clear();
       if (scope.svgRoot && scope.svgRoot.parentNode) {
         scope.svgRoot.parentNode.removeChild(scope.svgRoot);
       }
@@ -956,6 +1113,7 @@ export class SvgGlassFilterEngine {
       svgRoot: null,
       defsEl: null,
       filterPool: new Map<string, FilterPoolEntry>(),
+      resizeProxyPool: new Map<string, FilterPoolEntry>(),
       surfaceCount: 0,
     };
     this.scopes.set(root, created);
@@ -1012,6 +1170,7 @@ export class SvgGlassFilterEngine {
       return;
     }
     this.evictWarmPoolEntries(scope, 0);
+    this.evictWarmProxyEntries(scope, 0);
     if (scope.isShadow) {
       if (scope.svgRoot && scope.svgRoot.parentNode) {
         scope.svgRoot.parentNode.removeChild(scope.svgRoot);
@@ -1019,6 +1178,7 @@ export class SvgGlassFilterEngine {
       scope.svgRoot = null;
       scope.defsEl = null;
       scope.filterPool.clear();
+      scope.resizeProxyPool.clear();
       this.scopes.delete(scope.root);
     }
   }
@@ -1038,18 +1198,27 @@ export class SvgGlassFilterEngine {
         if (this.disposed) {
           return;
         }
-        for (let i = 0; i < entries.length; i++) {
-          const entry = entries[i];
-          const record = this.surfaces.get(entry.target as HTMLElement);
-          if (!record || record.disposed || !record.options.viewportCulling) {
-            continue;
+        this.pointLight.beginBatch();
+        try {
+          for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            const record = this.surfaces.get(entry.target as HTMLElement);
+            if (!record || record.disposed || !record.options.viewportCulling) {
+              continue;
+            }
+            const shouldCull = !entry.isIntersecting;
+            if (shouldCull === record.culledByViewport) {
+              continue;
+            }
+            record.culledByViewport = shouldCull;
+            if (!shouldCull && !record.externalLiveResizePinned) {
+              this.cancelResizeSettle(record);
+              record.liveResizeProxyActive = false;
+            }
+            this.rebuildSurface(record);
           }
-          const shouldCull = !entry.isIntersecting;
-          if (shouldCull === record.culledByViewport) {
-            continue;
-          }
-          record.culledByViewport = shouldCull;
-          this.rebuildSurface(record);
+        } finally {
+          this.pointLight.endBatch();
         }
       },
       {
@@ -1084,103 +1253,242 @@ export class SvgGlassFilterEngine {
   }
 
   private cancelPendingResize(record: SurfaceRecord): void {
-    if (record.pendingResizeRafId !== null) {
-      const win = this.doc.defaultView ?? globalThis;
-      const caf = win.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
-      if (typeof caf === 'function') {
-        caf.call(win, record.pendingResizeRafId);
-      }
-      record.pendingResizeRafId = null;
-    }
+    this.pendingResizeRecords.delete(record);
     record.pendingWidth = null;
     record.pendingHeight = null;
   }
 
-  private setupResizeObserver(record: SurfaceRecord): void {
-    const RO = this.doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
-    if (typeof RO !== 'function') {
+  private cancelResizeSettle(record: SurfaceRecord): void {
+    if (record.resizeSettleTimer !== null) {
+      clearTimeout(record.resizeSettleTimer);
+      record.resizeSettleTimer = null;
+    }
+    if (record.queuedForSettleUpgrade) {
+      record.queuedForSettleUpgrade = false;
+      const idx = this.settleUpgradeQueue.indexOf(record);
+      if (idx >= 0) {
+        this.settleUpgradeQueue.splice(idx, 1);
+      }
+    }
+  }
+
+  private scheduleResizeSettle(record: SurfaceRecord): void {
+    if (record.disposed || this.disposed || record.externalLiveResizePinned) {
       return;
     }
-
-    const observer = new RO((entries) => {
-      if (record.disposed || this.disposed) {
+    if (record.resizeSettleTimer !== null) {
+      clearTimeout(record.resizeSettleTimer);
+      record.resizeSettleTimer = null;
+    }
+    record.resizeSettleTimer = setTimeout(() => {
+      record.resizeSettleTimer = null;
+      if (
+        record.disposed ||
+        this.disposed ||
+        record.externalLiveResizePinned ||
+        !record.liveResizeProxyActive ||
+        record.culledByViewport
+      ) {
         return;
       }
-      const entry = entries[entries.length - 1];
-      if (!entry) {
+      this.enqueueSettleUpgrade(record);
+    }, RESIZE_SETTLE_DELAY_MS);
+  }
+
+  private enqueueSettleUpgrade(record: SurfaceRecord): void {
+    if (record.queuedForSettleUpgrade || record.disposed || this.disposed) {
+      return;
+    }
+    record.queuedForSettleUpgrade = true;
+    this.settleUpgradeQueue.push(record);
+    this.pumpSettleUpgradeQueue();
+  }
+
+  private pumpSettleUpgradeQueue(): void {
+    if (this.disposed || this.settleUpgradeRafId !== null || this.settleUpgradeQueue.length === 0) {
+      return;
+    }
+    const win = this.doc.defaultView ?? globalThis;
+    const raf = win.requestAnimationFrame ?? globalThis.requestAnimationFrame;
+
+    const stepOne = (): void => {
+      this.settleUpgradeRafId = null;
+      if (this.disposed) {
+        this.settleUpgradeQueue.length = 0;
         return;
       }
+      while (this.settleUpgradeQueue.length > 0) {
+        const next = this.settleUpgradeQueue.shift()!;
+        next.queuedForSettleUpgrade = false;
+        if (
+          next.disposed ||
+          next.culledByViewport ||
+          next.externalLiveResizePinned ||
+          !next.liveResizeProxyActive
+        ) {
+          continue;
+        }
+        // Upgrade strictly 1 surface per animation frame so post-drag full-filter rebuilds
+        // never drop a frame even when multiple User Message Bubbles are visible.
+        next.liveResizeProxyActive = false;
+        this.rebuildSurface(next);
+        break;
+      }
+      if (this.settleUpgradeQueue.length > 0) {
+        this.pumpSettleUpgradeQueue();
+      }
+    };
 
-      let nextW = 0;
-      let nextH = 0;
-      const borderBox = entry.borderBoxSize?.[0];
-      if (borderBox && borderBox.inlineSize > 0 && borderBox.blockSize > 0) {
-        nextW = roundSubpixel(borderBox.inlineSize);
-        nextH = roundSubpixel(borderBox.blockSize);
-      } else {
-        const measured = measureLocalElementSize(record.element);
-        nextW = measured.width;
-        nextH = measured.height;
+    if (typeof raf === 'function') {
+      this.settleUpgradeRafId = raf.call(win, stepOne);
+    } else {
+      stepOne();
+    }
+  }
+
+  private ensureSharedResizeObserver(): ResizeObserver | null {
+    if (this.sharedResizeObserver) {
+      return this.sharedResizeObserver;
+    }
+    const RO = this.doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
+    if (typeof RO !== 'function') {
+      return null;
+    }
+
+    this.sharedResizeObserver = new RO((entries) => {
+      if (this.disposed) {
+        return;
+      }
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const record = this.surfaces.get(entry.target as HTMLElement);
+        if (!record || record.disposed) {
+          continue;
+        }
+
+        let nextW = 0;
+        let nextH = 0;
+        const borderBox = entry.borderBoxSize?.[0];
+        if (borderBox && borderBox.inlineSize > 0 && borderBox.blockSize > 0) {
+          nextW = roundSubpixel(borderBox.inlineSize);
+          nextH = roundSubpixel(borderBox.blockSize);
+        } else {
+          const measured = measureLocalElementSize(record.element);
+          nextW = measured.width;
+          nextH = measured.height;
+        }
+
+        record.pendingWidth = nextW;
+        record.pendingHeight = nextH;
+        this.pendingResizeRecords.add(record);
       }
 
-      record.pendingWidth = nextW;
-      record.pendingHeight = nextH;
+      if (this.pendingResizeRecords.size === 0) {
+        return;
+      }
 
       const win = this.doc.defaultView ?? globalThis;
       const raf = win.requestAnimationFrame ?? globalThis.requestAnimationFrame;
       if (typeof raf !== 'function') {
-        const w = record.pendingWidth;
-        const h = record.pendingHeight;
-        record.pendingWidth = null;
-        record.pendingHeight = null;
-        if (
-          Math.abs(w - record.width) < 0.005 &&
-          Math.abs(h - record.height) < 0.005
-        ) {
-          return;
-        }
-        record.width = w;
-        record.height = h;
-        this.rebuildSurface(record);
+        this.flushPendingResizes();
         return;
       }
-
-      if (record.pendingResizeRafId !== null) {
-        return;
+      if (this.pendingResizeRafId === null) {
+        this.pendingResizeRafId = raf.call(win, () => {
+          this.pendingResizeRafId = null;
+          this.flushPendingResizes();
+        });
       }
+    });
 
-      record.pendingResizeRafId = raf.call(win, () => {
-        record.pendingResizeRafId = null;
+    return this.sharedResizeObserver;
+  }
+
+  private flushPendingResizes(): void {
+    if (this.disposed || this.pendingResizeRecords.size === 0) {
+      this.pendingResizeRecords.clear();
+      return;
+    }
+
+    const batch = Array.from(this.pendingResizeRecords);
+    this.pendingResizeRecords.clear();
+
+    this.pointLight.beginBatch();
+    try {
+      for (let i = 0; i < batch.length; i++) {
+        const record = batch[i];
         if (record.disposed || this.disposed) {
           record.pendingWidth = null;
           record.pendingHeight = null;
-          return;
+          continue;
         }
         const w = record.pendingWidth;
         const h = record.pendingHeight;
         record.pendingWidth = null;
         record.pendingHeight = null;
         if (w === null || h === null) {
-          return;
+          continue;
         }
         if (
           Math.abs(w - record.width) < 0.005 &&
           Math.abs(h - record.height) < 0.005
         ) {
-          return;
+          continue;
         }
         record.width = w;
         record.height = h;
-        this.rebuildSurface(record);
-      });
-    });
 
-    observer.observe(record.element);
-    record.resizeObserver = observer;
+        // O(1) short-circuit for offscreen viewport-culled surfaces (eliminates O(N^2) long-chat resize storms).
+        if (record.culledByViewport) {
+          record.diagnostics.width = w;
+          record.diagnostics.height = h;
+          continue;
+        }
+
+        if (w < 2 || h < 2) {
+          this.cancelResizeSettle(record);
+          if (!record.externalLiveResizePinned) {
+            record.liveResizeProxyActive = false;
+          }
+          this.rebuildSurface(record);
+          continue;
+        }
+
+        // First non-zero appearance of an initially 0px element builds the full filter immediately.
+        if (!record.hasBuiltFullFilter && !record.externalLiveResizePinned) {
+          record.liveResizeProxyActive = false;
+          this.rebuildSurface(record);
+          continue;
+        }
+
+        // Active resize: immediately engage the shared zero-PNG objectBoundingBox proxy filter
+        // (0 toDataURL, 0 <defs> writes, 180 FPS) and schedule debounced settle upgrade.
+        record.liveResizeProxyActive = true;
+        this.rebuildSurface(record);
+        this.scheduleResizeSettle(record);
+      }
+    } finally {
+      this.pointLight.endBatch();
+    }
+  }
+
+  private setupResizeObserver(record: SurfaceRecord): void {
+    const ro = this.ensureSharedResizeObserver();
+    if (!ro || record.observingResize) {
+      return;
+    }
+    ro.observe(record.element);
+    record.observingResize = true;
   }
 
   private getEffectiveParams(record: SurfaceRecord): SoftGlassParams {
     return mergeSoftGlassParams(record.baseParams, record.localOverrides);
+  }
+
+  private detachEntryIfUnused(entry: FilterPoolEntry): void {
+    if (entry.refCount <= 0 && entry.filterEl.parentNode) {
+      entry.filterEl.parentNode.removeChild(entry.filterEl);
+    }
   }
 
   private releasePoolEntry(record: SurfaceRecord, scope?: TreeScopeContainer): void {
@@ -1190,11 +1498,26 @@ export class SvgGlassFilterEngine {
     }
     record.activePoolEntry = null;
     prev.refCount = Math.max(0, prev.refCount - 1);
+    // Detach idle refCount===0 <filter> subtrees from live <defs> immediately (eliminates 7,700+
+    // idle SVG DOM nodes from document.querySelectorAll scans) while keeping them warm in JS LRU.
+    this.detachEntryIfUnused(prev);
     const targetScope = scope ?? this.scopes.get(record.treeScope);
     if (targetScope) {
-      // Keep refCount === 0 entries warm in <defs> up to MAX_FILTER_POOL_ENTRIES so
-      // IntersectionObserver scroll culling incurs 0 <defs> DOM mutations & 0 PNG re-decodes!
       this.evictWarmPoolEntries(targetScope, MAX_FILTER_POOL_ENTRIES);
+    }
+  }
+
+  private releaseProxyEntry(record: SurfaceRecord, scope?: TreeScopeContainer): void {
+    const prev = record.activeProxyEntry;
+    if (!prev) {
+      return;
+    }
+    record.activeProxyEntry = null;
+    prev.refCount = Math.max(0, prev.refCount - 1);
+    this.detachEntryIfUnused(prev);
+    const targetScope = scope ?? this.scopes.get(record.treeScope);
+    if (targetScope) {
+      this.evictWarmProxyEntries(targetScope, MAX_RESIZE_PROXY_POOL_ENTRIES);
     }
   }
 
@@ -1213,6 +1536,300 @@ export class SvgGlassFilterEngine {
         }
       }
     }
+  }
+
+  private evictWarmProxyEntries(scope: TreeScopeContainer, maxAllowed: number): void {
+    if (scope.resizeProxyPool.size <= maxAllowed) {
+      return;
+    }
+    for (const [key, entry] of scope.resizeProxyPool.entries()) {
+      if (scope.resizeProxyPool.size <= maxAllowed) {
+        break;
+      }
+      if (entry.refCount <= 0) {
+        scope.resizeProxyPool.delete(key);
+        if (entry.filterEl.parentNode) {
+          entry.filterEl.parentNode.removeChild(entry.filterEl);
+        }
+      }
+    }
+  }
+
+  private acquireResizeProxyEntry(
+    scope: TreeScopeContainer,
+    params: SoftGlassParams
+  ): { entry: FilterPoolEntry; poolHit: boolean } {
+    const proxyKey = buildResizeProxyKey(params);
+    const existing = scope.resizeProxyPool.get(proxyKey);
+    if (existing) {
+      if (scope.defsEl && existing.filterEl.parentNode !== scope.defsEl) {
+        scope.defsEl.appendChild(existing.filterEl);
+      }
+      scope.resizeProxyPool.delete(proxyKey);
+      scope.resizeProxyPool.set(proxyKey, existing);
+      existing.refCount += 1;
+      return { entry: existing, poolHit: true };
+    }
+
+    this.resizeProxySeq += 1;
+    const filterId = scope.isShadow
+      ? `${this.engineId}-${scope.scopeId}-rp${this.resizeProxySeq}`
+      : `${this.engineId}-rp${this.resizeProxySeq}`;
+
+    const built = this.buildResizeProxyFilterNode(filterId, params);
+    if (scope.defsEl) {
+      scope.defsEl.appendChild(built.filterEl);
+    }
+
+    const created: FilterPoolEntry = {
+      poolKey: proxyKey,
+      filterId,
+      filterEl: built.filterEl,
+      meta: built.meta,
+      refCount: 1,
+    };
+    scope.resizeProxyPool.set(proxyKey, created);
+    this.evictWarmProxyEntries(scope, MAX_RESIZE_PROXY_POOL_ENTRIES);
+    return { entry: created, poolHit: false };
+  }
+
+  /**
+   * Builds a shared, size-independent (`filterUnits="objectBoundingBox"`,
+   * `primitiveUnits="userSpaceOnUse"`) Soft Glass Branch A interior SVG `<filter>`
+   * (~8-11 primitives, 0 SDF `<feImage>` PNGs, 0 `toDataURL` calls) for 180 FPS dynamic resizing.
+   */
+  private buildResizeProxyFilterNode(
+    filterId: string,
+    params: SoftGlassParams
+  ): { filterEl: SVGElement; meta: BuiltFilterMetadata } {
+    const colorSpace = params.linearLight ? 'linearRGB' : 'sRGB';
+    const srgbChildSpace = params.linearLight ? 'sRGB' : undefined;
+
+    const filterEl = createSvgElement(this.doc, 'filter', {
+      id: filterId,
+      filterUnits: 'objectBoundingBox',
+      primitiveUnits: 'userSpaceOnUse',
+      x: '0',
+      y: '0',
+      width: '1',
+      height: '1',
+      'color-interpolation-filters': colorSpace,
+    });
+
+    const ambientActive =
+      params.ambientScatterMix > 0.005 && params.ambientScatterRadius > 0.5;
+    const bloomActive = params.bloomStrength > 0.01;
+    let currentRef = 'SourceGraphic';
+
+    if (params.blurRadius > 0.01) {
+      filterEl.appendChild(
+        createSvgElement(this.doc, 'feGaussianBlur', {
+          in: currentRef,
+          stdDeviation: fmt(params.blurRadius, 3),
+          edgeMode: 'duplicate',
+          result: 'a_blur',
+        })
+      );
+      currentRef = 'a_blur';
+    }
+
+    if (ambientActive) {
+      filterEl.appendChild(
+        createSvgElement(this.doc, 'feGaussianBlur', {
+          in: 'SourceGraphic',
+          stdDeviation: fmt(params.ambientScatterRadius, 3),
+          edgeMode: 'duplicate',
+          'color-interpolation-filters': 'linearRGB',
+          result: 'a_wide_lin',
+        })
+      );
+    }
+
+    const preFrostLift = clamp(params.frostLift * 0.44, 0, 0.25);
+    if (preFrostLift > 0.001) {
+      const frostLut = buildFrostLiftTableValues(preFrostLift, params.frostGamma);
+      const frostTransfer = createSvgElement(this.doc, 'feComponentTransfer', {
+        in: currentRef,
+        'color-interpolation-filters': srgbChildSpace,
+        result: 'a_frost_pre',
+      });
+      frostTransfer.appendChild(createSvgElement(this.doc, 'feFuncR', { type: 'table', tableValues: frostLut }));
+      frostTransfer.appendChild(createSvgElement(this.doc, 'feFuncG', { type: 'table', tableValues: frostLut }));
+      frostTransfer.appendChild(createSvgElement(this.doc, 'feFuncB', { type: 'table', tableValues: frostLut }));
+      frostTransfer.appendChild(createSvgElement(this.doc, 'feFuncA', { type: 'identity' }));
+      filterEl.appendChild(frostTransfer);
+      currentRef = 'a_frost_pre';
+    }
+
+    const m = ambientActive ? clamp(params.ambientScatterMix, 0, 0.92) : 0;
+    const wDepth = 0.77;
+    const mMul = m * wDepth;
+    const T = 0.7677 * params.brightness * params.contrast;
+    const c0 =
+      params.frostLift * 0.52 * params.brightness + 0.125 * (1 - params.contrast);
+
+    if (ambientActive) {
+      const packScale = 0.68;
+      filterEl.appendChild(
+        createSvgElement(this.doc, 'feColorMatrix', {
+          in: currentRef,
+          type: 'matrix',
+          values: buildScaledSaturateOffsetMatrixValues(params.saturation, packScale, 0),
+          'color-interpolation-filters': srgbChildSpace,
+          result: 'a_packed',
+        })
+      );
+      const cPW = T * mMul;
+      const cP = T * (1 - mMul);
+      const cW = 0.165 * m * params.brightness;
+      const k1 = cPW / packScale;
+      const k2 = cP / packScale;
+      const k3 = cW;
+      const k4 = c0;
+      filterEl.appendChild(
+        createSvgElement(this.doc, 'feComposite', {
+          in: 'a_packed',
+          in2: 'a_wide_lin',
+          operator: 'arithmetic',
+          k1: fmt(k1, 4),
+          k2: fmt(k2, 4),
+          k3: fmt(k3, 4),
+          k4: fmt(k4, 4),
+          'color-interpolation-filters': srgbChildSpace,
+          result: 'a_transmittance',
+        })
+      );
+      currentRef = 'a_transmittance';
+      if (k1 + k2 + k3 + k4 < 0.999) {
+        filterEl.appendChild(
+          createSvgElement(this.doc, 'feColorMatrix', {
+            in: currentRef,
+            type: 'matrix',
+            values: '1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0 1',
+            'color-interpolation-filters': srgbChildSpace,
+            result: 'a_transmittance_opaque',
+          })
+        );
+        currentRef = 'a_transmittance_opaque';
+      }
+    } else {
+      filterEl.appendChild(
+        createSvgElement(this.doc, 'feColorMatrix', {
+          in: currentRef,
+          type: 'matrix',
+          values: buildScaledSaturateOffsetMatrixValues(params.saturation, T, c0),
+          'color-interpolation-filters': srgbChildSpace,
+          result: 'a_direct_tonal',
+        })
+      );
+      currentRef = 'a_direct_tonal';
+    }
+
+    if (bloomActive) {
+      const directBloomLut = buildSoftBloomLutTableValues(
+        params.bloomStrength,
+        params.bloomThreshold,
+        params.linearLight
+      );
+      const directBloom = createSvgElement(this.doc, 'feComponentTransfer', {
+        in: currentRef,
+        result: 'a_bloom',
+      });
+      directBloom.appendChild(createSvgElement(this.doc, 'feFuncR', { type: 'table', tableValues: directBloomLut }));
+      directBloom.appendChild(createSvgElement(this.doc, 'feFuncG', { type: 'table', tableValues: directBloomLut }));
+      directBloom.appendChild(createSvgElement(this.doc, 'feFuncB', { type: 'table', tableValues: directBloomLut }));
+      directBloom.appendChild(createSvgElement(this.doc, 'feFuncA', { type: 'identity' }));
+      filterEl.appendChild(directBloom);
+      currentRef = 'a_bloom';
+    }
+
+    if (params.tintOpacity > 0.001) {
+      filterEl.appendChild(
+        createSvgElement(this.doc, 'feFlood', {
+          'flood-color': params.tintColor,
+          'flood-opacity': fmt(clamp(params.tintOpacity, 0, 1), 4),
+          'color-interpolation-filters': srgbChildSpace,
+          result: 'a_tint_flood',
+        })
+      );
+      filterEl.appendChild(
+        createSvgElement(this.doc, 'feComposite', {
+          in: 'a_tint_flood',
+          in2: currentRef,
+          operator: 'over',
+          'color-interpolation-filters': srgbChildSpace,
+          result: 'a_tinted',
+        })
+      );
+      currentRef = 'a_tinted';
+    }
+
+    let blueNoiseActive = false;
+    if (params.blueNoiseStrength > 0.0005) {
+      const noiseUrl = getBlueNoiseDataUrl(this.doc);
+      if (noiseUrl) {
+        blueNoiseActive = true;
+        const s = params.blueNoiseStrength;
+        filterEl.appendChild(
+          createSvgElement(this.doc, 'feImage', {
+            href: noiseUrl,
+            x: '0',
+            y: '0',
+            width: '64',
+            height: '64',
+            preserveAspectRatio: 'none',
+            'color-interpolation-filters': srgbChildSpace,
+            result: 'd_noise_tile',
+          })
+        );
+        filterEl.appendChild(
+          createSvgElement(this.doc, 'feTile', {
+            in: 'd_noise_tile',
+            'color-interpolation-filters': srgbChildSpace,
+            result: 'd_noise_tiled',
+          })
+        );
+        filterEl.appendChild(
+          createSvgElement(this.doc, 'feComposite', {
+            in: currentRef,
+            in2: 'd_noise_tiled',
+            operator: 'arithmetic',
+            k1: '0',
+            k2: '1',
+            k3: fmt(s, 5),
+            k4: fmt(-0.5 * s, 5),
+            'color-interpolation-filters': srgbChildSpace,
+            result: 'final_out',
+          })
+        );
+        currentRef = 'final_out';
+      }
+    }
+
+    if (filterEl.childNodes.length === 0) {
+      filterEl.appendChild(
+        createSvgElement(this.doc, 'feOffset', {
+          in: 'SourceGraphic',
+          dx: '0',
+          dy: '0',
+        })
+      );
+    }
+
+    return {
+      filterEl,
+      meta: {
+        quantizedWidth: 0,
+        quantizedHeight: 0,
+        displacementActive: false,
+        chromaticDispersionActive: false,
+        rimActive: false,
+        bloomActive,
+        blueNoiseActive,
+        usedSdfMaps: false,
+        cacheHit: false,
+      },
+    };
   }
 
   private acquirePoolEntry(
@@ -1295,6 +1912,7 @@ export class SvgGlassFilterEngine {
       const oldScope = this.scopes.get(record.treeScope);
       if (oldScope) {
         this.releasePoolEntry(record, oldScope);
+        this.releaseProxyEntry(record, oldScope);
         oldScope.surfaceCount = Math.max(0, oldScope.surfaceCount - 1);
         this.cleanupScopeIfEmpty(oldScope);
       }
@@ -1331,10 +1949,9 @@ export class SvgGlassFilterEngine {
         (shapeKind !== 'rect' || params.squircleExponent > 2.05);
 
       if (needsPathClip) {
-        // Clear circular border-radius so Chromium backdrop-filter never overhangs
-        // the superellipse / CSG silhouette; exact AA clipping runs inside <filter>
-        // (or directly via CSS clip-path when skipFilterSdfClip is enabled).
-        record.element.style.setProperty('border-radius', '0px');
+        if (record.element.style.getPropertyValue('border-radius') !== '0px') {
+          record.element.style.setProperty('border-radius', '0px');
+        }
         const pathData = buildShapeClipPathData(
           width,
           height,
@@ -1342,14 +1959,17 @@ export class SvgGlassFilterEngine {
           params.squircleExponent,
           record.options.shape
         );
-        record.element.style.setProperty('clip-path', `path("${pathData}")`);
+        const nextClip = `path("${pathData}")`;
+        if (record.element.style.getPropertyValue('clip-path') !== nextClip) {
+          record.element.style.setProperty('clip-path', nextClip);
+        }
         squircleClipActive = true;
         activeClipId = 'inline-path';
       } else {
-        record.element.style.setProperty(
-          'border-radius',
-          `${fmt(params.cornerRadius, 2)}px`
-        );
+        const nextRadius = `${fmt(params.cornerRadius, 2)}px`;
+        if (record.element.style.getPropertyValue('border-radius') !== nextRadius) {
+          record.element.style.setProperty('border-radius', nextRadius);
+        }
         restoreInlineProperty(
           record.element.style,
           'clip-path',
@@ -1373,11 +1993,11 @@ export class SvgGlassFilterEngine {
     if (record.options.applyOuterShadow) {
       if (params.outerShadowOpacity > 0.002) {
         const op = clamp(params.outerShadowOpacity, 0, 1);
-        record.element.style.setProperty(
-          'box-shadow',
-          `0 14px 36px rgba(0, 0, 0, ${fmt(op * 0.65, 3)}), 0 2px 10px rgba(0, 0, 0, ${fmt(op * 0.42, 3)})`
-        );
-      } else {
+        const nextShadow = `0 14px 36px rgba(0, 0, 0, ${fmt(op * 0.65, 3)}), 0 2px 10px rgba(0, 0, 0, ${fmt(op * 0.42, 3)})`;
+        if (record.element.style.getPropertyValue('box-shadow') !== nextShadow) {
+          record.element.style.setProperty('box-shadow', nextShadow);
+        }
+      } else if (record.element.style.getPropertyValue('box-shadow') !== 'none') {
         record.element.style.setProperty('box-shadow', 'none');
       }
     } else {
@@ -1388,28 +2008,37 @@ export class SvgGlassFilterEngine {
       );
     }
 
-    // 3. Anti-cull background safeguard for empty pure-glass overlays
-    record.element.style.setProperty('isolation', 'isolate');
-    const view = this.doc.defaultView;
-    let computedBg = '';
-    if (view && typeof view.getComputedStyle === 'function') {
-      try {
-        computedBg = view.getComputedStyle(record.element).backgroundColor;
-      } catch {
-        computedBg = '';
+    // 3. Anti-cull background safeguard for empty pure-glass overlays (checked once per surface
+    //    and skipped on data-apogee-glass-plate="1" whose CSS already sets 0.002 alpha).
+    if (record.element.style.getPropertyValue('isolation') !== 'isolate') {
+      record.element.style.setProperty('isolation', 'isolate');
+    }
+    if (!record.antiCullBgChecked) {
+      record.antiCullBgChecked = true;
+      if (record.element.getAttribute('data-apogee-glass-plate') !== '1') {
+        const view = this.doc.defaultView;
+        let computedBg = '';
+        if (view && typeof view.getComputedStyle === 'function') {
+          try {
+            computedBg = view.getComputedStyle(record.element).backgroundColor;
+          } catch {
+            computedBg = '';
+          }
+        }
+        if (!record.appliedAntiCullBg && isTransparentCssColor(computedBg)) {
+          record.element.style.setProperty(
+            'background-color',
+            'rgba(255, 255, 255, 0.002)'
+          );
+          record.appliedAntiCullBg = true;
+        }
       }
     }
-    if (!record.appliedAntiCullBg && isTransparentCssColor(computedBg)) {
-      record.element.style.setProperty(
-        'background-color',
-        'rgba(255, 255, 255, 0.002)'
-      );
-      record.appliedAntiCullBg = true;
-    }
 
-    // 4. Viewport culling or per-TreeScope ref-counted <filter> acquisition
+    // 4. Viewport culling, live-resize proxy fast-path, or per-TreeScope full <filter> acquisition
     let filterId = 'culled';
     let sharedRefCount = 0;
+    let proxyActive = false;
     let meta: BuiltFilterMetadata = {
       quantizedWidth: qW,
       quantizedHeight: qH,
@@ -1423,10 +2052,48 @@ export class SvgGlassFilterEngine {
     };
 
     if (record.culledByViewport) {
+      this.cancelResizeSettle(record);
+      record.liveResizeProxyActive = false;
       this.releasePoolEntry(record, scope);
+      this.releaseProxyEntry(record, scope);
+      record.element.removeAttribute('data-apogee-glass-resizing');
       record.element.style.setProperty('backdrop-filter', 'none');
       record.element.style.setProperty('-webkit-backdrop-filter', 'none');
+    } else if (record.liveResizeProxyActive && width >= 2 && height >= 2) {
+      this.releasePoolEntry(record, scope);
+      const prevProxy = record.activeProxyEntry;
+      const acquired = this.acquireResizeProxyEntry(scope, params);
+      if (prevProxy && prevProxy !== acquired.entry) {
+        prevProxy.refCount = Math.max(0, prevProxy.refCount - 1);
+        this.detachEntryIfUnused(prevProxy);
+        this.evictWarmProxyEntries(scope, MAX_RESIZE_PROXY_POOL_ENTRIES);
+      } else if (prevProxy === acquired.entry) {
+        acquired.entry.refCount = Math.max(1, acquired.entry.refCount - 1);
+      }
+      record.activeProxyEntry = acquired.entry;
+
+      proxyActive = true;
+      filterId = acquired.entry.filterId;
+      sharedRefCount = acquired.entry.refCount;
+      meta = {
+        ...acquired.entry.meta,
+        quantizedWidth: qW,
+        quantizedHeight: qH,
+        cacheHit: acquired.poolHit,
+      };
+
+      if (record.element.getAttribute('data-apogee-glass-resizing') !== '1') {
+        record.element.setAttribute('data-apogee-glass-resizing', '1');
+      }
+      const filterUrl = `url(#${filterId})`;
+      if (record.element.style.getPropertyValue('backdrop-filter') !== filterUrl) {
+        record.element.style.setProperty('backdrop-filter', filterUrl);
+        record.element.style.setProperty('-webkit-backdrop-filter', filterUrl);
+      }
     } else {
+      this.releaseProxyEntry(record, scope);
+      record.element.removeAttribute('data-apogee-glass-resizing');
+
       const prevEntry = record.activePoolEntry;
       const acquired = this.acquirePoolEntry(
         scope,
@@ -1437,12 +2104,16 @@ export class SvgGlassFilterEngine {
       );
       if (prevEntry && prevEntry !== acquired.entry) {
         prevEntry.refCount = Math.max(0, prevEntry.refCount - 1);
+        this.detachEntryIfUnused(prevEntry);
         this.evictWarmPoolEntries(scope, MAX_FILTER_POOL_ENTRIES);
       } else if (prevEntry === acquired.entry) {
         // Balance acquirePoolEntry increment when re-binding identical poolKey
         acquired.entry.refCount = Math.max(1, acquired.entry.refCount - 1);
       }
       record.activePoolEntry = acquired.entry;
+      if (width >= 2 && height >= 2) {
+        record.hasBuiltFullFilter = true;
+      }
 
       filterId = acquired.entry.filterId;
       sharedRefCount = acquired.entry.refCount;
@@ -1452,8 +2123,10 @@ export class SvgGlassFilterEngine {
       };
 
       const filterUrl = `url(#${filterId})`;
-      record.element.style.setProperty('backdrop-filter', filterUrl);
-      record.element.style.setProperty('-webkit-backdrop-filter', filterUrl);
+      if (record.element.style.getPropertyValue('backdrop-filter') !== filterUrl) {
+        record.element.style.setProperty('backdrop-filter', filterUrl);
+        record.element.style.setProperty('-webkit-backdrop-filter', filterUrl);
+      }
     }
 
     // 5. Sync 3D Virtual Point Light surface descriptor
@@ -1483,6 +2156,7 @@ export class SvgGlassFilterEngine {
       shapeKind,
       refractionMode: record.options.refractionMode,
       culledByViewport: record.culledByViewport,
+      liveResizeProxyActive: proxyActive,
       sharedFilterRefCount: sharedRefCount,
       linearRGB: params.linearLight,
       displacementActive: meta.displacementActive,
@@ -3080,10 +3754,17 @@ export class SvgGlassFilterEngine {
     }
     record.disposed = true;
     this.cancelPendingResize(record);
+    this.cancelResizeSettle(record);
+    record.liveResizeProxyActive = false;
+    record.externalLiveResizePinned = false;
 
-    if (record.resizeObserver) {
-      record.resizeObserver.disconnect();
-      record.resizeObserver = null;
+    if (record.observingResize && this.sharedResizeObserver) {
+      try {
+        this.sharedResizeObserver.unobserve(record.element);
+      } catch {
+        // Ignore already-detached element unobserve errors.
+      }
+      record.observingResize = false;
     }
 
     if (record.observingIntersection && this.intersectionObserver) {
@@ -3093,8 +3774,10 @@ export class SvgGlassFilterEngine {
 
     const scope = this.scopes.get(record.treeScope);
     this.releasePoolEntry(record, scope);
+    this.releaseProxyEntry(record, scope);
     this.pointLight.detachSurface(record.element);
 
+    record.element.removeAttribute('data-apogee-glass-resizing');
     const style = record.element.style;
     restoreInlineProperty(style, 'backdrop-filter', record.savedStyles.backdropFilter);
     restoreInlineProperty(

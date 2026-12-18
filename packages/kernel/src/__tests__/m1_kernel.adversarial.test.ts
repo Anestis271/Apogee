@@ -2863,3 +2863,183 @@ describe('Zero-Flash Popup Soft Glass & Fade Host Invariants (HostAdapter)', () 
     expect(closedFadeEls.has(childSubmenu)).toBe(false);
   });
 });
+
+describe('Decoupled Split Resize Targets (HostAdapter)', () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+    setViewportSize(1911, 1002);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  it('getRegionAResizeTargets() includes sidebar-split/.agy-sheet/titlebar/shell targets and STRICTLY EXCLUDES aux-pane-split children and Apogee-owned nodes', () => {
+    const shell = document.createElement('div');
+    shell.className = 'agy-shell';
+
+    const insetShell = document.createElement('div');
+    insetShell.className = 'agy-inset-shell';
+
+    const sidebarSplit = document.createElement('div');
+    sidebarSplit.setAttribute('data-testid', 'sidebar-split');
+
+    const leftPane = document.createElement('div');
+    const sidebarNav = document.createElement('nav');
+    sidebarNav.setAttribute('role', 'navigation');
+    sidebarNav.className = 'bg-sidebar';
+    leftPane.appendChild(sidebarNav);
+
+    const sidebarSash = document.createElement('div');
+    sidebarSash.className = 'sash-vertical';
+
+    const ownedInSidebarSplit = document.createElement('div');
+    ownedInSidebarSplit.setAttribute('data-apogee-owned', '1');
+
+    const sheet = document.createElement('div');
+    sheet.className = 'agy-sheet';
+
+    const titlebar = document.createElement('div');
+    titlebar.setAttribute('data-main-content-header', 'true');
+
+    const mainBody = document.createElement('div');
+    mainBody.setAttribute('data-main-content-body', 'true');
+
+    const auxSplit = document.createElement('div');
+    auxSplit.setAttribute('data-testid', 'aux-pane-split');
+    const auxMain = document.createElement('div');
+    const auxSash = document.createElement('div');
+    const auxRight = document.createElement('aside');
+    const ownedInAux = document.createElement('div');
+    ownedInAux.setAttribute('data-apogee-owned', '1');
+    auxSplit.append(auxMain, auxSash, auxRight, ownedInAux);
+
+    mainBody.appendChild(auxSplit);
+    sheet.append(titlebar, mainBody);
+    sidebarSplit.append(leftPane, sidebarSash, sheet);
+    insetShell.append(sidebarSplit, ownedInSidebarSplit);
+    shell.appendChild(insetShell);
+    document.body.appendChild(shell);
+
+    const adapter = new HostAdapter(document);
+    const regionATargets = adapter.getRegionAResizeTargets();
+
+    // Must be deduplicated
+    expect(regionATargets.length).toBe(new Set(regionATargets).size);
+
+    // Must include sidebar-split panes, .agy-sheet, titlebar, and shell targets
+    expect(regionATargets).toContain(leftPane);
+    expect(regionATargets).toContain(sheet);
+    expect(regionATargets).toContain(titlebar);
+    expect(regionATargets.some((el) => el === shell || el === insetShell)).toBe(true);
+
+    // Must STRICTLY EXCLUDE aux-pane-split and ALL of its children
+    expect(regionATargets).not.toContain(auxSplit);
+    expect(regionATargets).not.toContain(auxMain);
+    expect(regionATargets).not.toContain(auxSash);
+    expect(regionATargets).not.toContain(auxRight);
+
+    // Must STRICTLY EXCLUDE Apogee-owned elements
+    expect(regionATargets).not.toContain(ownedInSidebarSplit);
+    expect(regionATargets).not.toContain(ownedInAux);
+  });
+
+  it('getAuxSplitResizeTargets() returns ONLY deduplicated aux-pane-split pane children (excluding owned/SVG traps) and returns [] when absent or owned', () => {
+    const adapter = new HostAdapter(document);
+
+    // Empty DOM -> []
+    expect(adapter.getAuxSplitResizeTargets()).toEqual([]);
+
+    // Sidebar-split present WITHOUT aux-pane-split -> still []
+    const sidebarSplit = document.createElement('div');
+    sidebarSplit.setAttribute('data-testid', 'sidebar-split');
+    const leftPane = document.createElement('div');
+    const sheet = document.createElement('div');
+    sheet.className = 'agy-sheet';
+    sidebarSplit.append(leftPane, sheet);
+    document.body.appendChild(sidebarSplit);
+    expect(adapter.getAuxSplitResizeTargets()).toEqual([]);
+
+    // Add real aux-pane-split with [auxLeft, auxSash, auxRight]
+    const auxSplit = document.createElement('div');
+    auxSplit.setAttribute('data-testid', 'aux-pane-split');
+    const auxLeft = document.createElement('div');
+    const auxSash = document.createElement('div');
+    const auxRight = document.createElement('aside');
+    auxSplit.append(auxLeft, auxSash, auxRight);
+    sheet.appendChild(auxSplit);
+
+    // Secondary aux-pane-split with owned trap + SVG trap as boundary children -> both excluded!
+    const trapAuxSplit = document.createElement('div');
+    trapAuxSplit.setAttribute('data-testid', 'aux-pane-split');
+    const ownedChild = document.createElement('div');
+    ownedChild.setAttribute('data-apogee-owned', '1');
+    const svgChild = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    trapAuxSplit.append(ownedChild, svgChild);
+    sheet.appendChild(trapAuxSplit);
+
+    // Owned aux-pane-split container trap -> its children MUST be ignored
+    const ownedContainer = document.createElement('div');
+    ownedContainer.setAttribute('data-apogee-owned', '1');
+    const ownedAuxSplit = document.createElement('div');
+    ownedAuxSplit.setAttribute('data-testid', 'aux-pane-split');
+    const ownedAuxChild = document.createElement('div');
+    ownedAuxSplit.appendChild(ownedAuxChild);
+    ownedContainer.appendChild(ownedAuxSplit);
+    document.body.appendChild(ownedContainer);
+
+    const auxTargets = adapter.getAuxSplitResizeTargets();
+    expect(auxTargets).toEqual([auxLeft, auxRight]);
+    expect(auxTargets.length).toBe(new Set(auxTargets).size);
+    expect(auxTargets).not.toContain(leftPane);
+    expect(auxTargets).not.toContain(sheet);
+    expect(auxTargets).not.toContain(ownedChild);
+    expect(auxTargets).not.toContain(ownedAuxChild);
+    expect(auxTargets).not.toContain(svgChild as unknown as HTMLElement);
+
+    // Remove real aux-pane-split (leaving only trap splits) -> returns [] cleanly
+    auxSplit.remove();
+    expect(adapter.getAuxSplitResizeTargets()).toEqual([]);
+  });
+
+  it('getLayoutResizeTargets() returns the exact deduplicated union of getRegionAResizeTargets() and getAuxSplitResizeTargets()', () => {
+    const shell = document.createElement('div');
+    shell.className = 'agy-shell';
+    const insetShell = document.createElement('div');
+    insetShell.className = 'agy-inset-shell';
+    const sidebarSplit = document.createElement('div');
+    sidebarSplit.setAttribute('data-testid', 'sidebar-split');
+    const leftPane = document.createElement('div');
+    const sheet = document.createElement('div');
+    sheet.className = 'agy-sheet';
+    const titlebar = document.createElement('div');
+    titlebar.setAttribute('data-main-content-header', 'true');
+    const auxSplit = document.createElement('div');
+    auxSplit.setAttribute('data-testid', 'aux-pane-split');
+    const auxMain = document.createElement('div');
+    const auxSide = document.createElement('aside');
+    auxSplit.append(auxMain, auxSide);
+    sheet.append(titlebar, auxSplit);
+    sidebarSplit.append(leftPane, sheet);
+    insetShell.appendChild(sidebarSplit);
+    shell.appendChild(insetShell);
+    document.body.appendChild(shell);
+
+    const adapter = new HostAdapter(document);
+    const regionA = adapter.getRegionAResizeTargets();
+    const aux = adapter.getAuxSplitResizeTargets();
+    const union = adapter.getLayoutResizeTargets();
+
+    // Disjointness between Region A targets and Aux split targets
+    const regionASet = new Set(regionA);
+    for (const el of aux) {
+      expect(regionASet.has(el)).toBe(false);
+    }
+
+    // Exact deduplicated union
+    const expectedUnion = new Set([...regionA, ...aux]);
+    expect(union.length).toBe(expectedUnion.size);
+    expect(new Set(union)).toEqual(expectedUnion);
+  });
+});

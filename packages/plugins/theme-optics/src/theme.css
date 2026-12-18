@@ -352,6 +352,28 @@
   background-color: rgba(255, 255, 255, 0.002);
 }
 
+/* Subtle specular contour continuity during 180 FPS zero-PNG live-resize proxy transitions */
+[data-apogee-glass-plate='1'][data-apogee-glass-resizing='1'] {
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.13),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
+}
+
+/* SmoothHeight composer-flex clipping: keeps bottom footer anchored while editor glides smoothly */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='composer'][data-apogee-smooth-height='1'][data-apogee-smooth-height-mode='composer-flex']
+  > :not([data-apogee-owned='1']):not(:last-child) {
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='composer'][data-apogee-smooth-height='1'][data-apogee-smooth-height-mode='composer-flex']
+  > :last-child:not([data-apogee-owned='1']) {
+  flex-shrink: 0 !important;
+}
+
 /*
  * Backdrop-Root-Free Popup Enter / Exit Fade Forwarding:
  * Any ancestor with `opacity < 1` or `will-change: opacity` establishes a Chromium Backdrop Root,

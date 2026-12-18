@@ -10,7 +10,9 @@ import {
   POINT_LIGHT_PRESETS,
   SOFT_GLASS_PRESETS,
   SdfMapCache,
+  SmoothHeightController,
   SvgGlassFilterEngine,
+  attachSmoothHeight,
   clearSoftGlassModuleCaches,
   computeEffectiveBevelWidth,
   computeEffectiveRimLensing,
@@ -30,6 +32,9 @@ import {
   serializeShapeKey,
   type ResolvedOpenEdges,
   type SdfMaskTileResult,
+  type SmoothHeightClipMode,
+  type SmoothHeightHandle,
+  type SmoothHeightOptions,
   type SoftGlassOpenEdges,
   type SoftGlassPointLightLayer,
   type SoftGlassShape,
@@ -10968,5 +10973,1686 @@ describe('Adversarial: Under-Content Native-Stacking Point Light Architecture (r
     } finally {
       svgEngine.dispose();
     }
+  });
+});
+
+interface ControlledMockAnimation {
+  readonly element: HTMLElement;
+  readonly keyframes: Keyframe[];
+  readonly options: KeyframeAnimationOptions | number | undefined;
+  readonly animation: Animation;
+  cancelled: boolean;
+  finished: boolean;
+  triggerFinish(): void;
+  triggerCancel(): void;
+}
+
+interface ControlledResizeObserverHarness {
+  readonly constructedCount: () => number;
+  readonly disconnectCount: () => number;
+  readonly activeInstances: () => number;
+  readonly isObserved: (el: Element) => boolean;
+  readonly observedCount: () => number;
+  trigger(
+    el: Element,
+    dims?: {
+      borderBoxWidth?: number;
+      borderBoxHeight?: number;
+      contentWidth?: number;
+      contentHeight?: number;
+      omitBorderBoxSize?: boolean;
+    }
+  ): void;
+  restore(): void;
+}
+
+function installControlledResizeObserver(): ControlledResizeObserverHarness {
+  const origRO = globalThis.ResizeObserver;
+  const origWinRO = window.ResizeObserver;
+  let constructed = 0;
+  let disconnects = 0;
+  const instances = new Set<MockRO>();
+
+  class MockRO implements ResizeObserver {
+    readonly cb: ResizeObserverCallback;
+    readonly observed = new Set<Element>();
+    disconnected = false;
+
+    constructor(cb: ResizeObserverCallback) {
+      this.cb = cb;
+      constructed += 1;
+      instances.add(this);
+    }
+
+    observe(target: Element): void {
+      this.observed.add(target);
+    }
+
+    unobserve(target: Element): void {
+      this.observed.delete(target);
+    }
+
+    disconnect(): void {
+      if (!this.disconnected) {
+        this.disconnected = true;
+        disconnects += 1;
+      }
+      this.observed.clear();
+      instances.delete(this);
+    }
+  }
+
+  globalThis.ResizeObserver = MockRO as unknown as typeof ResizeObserver;
+  (window as unknown as Record<string, unknown>).ResizeObserver = MockRO;
+
+  return {
+    constructedCount: () => constructed,
+    disconnectCount: () => disconnects,
+    activeInstances: () => instances.size,
+    isObserved: (el: Element) => {
+      for (const inst of instances) {
+        if (inst.observed.has(el)) return true;
+      }
+      return false;
+    },
+    observedCount: () => {
+      let total = 0;
+      for (const inst of instances) total += inst.observed.size;
+      return total;
+    },
+    trigger(el, dims) {
+      const rect = el.getBoundingClientRect();
+      const bw = dims?.borderBoxWidth ?? rect.width;
+      const bh = dims?.borderBoxHeight ?? rect.height;
+      const cw = dims?.contentWidth ?? bw;
+      const ch = dims?.contentHeight ?? bh;
+      const entry = {
+        target: el,
+        borderBoxSize: dims?.omitBorderBoxSize
+          ? undefined
+          : [{ inlineSize: bw, blockSize: bh }],
+        contentBoxSize: [{ inlineSize: cw, blockSize: ch }],
+        contentRect: {
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          width: cw,
+          height: ch,
+          right: cw,
+          bottom: ch,
+          toJSON: () => ({}),
+        },
+      } as unknown as ResizeObserverEntry;
+
+      for (const inst of Array.from(instances)) {
+        if (inst.observed.has(el)) {
+          inst.cb([entry], inst as unknown as ResizeObserver);
+        }
+      }
+    },
+    restore() {
+      instances.clear();
+      globalThis.ResizeObserver = origRO;
+      (window as unknown as Record<string, unknown>).ResizeObserver = origWinRO;
+    },
+  };
+}
+
+interface ControlledIntersectionObserverHarness {
+  readonly constructedCount: () => number;
+  readonly isObserved: (el: Element) => boolean;
+  setIntersecting(el: Element, isIntersecting: boolean): void;
+  restore(): void;
+}
+
+function installControlledIntersectionObserver(): ControlledIntersectionObserverHarness {
+  const origIO = globalThis.IntersectionObserver;
+  const origWinIO = window.IntersectionObserver;
+  let constructed = 0;
+  const instances = new Set<MockIO>();
+
+  class MockIO implements IntersectionObserver {
+    readonly root = null;
+    readonly rootMargin = '';
+    readonly thresholds = [0];
+    readonly cb: IntersectionObserverCallback;
+    readonly observed = new Set<Element>();
+
+    constructor(cb: IntersectionObserverCallback) {
+      this.cb = cb;
+      constructed += 1;
+      instances.add(this);
+    }
+
+    observe(target: Element): void {
+      this.observed.add(target);
+    }
+
+    unobserve(target: Element): void {
+      this.observed.delete(target);
+    }
+
+    disconnect(): void {
+      this.observed.clear();
+      instances.delete(this);
+    }
+
+    takeRecords(): IntersectionObserverEntry[] {
+      return [];
+    }
+  }
+
+  globalThis.IntersectionObserver = MockIO as unknown as typeof IntersectionObserver;
+  (window as unknown as Record<string, unknown>).IntersectionObserver = MockIO;
+
+  return {
+    constructedCount: () => constructed,
+    isObserved: (el: Element) => {
+      for (const inst of instances) {
+        if (inst.observed.has(el)) return true;
+      }
+      return false;
+    },
+    setIntersecting(el, isIntersecting) {
+      const entry = {
+        target: el,
+        isIntersecting,
+        intersectionRatio: isIntersecting ? 1 : 0,
+        boundingClientRect: el.getBoundingClientRect(),
+        intersectionRect: el.getBoundingClientRect(),
+        rootBounds: null,
+        time: performance.now(),
+      } as unknown as IntersectionObserverEntry;
+      for (const inst of Array.from(instances)) {
+        if (inst.observed.has(el)) {
+          inst.cb([entry], inst as unknown as IntersectionObserver);
+        }
+      }
+    },
+    restore() {
+      instances.clear();
+      globalThis.IntersectionObserver = origIO;
+      (window as unknown as Record<string, unknown>).IntersectionObserver = origWinIO;
+    },
+  };
+}
+
+interface ManualRafHarness {
+  readonly pendingCount: () => number;
+  flushOne(nowMs?: number): number;
+  flushAll(maxSteps?: number, stepMs?: number): number;
+  restore(): void;
+}
+
+function installSoftGlassManualRaf(): ManualRafHarness {
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCaf = globalThis.cancelAnimationFrame;
+  const origWinRaf = window.requestAnimationFrame;
+  const origWinCaf = window.cancelAnimationFrame;
+
+  let nextId = 1;
+  let now = 1000;
+  const queue = new Map<number, FrameRequestCallback>();
+
+  const rafImpl = ((cb: FrameRequestCallback) => {
+    const id = nextId++;
+    queue.set(id, cb);
+    return id;
+  }) as typeof requestAnimationFrame;
+
+  const cafImpl = ((id: number) => {
+    queue.delete(id);
+  }) as typeof cancelAnimationFrame;
+
+  globalThis.requestAnimationFrame = rafImpl;
+  globalThis.cancelAnimationFrame = cafImpl;
+  window.requestAnimationFrame = rafImpl;
+  window.cancelAnimationFrame = cafImpl;
+
+  const flushOne = (nowMs?: number): number => {
+    if (queue.size === 0) return 0;
+    now = nowMs ?? now + 16;
+    const batch = Array.from(queue.entries());
+    queue.clear();
+    for (const [, cb] of batch) {
+      cb(now);
+    }
+    return batch.length;
+  };
+
+  return {
+    pendingCount: () => queue.size,
+    flushOne,
+    flushAll(maxSteps = 16, stepMs = 16) {
+      let total = 0;
+      for (let i = 0; i < maxSteps && queue.size > 0; i += 1) {
+        total += flushOne(now + stepMs);
+      }
+      return total;
+    },
+    restore() {
+      queue.clear();
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCaf;
+      window.requestAnimationFrame = origWinRaf;
+      window.cancelAnimationFrame = origWinCaf;
+    },
+  };
+}
+
+interface WaapiMockHarness {
+  readonly calls: ControlledMockAnimation[];
+  readonly attemptCount: () => number;
+  mode: 'normal' | 'missing' | 'throws';
+  throwOnAttemptIndex: number | null;
+  onCancel?: (rec: ControlledMockAnimation) => void;
+  restore(): void;
+}
+
+function installWaapiMock(): WaapiMockHarness {
+  const origDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'animate');
+  const calls: ControlledMockAnimation[] = [];
+  let callCounter = 0;
+
+  const harness: WaapiMockHarness = {
+    calls,
+    attemptCount: () => callCounter,
+    mode: 'normal',
+    throwOnAttemptIndex: null,
+    restore() {
+      if (origDesc) {
+        Object.defineProperty(Element.prototype, 'animate', origDesc);
+      } else {
+        delete (Element.prototype as unknown as Record<string, unknown>).animate;
+      }
+    },
+  };
+
+  const animateImpl = function (
+    this: HTMLElement,
+    keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
+    options?: number | KeyframeAnimationOptions
+  ): Animation {
+    const idx = callCounter++;
+    if (harness.mode === 'throws' || harness.throwOnAttemptIndex === idx) {
+      throw new Error('Mock WAAPI animate() failure');
+    }
+    const kfArray = Array.isArray(keyframes) ? keyframes : [];
+    const animObj: {
+      playState: string;
+      onfinish: ((ev: AnimationPlaybackEvent) => void) | null;
+      oncancel: ((ev: AnimationPlaybackEvent) => void) | null;
+      cancel: () => void;
+      finish: () => void;
+    } = {
+      playState: 'running',
+      onfinish: null,
+      oncancel: null,
+      cancel() {
+        if (rec.cancelled) return;
+        rec.cancelled = true;
+        animObj.playState = 'idle';
+        harness.onCancel?.(rec);
+        const cb = animObj.oncancel;
+        if (typeof cb === 'function') {
+          cb({} as AnimationPlaybackEvent);
+        }
+      },
+      finish() {
+        if (rec.finished || rec.cancelled) return;
+        rec.finished = true;
+        animObj.playState = 'finished';
+        const cb = animObj.onfinish;
+        if (typeof cb === 'function') {
+          cb({} as AnimationPlaybackEvent);
+        }
+      },
+    };
+
+    const rec: ControlledMockAnimation = {
+      element: this,
+      keyframes: kfArray,
+      options,
+      animation: animObj as unknown as Animation,
+      cancelled: false,
+      finished: false,
+      triggerFinish() {
+        animObj.finish();
+      },
+      triggerCancel() {
+        animObj.cancel();
+      },
+    };
+    calls.push(rec);
+    return rec.animation;
+  };
+
+  Object.defineProperty(Element.prototype, 'animate', {
+    configurable: true,
+    get() {
+      return harness.mode === 'missing' ? undefined : animateImpl;
+    },
+  });
+
+  return harness;
+}
+
+function mockLayoutBox(
+  el: HTMLElement,
+  dims: {
+    width: number;
+    height: number;
+    rectWidth?: number;
+    rectHeight?: number;
+    top?: number;
+    left?: number;
+  }
+): void {
+  Object.defineProperty(el, 'offsetWidth', { configurable: true, get: () => dims.width });
+  Object.defineProperty(el, 'offsetHeight', { configurable: true, get: () => dims.height });
+  mockRect(el, {
+    top: dims.top ?? 0,
+    left: dims.left ?? 0,
+    width: dims.rectWidth ?? dims.width,
+    height: dims.rectHeight ?? dims.height,
+  });
+}
+
+describe('Adversarial: SmoothHeightController / attachSmoothHeight Invariants', () => {
+  let ro: ControlledResizeObserverHarness | null = null;
+  let waapi: WaapiMockHarness | null = null;
+  let raf: ManualRafHarness | null = null;
+  let origMO: typeof MutationObserver | undefined;
+  let moInstantiations = 0;
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1440, 900);
+    ro = installControlledResizeObserver();
+    waapi = installWaapiMock();
+    raf = installSoftGlassManualRaf();
+    moInstantiations = 0;
+    origMO = globalThis.MutationObserver;
+    const RealMO = origMO;
+    globalThis.MutationObserver = class GuardedMutationObserver {
+      constructor(cb: MutationCallback) {
+        moInstantiations += 1;
+        return new RealMO(cb) as unknown as GuardedMutationObserver;
+      }
+    } as unknown as typeof MutationObserver;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (origMO) {
+      globalThis.MutationObserver = origMO;
+    }
+    raf?.restore();
+    raf = null;
+    waapi?.restore();
+    waapi = null;
+    ro?.restore();
+    ro = null;
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it('uses zero MutationObserver, shares a single per-Document ResizeObserver across attached elements, and disconnects it cleanly on last dispose', () => {
+    const els = Array.from({ length: 4 }, () => {
+      const el = document.createElement('div');
+      mockLayoutBox(el, { width: 420, height: 80 });
+      document.body.appendChild(el);
+      return el;
+    });
+
+    const handles: SmoothHeightHandle[] = [
+      attachSmoothHeight(els[0]),
+      new SmoothHeightController(els[1]),
+      attachSmoothHeight(els[2], { clipMode: 'composer-flex' }),
+      attachSmoothHeight(els[3], { clipMode: 'none' }),
+    ];
+
+    expect(moInstantiations).toBe(0);
+    expect(ro!.constructedCount()).toBe(1);
+    expect(ro!.activeInstances()).toBe(1);
+    for (const el of els) {
+      expect(ro!.isObserved(el)).toBe(true);
+    }
+
+    // Disposing first 3 handles keeps shared observer alive for els[3]
+    handles[0].dispose();
+    handles[1].dispose();
+    handles[2].dispose();
+    expect(ro!.disconnectCount()).toBe(0);
+    expect(ro!.activeInstances()).toBe(1);
+    expect(ro!.isObserved(els[3])).toBe(true);
+
+    // Remaining element still animates on height change
+    mockLayoutBox(els[3], { width: 420, height: 140 });
+    ro!.trigger(els[3], { borderBoxWidth: 420, borderBoxHeight: 140 });
+    expect(handles[3].isAnimating()).toBe(true);
+    expect(waapi!.calls).toHaveLength(1);
+
+    // Disposing the last handle disconnects the shared per-Document ResizeObserver
+    handles[3].dispose();
+    expect(ro!.disconnectCount()).toBe(1);
+    expect(ro!.activeInstances()).toBe(0);
+    expect(ro!.observedCount()).toBe(0);
+    expect(moInstantiations).toBe(0);
+
+    // Re-attaching in the same document creates a fresh shared observer and disposes cleanly
+    const freshEl = document.createElement('div');
+    mockLayoutBox(freshEl, { width: 300, height: 100 });
+    document.body.appendChild(freshEl);
+    const freshHandle = attachSmoothHeight(freshEl);
+    expect(ro!.constructedCount()).toBe(2);
+    expect(ro!.activeInstances()).toBe(1);
+    freshHandle.dispose();
+    expect(ro!.disconnectCount()).toBe(2);
+    expect(ro!.activeInstances()).toBe(0);
+    expect(moInstantiations).toBe(0);
+  });
+
+  it('never animates on initial mount or first valid seed, animates width-invariant >=4px height changes with default 190ms expo-out, restores inline overflow/priority verbatim, and leaves zero height residue', () => {
+    const stateEvents: boolean[] = [];
+
+    // Element 1: prior inline overflow 'auto' (normal priority), default clipMode ('overflow-clip')
+    const elAuto = document.createElement('div');
+    elAuto.style.overflow = 'auto';
+    mockLayoutBox(elAuto, { width: 480, height: 80 });
+    document.body.appendChild(elAuto);
+
+    // Element 2: prior inline overflow 'scroll !important'
+    const elImportant = document.createElement('div');
+    elImportant.style.setProperty('overflow', 'scroll', 'important');
+    mockLayoutBox(elImportant, { width: 320, height: 120 });
+    document.body.appendChild(elImportant);
+
+    // Element 3: empty inline overflow, unseeded at mount (0x0)
+    const elDelayedSeed = document.createElement('div');
+    mockLayoutBox(elDelayedSeed, { width: 0, height: 0 });
+    document.body.appendChild(elDelayedSeed);
+
+    // Element 4 & 5: 'composer-flex' and 'none' modes must NOT clobber inline overflow
+    const elComposer = document.createElement('div');
+    elComposer.style.overflow = 'visible';
+    mockLayoutBox(elComposer, { width: 640, height: 84 });
+    document.body.appendChild(elComposer);
+
+    const elNone = document.createElement('div');
+    elNone.style.overflow = 'visible';
+    mockLayoutBox(elNone, { width: 300, height: 200 });
+    document.body.appendChild(elNone);
+
+    const composerMode: SmoothHeightClipMode = 'composer-flex';
+    const noneMode: SmoothHeightClipMode = 'none';
+    const autoOpts: SmoothHeightOptions = {
+      onAnimationStateChange: (a) => stateEvents.push(a),
+    };
+    const hAuto = attachSmoothHeight(elAuto, autoOpts);
+    const hImp = attachSmoothHeight(elImportant);
+    const hDelayed = attachSmoothHeight(elDelayedSeed);
+    const hComp = attachSmoothHeight(elComposer, { clipMode: composerMode });
+    const hNone = attachSmoothHeight(elNone, { clipMode: noneMode });
+
+    try {
+      // Initial mount MUST NEVER animate
+      expect(waapi!.calls).toHaveLength(0);
+      expect(stateEvents).toEqual([]);
+      for (const h of [hAuto, hImp, hDelayed, hComp, hNone]) {
+        expect(h.isAnimating()).toBe(false);
+        expect(h.element.getAttribute('data-apogee-smooth-height')).toBeNull();
+        expect(h.element.style.height).toBe('');
+      }
+
+      // First RO matching initial seed or seeding a previously 0x0 element MUST NOT animate
+      ro!.trigger(elAuto, { borderBoxWidth: 480, borderBoxHeight: 80 });
+      mockLayoutBox(elDelayedSeed, { width: 300, height: 90 });
+      ro!.trigger(elDelayedSeed, { borderBoxWidth: 300, borderBoxHeight: 90 });
+      expect(waapi!.calls).toHaveLength(0);
+      expect(hDelayed.isAnimating()).toBe(false);
+
+      // Discrete height growth on elAuto: 80 -> 148 (+68px)
+      mockLayoutBox(elAuto, { width: 480, height: 148 });
+      ro!.trigger(elAuto, { borderBoxWidth: 480, borderBoxHeight: 148 });
+
+      expect(hAuto.isAnimating()).toBe(true);
+      expect(stateEvents).toEqual([true]);
+      expect(waapi!.calls).toHaveLength(1);
+      expect(waapi!.calls[0].keyframes).toEqual([{ height: '80px' }, { height: '148px' }]);
+      expect(waapi!.calls[0].options).toEqual({
+        duration: 190,
+        easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+      });
+      expect(elAuto.getAttribute('data-apogee-smooth-height')).toBe('1');
+      expect(elAuto.getAttribute('data-apogee-smooth-height-mode')).toBe('overflow-clip');
+      expect(elAuto.style.getPropertyValue('overflow')).toBe('clip');
+      expect(elAuto.style.getPropertyPriority('overflow')).toBe('important');
+      expect(elAuto.style.height).toBe('');
+
+      // Finish elAuto animation -> restores prior overflow verbatim, zero height residue
+      waapi!.calls[0].triggerFinish();
+      expect(hAuto.isAnimating()).toBe(false);
+      expect(stateEvents).toEqual([true, false]);
+      expect(elAuto.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(elAuto.getAttribute('data-apogee-smooth-height-mode')).toBeNull();
+      expect(elAuto.style.getPropertyValue('overflow')).toBe('auto');
+      expect(elAuto.style.getPropertyPriority('overflow')).toBe('');
+      expect(elAuto.style.height).toBe('');
+
+      // Discrete height shrink on elImportant: 120 -> 72 (-48px)
+      mockLayoutBox(elImportant, { width: 320, height: 72 });
+      ro!.trigger(elImportant, { borderBoxWidth: 320, borderBoxHeight: 72 });
+      expect(hImp.isAnimating()).toBe(true);
+      expect(elImportant.style.getPropertyValue('overflow')).toBe('clip');
+      waapi!.calls[1].triggerFinish();
+      expect(elImportant.style.getPropertyValue('overflow')).toBe('scroll');
+      expect(elImportant.style.getPropertyPriority('overflow')).toBe('important');
+      expect(elImportant.style.height).toBe('');
+
+      // Delayed-seed element now animates on second RO (90 -> 130), and restores empty overflow
+      mockLayoutBox(elDelayedSeed, { width: 300, height: 130 });
+      ro!.trigger(elDelayedSeed, { borderBoxWidth: 300, borderBoxHeight: 130 });
+      expect(hDelayed.isAnimating()).toBe(true);
+      expect(elDelayedSeed.style.getPropertyValue('overflow')).toBe('clip');
+      waapi!.calls[2].triggerFinish();
+      expect(elDelayedSeed.style.getPropertyValue('overflow')).toBe('');
+      expect(elDelayedSeed.style.height).toBe('');
+
+      // 'composer-flex' and 'none' set mode attribute without touching inline overflow
+      mockLayoutBox(elComposer, { width: 640, height: 124 });
+      ro!.trigger(elComposer, { borderBoxWidth: 640, borderBoxHeight: 124 });
+      expect(elComposer.getAttribute('data-apogee-smooth-height')).toBe('1');
+      expect(elComposer.getAttribute('data-apogee-smooth-height-mode')).toBe('composer-flex');
+      expect(elComposer.style.overflow).toBe('visible');
+      waapi!.calls[3].triggerFinish();
+      expect(elComposer.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(elComposer.style.height).toBe('');
+
+      mockLayoutBox(elNone, { width: 300, height: 260 });
+      ro!.trigger(elNone, { borderBoxWidth: 300, borderBoxHeight: 260 });
+      expect(elNone.getAttribute('data-apogee-smooth-height')).toBe('1');
+      expect(elNone.getAttribute('data-apogee-smooth-height-mode')).toBe('none');
+      expect(elNone.style.overflow).toBe('visible');
+      waapi!.calls[4].triggerFinish();
+      expect(elNone.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(elNone.style.height).toBe('');
+    } finally {
+      hAuto.dispose();
+      hImp.dispose();
+      hDelayed.dispose();
+      hComp.dispose();
+      hNone.dispose();
+    }
+  });
+
+  it('ignores sub-threshold deltas (< minDeltaPx), 0px collapse, and NaN/non-positive dimensions, and cancels cleanly on mid-flight 0px collapse', () => {
+    const stateEvents: boolean[] = [];
+    const el = document.createElement('div');
+    el.style.overflow = 'auto';
+    mockLayoutBox(el, { width: 400, height: 100 });
+    document.body.appendChild(el);
+
+    const handle = attachSmoothHeight(el, {
+      onAnimationStateChange: (a) => stateEvents.push(a),
+    });
+
+    try {
+      // Sub-threshold deltas (< 4px): +1px, +3.5px, -2px -> zero animations
+      mockLayoutBox(el, { width: 400, height: 101 });
+      ro!.trigger(el, { borderBoxWidth: 400, borderBoxHeight: 101 });
+      mockLayoutBox(el, { width: 400, height: 104.5 });
+      ro!.trigger(el, { borderBoxWidth: 400, borderBoxHeight: 104.5 });
+      mockLayoutBox(el, { width: 400, height: 102.5 });
+      ro!.trigger(el, { borderBoxWidth: 400, borderBoxHeight: 102.5 });
+      expect(waapi!.calls).toHaveLength(0);
+      expect(handle.isAnimating()).toBe(false);
+
+      // NaN / Infinity / negative / 0px dimensions -> zero animations
+      for (const bad of [
+        { w: 400, h: Number.NaN },
+        { w: Number.NaN, h: 180 },
+        { w: 400, h: Number.POSITIVE_INFINITY },
+        { w: 400, h: -20 },
+        { w: 400, h: 0 },
+        { w: 0, h: 0 },
+      ]) {
+        mockLayoutBox(el, { width: Number.isFinite(bad.w) ? bad.w : 0, height: Number.isFinite(bad.h) ? bad.h : 0 });
+        ro!.trigger(el, { borderBoxWidth: bad.w, borderBoxHeight: bad.h });
+      }
+      expect(waapi!.calls).toHaveLength(0);
+      expect(handle.isAnimating()).toBe(false);
+
+      // Re-seed after 0px collapse -> first valid size seeds without animating, second animates
+      mockLayoutBox(el, { width: 400, height: 100 });
+      ro!.trigger(el, { borderBoxWidth: 400, borderBoxHeight: 100 });
+      expect(waapi!.calls).toHaveLength(0);
+
+      mockLayoutBox(el, { width: 400, height: 160 });
+      ro!.trigger(el, { borderBoxWidth: 400, borderBoxHeight: 160 });
+      expect(waapi!.calls).toHaveLength(1);
+      expect(handle.isAnimating()).toBe(true);
+      expect(stateEvents).toEqual([true]);
+
+      // Mid-flight collapse to 0px cancels active animation and restores overflow/attributes cleanly
+      mockLayoutBox(el, { width: 0, height: 0 });
+      ro!.trigger(el, { borderBoxWidth: 0, borderBoxHeight: 0 });
+      expect(handle.isAnimating()).toBe(false);
+      expect(waapi!.calls[0].cancelled).toBe(true);
+      expect(el.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(el.style.overflow).toBe('auto');
+      expect(stateEvents).toEqual([true, false]);
+    } finally {
+      handle.dispose();
+    }
+
+    // Custom minDeltaPx (12px): 11px ignored, 12px animates
+    const elCustom = document.createElement('div');
+    mockLayoutBox(elCustom, { width: 300, height: 100 });
+    document.body.appendChild(elCustom);
+    const hCustom = attachSmoothHeight(elCustom, { minDeltaPx: 12 });
+    try {
+      mockLayoutBox(elCustom, { width: 300, height: 111 });
+      ro!.trigger(elCustom, { borderBoxWidth: 300, borderBoxHeight: 111 });
+      expect(waapi!.calls).toHaveLength(1);
+
+      mockLayoutBox(elCustom, { width: 300, height: 123 });
+      ro!.trigger(elCustom, { borderBoxWidth: 300, borderBoxHeight: 123 });
+      expect(waapi!.calls).toHaveLength(2);
+      expect(hCustom.isAnimating()).toBe(true);
+    } finally {
+      hCustom.dispose();
+    }
+  });
+
+  it('bypasses height animation on simultaneous width change (> maxWidthDeltaPx) and immediately cancels any running animation on mid-flight sash drag', () => {
+    const stateEvents: boolean[] = [];
+    const el = document.createElement('div');
+    el.style.overflow = 'auto';
+    mockLayoutBox(el, { width: 500, height: 100 });
+    document.body.appendChild(el);
+
+    const handle = attachSmoothHeight(el, {
+      onAnimationStateChange: (a) => stateEvents.push(a),
+    });
+
+    try {
+      // Simultaneous width change (500 -> 502, |deltaW| = 2 > 1.5) + height reflow (100 -> 180) -> MUST bypass
+      mockLayoutBox(el, { width: 502, height: 180 });
+      ro!.trigger(el, { borderBoxWidth: 502, borderBoxHeight: 180 });
+      expect(waapi!.calls).toHaveLength(0);
+      expect(handle.isAnimating()).toBe(false);
+      expect(stateEvents).toEqual([]);
+
+      // Sub-threshold width jitter (502 -> 503, |deltaW| = 1 <= 1.5) + height growth (180 -> 240) -> animates from UPDATED baseline 180px!
+      mockLayoutBox(el, { width: 503, height: 240 });
+      ro!.trigger(el, { borderBoxWidth: 503, borderBoxHeight: 240 });
+      expect(waapi!.calls).toHaveLength(1);
+      expect(waapi!.calls[0].keyframes).toEqual([{ height: '180px' }, { height: '240px' }]);
+      expect(handle.isAnimating()).toBe(true);
+      expect(stateEvents).toEqual([true]);
+      expect(el.getAttribute('data-apogee-smooth-height')).toBe('1');
+      expect(el.style.getPropertyValue('overflow')).toBe('clip');
+
+      // Mid-flight sidebar sash drag changes width (503 -> 440) -> MUST immediately cancel, restore overflow/attrs, fire false
+      mockLayoutBox(el, { width: 440, height: 280 });
+      ro!.trigger(el, { borderBoxWidth: 440, borderBoxHeight: 280 });
+      expect(waapi!.calls[0].cancelled).toBe(true);
+      expect(handle.isAnimating()).toBe(false);
+      expect(stateEvents).toEqual([true, false]);
+      expect(el.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(el.getAttribute('data-apogee-smooth-height-mode')).toBeNull();
+      expect(el.style.getPropertyValue('overflow')).toBe('auto');
+
+      // Continued sash drag frames track 1:1 with zero animations
+      mockLayoutBox(el, { width: 410, height: 310 });
+      ro!.trigger(el, { borderBoxWidth: 410, borderBoxHeight: 310 });
+      mockLayoutBox(el, { width: 380, height: 340 });
+      ro!.trigger(el, { borderBoxWidth: 380, borderBoxHeight: 340 });
+      expect(waapi!.calls).toHaveLength(1);
+      expect(handle.isAnimating()).toBe(false);
+
+      // Once sash stops at 380, next discrete height change animates cleanly from 340px -> 390px
+      mockLayoutBox(el, { width: 380, height: 390 });
+      ro!.trigger(el, { borderBoxWidth: 380, borderBoxHeight: 390 });
+      expect(waapi!.calls).toHaveLength(2);
+      expect(waapi!.calls[1].keyframes).toEqual([{ height: '340px' }, { height: '390px' }]);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('suppresses animation while element or any ancestor carries data-starting-style, data-ending-style, or data-apogee-popup-phase="starting"|"ending"', () => {
+    const outerWrapper = document.createElement('div');
+    const midPanel = document.createElement('div');
+    const cardList = document.createElement('div');
+    const target = document.createElement('div');
+    mockLayoutBox(target, { width: 320, height: 140 });
+    cardList.appendChild(target);
+    midPanel.appendChild(cardList);
+    outerWrapper.appendChild(midPanel);
+    document.body.appendChild(outerWrapper);
+
+    const handle = attachSmoothHeight(target);
+    try {
+      let curH = 140;
+      const triggerGrowth = () => {
+        curH += 40;
+        mockLayoutBox(target, { width: 320, height: curH });
+        ro!.trigger(target, { borderBoxWidth: 320, borderBoxHeight: curH });
+      };
+
+      const suppressionCases: Array<{ host: HTMLElement; attr: string; value: string; label: string }> = [
+        { host: target, attr: 'data-starting-style', value: '', label: 'self data-starting-style' },
+        { host: target, attr: 'data-ending-style', value: '', label: 'self data-ending-style' },
+        { host: target, attr: 'data-apogee-popup-phase', value: 'starting', label: 'self phase=starting' },
+        { host: target, attr: 'data-apogee-popup-phase', value: 'ending', label: 'self phase=ending' },
+        { host: cardList, attr: 'data-starting-style', value: '', label: 'parent data-starting-style' },
+        { host: cardList, attr: 'data-apogee-popup-phase', value: 'ending', label: 'parent phase=ending' },
+        { host: midPanel, attr: 'data-ending-style', value: '', label: 'grandparent data-ending-style' },
+        { host: midPanel, attr: 'data-apogee-popup-phase', value: 'starting', label: 'grandparent phase=starting' },
+        { host: outerWrapper, attr: 'data-starting-style', value: '', label: 'depth-3 ancestor data-starting-style' },
+        { host: outerWrapper, attr: 'data-apogee-popup-phase', value: 'ending', label: 'depth-3 ancestor phase=ending' },
+      ];
+
+      for (const c of suppressionCases) {
+        c.host.setAttribute(c.attr, c.value);
+        triggerGrowth();
+        expect(waapi!.calls.length, `must suppress on ${c.label}`).toBe(0);
+        expect(handle.isAnimating(), `must not animate on ${c.label}`).toBe(false);
+        c.host.removeAttribute(c.attr);
+      }
+
+      // Non-suppressing phase ('entering') or absent attributes -> resumes normal animation
+      midPanel.setAttribute('data-apogee-popup-phase', 'entering');
+      const prevH = curH;
+      triggerGrowth();
+      expect(waapi!.calls).toHaveLength(1);
+      expect(waapi!.calls[0].keyframes).toEqual([{ height: `${prevH}px` }, { height: `${curH}px` }]);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('measures layout box size (never transformed getBoundingClientRect) and subtracts vertical padding+border for box-sizing: content-box', () => {
+    // 1. Transform scale(0.95) -> scale(1.0) changes gBCR while layout box stays constant -> ZERO animations
+    const scaledPopup = document.createElement('div');
+    mockLayoutBox(scaledPopup, { width: 320, height: 200, rectWidth: 304, rectHeight: 190 });
+    document.body.appendChild(scaledPopup);
+
+    const hScaled = attachSmoothHeight(scaledPopup);
+    try {
+      // Simulate CSS scale transition settling from 0.95 -> 1.0 in gBCR while borderBoxSize / offsetHeight stay 320x200
+      mockLayoutBox(scaledPopup, { width: 320, height: 200, rectWidth: 320, rectHeight: 200 });
+      ro!.trigger(scaledPopup, { borderBoxWidth: 320, borderBoxHeight: 200 });
+      expect(waapi!.calls).toHaveLength(0);
+      expect(hScaled.isAnimating()).toBe(false);
+
+      // Even if RO omits borderBoxSize, fallback uses offsetWidth/offsetHeight (NOT gBCR)
+      mockLayoutBox(scaledPopup, { width: 320, height: 200, rectWidth: 288, rectHeight: 180 });
+      ro!.trigger(scaledPopup, { omitBorderBoxSize: true, contentWidth: 320, contentHeight: 200 });
+      expect(waapi!.calls).toHaveLength(0);
+      expect(hScaled.isAnimating()).toBe(false);
+    } finally {
+      hScaled.dispose();
+    }
+
+    // 2. box-sizing: content-box must subtract paddingTop + paddingBottom + borderTopWidth + borderBottomWidth
+    const contentBoxEl = document.createElement('div');
+    contentBoxEl.style.boxSizing = 'content-box';
+    contentBoxEl.style.paddingTop = '10px';
+    contentBoxEl.style.paddingBottom = '14px';
+    contentBoxEl.style.borderTop = '2px solid transparent';
+    contentBoxEl.style.borderBottom = '4px solid transparent';
+    mockLayoutBox(contentBoxEl, { width: 400, height: 130 });
+    document.body.appendChild(contentBoxEl);
+
+    const borderBoxEl = document.createElement('div');
+    borderBoxEl.style.boxSizing = 'border-box';
+    borderBoxEl.style.paddingTop = '10px';
+    borderBoxEl.style.paddingBottom = '14px';
+    borderBoxEl.style.borderTop = '2px solid transparent';
+    borderBoxEl.style.borderBottom = '4px solid transparent';
+    mockLayoutBox(borderBoxEl, { width: 400, height: 130 });
+    document.body.appendChild(borderBoxEl);
+
+    const hContent = attachSmoothHeight(contentBoxEl);
+    const hBorder = attachSmoothHeight(borderBoxEl);
+    try {
+      // Both grow from border-box 130 -> 210; extraY = 10 + 14 + 2 + 4 = 30px
+      mockLayoutBox(contentBoxEl, { width: 400, height: 210 });
+      ro!.trigger(contentBoxEl, { borderBoxWidth: 400, borderBoxHeight: 210 });
+      expect(waapi!.calls).toHaveLength(1);
+      expect(waapi!.calls[0].keyframes).toEqual([{ height: '100px' }, { height: '180px' }]);
+
+      mockLayoutBox(borderBoxEl, { width: 400, height: 210 });
+      ro!.trigger(borderBoxEl, { borderBoxWidth: 400, borderBoxHeight: 210 });
+      expect(waapi!.calls).toHaveLength(2);
+      expect(waapi!.calls[1].keyframes).toEqual([{ height: '130px' }, { height: '210px' }]);
+    } finally {
+      hContent.dispose();
+      hBorder.dispose();
+    }
+  });
+
+  it('retargets cleanly mid-flight on rapid input/click/chained RO updates, bounds chain depth, and settles via fallback timer if WAAPI onfinish never fires', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const stateEvents: boolean[] = [];
+
+    const el = document.createElement('div');
+    el.style.overflow = 'auto';
+    let visualH = 80;
+    let naturalH = 80;
+    let animRunning = false;
+
+    Object.defineProperty(el, 'offsetWidth', { configurable: true, get: () => 520 });
+    Object.defineProperty(el, 'offsetHeight', {
+      configurable: true,
+      get: () => (animRunning ? visualH : naturalH),
+    });
+    mockRect(el, { top: 0, left: 0, width: 520, height: 80 });
+    document.body.appendChild(el);
+
+    waapi!.onCancel = () => {
+      animRunning = false;
+    };
+
+    const handle = attachSmoothHeight(el, {
+      durationMs: 180,
+      onAnimationStateChange: (a) => stateEvents.push(a),
+    });
+
+    try {
+      // 1. Initial growth 80 -> 120
+      naturalH = 120;
+      visualH = 120;
+      ro!.trigger(el, { borderBoxWidth: 520, borderBoxHeight: 120 });
+      animRunning = true;
+      expect(waapi!.calls).toHaveLength(1);
+      expect(stateEvents).toEqual([true]);
+
+      // Mid-flight: animated visual height is at 104, user types rapid lines pushing natural height to 176
+      visualH = 104;
+      ro!.trigger(el, { borderBoxWidth: 520, borderBoxHeight: 104 });
+      naturalH = 176;
+      for (let i = 0; i < 5; i += 1) {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('click', { bubbles: true }));
+      }
+      // Coalesced to 1 retarget rAF
+      expect(raf!.pendingCount()).toBe(1);
+      raf!.flushOne();
+      animRunning = true;
+
+      expect(waapi!.calls[0].cancelled).toBe(true);
+      expect(waapi!.calls).toHaveLength(2);
+      expect(waapi!.calls[1].keyframes).toEqual([{ height: '104px' }, { height: '176px' }]);
+      // Must NOT emit a false -> true flicker during mid-flight retarget!
+      expect(stateEvents).toEqual([true]);
+
+      // 2. Chained settle retargeting: content grows again to 220 right as anim #2 finishes
+      naturalH = 220;
+      waapi!.calls[1].triggerFinish();
+      expect(waapi!.calls).toHaveLength(3);
+      expect(waapi!.calls[2].keyframes).toEqual([{ height: '176px' }, { height: '220px' }]);
+      expect(handle.isAnimating()).toBe(true);
+      expect(stateEvents).toEqual([true]);
+
+      // 3. Adversarial unbounded growth on every finish MUST be bounded (no infinite deadlock)
+      for (let i = 0; i < 6; i += 1) {
+        if (!handle.isAnimating()) break;
+        naturalH += 30;
+        const latest = waapi!.calls[waapi!.calls.length - 1];
+        latest.triggerFinish();
+      }
+      expect(handle.isAnimating()).toBe(false);
+      expect(waapi!.calls.length).toBeLessThanOrEqual(5);
+      expect(stateEvents).toEqual([true, false]);
+      expect(el.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(el.style.overflow).toBe('auto');
+      expect(el.style.height).toBe('');
+
+      // 4. Fallback timeout settles cleanly if WAAPI onfinish never fires
+      stateEvents.length = 0;
+      const beforeFallback = waapi!.calls.length;
+      naturalH += 50;
+      visualH = naturalH;
+      ro!.trigger(el, { borderBoxWidth: 520, borderBoxHeight: naturalH });
+      expect(waapi!.calls).toHaveLength(beforeFallback + 1);
+      expect(handle.isAnimating()).toBe(true);
+      expect(stateEvents).toEqual([true]);
+
+      vi.advanceTimersByTime(300);
+      expect(handle.isAnimating()).toBe(false);
+      expect(stateEvents).toEqual([true, false]);
+      expect(el.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(el.style.overflow).toBe('auto');
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('honors setDisabled(), reset(), idempotent dispose(), and degrades gracefully when WAAPI animate() is missing or throws (both initial and mid-flight)', () => {
+    const stateEvents: boolean[] = [];
+    const el = document.createElement('div');
+    el.style.setProperty('overflow', 'scroll', 'important');
+    mockLayoutBox(el, { width: 400, height: 100 });
+    document.body.appendChild(el);
+
+    const handle = attachSmoothHeight(el, {
+      onAnimationStateChange: (a) => stateEvents.push(a),
+    });
+
+    // 1. setDisabled(true) mid-animation cancels immediately & blocks subsequent animations until re-enabled
+    mockLayoutBox(el, { width: 400, height: 160 });
+    ro!.trigger(el, { borderBoxWidth: 400, borderBoxHeight: 160 });
+    expect(handle.isAnimating()).toBe(true);
+    expect(stateEvents).toEqual([true]);
+
+    handle.setDisabled(true);
+    expect(handle.isAnimating()).toBe(false);
+    expect(waapi!.calls[0].cancelled).toBe(true);
+    expect(stateEvents).toEqual([true, false]);
+    expect(el.getAttribute('data-apogee-smooth-height')).toBeNull();
+    expect(el.style.getPropertyValue('overflow')).toBe('scroll');
+    expect(el.style.getPropertyPriority('overflow')).toBe('important');
+
+    mockLayoutBox(el, { width: 400, height: 220 });
+    ro!.trigger(el, { borderBoxWidth: 400, borderBoxHeight: 220 });
+    expect(waapi!.calls).toHaveLength(1);
+    expect(handle.isAnimating()).toBe(false);
+
+    // Re-enable -> animates from latest 220px (not stale 160px)
+    handle.setDisabled(false);
+    mockLayoutBox(el, { width: 400, height: 270 });
+    ro!.trigger(el, { borderBoxWidth: 400, borderBoxHeight: 270 });
+    expect(waapi!.calls).toHaveLength(2);
+    expect(waapi!.calls[1].keyframes).toEqual([{ height: '220px' }, { height: '270px' }]);
+
+    // 2. reset() cancels active animation and re-seeds without animating
+    mockLayoutBox(el, { width: 400, height: 310 });
+    handle.reset();
+    expect(handle.isAnimating()).toBe(false);
+    expect(waapi!.calls[1].cancelled).toBe(true);
+    expect(el.getAttribute('data-apogee-smooth-height')).toBeNull();
+    ro!.trigger(el, { borderBoxWidth: 400, borderBoxHeight: 310 });
+    expect(waapi!.calls).toHaveLength(2);
+
+    // 2b. External browser WAAPI cancellation (anim.oncancel) cleans up attributes/overflow & notifies false
+    mockLayoutBox(el, { width: 400, height: 340 });
+    ro!.trigger(el, { borderBoxWidth: 400, borderBoxHeight: 340 });
+    expect(waapi!.calls).toHaveLength(3);
+    expect(handle.isAnimating()).toBe(true);
+    const stateLenBeforeCancel = stateEvents.length;
+    waapi!.calls[2].triggerCancel();
+    expect(handle.isAnimating()).toBe(false);
+    expect(stateEvents.length).toBe(stateLenBeforeCancel + 1);
+    expect(stateEvents[stateEvents.length - 1]).toBe(false);
+    expect(el.getAttribute('data-apogee-smooth-height')).toBeNull();
+    expect(el.style.getPropertyValue('overflow')).toBe('scroll');
+    expect(el.style.getPropertyPriority('overflow')).toBe('important');
+
+    // 3. Idempotent dispose() stops reacting to future resize/input/click events
+    mockLayoutBox(el, { width: 400, height: 360 });
+    ro!.trigger(el, { borderBoxWidth: 400, borderBoxHeight: 360 });
+    expect(handle.isAnimating()).toBe(true);
+    const stateLenBeforeDispose = stateEvents.length;
+
+    handle.dispose();
+    handle.dispose(); // second call must be idempotent
+    expect(handle.isAnimating()).toBe(false);
+    expect(stateEvents.length).toBe(stateLenBeforeDispose + 1);
+    expect(stateEvents[stateEvents.length - 1]).toBe(false);
+    expect(el.getAttribute('data-apogee-smooth-height')).toBeNull();
+    expect(el.style.getPropertyValue('overflow')).toBe('scroll');
+    expect(el.style.getPropertyPriority('overflow')).toBe('important');
+    expect(ro!.isObserved(el)).toBe(false);
+
+    const callsBeforePostDispose = waapi!.calls.length;
+    handle.setDisabled(false);
+    handle.reset();
+    mockLayoutBox(el, { width: 400, height: 420 });
+    ro!.trigger(el, { borderBoxWidth: 400, borderBoxHeight: 420 });
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('click', { bubbles: true }));
+    raf!.flushAll();
+    expect(waapi!.calls).toHaveLength(callsBeforePostDispose);
+
+    // 4. Missing WAAPI (el.animate === undefined) degrades cleanly with zero throw & zero stuck attributes
+    const elNoWaapi = document.createElement('div');
+    elNoWaapi.style.overflow = 'auto';
+    mockLayoutBox(elNoWaapi, { width: 320, height: 100 });
+    document.body.appendChild(elNoWaapi);
+    waapi!.mode = 'missing';
+    const hNoWaapi = attachSmoothHeight(elNoWaapi);
+    try {
+      mockLayoutBox(elNoWaapi, { width: 320, height: 180 });
+      expect(() => ro!.trigger(elNoWaapi, { borderBoxWidth: 320, borderBoxHeight: 180 })).not.toThrow();
+      expect(hNoWaapi.isAnimating()).toBe(false);
+      expect(elNoWaapi.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(elNoWaapi.style.overflow).toBe('auto');
+    } finally {
+      hNoWaapi.dispose();
+    }
+
+    // 5. Throwing WAAPI on fresh start degrades cleanly without leaving data-apogee-smooth-height="1" stuck
+    const elThrowInit = document.createElement('div');
+    elThrowInit.style.overflow = 'auto';
+    mockLayoutBox(elThrowInit, { width: 320, height: 100 });
+    document.body.appendChild(elThrowInit);
+    const throwInitStates: boolean[] = [];
+    waapi!.mode = 'throws';
+    const hThrowInit = attachSmoothHeight(elThrowInit, {
+      onAnimationStateChange: (a) => throwInitStates.push(a),
+    });
+    try {
+      mockLayoutBox(elThrowInit, { width: 320, height: 180 });
+      expect(() => ro!.trigger(elThrowInit, { borderBoxWidth: 320, borderBoxHeight: 180 })).not.toThrow();
+      expect(hThrowInit.isAnimating()).toBe(false);
+      expect(elThrowInit.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(elThrowInit.style.overflow).toBe('auto');
+      expect(throwInitStates[throwInitStates.length - 1]).toBe(false);
+    } finally {
+      hThrowInit.dispose();
+    }
+
+    // 6. Throwing WAAPI during mid-flight retarget MUST still emit onAnimationStateChange(false) so callers never stick in animating state
+    const elThrowRetarget = document.createElement('div');
+    elThrowRetarget.style.overflow = 'auto';
+    mockLayoutBox(elThrowRetarget, { width: 320, height: 100 });
+    document.body.appendChild(elThrowRetarget);
+    const retargetStates: boolean[] = [];
+    waapi!.mode = 'normal';
+    const nextAttempt = waapi!.attemptCount();
+    // Let attempt `nextAttempt` succeed, then throw on the chained retarget attempt `nextAttempt + 1`
+    waapi!.throwOnAttemptIndex = nextAttempt + 1;
+    const hThrowRetarget = attachSmoothHeight(elThrowRetarget, {
+      onAnimationStateChange: (a) => retargetStates.push(a),
+    });
+    try {
+      mockLayoutBox(elThrowRetarget, { width: 320, height: 160 });
+      ro!.trigger(elThrowRetarget, { borderBoxWidth: 320, borderBoxHeight: 160 });
+      expect(hThrowRetarget.isAnimating()).toBe(true);
+      expect(retargetStates).toEqual([true]);
+
+      // Grow again while finishing so finishAnimation chains into startAnimation (which throws)
+      mockLayoutBox(elThrowRetarget, { width: 320, height: 220 });
+      expect(() => waapi!.calls[waapi!.calls.length - 1].triggerFinish()).not.toThrow();
+      expect(hThrowRetarget.isAnimating()).toBe(false);
+      expect(elThrowRetarget.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(elThrowRetarget.style.overflow).toBe('auto');
+      // Must balance the earlier `true` with `false`!
+      expect(retargetStates).toEqual([true, false]);
+    } finally {
+      hThrowRetarget.dispose();
+    }
+  });
+});
+
+describe('Adversarial: Dual-State Soft Glass Dynamic Resize Pipeline, Active-Only <defs> & Frame-Coalesced Point-Light Batching', () => {
+  let ro: ControlledResizeObserverHarness | null = null;
+  let io: ControlledIntersectionObserverHarness | null = null;
+  let raf: ManualRafHarness | null = null;
+  let canvasRec: Canvas2DRecorder | null = null;
+  let gfx: UnderlayGraphicsRecorder | null = null;
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1440, 900);
+    ro = installControlledResizeObserver();
+    io = installControlledIntersectionObserver();
+    raf = installSoftGlassManualRaf();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    gfx?.restore();
+    gfx = null;
+    canvasRec?.restore();
+    canvasRec = null;
+    raf?.restore();
+    raf = null;
+    io?.restore();
+    io = null;
+    ro?.restore();
+    ro = null;
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it('switches resizing surfaces onto a single shared per-TreeScope zero-PNG objectBoundingBox proxy across ResizeObserver, updateGeometry(liveResize), and setLiveResizeActive, then upgrades 1 surface per rAF after settle and detaches the proxy', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    canvasRec = installCanvas2DRecorder('live-resize');
+
+    const s1 = document.createElement('div');
+    const s2 = document.createElement('div');
+    const s3 = document.createElement('div');
+    mockRect(s1, { top: 40, left: 40, width: 300, height: 120 });
+    mockRect(s2, { top: 200, left: 40, width: 420, height: 160 });
+    mockRect(s3, { top: 400, left: 40, width: 360, height: 140 });
+
+    const shadowHost = document.createElement('div');
+    const sr = shadowHost.attachShadow({ mode: 'open' });
+    const srSurface = document.createElement('div');
+    mockRect(srSurface, { top: 40, left: 600, width: 320, height: 200 });
+    sr.appendChild(srSurface);
+
+    document.body.append(s1, s2, s3, shadowHost);
+
+    const engine = createSoftGlassEngine(document, { sdfMapMode: 'data-url' });
+    try {
+      const h1 = engine.attachSurface(s1, { preset: 'ide-dark-card', viewportCulling: false });
+      const h2 = engine.attachSurface(s2, { preset: 'ide-dark-card', viewportCulling: false });
+      const h3 = engine.attachSurface(s3, { preset: 'ide-dark-card', viewportCulling: false });
+      const hSr = engine.attachSurface(srSurface, { preset: 'ide-dark-card', viewportCulling: false });
+
+      expect(h1.getDiagnostics().liveResizeProxyActive).toBe(false);
+      expect(h2.getDiagnostics().liveResizeProxyActive).toBe(false);
+      expect(h3.getDiagnostics().liveResizeProxyActive).toBe(false);
+      expect(hSr.getDiagnostics().liveResizeProxyActive).toBe(false);
+      expect(s1.getAttribute('data-apogee-glass-resizing')).toBeNull();
+
+      const encodesAfterMount = canvasRec.getEncodeCount();
+      expect(encodesAfterMount).toBeGreaterThan(0);
+
+      // Trigger continuous live resizes via all 3 public mechanisms + ShadowRoot surface
+      for (const step of [
+        { w1: 340, h1: 140, w2: 450, h2: 180, wSr: 350, hSr: 220 },
+        { w1: 380, h1: 160, w2: 490, h2: 200, wSr: 380, hSr: 240 },
+        { w1: 420, h1: 180, w2: 520, h2: 220, wSr: 400, hSr: 260 },
+      ]) {
+        mockRect(s1, { top: 40, left: 40, width: step.w1, height: step.h1 });
+        ro!.trigger(s1, { borderBoxWidth: step.w1, borderBoxHeight: step.h1 });
+
+        mockRect(s2, { top: 200, left: 40, width: step.w2, height: step.h2 });
+        h2.updateGeometry({ width: step.w2, height: step.h2, liveResize: true });
+
+        mockRect(srSurface, { top: 40, left: 600, width: step.wSr, height: step.hSr });
+        ro!.trigger(srSurface, { borderBoxWidth: step.wSr, borderBoxHeight: step.hSr });
+
+        raf!.flushOne();
+      }
+      h3.setLiveResizeActive(true);
+
+      // ZERO PNG / toDataURL encodes during continuous live resize frames!
+      expect(canvasRec.getEncodeCount()).toBe(encodesAfterMount);
+      expect(canvasRec.getImageDataCalls()).toBe(0);
+
+      // All 4 surfaces report liveResizeProxyActive === true and data-apogee-glass-resizing="1"
+      for (const [el, handle] of [
+        [s1, h1],
+        [s2, h2],
+        [s3, h3],
+        [srSurface, hSr],
+      ] as const) {
+        expect(handle.getDiagnostics().liveResizeProxyActive).toBe(true);
+        expect(el.getAttribute('data-apogee-glass-resizing')).toBe('1');
+      }
+
+      // Light DOM surfaces share ONE single proxy <filter> node (objectBoundingBox / userSpaceOnUse, zero <feImage>)
+      const lightProxyId = h1.getDiagnostics().filterId;
+      expect(h2.getDiagnostics().filterId).toBe(lightProxyId);
+      expect(h3.getDiagnostics().filterId).toBe(lightProxyId);
+
+      const lightProxyFilter = document.getElementById(lightProxyId);
+      expect(lightProxyFilter).not.toBeNull();
+      expect(lightProxyFilter!.getAttribute('filterUnits')).toBe('objectBoundingBox');
+      expect(lightProxyFilter!.getAttribute('primitiveUnits')).toBe('userSpaceOnUse');
+      // Zero SDF refraction/rim/specular maps on the shared resize proxy (optional static blue-noise only)
+      expect(lightProxyFilter!.querySelector('[result="b_rim_mask"]')).toBeNull();
+      expect(lightProxyFilter!.querySelector('[result="b_spec_mask"]')).toBeNull();
+      expect(lightProxyFilter!.querySelector('feDisplacementMap')).toBeNull();
+
+      const lightDefsFilters = document.querySelectorAll('svg[data-apogee-owned="1"] defs > filter');
+      expect(lightDefsFilters).toHaveLength(1);
+      expect(lightDefsFilters[0].id).toBe(lightProxyId);
+
+      // ShadowRoot surface uses an isolated ShadowRoot proxy <filter> (NOT Light DOM's)
+      const srProxyId = hSr.getDiagnostics().filterId;
+      expect(srProxyId).not.toBe(lightProxyId);
+      const srProxyFilter = sr.getElementById(srProxyId);
+      expect(srProxyFilter).not.toBeNull();
+      expect(srProxyFilter!.getAttribute('filterUnits')).toBe('objectBoundingBox');
+      expect(srProxyFilter!.getAttribute('primitiveUnits')).toBe('userSpaceOnUse');
+
+      // Before debounce (~110ms), surfaces MUST remain on proxy (50ms -> still active, 0 encodes)
+      vi.advanceTimersByTime(50);
+      raf!.flushAll();
+      expect(h1.getDiagnostics().liveResizeProxyActive).toBe(true);
+      expect(h2.getDiagnostics().liveResizeProxyActive).toBe(true);
+      expect(h3.getDiagnostics().liveResizeProxyActive).toBe(true);
+      expect(canvasRec.getEncodeCount()).toBe(encodesAfterMount);
+
+      // Advance past debounce (another 100ms -> 150ms total):
+      // s3 is still explicitly held by setLiveResizeActive(true) and MUST remain on proxy!
+      // s1, s2, srSurface are queued for staggered upgrade (1 surface per rAF!)
+      vi.advanceTimersByTime(100);
+      expect(h3.getDiagnostics().liveResizeProxyActive).toBe(true);
+
+      const countActiveProxies = () =>
+        [h1, h2, hSr].filter((h) => h.getDiagnostics().liveResizeProxyActive).length;
+
+      // Flush 1 rAF at a time: each rAF upgrades AT MOST 1 queued surface!
+      expect(countActiveProxies()).toBe(3);
+      raf!.flushOne();
+      expect(countActiveProxies()).toBe(2);
+      raf!.flushOne();
+      expect(countActiveProxies()).toBe(1);
+      raf!.flushOne();
+      expect(countActiveProxies()).toBe(0);
+
+      // ShadowRoot had no other proxy users -> its proxy <filter> is now detached from ShadowRoot <defs>!
+      expect(sr.getElementById(srProxyId)).toBeNull();
+      // Light DOM still has h3 explicitly holding proxy -> light proxy still present until h3 releases
+      expect(h3.getDiagnostics().liveResizeProxyActive).toBe(true);
+      expect(document.getElementById(lightProxyId)).not.toBeNull();
+
+      // Release h3 -> after settle/rAF, h3 upgrades and Light DOM proxy <filter> is detached from <defs>!
+      h3.setLiveResizeActive(false);
+      vi.advanceTimersByTime(150);
+      raf!.flushAll();
+      expect(h3.getDiagnostics().liveResizeProxyActive).toBe(false);
+      expect(s3.getAttribute('data-apogee-glass-resizing')).toBeNull();
+      expect(document.getElementById(lightProxyId)).toBeNull();
+
+      // Final full optics restored with updated dimensions
+      expect(h1.getDiagnostics()).toMatchObject({
+        liveResizeProxyActive: false,
+        width: 420,
+        height: 180,
+        rimActive: true,
+        displacementActive: true,
+      });
+      expect(h2.getDiagnostics()).toMatchObject({
+        liveResizeProxyActive: false,
+        width: 520,
+        height: 220,
+        rimActive: true,
+        displacementActive: true,
+      });
+      expect(hSr.getDiagnostics()).toMatchObject({
+        liveResizeProxyActive: false,
+        width: 400,
+        height: 260,
+        rimActive: true,
+        displacementActive: true,
+      });
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it('keeps live SVG <defs> active-only (detaches refCount===0 filters immediately) while preserving warm JS LRU reuse with 0 new PNG encodes in Light DOM and ShadowRoot', () => {
+    canvasRec = installCanvas2DRecorder('active-defs');
+
+    const elA = document.createElement('div');
+    const elB = document.createElement('div');
+    const elAnchor = document.createElement('div');
+    mockRect(elA, { top: 20, left: 20, width: 240, height: 120 });
+    mockRect(elB, { top: 180, left: 20, width: 240, height: 120 });
+    mockRect(elAnchor, { top: 340, left: 20, width: 320, height: 160 });
+
+    const srHost = document.createElement('div');
+    const sr = srHost.attachShadow({ mode: 'open' });
+    const srA = document.createElement('div');
+    const srB = document.createElement('div');
+    const srAnchor = document.createElement('div');
+    mockRect(srA, { top: 20, left: 400, width: 240, height: 120 });
+    mockRect(srB, { top: 180, left: 400, width: 240, height: 120 });
+    mockRect(srAnchor, { top: 340, left: 400, width: 360, height: 180 });
+    sr.append(srA, srB, srAnchor);
+
+    document.body.append(elA, elB, elAnchor, srHost);
+
+    const engine = createSoftGlassEngine(document, { sdfMapMode: 'data-url' });
+    try {
+      // Attach anchor + elA in Light DOM
+      const hAnchor = engine.attachSurface(elAnchor, { preset: 'ide-dark-card', viewportCulling: false });
+      const hA = engine.attachSurface(elA, { preset: 'ide-dark-card', viewportCulling: false });
+      const filterIdA = hA.getDiagnostics().filterId;
+      const filterIdAnchor = hAnchor.getDiagnostics().filterId;
+      expect(document.getElementById(filterIdA)).not.toBeNull();
+      expect(document.querySelectorAll('svg[data-apogee-owned="1"] defs > filter')).toHaveLength(2);
+
+      const encodesAfterA = canvasRec.getEncodeCount();
+
+      // Dispose elA -> filterIdA has refCount===0 and MUST be immediately removed from live <defs>!
+      hA.dispose();
+      expect(document.getElementById(filterIdA)).toBeNull();
+      expect(document.getElementById(filterIdAnchor)).not.toBeNull();
+      expect(document.querySelectorAll('svg[data-apogee-owned="1"] defs > filter')).toHaveLength(1);
+
+      // Re-attach identical geometry elB -> warm JS LRU hit with ZERO new toDataURL encodes!
+      const hB = engine.attachSurface(elB, { preset: 'ide-dark-card', viewportCulling: false });
+      expect(hB.getDiagnostics().cacheHit).toBe(true);
+      expect(canvasRec.getEncodeCount()).toBe(encodesAfterA);
+      expect(document.getElementById(hB.getDiagnostics().filterId)).not.toBeNull();
+      expect(document.querySelectorAll('svg[data-apogee-owned="1"] defs > filter')).toHaveLength(2);
+
+      // Supersede elB with new geometry (non-liveResize) -> old filter immediately detached from <defs>
+      const prevBFilterId = hB.getDiagnostics().filterId;
+      mockRect(elB, { top: 180, left: 20, width: 300, height: 150 });
+      hB.updateGeometry({ width: 300, height: 150 });
+      const nextBFilterId = hB.getDiagnostics().filterId;
+      expect(nextBFilterId).not.toBe(prevBFilterId);
+      expect(document.getElementById(prevBFilterId)).toBeNull();
+      expect(document.getElementById(nextBFilterId)).not.toBeNull();
+      expect(document.querySelectorAll('svg[data-apogee-owned="1"] defs > filter')).toHaveLength(2);
+
+      // Switch elB back to 240x120 -> warm cache hit, 0 new encodes, superseded 300x150 filter removed!
+      const encodesBeforeSwitchBack = canvasRec.getEncodeCount();
+      mockRect(elB, { top: 180, left: 20, width: 240, height: 120 });
+      hB.updateGeometry({ width: 240, height: 120 });
+      expect(hB.getDiagnostics().cacheHit).toBe(true);
+      expect(canvasRec.getEncodeCount()).toBe(encodesBeforeSwitchBack);
+      expect(document.getElementById(nextBFilterId)).toBeNull();
+      expect(document.querySelectorAll('svg[data-apogee-owned="1"] defs > filter')).toHaveLength(2);
+
+      // ShadowRoot isolation + active-only <defs> + warm JS LRU reuse
+      const hSrAnchor = engine.attachSurface(srAnchor, { preset: 'ide-dark-card', viewportCulling: false });
+      const hSrA = engine.attachSurface(srA, { preset: 'ide-dark-card', viewportCulling: false });
+      const srFilterA = hSrA.getDiagnostics().filterId;
+      expect(sr.getElementById(srFilterA)).not.toBeNull();
+      expect(sr.querySelectorAll('svg[data-apogee-owned="1"] defs > filter')).toHaveLength(2);
+      const encodesAfterSrA = canvasRec.getEncodeCount();
+
+      hSrA.dispose();
+      expect(sr.getElementById(srFilterA)).toBeNull();
+      expect(sr.querySelectorAll('svg[data-apogee-owned="1"] defs > filter')).toHaveLength(1);
+
+      const hSrB = engine.attachSurface(srB, { preset: 'ide-dark-card', viewportCulling: false });
+      expect(hSrB.getDiagnostics().cacheHit).toBe(true);
+      expect(canvasRec.getEncodeCount()).toBe(encodesAfterSrA);
+      expect(sr.getElementById(hSrB.getDiagnostics().filterId)).not.toBeNull();
+      expect(sr.querySelectorAll('svg[data-apogee-owned="1"] defs > filter')).toHaveLength(2);
+
+      hB.dispose();
+      hAnchor.dispose();
+      hSrB.dispose();
+      hSrAnchor.dispose();
+      expect(document.querySelectorAll('svg[data-apogee-owned="1"] defs > filter')).toHaveLength(0);
+      expect(sr.querySelectorAll('svg[data-apogee-owned="1"]')).toHaveLength(0);
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it('uses a single shared ResizeObserver across N surfaces and O(1)-short-circuits ResizeObserver updates on culledByViewport surfaces until re-entry', () => {
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true });
+
+    const surfaces = Array.from({ length: 8 }, (_, idx) => {
+      const el = document.createElement('div');
+      mockRect(el, { top: 40 + idx * 90, left: 40, width: 260, height: 70 });
+      document.body.appendChild(el);
+      return el;
+    });
+
+    const engine = createSoftGlassEngine(document, { sdfMapMode: 'data-url' });
+    try {
+      const handles = surfaces.map((el) =>
+        engine.attachSurface(el, {
+          preset: 'ide-bubble',
+          viewportCulling: true,
+          pointLightLayer: 'local-underlay',
+        })
+      );
+
+      // Single shared ResizeObserver across all 8 surfaces (NOT 8 observers!)
+      expect(ro!.constructedCount()).toBe(1);
+      for (const el of surfaces) {
+        expect(ro!.isObserved(el)).toBe(true);
+      }
+
+      // Cull surface[0] via IntersectionObserver
+      io!.setIntersecting(surfaces[0], false);
+      expect(handles[0].getDiagnostics().culledByViewport).toBe(true);
+      expect(['', 'none']).toContain(surfaces[0].style.backdropFilter);
+
+      // Track toDataURL calls, rebuilds, and WebGL2 draws while culled
+      const toDataUrlSpy = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL');
+      toDataUrlSpy.mockClear();
+      const rebuildsBefore = handles[0].getDiagnostics().rebuildCount;
+      gfx.draws.length = 0;
+
+      // Fire 5 consecutive ResizeObserver resizes on culled surface[0]
+      for (const [w, h] of [
+        [300, 90],
+        [340, 110],
+        [380, 130],
+        [420, 150],
+        [460, 170],
+      ] as const) {
+        mockRect(surfaces[0], { top: 40, left: 40, width: w, height: h });
+        ro!.trigger(surfaces[0], { borderBoxWidth: w, borderBoxHeight: h });
+        raf!.flushAll();
+      }
+
+      // O(1) short-circuit while culled: 0 PNG encodes, 0 rebuilds, 0 WebGL2 draws, backdropFilter stays cleared!
+      expect(toDataUrlSpy).not.toHaveBeenCalled();
+      expect(handles[0].getDiagnostics().rebuildCount).toBe(rebuildsBefore);
+      expect(handles[0].getDiagnostics().liveResizeProxyActive).toBe(false);
+      expect(['', 'none']).toContain(surfaces[0].style.backdropFilter);
+      expect(surfaces[0].getAttribute('data-apogee-glass-resizing')).toBeNull();
+      expect(gfx.draws).toHaveLength(0);
+
+      // Re-enter viewport -> rebuilds accurately to latest resized dimensions (460x170)
+      io!.setIntersecting(surfaces[0], true);
+      raf!.flushAll();
+      expect(handles[0].getDiagnostics().culledByViewport).toBe(false);
+      expect(handles[0].getDiagnostics().width).toBe(460);
+      expect(handles[0].getDiagnostics().height).toBe(170);
+      expect(surfaces[0].style.backdropFilter).toMatch(/url\(["']?#[^"')]+["']?\)/);
+
+      for (const h of handles) h.dispose();
+      expect(ro!.observedCount()).toBe(0);
+    } finally {
+      engine.dispose();
+    }
+    expect(ro!.disconnectCount()).toBe(1);
+  });
+
+  it('keeps setLiveResizeActive(true) pinned past debounce timeout, resets debounce on continuous resizes, and cleans up cleanly when disposing a surface mid-proxy', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    canvasRec = installCanvas2DRecorder('proxy-edge');
+
+    const elPinned = document.createElement('div');
+    const elMidDispose = document.createElement('div');
+    mockRect(elPinned, { top: 20, left: 20, width: 320, height: 120 });
+    mockRect(elMidDispose, { top: 200, left: 20, width: 320, height: 120 });
+    document.body.append(elPinned, elMidDispose);
+
+    const engine = createSoftGlassEngine(document, { sdfMapMode: 'data-url' });
+    try {
+      const hPinned = engine.attachSurface(elPinned, { preset: 'ide-dark-card', viewportCulling: false });
+      const hMid = engine.attachSurface(elMidDispose, { preset: 'ide-dark-card', viewportCulling: false });
+      const encodesAfterMount = canvasRec.getEncodeCount();
+
+      // Pin hPinned (simulating a 250ms SmoothHeight animation) AND resize it mid-animation
+      hPinned.setLiveResizeActive(true);
+      mockRect(elPinned, { top: 20, left: 20, width: 320, height: 160 });
+      ro!.trigger(elPinned, { borderBoxWidth: 320, borderBoxHeight: 160 });
+      raf!.flushOne();
+
+      // Advance 250ms (> 110ms debounce) while still pinned -> MUST STAY on proxy with 0 new encodes!
+      vi.advanceTimersByTime(250);
+      raf!.flushAll();
+      expect(hPinned.getDiagnostics().liveResizeProxyActive).toBe(true);
+      expect(elPinned.getAttribute('data-apogee-glass-resizing')).toBe('1');
+      expect(canvasRec.getEncodeCount()).toBe(encodesAfterMount);
+
+      // Unpin -> now settles cleanly to full optics after debounce/rAF
+      hPinned.setLiveResizeActive(false);
+      vi.advanceTimersByTime(150);
+      raf!.flushAll();
+      expect(hPinned.getDiagnostics().liveResizeProxyActive).toBe(false);
+      expect(elPinned.getAttribute('data-apogee-glass-resizing')).toBeNull();
+      expect(hPinned.getDiagnostics().height).toBe(160);
+
+      // Continuous resize resets debounce timer (60ms + 60ms + 60ms = 180ms with resizes every 60ms -> stays on proxy!)
+      const encodesBeforeDrag = canvasRec.getEncodeCount();
+      for (const nextW of [350, 380, 410]) {
+        mockRect(elMidDispose, { top: 200, left: 20, width: nextW, height: 120 });
+        ro!.trigger(elMidDispose, { borderBoxWidth: nextW, borderBoxHeight: 120 });
+        raf!.flushOne();
+        vi.advanceTimersByTime(60);
+        raf!.flushAll();
+        expect(hMid.getDiagnostics().liveResizeProxyActive).toBe(true);
+        expect(canvasRec.getEncodeCount()).toBe(encodesBeforeDrag);
+      }
+      const proxyId = hMid.getDiagnostics().filterId;
+      expect(document.getElementById(proxyId)).not.toBeNull();
+
+      // Dispose elMidDispose WHILE on live-resize proxy -> immediately clears attr & detaches proxy <filter>,
+      // and pending settle timer firing later must NOT throw or resurrect anything!
+      hMid.dispose();
+      expect(elMidDispose.getAttribute('data-apogee-glass-resizing')).toBeNull();
+      expect(document.getElementById(proxyId)).toBeNull();
+
+      const encodesAfterDispose = canvasRec.getEncodeCount();
+      expect(() => {
+        vi.advanceTimersByTime(300);
+        raf!.flushAll();
+      }).not.toThrow();
+      expect(canvasRec.getEncodeCount()).toBe(encodesAfterDispose);
+      expect(document.getElementById(proxyId)).toBeNull();
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it('coalesces batched GlassPointLightEngine updates via beginBatch()/endBatch() into at most 1 deferred rAF draw, incurs 0 draws for culled surfaces, and avoids sync multi-renders while rAF is pending', () => {
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true });
+
+    const els = Array.from({ length: 4 }, (_, idx) => {
+      const host = document.createElement('div');
+      const plate = document.createElement('div');
+      plate.setAttribute('data-apogee-glass-plate', '1');
+      mockRect(plate, { top: 80 + idx * 140, left: 100, width: 300, height: 100 });
+      host.appendChild(plate);
+      document.body.appendChild(host);
+      return plate;
+    });
+
+    const culledHost = document.createElement('div');
+    const culledPlate = document.createElement('div');
+    culledPlate.setAttribute('data-apogee-glass-plate', '1');
+    mockRect(culledPlate, { top: 2000, left: 100, width: 300, height: 100 });
+    culledHost.appendChild(culledPlate);
+    document.body.appendChild(culledHost);
+
+    const pl = new GlassPointLightEngine(document, {
+      enabled: true,
+      intensity: 1.2,
+      radius: 600,
+    });
+
+    const makeDesc = (el: HTMLElement, w: number, h: number, culled: boolean) => ({
+      element: el,
+      enabled: true,
+      pointLightLayer: 'local-underlay' as SoftGlassPointLightLayer,
+      culledByViewport: culled,
+      localWidth: w,
+      localHeight: h,
+      quantizedWidth: w,
+      quantizedHeight: h,
+      cornerRadius: 16,
+      squircleExponent: 2.0,
+      bevelWidth: 24,
+      shape: { kind: 'rect' as const },
+    });
+
+    try {
+      for (const el of els) {
+        pl.syncSurface(makeDesc(el, 300, 100, false));
+      }
+      pl.syncSurface(makeDesc(culledPlate, 300, 100, true));
+
+      // Seed cursor in range of all 4 visible surfaces and settle damping
+      pl.setCursor(250, 260, true, true);
+      raf!.flushAll(40, 200);
+      expect(raf!.pendingCount()).toBe(0);
+
+      // 1. Frame-coalesced batching (including nested beginBatch/endBatch):
+      //    N syncSurface + notifyPositionChanged + setOccluderRects -> 0 sync draws, at most 1 deferred rAF render!
+      gfx.draws.length = 0;
+      pl.beginBatch();
+      pl.beginBatch();
+      for (let i = 0; i < els.length; i += 1) {
+        mockRect(els[i], { top: 84 + i * 140, left: 108, width: 312, height: 104 });
+        pl.syncSurface(makeDesc(els[i], 312, 104, false));
+        pl.notifyPositionChanged(els[i]);
+      }
+      pl.setOccluderRects([{ left: 900, top: 80, width: 200, height: 150 }]);
+      pl.endBatch(); // inner endBatch -> still batched!
+      expect(gfx.draws).toHaveLength(0);
+      expect(raf!.pendingCount()).toBe(0);
+
+      pl.setOccluderRects([{ left: 920, top: 80, width: 200, height: 150 }]);
+      pl.notifyPositionChanged();
+      pl.endBatch(); // outer endBatch -> schedules at most 1 deferred rAF, 0 sync draws!
+      expect(gfx.draws).toHaveLength(0);
+      expect(raf!.pendingCount()).toBe(1);
+
+      raf!.flushOne();
+      // Exactly 1 draw per visible surface (4 total), NOT N * 4!
+      expect(gfx.draws).toHaveLength(4);
+      expect(raf!.pendingCount()).toBe(0);
+
+      // Unbalanced extra endBatch() must not underflow or break subsequent batches
+      pl.endBatch();
+      pl.endBatch();
+      gfx.draws.length = 0;
+      pl.beginBatch();
+      pl.notifyPositionChanged();
+      expect(gfx.draws).toHaveLength(0);
+      expect(raf!.pendingCount()).toBe(0);
+      pl.endBatch();
+      expect(gfx.draws).toHaveLength(0);
+      expect(raf!.pendingCount()).toBe(1);
+      raf!.flushOne();
+      expect(gfx.draws).toHaveLength(4);
+
+      // 2. Culled surface (culledByViewport: true) incurs 0 draw calls on repeated syncSurface updates
+      gfx.draws.length = 0;
+      for (let i = 0; i < 5; i += 1) {
+        const w = 300 + i * 20;
+        const h = 100 + i * 10;
+        mockRect(culledPlate, { top: 2000, left: 100, width: w, height: h });
+        pl.syncSurface(makeDesc(culledPlate, w, h, true));
+      }
+      raf!.flushAll();
+      expect(gfx.draws).toHaveLength(0);
+
+      // 3. Dimension-only syncSurface updates while a rAF frame is already scheduled do NOT trigger sync multi-renders
+      pl.setCursor(260, 270, true, false); // non-immediate -> schedules rAF
+      expect(raf!.pendingCount()).toBeGreaterThan(0);
+      gfx.draws.length = 0;
+
+      for (let i = 1; i <= 5; i += 1) {
+        const w = 312 + i * 8;
+        const h = 104 + i * 4;
+        mockRect(els[0], { top: 84, left: 108, width: w, height: h });
+        pl.syncSurface(makeDesc(els[0], w, h, false));
+      }
+      // Zero synchronous draws before the scheduled rAF fires!
+      expect(gfx.draws).toHaveLength(0);
+
+      raf!.flushOne();
+      // Single coalesced frame draw with latest dimensions (352x124)
+      expect(gfx.draws).toHaveLength(4);
+      expect(gfx.draws.some((d) => d.quadRect[2] === 352 && d.quadRect[3] === 124)).toBe(true);
+    } finally {
+      pl.dispose();
+    }
+    expect(document.querySelectorAll('canvas')).toHaveLength(0);
   });
 });

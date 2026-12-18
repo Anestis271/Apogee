@@ -381,6 +381,7 @@ const consolePlugin: ApogeePlugin = {
     let observedTriggerRoots: HTMLElement[] = [];
     let triggerObserverAc: AbortController | null = null;
     let diagPollId: ReturnType<typeof setInterval> | null = null;
+    let geometrySyncQueued = false;
 
     const readSoftGlassDiagnostics = () => {
       if (!railEngine || railEngine.isDisposed()) {
@@ -588,8 +589,10 @@ const consolePlugin: ApogeePlugin = {
     };
 
     const syncGeometry = () => {
-      if (!hostEl || signal.aborted) return;
+      if (!hostEl || signal.aborted || geometrySyncQueued) return;
+      geometrySyncQueued = true;
       ctx.domHub.scheduleRead(() => {
+        geometrySyncQueued = false;
         if (signal.aborted) return;
         const geom = ctx.host.sampleHostGeometry();
         const frame = ctx.host.measureRegionAFrame();
@@ -705,7 +708,9 @@ const consolePlugin: ApogeePlugin = {
     window.addEventListener(
       'resize',
       () => {
-        syncGeometry();
+        if (open()) {
+          syncGeometry();
+        }
         syncEmbeddedTrigger();
       },
       { passive: true, signal }

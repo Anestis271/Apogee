@@ -1,0 +1,682 @@
+/**
+ * Reusable, zero-residue SmoothHeight animation primitive for Soft Glass containers
+ * (Prompt Composer, collapsible Menus/Popovers, Overview Panel, and future dynamic-height cards).
+ *
+ * Design invariants:
+ * - Zero `MutationObserver` instances (uses a single shared per-Document `ResizeObserver` +
+ *   passive `input`/`click` listeners for mid-flight retargeting).
+ * - Measures layout box dimensions (`borderBoxSize` / `offsetWidth` / `offsetHeight`), NEVER
+ *   transformed `getBoundingClientRect()`, so popup `scale()` transitions never falsely trigger it.
+ * - Width-change bypass: when width changes beyond `maxWidthDeltaPx` (e.g. sidebar sash drag or
+ *   window resize), immediately cancels any height animation and tracks 1:1 with 0ms lag.
+ * - Zero inline `height` residue at rest (uses Web Animations API `Element.animate()` and leaves
+ *   CSS `height: auto` untouched after completion/cancellation).
+ * - Honors `disabled` (`motion === 'off'`) and cleans up all attributes, styles, timers, and
+ *   listeners idempotently on `dispose()`.
+ */
+
+export type SmoothHeightClipMode = 'none' | 'overflow-clip' | 'composer-flex';
+
+export interface SmoothHeightOptions {
+  /** Animation duration in ms (default: 190). */
+  durationMs?: number;
+  /** CSS easing function (default: 'cubic-bezier(0.16, 1, 0.3, 1)' — Antigravity `--ease-expo-out`). */
+  easing?: string;
+  /** Minimum discrete height delta in CSS px required to animate (default: 4). */
+  minDeltaPx?: number;
+  /** Maximum width delta in CSS px allowed to still animate height (default: 1.5). */
+  maxWidthDeltaPx?: number;
+  /**
+   * Clipping mode active strictly while animating (`data-apogee-smooth-height="1"`):
+   * - `'none'`: inner child already flex-clips (e.g. scrollable Overview body).
+   * - `'overflow-clip'`: applies temporary `overflow: clip !important` on the host during the glide
+   *   (Backdrop-Root-free in Chromium, ideal for Menus/Popovers & Overview cards).
+   * - `'composer-flex'`: defers clipping to CSS flex-shrink rules on the editor child while keeping
+   *   the bottom composer footer anchored.
+   * Default: `'overflow-clip'`.
+   */
+  clipMode?: SmoothHeightClipMode;
+  /** Disables smooth transitions immediately when true (e.g. `theme.motion === 'off'`). Default: false. */
+  disabled?: boolean;
+  /** Optional lifecycle hook invoked when a height animation begins (`true`) or settles (`false`). */
+  onAnimationStateChange?: (animating: boolean) => void;
+}
+
+export interface SmoothHeightHandle {
+  readonly element: HTMLElement;
+  setDisabled(disabled: boolean): void;
+  /** Re-seeds baseline layout dimensions without animating (e.g. after route switch). */
+  reset(): void;
+  /** Returns true while a height animation is actively playing. */
+  isAnimating(): boolean;
+  /** Cancels any active animation and removes all listeners, timers, attributes, and styles. */
+  dispose(): void;
+}
+
+const DEFAULT_DURATION_MS = 190;
+const DEFAULT_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)';
+const DEFAULT_MIN_DELTA_PX = 4;
+const DEFAULT_MAX_WIDTH_DELTA_PX = 1.5;
+const MAX_CHAIN_RETARGETS = 2;
+
+interface SharedResizeHub {
+  observer: ResizeObserver;
+  callbacks: Map<HTMLElement, (entry: ResizeObserverEntry) => void>;
+}
+
+const sharedResizeHubsByDoc = new WeakMap<Document, SharedResizeHub>();
+
+function observeSharedResize(
+  doc: Document,
+  el: HTMLElement,
+  cb: (entry: ResizeObserverEntry) => void
+): () => void {
+  const RO = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
+  if (typeof RO !== 'function') {
+    return () => {};
+  }
+
+  let hub = sharedResizeHubsByDoc.get(doc);
+  if (!hub) {
+    const callbacks = new Map<HTMLElement, (entry: ResizeObserverEntry) => void>();
+    const observer = new RO((entries) => {
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i];
+        const handler = callbacks.get(entry.target as HTMLElement);
+        if (handler) {
+          handler(entry);
+        }
+      }
+    });
+    hub = { observer, callbacks };
+    sharedResizeHubsByDoc.set(doc, hub);
+  }
+
+  hub.callbacks.set(el, cb);
+  hub.observer.observe(el);
+
+  return () => {
+    const current = sharedResizeHubsByDoc.get(doc);
+    if (!current) return;
+    if (current.callbacks.get(el) === cb) {
+      current.callbacks.delete(el);
+      try {
+        current.observer.unobserve(el);
+      } catch {
+        // Ignore already-detached element unobserve errors.
+      }
+      if (current.callbacks.size === 0) {
+        current.observer.disconnect();
+        sharedResizeHubsByDoc.delete(doc);
+      }
+    }
+  };
+}
+
+function clampFinite(value: number | undefined, fallback: number, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, value));
+}
+
+function measureLayoutSize(
+  el: HTMLElement,
+  entry?: ResizeObserverEntry
+): { width: number; height: number } {
+  const borderBox = entry?.borderBoxSize?.[0];
+  if (
+    borderBox &&
+    Number.isFinite(borderBox.inlineSize) &&
+    Number.isFinite(borderBox.blockSize) &&
+    borderBox.inlineSize > 0 &&
+    borderBox.blockSize > 0
+  ) {
+    return { width: borderBox.inlineSize, height: borderBox.blockSize };
+  }
+
+  const offW = el.offsetWidth;
+  const offH = el.offsetHeight;
+  if (Number.isFinite(offW) && Number.isFinite(offH) && offW > 0 && offH > 0) {
+    return { width: offW, height: offH };
+  }
+
+  const contentRect = entry?.contentRect;
+  if (
+    contentRect &&
+    Number.isFinite(contentRect.width) &&
+    Number.isFinite(contentRect.height) &&
+    contentRect.width > 0 &&
+    contentRect.height > 0
+  ) {
+    return { width: contentRect.width, height: contentRect.height };
+  }
+
+  const view = el.ownerDocument?.defaultView;
+  if (view && typeof view.getComputedStyle === 'function') {
+    try {
+      const cs = view.getComputedStyle(el);
+      const cw = Number.parseFloat(cs.width);
+      const ch = Number.parseFloat(cs.height);
+      if (Number.isFinite(cw) && Number.isFinite(ch) && cw > 0 && ch > 0) {
+        return { width: cw, height: ch };
+      }
+    } catch {
+      // Ignore computed style failure on detached nodes.
+    }
+  }
+
+  return { width: 0, height: 0 };
+}
+
+function toCssHeightPx(el: HTMLElement, borderBoxHeight: number): number {
+  const view = el.ownerDocument?.defaultView;
+  if (view && typeof view.getComputedStyle === 'function') {
+    try {
+      const cs = view.getComputedStyle(el);
+      if (cs && cs.boxSizing === 'content-box') {
+        const extraY =
+          (Number.parseFloat(cs.paddingTop) || 0) +
+          (Number.parseFloat(cs.paddingBottom) || 0) +
+          (Number.parseFloat(cs.borderTopWidth) || 0) +
+          (Number.parseFloat(cs.borderBottomWidth) || 0);
+        return Math.max(0, borderBoxHeight - extraY);
+      }
+    } catch {
+      // Fall back to border-box height.
+    }
+  }
+  return Math.max(0, borderBoxHeight);
+}
+
+function hasTruthyAttr(el: Element, attr: string): boolean {
+  return el.hasAttribute(attr) && el.getAttribute(attr) !== 'false';
+}
+
+function isSuppressedByPopupPhase(el: HTMLElement): boolean {
+  let cur: HTMLElement | null = el;
+  while (cur) {
+    if (hasTruthyAttr(cur, 'data-starting-style') || hasTruthyAttr(cur, 'data-ending-style')) {
+      return true;
+    }
+    const phase = cur.getAttribute('data-apogee-popup-phase');
+    if (phase === 'starting' || phase === 'ending') {
+      return true;
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+/**
+ * Controller that smoothly animates discrete, width-invariant layout height changes
+ * on any Soft Glass container using Web Animations API without touching CSS `height: auto`
+ * at rest and without interfering with live sash/window drags.
+ */
+export class SmoothHeightController implements SmoothHeightHandle {
+  public readonly element: HTMLElement;
+
+  private readonly doc: Document;
+  private readonly durationMs: number;
+  private readonly easing: string;
+  private readonly minDeltaPx: number;
+  private readonly maxWidthDeltaPx: number;
+  private readonly clipMode: SmoothHeightClipMode;
+  private readonly onAnimationStateChange?: (animating: boolean) => void;
+  private readonly unobserveResize: () => void;
+
+  private disabled: boolean;
+  private disposed = false;
+  private seeded = false;
+  private lastW = 0;
+  private lastH = 0;
+
+  private animating = false;
+  private activeAnim: Animation | null = null;
+  private animStartTs = 0;
+  private animDurationMs = DEFAULT_DURATION_MS;
+  private targetH = 0;
+  private currentVisualH = 0;
+  private activeChainDepth = 0;
+  private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private retargetRafId: number | null = null;
+  private hasSavedOverflow = false;
+  private savedOverflow = '';
+  private savedOverflowPriority = '';
+
+  private readonly onInteractiveEvent = (): void => {
+    if (this.disposed || this.disabled || !this.animating || !this.activeAnim) {
+      return;
+    }
+    if (this.retargetRafId !== null) {
+      return;
+    }
+    const win = this.doc.defaultView ?? globalThis;
+    const raf = win.requestAnimationFrame ?? globalThis.requestAnimationFrame;
+    if (typeof raf === 'function') {
+      this.retargetRafId = raf.call(win, () => {
+        this.retargetRafId = null;
+        this.checkMidFlightRetarget();
+      });
+    } else {
+      this.checkMidFlightRetarget();
+    }
+  };
+
+  constructor(element: HTMLElement, options: SmoothHeightOptions = {}) {
+    this.element = element;
+    this.doc = element.ownerDocument ?? document;
+    this.durationMs = clampFinite(options.durationMs, DEFAULT_DURATION_MS, 40, 600);
+    this.easing =
+      typeof options.easing === 'string' && options.easing.trim().length > 0
+        ? options.easing.trim()
+        : DEFAULT_EASING;
+    this.minDeltaPx = clampFinite(options.minDeltaPx, DEFAULT_MIN_DELTA_PX, 1, 128);
+    this.maxWidthDeltaPx = clampFinite(
+      options.maxWidthDeltaPx,
+      DEFAULT_MAX_WIDTH_DELTA_PX,
+      0,
+      64
+    );
+    this.clipMode = options.clipMode ?? 'overflow-clip';
+    this.disabled = Boolean(options.disabled);
+    this.onAnimationStateChange = options.onAnimationStateChange;
+
+    const initial = measureLayoutSize(this.element);
+    if (initial.width >= 8 && initial.height >= 8) {
+      this.seeded = true;
+      this.lastW = initial.width;
+      this.lastH = initial.height;
+    }
+
+    this.unobserveResize = observeSharedResize(this.doc, this.element, (entry) => {
+      this.handleResize(entry);
+    });
+
+    this.element.addEventListener('input', this.onInteractiveEvent, {
+      capture: true,
+      passive: true,
+    });
+    this.element.addEventListener('click', this.onInteractiveEvent, {
+      capture: true,
+      passive: true,
+    });
+  }
+
+  public setDisabled(disabled: boolean): void {
+    if (this.disposed) return;
+    const next = Boolean(disabled);
+    if (this.disabled === next) return;
+    this.disabled = next;
+    if (next && this.animating) {
+      this.cancelActiveAnimation(true);
+      this.seedFromCurrentBox();
+    }
+  }
+
+  public reset(): void {
+    if (this.disposed) return;
+    if (this.animating) {
+      this.cancelActiveAnimation(true);
+    }
+    this.seeded = false;
+    this.seedFromCurrentBox();
+  }
+
+  public isAnimating(): boolean {
+    return this.animating && !this.disposed;
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.cancelRetargetRaf();
+    this.cancelActiveAnimation(true);
+    this.unobserveResize();
+    this.element.removeEventListener('input', this.onInteractiveEvent, true);
+    this.element.removeEventListener('click', this.onInteractiveEvent, true);
+  }
+
+  private nowMs(): number {
+    const win = this.doc.defaultView ?? globalThis;
+    return win.performance && typeof win.performance.now === 'function'
+      ? win.performance.now()
+      : Date.now();
+  }
+
+  private seedFromCurrentBox(): void {
+    const box = measureLayoutSize(this.element);
+    if (box.width >= 8 && box.height >= 8) {
+      this.seeded = true;
+      this.lastW = box.width;
+      this.lastH = box.height;
+    } else {
+      this.seeded = false;
+      this.lastW = 0;
+      this.lastH = 0;
+    }
+  }
+
+  private cancelRetargetRaf(): void {
+    if (this.retargetRafId !== null) {
+      const win = this.doc.defaultView ?? globalThis;
+      const caf = win.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
+      if (typeof caf === 'function') {
+        caf.call(win, this.retargetRafId);
+      }
+      this.retargetRafId = null;
+    }
+  }
+
+  private clearFallbackTimer(): void {
+    if (this.fallbackTimer !== null) {
+      clearTimeout(this.fallbackTimer);
+      this.fallbackTimer = null;
+    }
+  }
+
+  private applyAnimatingAttributes(): void {
+    this.element.setAttribute('data-apogee-smooth-height', '1');
+    this.element.setAttribute('data-apogee-smooth-height-mode', this.clipMode);
+    if (this.clipMode === 'overflow-clip') {
+      if (!this.hasSavedOverflow) {
+        this.savedOverflow = this.element.style.getPropertyValue('overflow');
+        this.savedOverflowPriority = this.element.style.getPropertyPriority('overflow');
+        this.hasSavedOverflow = true;
+      }
+      this.element.style.setProperty('overflow', 'clip', 'important');
+    }
+  }
+
+  private clearAnimatingAttributes(): void {
+    this.element.removeAttribute('data-apogee-smooth-height');
+    this.element.removeAttribute('data-apogee-smooth-height-mode');
+    if (this.hasSavedOverflow) {
+      if (this.savedOverflow) {
+        this.element.style.setProperty('overflow', this.savedOverflow, this.savedOverflowPriority);
+      } else {
+        this.element.style.removeProperty('overflow');
+      }
+      this.hasSavedOverflow = false;
+      this.savedOverflow = '';
+      this.savedOverflowPriority = '';
+    }
+  }
+
+  private cancelActiveAnimation(notifyIfWasAnimating: boolean): void {
+    const wasAnimating = this.animating;
+    this.clearFallbackTimer();
+    const anim = this.activeAnim;
+    this.activeAnim = null;
+    if (anim) {
+      anim.onfinish = null;
+      anim.oncancel = null;
+      try {
+        anim.cancel();
+      } catch {
+        // Ignore already-cancelled animations.
+      }
+    }
+    this.clearAnimatingAttributes();
+    this.animating = false;
+    this.activeChainDepth = 0;
+    if (notifyIfWasAnimating && wasAnimating) {
+      this.onAnimationStateChange?.(false);
+    }
+  }
+
+  private startAnimation(
+    fromH: number,
+    toH: number,
+    durationMs: number,
+    chainDepth: number
+  ): void {
+    if (this.disposed || this.disabled || !this.element.isConnected) {
+      return;
+    }
+    if (typeof this.element.animate !== 'function') {
+      if (this.animating) {
+        this.cancelActiveAnimation(true);
+      }
+      this.lastH = toH;
+      return;
+    }
+
+    const wasAnimating = this.animating;
+    this.clearFallbackTimer();
+    const prevAnim = this.activeAnim;
+    this.activeAnim = null;
+    if (prevAnim) {
+      prevAnim.onfinish = null;
+      prevAnim.oncancel = null;
+      try {
+        prevAnim.cancel();
+      } catch {
+        // Ignore already-cancelled animations.
+      }
+    }
+
+    this.applyAnimatingAttributes();
+    this.animating = true;
+    this.targetH = toH;
+    this.currentVisualH = fromH;
+    this.activeChainDepth = chainDepth;
+    this.animStartTs = this.nowMs();
+    this.animDurationMs = durationMs;
+
+    if (!wasAnimating) {
+      this.onAnimationStateChange?.(true);
+    }
+
+    let anim: Animation;
+    const cssFromH = toCssHeightPx(this.element, fromH);
+    const cssToH = toCssHeightPx(this.element, toH);
+    try {
+      anim = this.element.animate(
+        [{ height: `${cssFromH}px` }, { height: `${cssToH}px` }],
+        {
+          duration: durationMs,
+          easing: this.easing,
+        }
+      );
+    } catch {
+      this.clearAnimatingAttributes();
+      this.animating = false;
+      this.lastH = toH;
+      this.onAnimationStateChange?.(false);
+      return;
+    }
+
+    this.activeAnim = anim;
+    anim.onfinish = () => {
+      this.finishAnimation(anim);
+    };
+    anim.oncancel = () => {
+      if (this.activeAnim === anim) {
+        this.cancelActiveAnimation(true);
+        this.seedFromCurrentBox();
+      }
+    };
+    this.fallbackTimer = setTimeout(() => {
+      this.finishAnimation(anim);
+    }, durationMs + 80);
+  }
+
+  private finishAnimation(anim: Animation): void {
+    if (this.disposed || this.activeAnim !== anim) {
+      return;
+    }
+    this.clearFallbackTimer();
+    this.activeAnim = null;
+    anim.onfinish = null;
+    anim.oncancel = null;
+    try {
+      anim.cancel();
+    } catch {
+      // Ignore already-finished animation cancel.
+    }
+    this.clearAnimatingAttributes();
+
+    const settled = measureLayoutSize(this.element);
+    const widthStable =
+      settled.width >= 8 && Math.abs(settled.width - this.lastW) <= this.maxWidthDeltaPx;
+
+    if (
+      !this.disabled &&
+      this.element.isConnected &&
+      widthStable &&
+      settled.height >= 8 &&
+      Math.abs(settled.height - this.targetH) >= this.minDeltaPx &&
+      this.activeChainDepth < MAX_CHAIN_RETARGETS &&
+      !isSuppressedByPopupPhase(this.element)
+    ) {
+      this.startAnimation(
+        this.targetH,
+        settled.height,
+        this.durationMs,
+        this.activeChainDepth + 1
+      );
+      return;
+    }
+
+    this.animating = false;
+    this.activeChainDepth = 0;
+    if (settled.width >= 8 && settled.height >= 8) {
+      this.lastW = settled.width;
+      this.lastH = settled.height;
+    } else {
+      this.lastH = this.targetH;
+    }
+    this.onAnimationStateChange?.(false);
+  }
+
+  private checkMidFlightRetarget(): void {
+    if (this.disposed || this.disabled || !this.animating || !this.activeAnim) {
+      return;
+    }
+    if (!this.element.isConnected) {
+      this.cancelActiveAnimation(true);
+      return;
+    }
+
+    const visualBox = measureLayoutSize(this.element);
+    const visualH = visualBox.height >= 8 ? visualBox.height : this.currentVisualH;
+    const elapsedMs = Math.max(0, this.nowMs() - this.animStartTs);
+    const remainingMs = Math.max(45, this.animDurationMs - elapsedMs);
+
+    // Temporarily release the active height animation to measure true natural content height.
+    this.clearFallbackTimer();
+    const prevAnim = this.activeAnim;
+    this.activeAnim = null;
+    prevAnim.onfinish = null;
+    prevAnim.oncancel = null;
+    try {
+      prevAnim.cancel();
+    } catch {
+      // Ignore cancel failure.
+    }
+    this.clearAnimatingAttributes();
+
+    const natural = measureLayoutSize(this.element);
+    if (
+      natural.width < 8 ||
+      natural.height < 8 ||
+      Math.abs(natural.width - this.lastW) > this.maxWidthDeltaPx ||
+      isSuppressedByPopupPhase(this.element)
+    ) {
+      this.animating = false;
+      this.activeChainDepth = 0;
+      if (natural.width >= 8 && natural.height >= 8) {
+        this.lastW = natural.width;
+        this.lastH = natural.height;
+      } else {
+        this.seeded = false;
+      }
+      this.onAnimationStateChange?.(false);
+      return;
+    }
+
+    const targetChanged = Math.abs(natural.height - this.targetH) >= 2;
+    const deltaFromVisual = Math.abs(natural.height - visualH);
+    if (targetChanged && deltaFromVisual >= this.minDeltaPx) {
+      this.startAnimation(visualH, natural.height, this.durationMs, 0);
+      return;
+    }
+    if (deltaFromVisual >= 1) {
+      this.startAnimation(visualH, natural.height, remainingMs, this.activeChainDepth);
+      return;
+    }
+
+    this.animating = false;
+    this.activeChainDepth = 0;
+    this.lastW = natural.width;
+    this.lastH = natural.height;
+    this.onAnimationStateChange?.(false);
+  }
+
+  private handleResize(entry: ResizeObserverEntry): void {
+    if (this.disposed || !this.element.isConnected) {
+      return;
+    }
+    const { width: nextW, height: nextH } = measureLayoutSize(this.element, entry);
+    if (nextW < 8 || nextH < 8) {
+      if (this.animating) {
+        this.cancelActiveAnimation(true);
+      }
+      this.seeded = false;
+      this.lastW = 0;
+      this.lastH = 0;
+      return;
+    }
+
+    if (!this.seeded) {
+      this.seeded = true;
+      this.lastW = nextW;
+      this.lastH = nextH;
+      return;
+    }
+
+    // Width changed (e.g. sidebar drag or window resize) -> cancel animation & track 1:1 instantly.
+    if (Math.abs(nextW - this.lastW) > this.maxWidthDeltaPx) {
+      if (this.animating) {
+        this.cancelActiveAnimation(true);
+      }
+      this.lastW = nextW;
+      this.lastH = nextH;
+      return;
+    }
+
+    if (this.animating) {
+      this.currentVisualH = nextH;
+      return;
+    }
+
+    if (this.disabled || isSuppressedByPopupPhase(this.element)) {
+      this.lastW = nextW;
+      this.lastH = nextH;
+      return;
+    }
+
+    if (Math.abs(nextH - this.lastH) < this.minDeltaPx) {
+      this.lastW = nextW;
+      this.lastH = nextH;
+      return;
+    }
+
+    const fromH = this.lastH;
+    this.lastW = nextW;
+    this.startAnimation(fromH, nextH, this.durationMs, 0);
+  }
+}
+
+/**
+ * Attaches a reusable `SmoothHeightController` to `element` so discrete, width-invariant
+ * height changes (e.g. Prompt Composer line wraps, collapsible Menu sections, Overview panels)
+ * animate smoothly via Web Animations API while bypassing sidebar/window drag resizes.
+ */
+export function attachSmoothHeight(
+  element: HTMLElement,
+  options?: SmoothHeightOptions
+): SmoothHeightHandle {
+  return new SmoothHeightController(element, options);
+}

@@ -4195,4 +4195,749 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       svgCanvasMock.restore();
     }
   });
+
+  function installScopedResizeObserver() {
+    const origRO = globalThis.ResizeObserver;
+    const origWinRO = window.ResizeObserver;
+    const instances = new Set<ScopedMockRO>();
+
+    class ScopedMockRO implements ResizeObserver {
+      readonly cb: ResizeObserverCallback;
+      readonly observed = new Set<Element>();
+
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+        instances.add(this);
+      }
+
+      observe(target: Element): void {
+        this.observed.add(target);
+      }
+
+      unobserve(target: Element): void {
+        this.observed.delete(target);
+      }
+
+      disconnect(): void {
+        this.observed.clear();
+        instances.delete(this);
+      }
+    }
+
+    globalThis.ResizeObserver = ScopedMockRO as unknown as typeof ResizeObserver;
+    (window as unknown as Record<string, unknown>).ResizeObserver = ScopedMockRO;
+
+    return {
+      isObserved(el: Element): boolean {
+        for (const inst of instances) {
+          if (inst.observed.has(el)) return true;
+        }
+        return false;
+      },
+      trigger(el: Element, width?: number, height?: number): void {
+        const rect = el.getBoundingClientRect();
+        const w = width ?? rect.width;
+        const h = height ?? rect.height;
+        const entry = {
+          target: el,
+          borderBoxSize: [{ inlineSize: w, blockSize: h }],
+          contentBoxSize: [{ inlineSize: w, blockSize: h }],
+          contentRect: {
+            x: 0,
+            y: 0,
+            top: 0,
+            left: 0,
+            width: w,
+            height: h,
+            right: w,
+            bottom: h,
+            toJSON: () => ({}),
+          },
+        } as unknown as ResizeObserverEntry;
+        for (const inst of Array.from(instances)) {
+          if (inst.observed.has(el)) {
+            inst.cb([entry], inst as unknown as ResizeObserver);
+          }
+        }
+      },
+      restore(): void {
+        instances.clear();
+        globalThis.ResizeObserver = origRO;
+        (window as unknown as Record<string, unknown>).ResizeObserver = origWinRO;
+      },
+    };
+  }
+
+  function installThemeWaapiMock() {
+    const origDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'animate');
+    const calls: Array<{
+      element: HTMLElement;
+      keyframes: Keyframe[];
+      options: KeyframeAnimationOptions | number | undefined;
+      cancelled: boolean;
+      finished: boolean;
+      triggerFinish(): void;
+      triggerCancel(): void;
+    }> = [];
+
+    const animateImpl = function (
+      this: HTMLElement,
+      keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
+      options?: number | KeyframeAnimationOptions
+    ): Animation {
+      const animObj: {
+        playState: string;
+        onfinish: ((ev: AnimationPlaybackEvent) => void) | null;
+        oncancel: ((ev: AnimationPlaybackEvent) => void) | null;
+        cancel: () => void;
+        finish: () => void;
+      } = {
+        playState: 'running',
+        onfinish: null,
+        oncancel: null,
+        cancel() {
+          if (rec.cancelled) return;
+          rec.cancelled = true;
+          animObj.playState = 'idle';
+          animObj.oncancel?.({} as AnimationPlaybackEvent);
+        },
+        finish() {
+          if (rec.finished || rec.cancelled) return;
+          rec.finished = true;
+          animObj.playState = 'finished';
+          animObj.onfinish?.({} as AnimationPlaybackEvent);
+        },
+      };
+      const rec = {
+        element: this,
+        keyframes: Array.isArray(keyframes) ? keyframes : [],
+        options,
+        cancelled: false,
+        finished: false,
+        triggerFinish: () => animObj.finish(),
+        triggerCancel: () => animObj.cancel(),
+      };
+      calls.push(rec);
+      return animObj as unknown as Animation;
+    };
+
+    Object.defineProperty(Element.prototype, 'animate', {
+      configurable: true,
+      value: animateImpl,
+    });
+
+    return {
+      calls,
+      restore() {
+        if (origDesc) {
+          Object.defineProperty(Element.prototype, 'animate', origDesc);
+        } else {
+          delete (Element.prototype as unknown as Record<string, unknown>).animate;
+        }
+      },
+    };
+  }
+
+  function mockLayoutAndRect(
+    el: HTMLElement,
+    rect: { top: number; left: number; width: number; height: number }
+  ): void {
+    Object.defineProperty(el, 'offsetWidth', { configurable: true, get: () => rect.width });
+    Object.defineProperty(el, 'offsetHeight', { configurable: true, get: () => rect.height });
+    mockRect(el, rect);
+  }
+
+  it('28. decoupled aux-pane-split ResizeObserver fast-path avoids ALL full DOM collector scans and performs only coalesced point-light position invalidation', async () => {
+    const ro = installScopedResizeObserver();
+    const svgCanvasMock = installSvgCanvas2DMock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+
+      const sidebarSplit = document.createElement('div');
+      sidebarSplit.setAttribute('data-testid', 'sidebar-split');
+      const leftPane = document.createElement('div');
+      leftPane.appendChild(dom.sidebarNav);
+      mockRect(leftPane, { top: 0, left: 0, width: 315, height: 1002 });
+
+      const auxSplit = document.createElement('div');
+      auxSplit.setAttribute('data-testid', 'aux-pane-split');
+      const auxMain = document.createElement('div');
+      const auxPane = document.createElement('aside');
+      mockRect(auxMain, { top: 46, left: 316, width: 1295, height: 956 });
+      mockRect(auxPane, { top: 46, left: 1611, width: 300, height: 956 });
+      auxMain.append(dom.convView, dom.composerOuter);
+      auxSplit.append(auxMain, auxPane);
+      dom.mainBody.replaceChildren(auxSplit);
+
+      dom.insetShell.replaceChildren(sidebarSplit);
+      sidebarSplit.append(leftPane, dom.sheet);
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+
+      // Mirror real Chromium CSS layout for dynamically created #apogee-region-a-glass in happy-dom
+      const origAttachSurface = SoftGlassEngine.prototype.attachSurface;
+      vi.spyOn(SoftGlassEngine.prototype, 'attachSurface').mockImplementation(function (
+        this: SoftGlassEngine,
+        el,
+        opts
+      ) {
+        if (el.id === REGION_A_GLASS_ID) {
+          Object.defineProperty(el, 'getBoundingClientRect', {
+            configurable: true,
+            value: () => {
+              const w = Number.parseFloat(el.style.width) || 0;
+              const hPx = Number.parseFloat(el.style.height) || 0;
+              return {
+                top: 0,
+                left: 0,
+                width: w,
+                height: hPx,
+                right: w,
+                bottom: hPx,
+                x: 0,
+                y: 0,
+                toJSON: () => ({ top: 0, left: 0, width: w, height: hPx }),
+              };
+            },
+          });
+        }
+        return origAttachSurface.call(this, el, opts);
+      });
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+      expect(raf!.pendingCount()).toBe(0);
+      expect(ro.isObserved(auxPane)).toBe(true);
+      expect(ro.isObserved(auxMain)).toBe(true);
+
+      const collectSoftGlassSpy = vi.spyOn(h.host, 'collectSoftGlassTargets');
+      const collectScrimSpy = vi.spyOn(h.host, 'collectStageScrimOverlays');
+      const collectClearSpy = vi.spyOn(h.host, 'collectCanvasBackdropClearTargets');
+      const collectBorderSpy = vi.spyOn(h.host, 'collectRegionBBorderTargets');
+      const collectSidebarSpy = vi.spyOn(h.host, 'collectSidebarAccentHighlights');
+      const collectFadeSpy = vi.spyOn(h.host, 'collectPopupFadeHosts');
+      const collectOccluderSpy = vi.spyOn(h.host, 'collectNonGlassModalOccluders');
+      const measureRegionASpy = vi.spyOn(h.host, 'measureRegionAFrame');
+
+      const engine = getSharedSoftGlassEngine(document);
+      const notifyPosSpy = vi.spyOn(engine, 'notifySurfacePositionChanged');
+      const regionA = document.getElementById(REGION_A_GLASS_ID)!;
+
+      try {
+        // Clear all spies after mount settle
+        for (const spy of [
+          collectSoftGlassSpy,
+          collectScrimSpy,
+          collectClearSpy,
+          collectBorderSpy,
+          collectSidebarSpy,
+          collectFadeSpy,
+          collectOccluderSpy,
+          measureRegionASpy,
+          notifyPosSpy,
+        ]) {
+          spy.mockClear();
+        }
+
+        // Fire a 5-event burst of aux-pane-split ResizeObserver notifications in the same frame
+        for (let i = 1; i <= 5; i += 1) {
+          const auxW = 300 + i * 20;
+          mockRect(auxMain, { top: 46, left: 316, width: 1595 - auxW, height: 956 });
+          mockRect(auxPane, { top: 46, left: 1911 - auxW, width: auxW, height: 956 });
+          ro.trigger(auxPane, auxW, 956);
+          ro.trigger(auxMain, 1595 - auxW, 956);
+        }
+
+        // Coalesced into a single deferred rAF flush
+        const flushes = raf!.flushAll(20);
+        await flushMicrotasks();
+        expect(raf!.pendingCount()).toBe(0);
+        expect(flushes).toBeLessThanOrEqual(2);
+
+        // ZERO full DOM collector scans & ZERO Region A re-measurement during aux-pane-split sash drag!
+        expect(collectSoftGlassSpy).not.toHaveBeenCalled();
+        expect(collectScrimSpy).not.toHaveBeenCalled();
+        expect(collectClearSpy).not.toHaveBeenCalled();
+        expect(collectBorderSpy).not.toHaveBeenCalled();
+        expect(collectSidebarSpy).not.toHaveBeenCalled();
+        expect(collectFadeSpy).not.toHaveBeenCalled();
+        expect(collectOccluderSpy).not.toHaveBeenCalled();
+        expect(measureRegionASpy).not.toHaveBeenCalled();
+
+        // Point-light position invalidation WAS called (and coalesced, not 10x per burst!)
+        expect(notifyPosSpy).toHaveBeenCalledTimes(1);
+        expect(regionA.getAttribute('data-apogee-glass-resizing')).toBeNull();
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+    } finally {
+      svgCanvasMock.restore();
+      ro.restore();
+    }
+  });
+
+  it('29. decoupled sidebar-split ResizeObserver fast-path skips full DOM collector scans, updates Region A in a single live-resize proxy pass per frame, and settles cleanly to full l-panel optics', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const ro = installScopedResizeObserver();
+    const svgCanvasMock = installSvgCanvas2DMock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+
+      const sidebarSplit = document.createElement('div');
+      sidebarSplit.setAttribute('data-testid', 'sidebar-split');
+      const leftPane = document.createElement('div');
+      leftPane.appendChild(dom.sidebarNav);
+      mockRect(leftPane, { top: 0, left: 0, width: 315, height: 1002 });
+
+      const auxSplit = document.createElement('div');
+      auxSplit.setAttribute('data-testid', 'aux-pane-split');
+      const auxMain = document.createElement('div');
+      const auxPane = document.createElement('aside');
+      mockRect(auxMain, { top: 46, left: 316, width: 1295, height: 956 });
+      mockRect(auxPane, { top: 46, left: 1611, width: 300, height: 956 });
+      auxMain.append(dom.convView, dom.composerOuter);
+      auxSplit.append(auxMain, auxPane);
+      dom.mainBody.replaceChildren(auxSplit);
+
+      dom.insetShell.replaceChildren(sidebarSplit);
+      sidebarSplit.append(leftPane, dom.sheet);
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+
+      // Mirror real Chromium CSS layout for dynamically created #apogee-region-a-glass in happy-dom
+      const origAttachSurface = SoftGlassEngine.prototype.attachSurface;
+      vi.spyOn(SoftGlassEngine.prototype, 'attachSurface').mockImplementation(function (
+        this: SoftGlassEngine,
+        el,
+        opts
+      ) {
+        if (el.id === REGION_A_GLASS_ID) {
+          Object.defineProperty(el, 'getBoundingClientRect', {
+            configurable: true,
+            value: () => {
+              const w = Number.parseFloat(el.style.width) || 0;
+              const hPx = Number.parseFloat(el.style.height) || 0;
+              return {
+                top: 0,
+                left: 0,
+                width: w,
+                height: hPx,
+                right: w,
+                bottom: hPx,
+                x: 0,
+                y: 0,
+                toJSON: () => ({ top: 0, left: 0, width: w, height: hPx }),
+              };
+            },
+          });
+        }
+        return origAttachSurface.call(this, el, opts);
+      });
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+      expect(raf!.pendingCount()).toBe(0);
+
+      const regionA = document.getElementById(REGION_A_GLASS_ID)!;
+      expect(regionA.getAttribute('data-apogee-glass-resizing')).toBeNull();
+
+      const collectSoftGlassSpy = vi.spyOn(h.host, 'collectSoftGlassTargets');
+      const collectScrimSpy = vi.spyOn(h.host, 'collectStageScrimOverlays');
+      const collectClearSpy = vi.spyOn(h.host, 'collectCanvasBackdropClearTargets');
+      const collectBorderSpy = vi.spyOn(h.host, 'collectRegionBBorderTargets');
+      const collectSidebarSpy = vi.spyOn(h.host, 'collectSidebarAccentHighlights');
+      const collectFadeSpy = vi.spyOn(h.host, 'collectPopupFadeHosts');
+      const collectOccluderSpy = vi.spyOn(h.host, 'collectNonGlassModalOccluders');
+      const collectUnlockSpy = vi.spyOn(h.host, 'collectBackdropUnlockScrollers');
+      const measureRegionASpy = vi.spyOn(h.host, 'measureRegionAFrame');
+      const toDataUrlSpy = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL');
+
+      for (const spy of [
+        collectSoftGlassSpy,
+        collectScrimSpy,
+        collectClearSpy,
+        collectBorderSpy,
+        collectSidebarSpy,
+        collectFadeSpy,
+        collectOccluderSpy,
+        collectUnlockSpy,
+        measureRegionASpy,
+        toDataUrlSpy,
+      ]) {
+        spy.mockClear();
+      }
+
+      // Simulate 3 sidebar sash drag frames firing BOTH leftPane and dom.sheet each frame
+      for (const nextSidebarW of [275, 245, 215]) {
+        const sheetLeft = nextSidebarW + 1;
+        const sheetW = 1911 - sheetLeft;
+        mockRect(leftPane, { top: 0, left: 0, width: nextSidebarW, height: 1002 });
+        mockRect(dom.sidebarNav, { top: 0, left: 0, width: nextSidebarW, height: 1002 });
+        mockRect(dom.sheet, { top: 0, left: sheetLeft, width: sheetW, height: 1002 });
+        mockRect(dom.header, { top: 0, left: sheetLeft, width: sheetW, height: 46 });
+
+        measureRegionASpy.mockClear();
+        ro.trigger(leftPane, nextSidebarW, 1002);
+        ro.trigger(dom.sheet, sheetW, 1002);
+
+        // Flush single rAF frame
+        raf!.flushNext();
+
+        // Single Region A pass per frame (coalesced, NOT double rebuild!)
+        expect(measureRegionASpy).toHaveBeenCalledTimes(1);
+        expect(regionA.getAttribute('data-apogee-glass-resizing')).toBe('1');
+      }
+
+      // ZERO full 12-collector scans and ZERO toDataURL PNG encodes across the entire sidebar drag!
+      expect(collectSoftGlassSpy).not.toHaveBeenCalled();
+      expect(collectScrimSpy).not.toHaveBeenCalled();
+      expect(collectClearSpy).not.toHaveBeenCalled();
+      expect(collectBorderSpy).not.toHaveBeenCalled();
+      expect(collectSidebarSpy).not.toHaveBeenCalled();
+      expect(collectFadeSpy).not.toHaveBeenCalled();
+      expect(collectOccluderSpy).not.toHaveBeenCalled();
+      expect(collectUnlockSpy).not.toHaveBeenCalled();
+      expect(toDataUrlSpy).not.toHaveBeenCalled();
+
+      // Region A proxy filter is objectBoundingBox during drag
+      const proxyMatch = regionA.style.backdropFilter.match(/url\(["']?#([^"')]+)["']?\)/);
+      expect(proxyMatch).not.toBeNull();
+      const proxyFilterEl = document.getElementById(proxyMatch![1]);
+      expect(proxyFilterEl?.getAttribute('filterUnits')).toBe('objectBoundingBox');
+
+      // Drag ends -> advance debounce (~110ms) + flush rAF -> settles cleanly back to full l-panel optics!
+      vi.advanceTimersByTime(160);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+
+      expect(regionA.getAttribute('data-apogee-glass-resizing')).toBeNull();
+      const settledMatch = regionA.style.backdropFilter.match(/url\(["']?#([^"')]+)["']?\)/);
+      expect(settledMatch).not.toBeNull();
+      const settledFilterEl = document.getElementById(settledMatch![1]);
+      expect(settledFilterEl).not.toBeNull();
+      expect(settledFilterEl!.getAttribute('filterUnits')).toBe('userSpaceOnUse');
+      expect(regionA.style.clipPath).toContain('216');
+      expect(raf!.pendingCount()).toBe(0);
+
+      // Sidebar animated transition: RO enters live-resize proxy, then transitionend settles immediately to full optics
+      mockRect(leftPane, { top: 0, left: 0, width: 260, height: 1002 });
+      mockRect(dom.sidebarNav, { top: 0, left: 0, width: 260, height: 1002 });
+      mockRect(dom.sheet, { top: 0, left: 261, width: 1650, height: 1002 });
+      mockRect(dom.header, { top: 0, left: 261, width: 1650, height: 46 });
+      ro.trigger(leftPane, 260, 1002);
+      raf!.flushNext();
+      expect(regionA.getAttribute('data-apogee-glass-resizing')).toBe('1');
+
+      leftPane.dispatchEvent(new Event('transitionend', { bubbles: true }));
+      vi.advanceTimersByTime(160);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      expect(regionA.getAttribute('data-apogee-glass-resizing')).toBeNull();
+      expect(regionA.style.clipPath).toContain('261');
+      expect(raf!.pendingCount()).toBe(0);
+    } finally {
+      svgCanvasMock.restore();
+      ro.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('30. attaches SmoothHeight strictly to composer (composer-flex), menu/popover/overview (overflow-clip), excludes user-bubble & Region A, and coordinates liveResizeProxyActive across animation & settle', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const ro = installScopedResizeObserver();
+    const waapi = installThemeWaapiMock();
+    const svgCanvasMock = installSvgCanvas2DMock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 960, height: 80 });
+      mockLayoutAndRect(dom.bubble, { top: 180, left: 520, width: 720, height: 64 });
+
+      const portal = document.createElement('div');
+      portal.setAttribute('data-base-ui-portal', '');
+
+      const menu = document.createElement('div');
+      menu.setAttribute('role', 'menu');
+      menu.className = 'agy-overlay surface-glass';
+      menu.style.borderRadius = '10px';
+      menu.style.overflow = 'auto';
+      mockLayoutAndRect(menu, { top: 420, left: 450, width: 320, height: 220 });
+
+      const popover = document.createElement('div');
+      popover.setAttribute('data-popover-popup', '');
+      popover.className = 'agy-overlay surface-glass';
+      popover.style.borderRadius = '8px';
+      mockLayoutAndRect(popover, { top: 500, left: 900, width: 280, height: 160 });
+
+      portal.append(menu, popover);
+
+      const overviewHost = document.createElement('div');
+      overviewHost.setAttribute('data-testid', 'overview-panel-host-sibling');
+      overviewHost.style.borderRadius = '12px';
+      mockLayoutAndRect(overviewHost, { top: 58, left: 1571, width: 320, height: 300 });
+      const overviewPanel = document.createElement('div');
+      overviewPanel.setAttribute('data-testid', 'overview-panel');
+      overviewPanel.setAttribute('data-layout', 'single');
+      const overviewCard = document.createElement('div');
+      overviewCard.setAttribute('data-testid', 'overview-panel-overview-card');
+      overviewCard.style.borderRadius = '16px';
+      mockLayoutAndRect(overviewCard, { top: 70, left: 1580, width: 300, height: 120 });
+      overviewPanel.appendChild(overviewCard);
+      overviewHost.appendChild(overviewPanel);
+      dom.mainBody.appendChild(overviewHost);
+      document.body.appendChild(portal);
+
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+      expect(waapi.calls).toHaveLength(0);
+
+      const assertSmoothHeightRole = (
+        el: HTMLElement,
+        expectedMode: 'composer-flex' | 'overflow-clip',
+        width: number,
+        nextHeight: number,
+        label: string
+      ) => {
+        const plate = el.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+        expect(plate, `${label}: leaf-plate`).not.toBeNull();
+        expect(plate!.getAttribute('data-apogee-glass-resizing'), `${label}: initially not resizing`).toBeNull();
+
+        const beforeCalls = waapi.calls.length;
+        const rect = el.getBoundingClientRect();
+        mockLayoutAndRect(el, { top: rect.top, left: rect.left, width, height: nextHeight });
+        ro.trigger(el, width, nextHeight);
+
+        expect(waapi.calls.length, `${label}: WAAPI started`).toBe(beforeCalls + 1);
+        expect(waapi.calls[beforeCalls].element).toBe(el);
+        expect(el.getAttribute('data-apogee-smooth-height'), `${label}: smooth-height attr`).toBe('1');
+        expect(el.getAttribute('data-apogee-smooth-height-mode'), `${label}: clipMode`).toBe(expectedMode);
+        if (expectedMode === 'overflow-clip') {
+          expect(el.style.getPropertyValue('overflow'), `${label}: overflow clip`).toBe('clip');
+        }
+        // Coordinates liveResizeProxyActive on its Soft Glass leaf-plate while animating!
+        expect(plate!.getAttribute('data-apogee-glass-resizing'), `${label}: plate live-resize proxy`).toBe('1');
+
+        // Settle WAAPI animation -> attributes cleared, then plate upgrades back to full optics
+        waapi.calls[beforeCalls].triggerFinish();
+        expect(el.getAttribute('data-apogee-smooth-height'), `${label}: cleared attr`).toBeNull();
+        expect(el.style.height, `${label}: zero inline height residue`).toBe('');
+
+        vi.advanceTimersByTime(160);
+        raf!.flushAll(20);
+        expect(plate!.getAttribute('data-apogee-glass-resizing'), `${label}: plate settled`).toBeNull();
+        assertHasSvgBackdropFilter(plate, `${label}-settled`);
+      };
+
+      // Opted-in roles: composer, menu, popover, overview (single)
+      assertSmoothHeightRole(dom.composerCard, 'composer-flex', 960, 140, 'composer');
+      assertSmoothHeightRole(menu, 'overflow-clip', 320, 290, 'menu');
+      expect(menu.style.overflow).toBe('auto');
+      assertSmoothHeightRole(popover, 'overflow-clip', 280, 230, 'popover');
+      assertSmoothHeightRole(overviewHost, 'overflow-clip', 320, 410, 'overview-single');
+
+      // Switch Overview to `cards` layout -> inner card gets SmoothHeight ('overflow-clip'), outer host does NOT!
+      overviewPanel.setAttribute('data-layout', 'cards');
+      await flushMicrotasks();
+      raf!.flushAll(20);
+      assertSmoothHeightRole(overviewCard, 'overflow-clip', 300, 190, 'overview-card');
+
+      const callsAfterOptedIn = waapi.calls.length;
+      // Outer overviewHost (no longer a glass surface in cards mode) MUST NOT trigger SmoothHeight
+      mockLayoutAndRect(overviewHost, { top: 58, left: 1571, width: 320, height: 480 });
+      ro.trigger(overviewHost, 320, 480);
+      expect(waapi.calls.length).toBe(callsAfterOptedIn);
+
+      // Non-opted-in surfaces: user-bubble and Region A MUST NEVER attach SmoothHeight!
+      mockLayoutAndRect(dom.bubble, { top: 180, left: 520, width: 720, height: 140 });
+      ro.trigger(dom.bubble, 720, 140);
+      expect(dom.bubble.getAttribute('data-apogee-smooth-height')).toBeNull();
+
+      const regionA = document.getElementById(REGION_A_GLASS_ID)!;
+      mockLayoutAndRect(regionA, { top: 0, left: 0, width: 1911, height: 1080 });
+      ro.trigger(regionA, 1911, 1080);
+      expect(regionA.getAttribute('data-apogee-smooth-height')).toBeNull();
+
+      expect(waapi.calls.length).toBe(callsAfterOptedIn);
+      assertZeroNestedSoftGlass();
+    } finally {
+      svgCanvasMock.restore();
+      waapi.restore();
+      ro.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('31. SmoothHeight honors cfg.theme.motion === "off" (cancels immediately & re-enables on restore) and leaves ZERO attributes/styles/listeners on element detach or plugin abort', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const ro = installScopedResizeObserver();
+    const waapi = installThemeWaapiMock();
+    const svgCanvasMock = installSvgCanvas2DMock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 960, height: 80 });
+
+      const portal = document.createElement('div');
+      portal.setAttribute('data-base-ui-portal', '');
+
+      const menu = document.createElement('div');
+      menu.setAttribute('role', 'menu');
+      menu.className = 'agy-overlay surface-glass';
+      menu.style.borderRadius = '10px';
+      menu.style.overflow = 'auto';
+      mockLayoutAndRect(menu, { top: 420, left: 450, width: 320, height: 220 });
+
+      const popover = document.createElement('div');
+      popover.setAttribute('data-popover-popup', '');
+      popover.className = 'agy-overlay surface-glass';
+      popover.style.borderRadius = '8px';
+      popover.style.setProperty('overflow', 'scroll', 'important');
+      mockLayoutAndRect(popover, { top: 500, left: 900, width: 280, height: 160 });
+
+      portal.append(menu, popover);
+      document.body.appendChild(portal);
+
+      const motionOnCfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      const h = trackHarness({ config: motionOnCfg });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      // 1. Start mid-flight SmoothHeight animations on composer & menu
+      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 960, height: 140 });
+      ro.trigger(dom.composerCard, 960, 140);
+      mockLayoutAndRect(menu, { top: 420, left: 450, width: 320, height: 280 });
+      ro.trigger(menu, 320, 280);
+
+      expect(waapi.calls).toHaveLength(2);
+      expect(dom.composerCard.getAttribute('data-apogee-smooth-height')).toBe('1');
+      expect(menu.getAttribute('data-apogee-smooth-height')).toBe('1');
+      expect(menu.style.getPropertyValue('overflow')).toBe('clip');
+
+      // 2. Switch cfg.theme.motion -> 'off': immediately cancels both & restores inline styles/attrs
+      const motionOffCfg = makeDefaultConfig({
+        theme: { motion: 'off' },
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      h.setConfig(motionOffCfg);
+      themeOpticsPlugin.onConfig?.(motionOffCfg);
+      raf!.flushAll(20);
+
+      expect(waapi.calls[0].cancelled).toBe(true);
+      expect(waapi.calls[1].cancelled).toBe(true);
+      expect(dom.composerCard.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(dom.composerCard.getAttribute('data-apogee-smooth-height-mode')).toBeNull();
+      expect(menu.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(menu.getAttribute('data-apogee-smooth-height-mode')).toBeNull();
+      expect(menu.style.getPropertyValue('overflow')).toBe('auto');
+
+      // Height mutations while motion === 'off' MUST NOT trigger WAAPI animations
+      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 960, height: 200 });
+      ro.trigger(dom.composerCard, 960, 200);
+      mockLayoutAndRect(menu, { top: 420, left: 450, width: 320, height: 340 });
+      ro.trigger(menu, 320, 340);
+      expect(waapi.calls).toHaveLength(2);
+
+      // 3. Switch cfg.theme.motion back to 'precision' -> SmoothHeight re-enables cleanly!
+      h.setConfig(motionOnCfg);
+      themeOpticsPlugin.onConfig?.(motionOnCfg);
+      raf!.flushAll(20);
+
+      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 960, height: 260 });
+      ro.trigger(dom.composerCard, 960, 260);
+      expect(waapi.calls).toHaveLength(3);
+      expect(dom.composerCard.getAttribute('data-apogee-smooth-height')).toBe('1');
+      waapi.calls[2].triggerFinish();
+
+      // 4. Element detach mid-animation -> zero attributes, restored overflow+priority, zero dangling listeners
+      mockLayoutAndRect(popover, { top: 500, left: 900, width: 280, height: 240 });
+      ro.trigger(popover, 280, 240);
+      expect(waapi.calls).toHaveLength(4);
+      expect(popover.getAttribute('data-apogee-smooth-height')).toBe('1');
+      expect(popover.style.getPropertyValue('overflow')).toBe('clip');
+
+      popover.remove();
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      expect(waapi.calls[3].cancelled).toBe(true);
+      expect(popover.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(popover.getAttribute('data-apogee-smooth-height-mode')).toBeNull();
+      expect(popover.style.getPropertyValue('overflow')).toBe('scroll');
+      expect(popover.style.getPropertyPriority('overflow')).toBe('important');
+      expect(popover.style.height).toBe('');
+
+      // Post-detach events on popover trigger 0 animations
+      const callsAfterDetach = waapi.calls.length;
+      ro.trigger(popover, 280, 310);
+      popover.dispatchEvent(new Event('input', { bubbles: true }));
+      popover.dispatchEvent(new Event('click', { bubbles: true }));
+      raf!.flushAll(10);
+      expect(waapi.calls).toHaveLength(callsAfterDetach);
+
+      // 5. Plugin abort mid-animation -> cancels active animations, restores overflow/height, removes all listeners
+      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 960, height: 320 });
+      ro.trigger(dom.composerCard, 960, 320);
+      mockLayoutAndRect(menu, { top: 420, left: 450, width: 320, height: 400 });
+      ro.trigger(menu, 320, 400);
+      expect(waapi.calls).toHaveLength(callsAfterDetach + 2);
+      expect(dom.composerCard.getAttribute('data-apogee-smooth-height')).toBe('1');
+      expect(menu.getAttribute('data-apogee-smooth-height')).toBe('1');
+
+      ac.abort();
+
+      expect(waapi.calls[callsAfterDetach].cancelled).toBe(true);
+      expect(waapi.calls[callsAfterDetach + 1].cancelled).toBe(true);
+      expect(document.querySelectorAll('[data-apogee-smooth-height], [data-apogee-smooth-height-mode]')).toHaveLength(0);
+      expect(menu.style.getPropertyValue('overflow')).toBe('auto');
+      expect(menu.style.height).toBe('');
+      expect(dom.composerCard.style.height).toBe('');
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+      // Drain any pre-abort DomEventHub frame before verifying post-abort events schedule zero work
+      raf!.flushAll(10);
+      expect(raf!.pendingCount()).toBe(0);
+
+      // Post-abort RO / input / click events trigger zero animations & zero rAFs
+      const callsAfterAbort = waapi.calls.length;
+      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 960, height: 380 });
+      ro.trigger(dom.composerCard, 960, 380);
+      dom.composerCard.dispatchEvent(new Event('input', { bubbles: true }));
+      dom.composerCard.dispatchEvent(new Event('click', { bubbles: true }));
+      mockLayoutAndRect(menu, { top: 420, left: 450, width: 320, height: 460 });
+      ro.trigger(menu, 320, 460);
+      expect(waapi.calls).toHaveLength(callsAfterAbort);
+      expect(raf!.pendingCount()).toBe(0);
+    } finally {
+      svgCanvasMock.restore();
+      waapi.restore();
+      ro.restore();
+      vi.useRealTimers();
+    }
+  });
 });

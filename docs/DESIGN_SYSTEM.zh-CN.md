@@ -65,6 +65,17 @@
      - `AutoStage`（`auto-stage` —— 由进程外纯 Rust OKLCH 提取自当前 Stage 媒体的 6 色标扇区 LUT）
 - **允许浮层重叠，严禁玻璃嵌套**：独立悬浮的柔光玻璃弹出层/面板允许覆盖在底层柔光玻璃之上（如 Model Picker 浮于 Prompt Composer 之上、`Thinking effort` 紧邻 Model Picker、Console 浮于 Region A/Overview 之上），更高层级的非玻璃控件（`↓` 滚动到底部按钮、Tooltip、模态框）亦自动经由 Chromium 原生 DOM 层叠顺序自然遮挡底层光晕；**严禁柔光玻璃内部再嵌套柔光玻璃**，由结构约束与运行时祖先守卫双重阻断。
 
+### 2.4 动态缩放保真与可复用 `SmoothHeight` 高度动效规范 `[Implemented]`
+
+- **1:1 拖拽与滑移保真（双态缩放代理）**：在持续布局拖拽（侧边栏宽度拖拽、右侧辅助栏分割线拖拽、窗口缩放）期间，活跃柔光玻璃通过零 PNG 共享 Branch A 内部代理滤镜（`data-apogee-glass-resizing="1"`，辅以克制的内轮廓镜面光泽）以零延迟 1:1 跟手响应，运动停稳（`110ms`）后按每帧 `rAF` 1 块表面错峰无缝恢复全量折射倒角光学。
+- **可复用 `SmoothHeight` 高度过渡动效（`@apogee/soft-glass` `attachSmoothHeight` / `SmoothHeightController`）**：
+  - **触发条件与缓动曲线**：仅对宽度不变的离散高度变化（`>= 4px`，`|ΔW| <= 1.5px`）沿 Antigravity 原生 `--ease-expo-out` 曲线（`cubic-bezier(0.16, 1, 0.3, 1)`）执行 Web Animations 过渡，静止时完整保持原生 `height: auto`；任何同步宽度变化（分栏/窗口拖拽）立刻中断过渡回归 `0ms` 1:1 跟随；`theme.motion === 'off'` 时即刻关闭。
+  - **当前接入容器**：
+    - **Prompt 输入框**（`190ms`，`clipMode: 'composer-flex'`）：底部操作栏稳固锚定，打字换行与粘贴图片时顶边连同落雪层与柔光玻璃平滑向上生长/向下收起。
+    - **菜单与弹出层**（`190ms`，`clipMode: 'overflow-clip'`）：为可折叠菜单分组（如侧栏筛选菜单 `Advanced` 展开/收起）提供无 Backdrop Root 临时 `overflow: clip` 丝滑过渡。
+    - **Overview 面板**（`210ms`，`clipMode: 'overflow-clip'`）：在 `single` 与 `cards` 两种布局下为可折叠区块（`Background Tasks`、`Subagents`、`Artifacts`）提供平滑高度过渡，同时严格避让弹窗进退场淡入淡出周期。
+  - **统一复用规范**：非接入表面（Region A、滚动用户消息气泡）保持直接 1:1 几何追踪；今后任何可展开/折叠或多行增高的柔光玻璃容器，均**必须**复用 `@apogee/soft-glass` 导出的 `attachSmoothHeight` 并联动 `SurfaceHandle.setLiveResizeActive()`，不再另写临时 CSS 过渡或自定义缩放监听。
+
 ---
 
 ## 3. 全窗 Stage 背景源 `[静态/视频/光效/波纹已实现；WE 规划于 M2]`

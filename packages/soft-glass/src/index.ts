@@ -1,6 +1,13 @@
 export * from './types';
 export * from './svg-glass-filter';
 export {
+  SmoothHeightController,
+  attachSmoothHeight,
+  type SmoothHeightClipMode,
+  type SmoothHeightHandle,
+  type SmoothHeightOptions,
+} from './smooth-height';
+export {
   DEFAULT_POINT_LIGHT_DODGE_Z_INDEX,
   DEFAULT_POINT_LIGHT_LOCAL_UNDERLAY_Z_INDEX,
   DEFAULT_POINT_LIGHT_OVERLAY_Z_INDEX,

@@ -1489,6 +1489,9 @@ export class GlassPointLightEngine {
   private envelope = 0;
 
   private rafId: number | null = null;
+  private deferredRenderRafId: number | null = null;
+  private batchDepth = 0;
+  private batchRenderPending = false;
   private lastFrameTs = 0;
   private loopHasPrevFrameTs = false;
   private smoothedFps = 0;
@@ -1553,10 +1556,6 @@ export class GlassPointLightEngine {
     }
     this.viewportDirty = true;
     this.allGeometryDirty = true;
-    this.orderDirty = true;
-    for (const s of this.surfaces.values()) {
-      s.ancestorsDirty = true;
-    }
     if (!this.suspended && this.envelope > 0.001 && this.config.enabled) {
       this.ensureLoopRunning();
     }
@@ -1720,14 +1719,36 @@ export class GlassPointLightEngine {
     }
     this.occluderRects = next;
 
-    if (
-      !this.suspended &&
-      this.config.enabled &&
-      this.envelope > 0.002 &&
-      this.surfaces.size > 0 &&
-      this.rafId === null
-    ) {
-      this.renderFrame();
+    this.requestBatchedOrImmediateRender();
+  }
+
+  /**
+   * Brackets multiple surface geometry updates (e.g. a batched ResizeObserver or IntersectionObserver
+   * flush) so point-light rendering coalesces into at most one deferred animation frame after writes.
+   */
+  beginBatch(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.batchDepth += 1;
+  }
+
+  endBatch(): void {
+    if (this.disposed || this.batchDepth <= 0) {
+      return;
+    }
+    this.batchDepth -= 1;
+    if (this.batchDepth === 0 && this.batchRenderPending) {
+      this.batchRenderPending = false;
+      if (
+        !this.suspended &&
+        this.config.enabled &&
+        this.envelope > 0.002 &&
+        this.surfaces.size > 0 &&
+        this.rafId === null
+      ) {
+        this.scheduleDeferredRender();
+      }
     }
   }
 
@@ -1749,7 +1770,9 @@ export class GlassPointLightEngine {
       this.envelope > 0.002 &&
       this.surfaces.size > 0
     ) {
-      if (this.rafId === null) {
+      if (this.batchDepth > 0) {
+        this.batchRenderPending = true;
+      } else if (this.rafId === null) {
         this.renderFrame();
       } else {
         this.ensureLoopRunning();
@@ -1801,6 +1824,7 @@ export class GlassPointLightEngine {
     let managed = this.surfaces.get(descriptor.element);
     const shouldActivate =
       descriptor.enabled &&
+      !descriptor.culledByViewport &&
       this.config.enabled &&
       Number.isFinite(descriptor.localWidth) &&
       Number.isFinite(descriptor.localHeight) &&
@@ -1841,9 +1865,13 @@ export class GlassPointLightEngine {
       };
       this.surfaces.set(descriptor.element, managed);
       this.orderDirty = true;
+      if (descriptor.culledByViewport) {
+        return;
+      }
     } else {
       const prevLayer = this.resolveSurfaceLayer(managed.descriptor);
       const nextLayer = this.resolveSurfaceLayer(descriptor);
+      const prevCulled = managed.descriptor.culledByViewport;
       if (prevLayer === 'local-underlay' && nextLayer !== 'local-underlay') {
         this.disposeLocalCanvas(managed);
         this.deleteSurfaceTextureFromLayer(this.localGlLayer, descriptor.element);
@@ -1864,23 +1892,31 @@ export class GlassPointLightEngine {
         this.disposeOverlayLayers();
       }
       managed.geometryDirty = true;
-      managed.ancestorsDirty = true;
-      this.orderDirty = true;
+      if (prevLayer !== nextLayer) {
+        managed.ancestorsDirty = true;
+        this.orderDirty = true;
+      }
+      // Offscreen viewport-culled surfaces that remain culled incur zero render/order churn.
+      if (descriptor.culledByViewport) {
+        if (nextLayer === 'local-underlay') {
+          this.clearLocalCanvas(managed);
+        }
+        if (!prevCulled) {
+          this.requestBatchedOrImmediateRender();
+        }
+        return;
+      }
     }
 
     if (shouldActivate) {
       this.ensureListeners();
       this.ensureBackend();
-      if (!this.suspended && this.envelope > 0.002) {
-        this.renderFrame();
-      }
+      this.requestBatchedOrImmediateRender();
     } else {
       if (managed && this.resolveSurfaceLayer(managed.descriptor) === 'local-underlay') {
         this.clearLocalCanvas(managed);
       }
-      if (!this.suspended && this.envelope > 0.002) {
-        this.renderFrame();
-      }
+      this.requestBatchedOrImmediateRender();
     }
   }
 
@@ -1892,13 +1928,11 @@ export class GlassPointLightEngine {
       const managed = this.surfaces.get(el);
       if (managed) {
         managed.geometryDirty = true;
-        managed.ancestorsDirty = true;
       } else {
         return;
       }
     } else {
       this.allGeometryDirty = true;
-      this.markAllAncestorsDirty();
     }
 
     if (
@@ -1907,7 +1941,9 @@ export class GlassPointLightEngine {
       this.surfaces.size > 0 &&
       (this.envelope > 0.001 || (this.hasCursor && this.targetEnvelope > 0))
     ) {
-      if (this.rafId === null && this.envelope > 0.001) {
+      if (this.batchDepth > 0) {
+        this.batchRenderPending = true;
+      } else if (this.rafId === null && this.envelope > 0.001) {
         this.renderFrame();
       } else {
         this.ensureLoopRunning();
@@ -1939,8 +1975,8 @@ export class GlassPointLightEngine {
       this.clearTransitionTracking();
       this.stopLoop();
       this.clearOverlay();
-    } else if (!this.suspended && this.envelope > 0.002) {
-      this.renderFrame();
+    } else {
+      this.requestBatchedOrImmediateRender();
     }
   }
 
@@ -2934,21 +2970,35 @@ export class GlassPointLightEngine {
     this.orderDirty = false;
   }
 
-  private refreshSurfaceGeometry(managed: ManagedLightSurface): void {
+  private refreshSurfaceGeometry(
+    managed: ManagedLightSurface,
+    styleCache: Map<Element, CSSStyleDeclaration | null>
+  ): void {
     const el = managed.element;
     const view = this.doc.defaultView;
     const needClipAncestors = managed.ancestorsDirty;
     const ancestors: HTMLElement[] = needClipAncestors ? [] : managed.clipAncestors;
     let effOpacity = 1;
 
+    const getCachedStyle = (node: Element): CSSStyleDeclaration | null => {
+      if (styleCache.has(node)) {
+        return styleCache.get(node) ?? null;
+      }
+      let cs: CSSStyleDeclaration | null = null;
+      if (view && typeof view.getComputedStyle === 'function') {
+        try {
+          cs = view.getComputedStyle(node);
+        } catch {
+          cs = null;
+        }
+      }
+      styleCache.set(node, cs);
+      return cs;
+    };
+
     if (view && typeof view.getComputedStyle === 'function') {
       const HtmlEl = view.HTMLElement ?? HTMLElement;
-      let elCs: CSSStyleDeclaration | null = null;
-      try {
-        elCs = view.getComputedStyle(el);
-      } catch {
-        elCs = null;
-      }
+      const elCs = getCachedStyle(el);
 
       let isFixed = false;
       if (elCs) {
@@ -2972,12 +3022,7 @@ export class GlassPointLightEngine {
         if (!needClipAncestors && effOpacity <= 0.005) {
           break;
         }
-        let cs: CSSStyleDeclaration | null = null;
-        try {
-          cs = view.getComputedStyle(cur);
-        } catch {
-          cs = null;
-        }
+        const cs = getCachedStyle(cur);
         if (cs) {
           if (effOpacity > 0.005) {
             if (
@@ -3081,6 +3126,7 @@ export class GlassPointLightEngine {
     if (typeof raf !== 'function') {
       return;
     }
+    this.cancelDeferredRender();
     this.lastFrameTs = this.nowMs();
     this.loopHasPrevFrameTs = false;
 
@@ -3137,7 +3183,6 @@ export class GlassPointLightEngine {
         ) {
           stillTrackingTransitions = true;
           this.allGeometryDirty = true;
-          this.markAllAncestorsDirty();
         } else {
           this.clearTransitionTracking();
           this.allGeometryDirty = true;
@@ -3175,7 +3220,64 @@ export class GlassPointLightEngine {
     this.rafId = raf.call(win, tick);
   }
 
+  private cancelDeferredRender(): void {
+    if (this.deferredRenderRafId !== null) {
+      const win = this.doc.defaultView ?? globalThis;
+      const caf = win.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
+      if (typeof caf === 'function') {
+        caf.call(win, this.deferredRenderRafId);
+      }
+      this.deferredRenderRafId = null;
+    }
+  }
+
+  private scheduleDeferredRender(): void {
+    if (
+      this.disposed ||
+      this.suspended ||
+      !this.config.enabled ||
+      this.rafId !== null ||
+      this.deferredRenderRafId !== null
+    ) {
+      return;
+    }
+    const win = this.doc.defaultView ?? globalThis;
+    const raf = win.requestAnimationFrame ?? globalThis.requestAnimationFrame;
+    if (typeof raf !== 'function') {
+      this.renderFrame();
+      return;
+    }
+    this.deferredRenderRafId = raf.call(win, () => {
+      this.deferredRenderRafId = null;
+      if (!this.disposed && !this.suspended && this.rafId === null) {
+        this.renderFrame();
+      }
+    });
+  }
+
+  private requestBatchedOrImmediateRender(): void {
+    if (
+      this.disposed ||
+      this.suspended ||
+      !this.config.enabled ||
+      this.envelope <= 0.002 ||
+      this.surfaces.size === 0
+    ) {
+      return;
+    }
+    if (this.batchDepth > 0) {
+      this.batchRenderPending = true;
+      return;
+    }
+    if (this.rafId !== null || this.deferredRenderRafId !== null) {
+      return;
+    }
+    this.renderFrame();
+  }
+
   private stopLoop(): void {
+    this.cancelDeferredRender();
+    this.batchRenderPending = false;
     if (this.rafId !== null) {
       const win = this.doc.defaultView ?? globalThis;
       const caf = win.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
@@ -3218,6 +3320,7 @@ export class GlassPointLightEngine {
   }
 
   private renderFrame(): void {
+    this.cancelDeferredRender();
     if (
       this.suspended ||
       !this.config.enabled ||
@@ -3234,6 +3337,7 @@ export class GlassPointLightEngine {
 
     const forceRefreshAll = this.allGeometryDirty;
     this.allGeometryDirty = false;
+    const frameStyleCache = new Map<Element, CSSStyleDeclaration | null>();
 
     const r = this.config.radius * 1.45;
     const lx = this.currentX;
@@ -3261,7 +3365,7 @@ export class GlassPointLightEngine {
       }
 
       if (forceRefreshAll || managed.geometryDirty) {
-        this.refreshSurfaceGeometry(managed);
+        this.refreshSurfaceGeometry(managed, frameStyleCache);
       }
 
       if (

@@ -172,7 +172,7 @@ CDP 调用永久限定在以下 **精确 8 个方法**内：
 Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 CSS 磨砂玻璃方案，构建**四个严格解耦的光学平面**。
 
 ### 5.1 共享工作区包（`packages/soft-glass` / `@apogee/soft-glass`）`[Implemented]`
-- **核心模块**：`types.ts`、`sdf-maps.ts`、`svg-glass-filter.ts`、`point-light.ts`、`index.ts`（刻意不移植 Plane-0 WebGPU 舞台渲染器，实现零 `@webgpu/types` 外部依赖，Plane 0 始终由 `packages/plugins/wallpaper` 独占）。
+- **核心模块**：`types.ts`、`sdf-maps.ts`、`svg-glass-filter.ts`、`point-light.ts`、`smooth-height.ts`、`index.ts`（刻意不移植 Plane-0 WebGPU 舞台渲染器，实现零 `@webgpu/types` 外部依赖，Plane 0 始终由 `packages/plugins/wallpaper` 独占）。
 - **锁定默认光学参数**：完整保留全部 **37 项 `SOFT_GLASS_BASE_OPTICS` 参数** 以及形状无关的 **`prism-sectoral`** 点光源物理默认值（**零额外 UI 旋钮**）；仅在内部按各原生宿主组件适配几何尺寸/圆角/超椭圆/形态，对外仅暴露 `softGlass.masterIntensity`（`0.0..=3.0`，默认 `1.08`）与 `softGlass.lightPalette` 两项控制。
 - **多插件单例共享**：导出按 `Document` 引用计数的 `getSharedSoftGlassEngine(doc)` / `releaseSharedSoftGlassEngine(doc)`，使 `theme-optics` 与 `console` 在零跨插件引用的前提下共享唯一 `SoftGlassEngine` 与唯一 `GlassPointLightEngine` WebGL2 覆层，并在最后一个持有插件释放时彻底销毁。
 - **边界与生命周期纪律**：所有注入的 `<svg>` 定义容器与点光源 `<canvas>` 均标注 `data-apogee-owned="1"`，全部 SVG 滤镜节点通过 `document.createElementNS` 构造，导出 `clearSoftGlassModuleCaches()` 保障 Vitest 测试隔离，并在无 WebGL2 的 `happy-dom`/无头环境下优雅降级。
@@ -203,6 +203,15 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
    - 默认运行锁定物理参数的 **`prism-sectoral`** 预设，仅响应用户配置 `masterIntensity`（`0.0..=3.0`，默认 `1.08`）与 `lightPalette`（5 套精选预设或 `< 1 ms` 重建 256×16 扇区 LUT 的 `AutoStage` 6 色标 OKLCH 配色）。
    - **全形态解析 GLSL SDF、中轴线准直投影、内部 TIR 导光与 4× RGSS 外扩微光**：在 WebGL2 片元着色器中逐像素解析计算 `rect`（`uShapeKind == 3`）、`hollow-rect`（`uShapeKind == 1`）与 `l-panel`（`uShapeKind == 2`）的精确 SDF、外法线与 `uOpenEdges`；将凸矩形准直质心投影至中轴线以锁定宽/高长条边缘光斑中心；通过 `uLightInside` 门控的玻璃内部全反射导光 + 3D 越边平滑桥接实现指针位于面板内部时的自然边缘点亮；并在轮廓 $\pm 3\text{px}$ 窄带启用 4× RGSS 解析超采样、`peakD = 0.85` / `fwidth` 抗锯齿与 `6px` 纯色外扩微光（`uQuadPad = 6`），在 `dpr = 1.0` 下彻底消除圆角光照锯齿。
    - **`0 FPS` 静止休眠**：指数阻尼（`damping: 18`）在光标趋稳、移出窗口或 `PerfGovernor` 挂起时自动取消 `requestAnimationFrame`（`0 FPS`）。
+
+#### 双态动态缩放管线与可复用 `SmoothHeight` 高度过渡原语 `[Implemented]`
+为在持续拖拽分栏、侧边栏滑动、窗口缩放及容器高度变化期间维持原生 180Hz 流畅度，避免逐帧重建 121 节点 SVG `<filter>` DAG 或重复生成 PNG SDF 贴图：
+- **零 PNG 共享 `objectBoundingBox` 动态缩放代理滤镜（`SvgGlassFilterEngine`）**：任意进入活跃尺寸变化的表面（经由 `ResizeObserver`、`SurfaceHandle.updateGeometry({ ..., liveResize: true })` 或 `SurfaceHandle.setLiveResizeActive(true)`）立即切入每个 `TreeScope` 全局唯一的代理 `<filter>`（`filterUnits="objectBoundingBox" primitiveUnits="userSpaceOnUse"`，完整保留 Soft Glass Branch A 内部柔光光学、零 `toDataURL` 编码、标注 `data-apogee-glass-resizing="1"` 并叠加极细内轮廓高光）；待尺寸稳定（`110ms` 防抖）且 `setLiveResizeActive(false)` 释放后，以**每帧 `rAF` 升级 1 块表面**的错峰队列无缝恢复全量折射/边缘光学，并在 `refCount === 0` 时从 `<defs>` 摘除代理滤镜。
+- **仅挂在用 `<defs>`、单例共享 `ResizeObserver`、离屏 `O(1)` 短路与帧合并点光源**：闲置滤镜（`refCount === 0`）即刻从活跃 SVG `<defs>` DOM 中摘除但保留于 JS LRU `Map` 热缓存（将常驻 SVG DOM 节点由 ~7,700+ 骤降至仅在用表面，令 `querySelectorAll` 与 `PerfGovernor` 保持高速）；同 `Document` 所有表面复用唯一 `ResizeObserver`；视口外已剔除表面（`culledByViewport === true`）缩放时走 `O(1)` 短路（零 DOM/样式/WebGL 开销）；`GlassPointLightEngine.beginBatch()`/`endBatch()` 将单帧内多表面尺寸变更合并为最多 **1 次延迟 `rAF` 绘制**且尺寸变更不再置脏 `orderDirty`/`ancestorsDirty`；`HostAdapter` 拆分 `getRegionAResizeTargets()` 与 `getAuxSplitResizeTargets()`，使右侧辅助栏拖拽完全跳过全页 12 个采集器扫描，左侧栏滑移单次 live-resize 完成 Region A 更新。
+- **可复用 `SmoothHeight` 高度平滑原语（`@apogee/soft-glass` 导出 `attachSmoothHeight` / `SmoothHeightController`）**：
+  - **API 与契约**：`attachSmoothHeight(element, { durationMs?, easing?, minDeltaPx?, maxWidthDeltaPx?, clipMode?, disabled?, onAnimationStateChange? }) -> SmoothHeightHandle`（提供 `setDisabled`、`reset`、`isAnimating`、`dispose`）。零 `MutationObserver`（复用按 `Document` 共享的单一 `ResizeObserver` + 被动捕获 `input`/`click` 监听实现飞行中无缝重定目标）。
+  - **布局盒测量与零残留**：严格读取布局盒尺寸（`borderBoxSize` / `offsetWidth` / `offsetHeight`，并针对 `box-sizing: content-box` 扣减纵向内边距与边框），绝不读取受 CSS `transform` 影响的 `getBoundingClientRect()`；仅在宽度不变且高度发生离散变化（`|ΔH| >= 4px`、`|ΔW| <= 1.5px`）时通过 Web Animations API（`Element.animate()`）平滑过渡，静止时 `height: auto` 零篡改，`dispose()` 或 `disabled`（`theme.motion === 'off'`）时零属性与内联样式残留。
+  - **防误触守卫与裁切模式**：宽度同步变化（分栏/窗口拖拽）时立即取消动画实现 `0ms` 1:1 跟手；自身或任意祖先携带 `data-starting-style`、`data-ending-style` 或 `data-apogee-popup-phase="starting"|"ending"` 时自动抑制以避开弹出层进退场；通过 `onAnimationStateChange(animating)` 联动锁定 `SurfaceHandle.setLiveResizeActive(animating)`；提供 `'composer-flex'`（底部锚定 Prompt 输入框）、`'overflow-clip'`（无 Backdrop Root 临时 `overflow: clip`，用于菜单/弹出层与 Overview 面板）与 `'none'` 三种裁切模式。**后续所有可折叠或多行动态高度的柔光玻璃容器均必须直接复用 `attachSmoothHeight`，禁止重复造轮子。**
 
 ### 5.3 独立媒体与纯 Rust OKLCH 取色工人（`apogee-wallpaper`）`[OKLCH 已落地；WE 规划于 M2]`
 隐藏在统一的 Rust `WallpaperProvider` Trait 之后（渲染主线程零 `getImageData` 回读）：

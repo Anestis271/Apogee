@@ -1884,10 +1884,10 @@ export class HostAdapter {
   }
 
   /**
-   * Returns deduplicated, non-owned animated split-pane and chrome elements whose resizes shift
-   * Region A (`#apogee-region-a-glass`) and Plane 2 Soft Glass surfaces across the viewport.
+   * Returns deduplicated, non-owned chrome/sidebar split elements whose resizes change
+   * Region A (`#apogee-region-a-glass`) geometry (excluding right auxiliary split resizes).
    */
-  getLayoutResizeTargets(): HTMLElement[] {
+  getRegionAResizeTargets(): HTMLElement[] {
     const out = new Set<HTMLElement>();
     const addSafe = (el: Element | null | undefined) => {
       if (!(el instanceof HTMLElement)) return;
@@ -1906,15 +1906,45 @@ export class HostAdapter {
         addSafe(this.getSlot('sidebar'));
       }
       addSafe(this.findSheetElement());
+      addSafe(this.getSlot('titleBar'));
+      addSafe(this.getSlot('shell'));
+    } catch {
+      // Ignore query errors on detached documents.
+    }
+    return Array.from(out);
+  }
+
+  /**
+   * Returns deduplicated, non-owned right auxiliary split children (`aux-pane-split`) whose
+   * resizes shift Plane 2 surface positions without altering Region A or DOM topology.
+   */
+  getAuxSplitResizeTargets(): HTMLElement[] {
+    const out = new Set<HTMLElement>();
+    const addSafe = (el: Element | null | undefined) => {
+      if (!(el instanceof HTMLElement)) return;
+      if (!el.isConnected || el.closest(OWNED)) return;
+      out.add(el);
+    };
+    try {
       for (const auxSplit of this.doc.querySelectorAll<HTMLElement>(AUX_SPLIT_SEL)) {
         if (auxSplit.closest(OWNED)) continue;
         addSafe(auxSplit.firstElementChild);
         addSafe(auxSplit.lastElementChild);
       }
-      addSafe(this.getSlot('titleBar'));
-      addSafe(this.getSlot('shell'));
     } catch {
       // Ignore query errors on detached documents.
+    }
+    return Array.from(out);
+  }
+
+  /**
+   * Returns deduplicated, non-owned animated split-pane and chrome elements whose resizes shift
+   * Region A (`#apogee-region-a-glass`) and Plane 2 Soft Glass surfaces across the viewport.
+   */
+  getLayoutResizeTargets(): HTMLElement[] {
+    const out = new Set<HTMLElement>(this.getRegionAResizeTargets());
+    for (const el of this.getAuxSplitResizeTargets()) {
+      out.add(el);
     }
     return Array.from(out);
   }

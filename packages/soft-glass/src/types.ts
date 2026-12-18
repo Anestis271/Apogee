@@ -254,6 +254,7 @@ export interface SurfaceDiagnostics {
   shapeKind: SoftGlassShape['kind'];
   refractionMode: SoftGlassRefractionMode;
   culledByViewport: boolean;
+  liveResizeProxyActive: boolean;
   sharedFilterRefCount: number;
   linearRGB: boolean;
   displacementActive: boolean;
@@ -267,6 +268,17 @@ export interface SurfaceDiagnostics {
   rebuildCount: number;
 }
 
+export interface SurfaceGeometryUpdate {
+  shape?: SoftGlassShape;
+  width?: number;
+  height?: number;
+  /**
+   * When true, transitions immediately onto the shared zero-PNG `objectBoundingBox` resize proxy
+   * filter and schedules a debounced settle upgrade to full refraction/rim optics.
+   */
+  liveResize?: boolean;
+}
+
 export interface FilterPoolStats {
   uniqueFilters: number;
   activeSurfaces: number;
@@ -278,6 +290,10 @@ export interface SurfaceHandle {
   readonly element: HTMLElement;
   updateParams(patch: Partial<SoftGlassParams>): void;
   setOptions(patch: Partial<Omit<SurfaceOptions, 'preset' | 'params'>>): void;
+  /** Atomic geometry/shape update with optional zero-PNG live-resize proxy fast-path. */
+  updateGeometry(update: SurfaceGeometryUpdate): void;
+  /** Explicitly engages or releases the shared zero-PNG live-resize proxy filter (e.g. for SmoothHeight). */
+  setLiveResizeActive(active: boolean): void;
   /** Zero-reflow position invalidation hook for rAF translate3d dragging. */
   notifyPositionChanged(): void;
   refresh(): void;

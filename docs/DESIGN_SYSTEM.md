@@ -65,6 +65,17 @@ Legacy CSS frosted-glass backdrops are completely replaced by the **Soft Glass**
      - `AutoStage` (`auto-stage` — 6-stop OKLCH sectoral LUT derived out-of-process from the active Stage media)
 - **Overlapping Allowed, Nesting Strictly Forbidden**: Floating Soft Glass popovers/panels may overlap lower Soft Glass surfaces (e.g., Model Picker over Prompt Composer, `Thinking effort` beside Model Picker, Console over Region A/Overview) and higher-z non-glass controls (scroll-to-bottom `↓`, tooltips, dialogs) cleanly occlude lower glass glows automatically via Chromium's native DOM stacking order. **Nested Soft Glass inside Soft Glass is strictly forbidden**, enforced both structurally and by a runtime ancestor guard.
 
+### 2.4 Dynamic Resize Fidelity & Reusable `SmoothHeight` Motion `[Implemented]`
+
+- **1:1 Drag & Slide Fidelity (Dual-State Resize Proxy)**: During continuous layout drags (sidebar resize, aux split drag, window resize), active Soft Glass surfaces stay locked 1:1 to host geometry with zero frame lag by switching onto the shared zero-PNG Branch A interior proxy (`data-apogee-glass-resizing="1"`, paired with a subtle inset specular contour sheen), then seamlessly restoring full refractive bevel optics once motion settles (`110ms`, staggered 1 surface per `rAF`).
+- **Reusable `SmoothHeight` Motion Language (`attachSmoothHeight` / `SmoothHeightController` in `@apogee/soft-glass`)**:
+  - **Trigger & Easing**: Animates discrete, width-invariant height changes (`>= 4px`, `|ΔW| <= 1.5px`) along Antigravity's native `--ease-expo-out` curve (`cubic-bezier(0.16, 1, 0.3, 1)`), leaving CSS `height: auto` untouched at rest. Any simultaneous width change (sash/window drag) immediately cancels the glide for `0ms` 1:1 tracking, and `theme.motion === 'off'` disables smooth height transitions immediately.
+  - **Current Opt-In Containers**:
+    - **Prompt Composer** (`190ms`, `clipMode: 'composer-flex'`): Anchors the bottom footer cleanly while line wraps and image attachments grow/shrink smoothly upward alongside the snow overlay and Soft Glass plate.
+    - **Menus & Popovers** (`190ms`, `clipMode: 'overflow-clip'`): Smoothly glides collapsible menu sections (e.g., Customize Sidebar `Advanced` expansion) using Backdrop-Root-free temporary `overflow: clip`.
+    - **Overview Panel** (`210ms`, `clipMode: 'overflow-clip'`): Smoothly glides collapsible sections (`Background Tasks`, `Subagents`, `Artifacts`) across both `single` and `cards` layouts while respecting popup enter/exit fade suppression.
+  - **Reuse Standard**: Non-opted-in surfaces (Region A, scrolling User Message Bubbles) remain direct 1:1 geometry. Any future collapsible, expandable, or multi-line Soft Glass container MUST reuse `attachSmoothHeight` from `@apogee/soft-glass` paired with `SurfaceHandle.setLiveResizeActive()` rather than introducing ad-hoc CSS transitions or custom resize observers.
+
 ---
 
 ## 3. Full-Bleed Stage Sources `[Static/Video/Glow/Ripple Implemented; WE Planned M2]`
