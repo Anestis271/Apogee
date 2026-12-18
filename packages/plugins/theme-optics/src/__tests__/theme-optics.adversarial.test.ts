@@ -1258,4 +1258,230 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     expect(modelMenu.querySelector('[data-apogee-glass-plate="1"]')).toBeNull();
     expect(popover.querySelector('[data-apogee-glass-plate="1"]')).toBeNull();
   });
+
+  it('11. aligns every User Message Bubble <filter> mask box exactly to measured dimensions with zero overhang, uses sizeQuantization: 4 + viewportCulling: true without quantizeFilterPool, deduplicates SDF PNGs, and leaves 0 residue on abort', () => {
+    interface RecordedCanvas {
+      readonly width: number;
+      readonly height: number;
+      readonly data: Uint8ClampedArray;
+    }
+
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+    const buffers = new WeakMap<HTMLCanvasElement, { width: number; height: number; data: Uint8ClampedArray }>();
+    const byUrl = new Map<string, RecordedCanvas>();
+    let seq = 0;
+    let getImageDataCalls = 0;
+
+    const ensureBuffer = (canvas: HTMLCanvasElement) => {
+      const w = Math.max(0, Math.floor(canvas.width || 0));
+      const h = Math.max(0, Math.floor(canvas.height || 0));
+      const existing = buffers.get(canvas);
+      if (existing && existing.width === w && existing.height === h) {
+        return existing;
+      }
+      const next = { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+      buffers.set(canvas, next);
+      return next;
+    };
+
+    HTMLCanvasElement.prototype.getContext = vi.fn(function (
+      this: HTMLCanvasElement,
+      type: string
+    ) {
+      if (type !== '2d') return null;
+      const canvas = this;
+      return {
+        canvas,
+        createImageData: (w: number, h: number) => ({
+          width: w,
+          height: h,
+          data: new Uint8ClampedArray(Math.max(0, w) * Math.max(0, h) * 4),
+        }),
+        putImageData: (img: ImageData, dx = 0, dy = 0) => {
+          const buf = ensureBuffer(canvas);
+          for (let y = 0; y < img.height; y += 1) {
+            const ty = dy + y;
+            if (ty < 0 || ty >= buf.height) continue;
+            for (let x = 0; x < img.width; x += 1) {
+              const tx = dx + x;
+              if (tx < 0 || tx >= buf.width) continue;
+              const si = (y * img.width + x) * 4;
+              const di = (ty * buf.width + tx) * 4;
+              buf.data[di] = img.data[si];
+              buf.data[di + 1] = img.data[si + 1];
+              buf.data[di + 2] = img.data[si + 2];
+              buf.data[di + 3] = img.data[si + 3];
+            }
+          }
+        },
+        clearRect: () => ensureBuffer(canvas).data.fill(0),
+        getImageData: () => {
+          getImageDataCalls += 1;
+          throw new Error('getImageData is strictly forbidden on renderer main thread');
+        },
+      } as unknown as CanvasRenderingContext2D;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    HTMLCanvasElement.prototype.toDataURL = vi.fn(function (this: HTMLCanvasElement) {
+      const buf = ensureBuffer(this);
+      seq += 1;
+      const url = `data:image/png;base64,${btoa(`bubble-map-${seq}`)}`;
+      byUrl.set(url, {
+        width: buf.width,
+        height: buf.height,
+        data: new Uint8ClampedArray(buf.data),
+      });
+      return url;
+    }) as unknown as typeof HTMLCanvasElement.prototype.toDataURL;
+
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+      dom.bubble.remove();
+
+      const bubbleSpecs = [
+        { id: 'b-151.48x40', width: 151.48, height: 40, radius: '20px' },
+        { id: 'b-390x40', width: 390, height: 40, radius: '20px' },
+        { id: 'b-766x60', width: 766, height: 60, radius: '20px' },
+        { id: 'b-318.38x40', width: 318.38, height: 40, radius: '20px' },
+        // Same 4px quantized bucket (320x40): width-only variant & sub-pixel short-axis height variant
+        { id: 'b-319.22x40', width: 319.22, height: 40, radius: '20px' },
+        { id: 'b-319.22x40.4', width: 319.22, height: 40.4, radius: '20px' },
+        { id: 'b-512x80', width: 512, height: 80, radius: '20px' },
+        { id: 'b-217.25x43.5', width: 217.25, height: 43.5, radius: '18px' },
+      ];
+
+      const bubbles: Array<{ el: HTMLDivElement; spec: (typeof bubbleSpecs)[number] }> = [];
+      let topCursor = 80;
+      for (const spec of bubbleSpecs) {
+        const el = document.createElement('div');
+        el.id = spec.id;
+        el.setAttribute('data-testid', 'user-message-bubble');
+        el.style.borderRadius = spec.radius;
+        mockRect(el, { top: topCursor, left: 520, width: spec.width, height: spec.height });
+        topCursor += Math.ceil(spec.height) + 16;
+        dom.autoScroll.appendChild(el);
+        bubbles.push({ el, spec });
+      }
+
+      // Non-user assistant reply must remain flat without Soft Glass
+      const assistantReply = document.createElement('div');
+      assistantReply.setAttribute('data-testid', 'assistant-message');
+      mockRect(assistantReply, { top: topCursor, left: 520, width: 766, height: 120 });
+      dom.autoScroll.appendChild(assistantReply);
+
+      const attachSpy = vi.spyOn(SoftGlassEngine.prototype, 'attachSurface');
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll();
+
+      // Assistant reply stays flat; scroll ancestors are unlocked
+      expect(assistantReply.getAttribute('data-apogee-glass-attached')).toBeNull();
+      expect(dom.convView.getAttribute('data-apogee-backdrop-unlock')).toBe('1');
+      expect(dom.autoScroll.getAttribute('data-apogee-backdrop-unlock')).toBe('1');
+
+      // Verify attachSurface options for every user-bubble call
+      const bubbleAttachCalls = attachSpy.mock.calls.filter(([, opts]) => opts?.label === 'user-bubble');
+      expect(bubbleAttachCalls).toHaveLength(bubbleSpecs.length);
+      for (const [, opts] of bubbleAttachCalls) {
+        expect(opts?.quantizeFilterPool).not.toBe(true);
+        expect(opts?.viewportCulling).toBe(true);
+        expect(opts?.sizeQuantization).toBe(4);
+        expect(opts?.params?.squircleExponent).toBe(2.0);
+        expect(opts?.shape).toEqual({ kind: 'rect' });
+      }
+
+      // Inspect every bubble's SVG <filter> and <feImage> masks for exact 4-edge alignment
+      const filterById = new Map<string, { filterId: string; hrefs: Record<string, string> }>();
+      for (const { el, spec } of bubbles) {
+        expect(el.getAttribute('data-apogee-glass-role')).toBe('user-bubble');
+        expect(el.getAttribute('data-apogee-glass-attached')).toBe('1');
+        expect(el.style.borderRadius).toBe(spec.radius);
+        expect(el.style.clipPath).toBe('');
+
+        const bf = el.style.backdropFilter;
+        const idMatch = bf.match(/url\(["']?#([^"')]+)["']?\)/);
+        expect(idMatch, `${spec.id} backdropFilter=${bf}`).not.toBeNull();
+        const filterId = idMatch![1];
+        const filterEl = document.getElementById(filterId);
+        expect(filterEl, `${spec.id} <filter id="${filterId}">`).not.toBeNull();
+        expect(filterEl!.querySelector('[result="c_clip_sdf"]')).toBeNull();
+
+        const hrefs: Record<string, string> = {};
+        for (const maskName of ['b_rim_mask', 'b_spec_mask', 'gpm_1']) {
+          const feImg = filterEl!.querySelector(`feImage[result="${maskName}"]`);
+          expect(feImg, `${spec.id} missing feImage ${maskName}`).not.toBeNull();
+
+          const fx = Number(feImg!.getAttribute('x'));
+          const fy = Number(feImg!.getAttribute('y'));
+          const fw = Number(feImg!.getAttribute('width'));
+          const fh = Number(feImg!.getAttribute('height'));
+          expect(fx, `${spec.id} ${maskName} x`).toBe(0);
+          expect(fy, `${spec.id} ${maskName} y`).toBe(0);
+          expect(fw, `${spec.id} ${maskName} width`).toBeCloseTo(spec.width, 2);
+          expect(fh, `${spec.id} ${maskName} height`).toBeCloseTo(spec.height, 2);
+
+          const href = feImg!.getAttribute('href') ?? feImg!.getAttribute('xlink:href') ?? '';
+          expect(href, `${spec.id} ${maskName} href`).toMatch(/^data:image\/png;base64,/);
+          hrefs[maskName] = href;
+        }
+        filterById.set(spec.id, { filterId, hrefs });
+      }
+
+      // Same 4px bucket (320x40): distinct exact <filter>, IDENTICAL cached PNG URLs!
+      const pairA = filterById.get('b-318.38x40')!;
+      const pairWidthOnly = filterById.get('b-319.22x40')!;
+      const pairB = filterById.get('b-319.22x40.4')!;
+      expect(pairA.filterId).not.toBe(pairWidthOnly.filterId);
+      expect(pairA.hrefs.b_rim_mask).toBe(pairWidthOnly.hrefs.b_rim_mask);
+      expect(pairA.hrefs.b_spec_mask).toBe(pairWidthOnly.hrefs.b_spec_mask);
+      expect(pairA.hrefs.gpm_1).toBe(pairWidthOnly.hrefs.gpm_1);
+
+      expect(pairA.filterId).not.toBe(pairB.filterId);
+      expect(pairA.hrefs.b_rim_mask).toBe(pairB.hrefs.b_rim_mask);
+      expect(pairA.hrefs.b_spec_mask).toBe(pairB.hrefs.b_spec_mask);
+      expect(pairA.hrefs.gpm_1, 'sub-pixel height within 4px bucket must still reuse gpm_1').toBe(
+        pairB.hrefs.gpm_1
+      );
+
+      // Wide 766x60 bubble retains full 60px vertical map resolution & strong bottom rim alpha
+      const wideRimCanvas = byUrl.get(filterById.get('b-766x60')!.hrefs.b_rim_mask);
+      expect(wideRimCanvas).toBeDefined();
+      expect([wideRimCanvas!.width, wideRimCanvas!.height]).toEqual([300, 60]);
+      const midX = Math.floor(wideRimCanvas!.width / 2);
+      let topPeak = 0;
+      let botPeak = 0;
+      for (let dy = 0; dy < 3; dy += 1) {
+        topPeak = Math.max(topPeak, wideRimCanvas!.data[(dy * wideRimCanvas!.width + midX) * 4 + 3]);
+        botPeak = Math.max(
+          botPeak,
+          wideRimCanvas!.data[((wideRimCanvas!.height - 1 - dy) * wideRimCanvas!.width + midX) * 4 + 3]
+        );
+      }
+      expect(topPeak).toBeGreaterThanOrEqual(80);
+      expect(botPeak).toBeGreaterThanOrEqual(topPeak * 0.75);
+      expect(getImageDataCalls).toBe(0);
+
+      // Zero-residue teardown across all 7 bubbles on abort
+      ac.abort();
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('filter')).toHaveLength(0);
+      for (const { el, spec } of bubbles) {
+        expect(el.getAttribute('data-apogee-glass-attached')).toBeNull();
+        expect(el.getAttribute('data-apogee-glass-role')).toBeNull();
+        expect(el.style.backdropFilter).toBe('');
+        expect(el.style.borderRadius).toBe(spec.radius);
+        expect(el.style.clipPath).toBe('');
+      }
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+    }
+  });
 });

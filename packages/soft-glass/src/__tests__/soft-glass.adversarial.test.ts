@@ -7,14 +7,18 @@ import {
   SOFT_GLASS_BASE_OPTICS,
   POINT_LIGHT_PRESETS,
   SOFT_GLASS_PRESETS,
+  SdfMapCache,
   clearSoftGlassModuleCaches,
   createSoftGlassEngine,
+  getPointLightNormalBuffer,
   getSharedSoftGlassEngine,
   getSharedSoftGlassRefCount,
   mergePointLightConfig,
   mergeSoftGlassParams,
   parseSoftGlassParams,
+  quantizeDimension,
   releaseSharedSoftGlassEngine,
+  type SoftGlassShape,
 } from '../index';
 
 function mockRect(
@@ -208,6 +212,148 @@ function installMockWebGL2(recorded: RecordedUniformCalls): () => void {
 
   return () => {
     HTMLCanvasElement.prototype.getContext = origGetContext;
+  };
+}
+
+interface RecordedCanvasFrame {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8ClampedArray;
+  readonly url: string;
+}
+
+interface Canvas2DRecorder {
+  readonly byUrl: Map<string, RecordedCanvasFrame>;
+  readonly getImageDataCalls: () => number;
+  readonly getEncodeCount: () => number;
+  restore(): void;
+}
+
+function installCanvas2DRecorder(prefix = 'sdf'): Canvas2DRecorder {
+  const origGetContext = HTMLCanvasElement.prototype.getContext;
+  const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+  const buffers = new WeakMap<
+    HTMLCanvasElement,
+    { width: number; height: number; data: Uint8ClampedArray }
+  >();
+  const byUrl = new Map<string, RecordedCanvasFrame>();
+  let seq = 0;
+  let getImageDataCalls = 0;
+
+  const ensureBuffer = (canvas: HTMLCanvasElement) => {
+    const w = Math.max(0, Math.floor(canvas.width || 0));
+    const h = Math.max(0, Math.floor(canvas.height || 0));
+    const existing = buffers.get(canvas);
+    if (existing && existing.width === w && existing.height === h) {
+      return existing;
+    }
+    const next = { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+    buffers.set(canvas, next);
+    return next;
+  };
+
+  HTMLCanvasElement.prototype.getContext = vi.fn(function (
+    this: HTMLCanvasElement,
+    type: string
+  ) {
+    if (type !== '2d') return null;
+    const canvas = this;
+    return {
+      canvas,
+      createImageData: (w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(Math.max(0, w) * Math.max(0, h) * 4),
+      }),
+      putImageData: (img: ImageData, dx = 0, dy = 0) => {
+        const buf = ensureBuffer(canvas);
+        for (let y = 0; y < img.height; y += 1) {
+          const ty = dy + y;
+          if (ty < 0 || ty >= buf.height) continue;
+          for (let x = 0; x < img.width; x += 1) {
+            const tx = dx + x;
+            if (tx < 0 || tx >= buf.width) continue;
+            const si = (y * img.width + x) * 4;
+            const di = (ty * buf.width + tx) * 4;
+            buf.data[di] = img.data[si];
+            buf.data[di + 1] = img.data[si + 1];
+            buf.data[di + 2] = img.data[si + 2];
+            buf.data[di + 3] = img.data[si + 3];
+          }
+        }
+      },
+      drawImage: (
+        src: HTMLCanvasElement,
+        sx: number,
+        sy: number,
+        sw?: number,
+        sh?: number,
+        dx?: number,
+        dy?: number,
+        dw?: number,
+        dh?: number
+      ) => {
+        const dst = ensureBuffer(canvas);
+        const srcBuf = buffers.get(src);
+        if (!srcBuf) return;
+        const hasCrop =
+          sw !== undefined && sh !== undefined && dx !== undefined && dy !== undefined;
+        const rx = hasCrop ? Math.floor(sx) : 0;
+        const ry = hasCrop ? Math.floor(sy) : 0;
+        const rw = hasCrop ? Math.floor(sw!) : srcBuf.width;
+        const rh = hasCrop ? Math.floor(sh!) : srcBuf.height;
+        const ox = hasCrop ? Math.floor(dx!) : Math.floor(sx || 0);
+        const oy = hasCrop ? Math.floor(dy!) : Math.floor(sy || 0);
+        const tw = hasCrop && dw !== undefined ? Math.floor(dw) : rw;
+        const th = hasCrop && dh !== undefined ? Math.floor(dh) : rh;
+        for (let y = 0; y < th; y += 1) {
+          const ty = oy + y;
+          const syPix = ry + Math.min(rh - 1, Math.floor((y * rh) / Math.max(1, th)));
+          if (ty < 0 || ty >= dst.height || syPix < 0 || syPix >= srcBuf.height) continue;
+          for (let x = 0; x < tw; x += 1) {
+            const tx = ox + x;
+            const sxPix = rx + Math.min(rw - 1, Math.floor((x * rw) / Math.max(1, tw)));
+            if (tx < 0 || tx >= dst.width || sxPix < 0 || sxPix >= srcBuf.width) continue;
+            const si = (syPix * srcBuf.width + sxPix) * 4;
+            const di = (ty * dst.width + tx) * 4;
+            dst.data[di] = srcBuf.data[si];
+            dst.data[di + 1] = srcBuf.data[si + 1];
+            dst.data[di + 2] = srcBuf.data[si + 2];
+            dst.data[di + 3] = srcBuf.data[si + 3];
+          }
+        }
+      },
+      clearRect: () => {
+        ensureBuffer(canvas).data.fill(0);
+      },
+      getImageData: () => {
+        getImageDataCalls += 1;
+        throw new Error('getImageData is strictly forbidden on renderer main thread');
+      },
+    } as unknown as CanvasRenderingContext2D;
+  }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+  HTMLCanvasElement.prototype.toDataURL = vi.fn(function (this: HTMLCanvasElement) {
+    const buf = ensureBuffer(this);
+    seq += 1;
+    const url = `data:image/png;base64,${btoa(`${prefix}-${seq}`)}`;
+    byUrl.set(url, {
+      width: buf.width,
+      height: buf.height,
+      data: new Uint8ClampedArray(buf.data),
+      url,
+    });
+    return url;
+  }) as unknown as typeof HTMLCanvasElement.prototype.toDataURL;
+
+  return {
+    byUrl,
+    getImageDataCalls: () => getImageDataCalls,
+    getEncodeCount: () => seq,
+    restore: () => {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+    },
   };
 }
 
@@ -1050,5 +1196,858 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
     expect(customEl.style.clipPath).toBe('inset(2px)');
 
     engine.dispose();
+  });
+
+  it('independently caps each SDF map axis within Skia-safe limits without short-axis collapse across ultra-wide, tall-narrow, and L-panel surfaces', () => {
+    const recorder = installCanvas2DRecorder('caps');
+    const { byUrl } = recorder;
+    const cache = new SdfMapCache(document, 'data-url', 64);
+    try {
+      const cases: Array<{
+        name: string;
+        width: number;
+        height: number;
+        cornerRadius: number;
+        squircleExponent: number;
+        shape: SoftGlassShape;
+        expRim: [number, number];
+        expSpec: [number, number];
+        expClip: [number, number];
+        expPost: [number, number];
+        expNorm: [number, number];
+      }> = [
+        {
+          name: 'composer-960x80',
+          width: 960,
+          height: 80,
+          cornerRadius: 20,
+          squircleExponent: 2.0,
+          shape: { kind: 'rect' },
+          expRim: [300, 80],
+          expSpec: [256, 80],
+          expClip: [256, 80],
+          expPost: [160, 80],
+          expNorm: [512, 80],
+        },
+        {
+          name: 'wide-bubble-766x40',
+          width: 766,
+          height: 40,
+          cornerRadius: 20,
+          squircleExponent: 2.0,
+          shape: { kind: 'rect' },
+          expRim: [300, 40],
+          expSpec: [256, 40],
+          expClip: [256, 40],
+          expPost: [160, 40],
+          expNorm: [512, 40],
+        },
+        {
+          name: 'collapsed-topbar-1850x46',
+          width: 1850,
+          height: 46,
+          cornerRadius: 0,
+          squircleExponent: 2.0,
+          shape: { kind: 'rect' },
+          expRim: [300, 46],
+          expSpec: [256, 46],
+          expClip: [256, 46],
+          expPost: [160, 46],
+          expNorm: [512, 46],
+        },
+        {
+          name: 'region-a-lpanel-1850x1002',
+          width: 1850,
+          height: 1002,
+          cornerRadius: 0,
+          squircleExponent: 2.0,
+          shape: {
+            kind: 'l-panel',
+            orientation: 'top-left',
+            armWidth: 315,
+            armHeight: 46,
+            innerCornerRadius: 12,
+          },
+          expRim: [300, 300],
+          expSpec: [256, 256],
+          expClip: [256, 256],
+          expPost: [160, 160],
+          expNorm: [512, 512],
+        },
+        {
+          name: 'console-rail-340x800',
+          width: 340,
+          height: 800,
+          cornerRadius: 16,
+          squircleExponent: 2.0,
+          shape: { kind: 'rect' },
+          expRim: [300, 300],
+          expSpec: [256, 256],
+          expClip: [256, 256],
+          expPost: [160, 160],
+          expNorm: [340, 512],
+        },
+        {
+          name: 'narrow-rail-48x960',
+          width: 48,
+          height: 960,
+          cornerRadius: 12,
+          squircleExponent: 2.0,
+          shape: { kind: 'rect' },
+          expRim: [48, 300],
+          expSpec: [48, 256],
+          expClip: [48, 256],
+          expPost: [48, 160],
+          expNorm: [48, 512],
+        },
+      ];
+
+      for (const tc of cases) {
+        const rimRes = cache.getRimMask({
+          width: tc.width,
+          height: tc.height,
+          cornerRadius: tc.cornerRadius,
+          squircleExponent: tc.squircleExponent,
+          rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+          rimInnerHaloWidth: SOFT_GLASS_BASE_OPTICS.rimInnerHaloWidth,
+          rimDirectionalAngle: SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle,
+          rimDirectionalBias: SOFT_GLASS_BASE_OPTICS.rimDirectionalBias,
+          shape: tc.shape,
+        });
+        const rimFrame = byUrl.get(rimRes.url);
+        expect(rimFrame, `${tc.name} rimFrame`).toBeDefined();
+        expect([rimFrame!.width, rimFrame!.height], `${tc.name} rim dims`).toEqual(tc.expRim);
+        expect(rimFrame!.width).toBeLessThanOrEqual(300);
+        expect(rimFrame!.height).toBeLessThanOrEqual(300);
+        expect(rimFrame!.width).toBeGreaterThanOrEqual(2);
+        expect(rimFrame!.height).toBeGreaterThanOrEqual(2);
+
+        const specRes = cache.getSpecularMask({
+          width: tc.width,
+          height: tc.height,
+          cornerRadius: tc.cornerRadius,
+          squircleExponent: tc.squircleExponent,
+          rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+          rimDirectionalAngle: SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle,
+          rimDirectionalBias: SOFT_GLASS_BASE_OPTICS.rimDirectionalBias,
+          shape: tc.shape,
+        });
+        const specFrame = byUrl.get(specRes.url);
+        expect(specFrame, `${tc.name} specFrame`).toBeDefined();
+        expect([specFrame!.width, specFrame!.height], `${tc.name} spec dims`).toEqual(tc.expSpec);
+        expect(specFrame!.width).toBeLessThanOrEqual(256);
+        expect(specFrame!.height).toBeLessThanOrEqual(256);
+
+        const clipRes = cache.getClipSdfMap({
+          width: tc.width,
+          height: tc.height,
+          cornerRadius: tc.cornerRadius,
+          squircleExponent: tc.squircleExponent,
+          shape: tc.shape,
+        });
+        const clipFrame = byUrl.get(clipRes.url);
+        expect(clipFrame, `${tc.name} clipFrame`).toBeDefined();
+        expect([clipFrame!.width, clipFrame!.height], `${tc.name} clip dims`).toEqual(tc.expClip);
+        expect(clipFrame!.width).toBeLessThanOrEqual(256);
+        expect(clipFrame!.height).toBeLessThanOrEqual(256);
+
+        const gpuRes = cache.getGpuRefractionMaps({
+          width: tc.width,
+          height: tc.height,
+          guardPad: 24,
+          cornerRadius: tc.cornerRadius,
+          squircleExponent: tc.squircleExponent,
+          bevelWidth: SOFT_GLASS_BASE_OPTICS.bevelWidth,
+          effectiveScale: SOFT_GLASS_BASE_OPTICS.refractionStrength,
+          chromaticDispersion: SOFT_GLASS_BASE_OPTICS.chromaticDispersion,
+          shape: tc.shape,
+        });
+        const post1Frame = byUrl.get(gpuRes.postMask1Url);
+        expect(post1Frame, `${tc.name} postMask1`).toBeDefined();
+        expect([post1Frame!.width, post1Frame!.height], `${tc.name} postMask1 dims`).toEqual(tc.expPost);
+        expect(post1Frame!.width).toBeLessThanOrEqual(160);
+        expect(post1Frame!.height).toBeLessThanOrEqual(160);
+        if (gpuRes.postMask2Url) {
+          const post2Frame = byUrl.get(gpuRes.postMask2Url);
+          expect(post2Frame).toBeDefined();
+          expect([post2Frame!.width, post2Frame!.height]).toEqual(tc.expPost);
+        }
+        for (const tap of [...gpuRes.shell1Taps, ...gpuRes.shell2Taps]) {
+          const tapFrame = byUrl.get(tap.url);
+          expect(tapFrame, `${tc.name} gpuRefract tap ${tap.octant}`).toBeDefined();
+          expect(tapFrame!.width).toBeGreaterThanOrEqual(2);
+          expect(tapFrame!.height).toBeGreaterThanOrEqual(2);
+          expect(tapFrame!.width).toBeLessThanOrEqual(96);
+          expect(tapFrame!.height).toBeLessThanOrEqual(96);
+        }
+
+        const lensRes = cache.getRimLensingMaps({
+          width: tc.width,
+          height: tc.height,
+          cornerRadius: tc.cornerRadius,
+          squircleExponent: tc.squircleExponent,
+          rimInwardShift: SOFT_GLASS_BASE_OPTICS.rimInwardShift,
+          rimLensingBlur: SOFT_GLASS_BASE_OPTICS.rimLensingBlur,
+          shape: tc.shape,
+        });
+        for (const tap of lensRes.taps) {
+          const tapFrame = byUrl.get(tap.url);
+          expect(tapFrame, `${tc.name} rimLens tap ${tap.octant}`).toBeDefined();
+          expect(tapFrame!.width).toBeGreaterThanOrEqual(2);
+          expect(tapFrame!.height).toBeGreaterThanOrEqual(2);
+          expect(tapFrame!.width).toBeLessThanOrEqual(84);
+          expect(tapFrame!.height).toBeLessThanOrEqual(84);
+        }
+
+        const dispRes = cache.getDisplacementMap({
+          width: tc.width,
+          height: tc.height,
+          cornerRadius: tc.cornerRadius,
+          squircleExponent: tc.squircleExponent,
+          bevelWidth: SOFT_GLASS_BASE_OPTICS.bevelWidth,
+          effectiveScale: SOFT_GLASS_BASE_OPTICS.refractionStrength,
+          chromaticDispersion: SOFT_GLASS_BASE_OPTICS.chromaticDispersion,
+          shape: tc.shape,
+        });
+        const dispFrame = byUrl.get(dispRes.url);
+        expect(dispFrame).toBeDefined();
+        expect(dispFrame!.width).toBeGreaterThanOrEqual(2);
+        expect(dispFrame!.height).toBeGreaterThanOrEqual(2);
+        expect(dispFrame!.width).toBeLessThanOrEqual(512);
+        expect(dispFrame!.height).toBeLessThanOrEqual(512);
+
+        const normBuf = getPointLightNormalBuffer({
+          width: tc.width,
+          height: tc.height,
+          cornerRadius: tc.cornerRadius,
+          squircleExponent: tc.squircleExponent,
+          bevelWidth: SOFT_GLASS_BASE_OPTICS.bevelWidth,
+          shape: tc.shape,
+        });
+        expect([normBuf.width, normBuf.height], `${tc.name} normal buffer dims`).toEqual(tc.expNorm);
+        expect(normBuf.data.length).toBe(normBuf.width * normBuf.height * 4);
+      }
+
+      expect(recorder.getImageDataCalls()).toBe(0);
+    } finally {
+      cache.dispose();
+      recorder.restore();
+    }
+  });
+
+  it('never drops or skips active top/bottom/left/right edge pixels on rect SDF maps and preserves 4-edge symmetry + non-convex edge lighting + degenerate safety', () => {
+    const recorder = installCanvas2DRecorder('edge');
+    const { byUrl } = recorder;
+
+    const maxAlphaBox = (
+      frame: { width: number; height: number; data: Uint8ClampedArray | Uint8Array },
+      x0: number,
+      x1: number,
+      y0: number,
+      y1: number
+    ): number => {
+      const cx0 = Math.max(0, Math.min(frame.width - 1, Math.floor(x0)));
+      const cx1 = Math.max(0, Math.min(frame.width - 1, Math.ceil(x1)));
+      const cy0 = Math.max(0, Math.min(frame.height - 1, Math.floor(y0)));
+      const cy1 = Math.max(0, Math.min(frame.height - 1, Math.ceil(y1)));
+      let best = 0;
+      for (let y = cy0; y <= cy1; y += 1) {
+        for (let x = cx0; x <= cx1; x += 1) {
+          const a = frame.data[(y * frame.width + x) * 4 + 3];
+          if (a > best) best = a;
+        }
+      }
+      return best;
+    };
+
+    const cache = new SdfMapCache(document, 'data-url', 128);
+    try {
+      // 1. Rect surfaces across extreme aspect ratios + non-multiple dimensions:
+      //    interior skip-box MUST NOT zero any pixel on top, bottom, left, or right edges.
+      const rectCases = [
+        { name: 'bubble-766x40', width: 766, height: 40, cornerRadius: 20, squircleExponent: 2.0 },
+        { name: 'composer-960x80', width: 960, height: 80, cornerRadius: 20, squircleExponent: 2.0 },
+        { name: 'topbar-1850x46', width: 1850, height: 46, cornerRadius: 0, squircleExponent: 2.0 },
+        { name: 'console-340x800', width: 340, height: 800, cornerRadius: 16, squircleExponent: 2.0 },
+        { name: 'narrow-48x960', width: 48, height: 960, cornerRadius: 12, squircleExponent: 2.0 },
+        { name: 'bubble-151.48x40', width: 151.48, height: 40, cornerRadius: 20, squircleExponent: 2.0 },
+        { name: 'bubble-217.25x43.5', width: 217.25, height: 43.5, cornerRadius: 18, squircleExponent: 3.4 },
+      ];
+
+      for (const tc of rectCases) {
+        for (const bias of [SOFT_GLASS_BASE_OPTICS.rimDirectionalBias, 0]) {
+          for (const dilateOuterEdge of [true, false]) {
+            const rim = cache.getRimMask({
+              width: tc.width,
+              height: tc.height,
+              cornerRadius: tc.cornerRadius,
+              squircleExponent: tc.squircleExponent,
+              rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+              rimInnerHaloWidth: SOFT_GLASS_BASE_OPTICS.rimInnerHaloWidth,
+              rimDirectionalAngle: SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle,
+              rimDirectionalBias: bias,
+              dilateOuterEdge,
+              shape: { kind: 'rect' },
+            });
+            const frame = byUrl.get(rim.url)!;
+            const midX = Math.floor(frame.width / 2);
+            const midY = Math.floor(frame.height / 2);
+
+            // Check EVERY column across the central 40% straight span of top & bottom edges
+            const spanX0 = Math.floor(frame.width * 0.3);
+            const spanX1 = Math.ceil(frame.width * 0.7);
+            let minTopSpan = 255;
+            let minBottomSpan = 255;
+            for (let x = spanX0; x <= spanX1; x += 1) {
+              const tA = maxAlphaBox(frame, x, x, 0, Math.min(2, frame.height - 1));
+              const bA = maxAlphaBox(frame, x, x, Math.max(0, frame.height - 3), frame.height - 1);
+              if (tA < minTopSpan) minTopSpan = tA;
+              if (bA < minBottomSpan) minBottomSpan = bA;
+            }
+            const topMid = maxAlphaBox(frame, midX - 1, midX + 1, 0, Math.min(2, frame.height - 1));
+            const botMid = maxAlphaBox(
+              frame,
+              midX - 1,
+              midX + 1,
+              Math.max(0, frame.height - 3),
+              frame.height - 1
+            );
+            const leftMid = maxAlphaBox(frame, 0, Math.min(2, frame.width - 1), midY - 1, midY + 1);
+            const rightMid = maxAlphaBox(
+              frame,
+              Math.max(0, frame.width - 3),
+              frame.width - 1,
+              midY - 1,
+              midY + 1
+            );
+
+            const tag = `${tc.name} bias=${bias} dilate=${dilateOuterEdge}`;
+            const topBottomMin = tc.height <= 1440 ? 80 : 16;
+            const leftRightMin = tc.width <= 1440 ? 80 : 16;
+            expect(minTopSpan, `${tag} top span`).toBeGreaterThanOrEqual(topBottomMin);
+            expect(minBottomSpan, `${tag} bottom span`).toBeGreaterThanOrEqual(topBottomMin);
+            expect(leftMid, `${tag} left mid`).toBeGreaterThanOrEqual(leftRightMin);
+            expect(rightMid, `${tag} right mid`).toBeGreaterThanOrEqual(leftRightMin);
+
+            // Strong top/bottom and left/right symmetry (never clipped/skipped on bottom or right)
+            expect(botMid, `${tag} bottom vs top`).toBeGreaterThanOrEqual(topMid * 0.75);
+            expect(topMid, `${tag} top vs bottom`).toBeGreaterThanOrEqual(botMid * 0.75);
+            expect(rightMid, `${tag} right vs left`).toBeGreaterThanOrEqual(leftMid * 0.75);
+            expect(leftMid, `${tag} left vs right`).toBeGreaterThanOrEqual(rightMid * 0.75);
+          }
+        }
+
+        // Specular mask:
+        // - Isotropic (bias=0): all 4 edges strong & symmetric (proving skip-box never clips any edge)
+        // - Directional (145° vs opposite -35°): both top and bottom achieve strong specular when lit
+        const specIso = cache.getSpecularMask({
+          width: tc.width,
+          height: tc.height,
+          cornerRadius: tc.cornerRadius,
+          squircleExponent: tc.squircleExponent,
+          rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+          rimDirectionalAngle: SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle,
+          rimDirectionalBias: 0,
+          shape: { kind: 'rect' },
+        });
+        const specIsoFrame = byUrl.get(specIso.url)!;
+        const smx = Math.floor(specIsoFrame.width / 2);
+        const smy = Math.floor(specIsoFrame.height / 2);
+        const isoTop = maxAlphaBox(specIsoFrame, smx - 1, smx + 1, 0, Math.min(2, specIsoFrame.height - 1));
+        const isoBot = maxAlphaBox(
+          specIsoFrame,
+          smx - 1,
+          smx + 1,
+          Math.max(0, specIsoFrame.height - 3),
+          specIsoFrame.height - 1
+        );
+        const isoLeft = maxAlphaBox(specIsoFrame, 0, Math.min(2, specIsoFrame.width - 1), smy - 1, smy + 1);
+        const isoRight = maxAlphaBox(
+          specIsoFrame,
+          Math.max(0, specIsoFrame.width - 3),
+          specIsoFrame.width - 1,
+          smy - 1,
+          smy + 1
+        );
+        const isoLeftMin = tc.width <= 1440 ? 80 : 16;
+        expect(isoTop, `${tc.name} spec(iso) top`).toBeGreaterThanOrEqual(80);
+        expect(isoBot, `${tc.name} spec(iso) bottom`).toBeGreaterThanOrEqual(isoTop * 0.75);
+        expect(isoTop, `${tc.name} spec(iso) top vs bot`).toBeGreaterThanOrEqual(isoBot * 0.75);
+        expect(isoLeft, `${tc.name} spec(iso) left`).toBeGreaterThanOrEqual(isoLeftMin);
+        expect(isoRight, `${tc.name} spec(iso) right`).toBeGreaterThanOrEqual(isoLeft * 0.75);
+
+        const specDir145 = cache.getSpecularMask({
+          width: tc.width,
+          height: tc.height,
+          cornerRadius: tc.cornerRadius,
+          squircleExponent: tc.squircleExponent,
+          rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+          rimDirectionalAngle: 145,
+          rimDirectionalBias: 1,
+          shape: { kind: 'rect' },
+        });
+        const specDirOpp = cache.getSpecularMask({
+          width: tc.width,
+          height: tc.height,
+          cornerRadius: tc.cornerRadius,
+          squircleExponent: tc.squircleExponent,
+          rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+          rimDirectionalAngle: -35,
+          rimDirectionalBias: 1,
+          shape: { kind: 'rect' },
+        });
+        const f145 = byUrl.get(specDir145.url)!;
+        const fOpp = byUrl.get(specDirOpp.url)!;
+        const top145 = maxAlphaBox(f145, smx - 1, smx + 1, 0, Math.min(2, f145.height - 1));
+        const bot145 = maxAlphaBox(f145, smx - 1, smx + 1, Math.max(0, f145.height - 3), f145.height - 1);
+        const botOpp = maxAlphaBox(fOpp, smx - 1, smx + 1, Math.max(0, fOpp.height - 3), fOpp.height - 1);
+        expect(top145, `${tc.name} spec(145) top`).toBeGreaterThanOrEqual(80);
+        expect(bot145, `${tc.name} spec(145) bottom non-zero`).toBeGreaterThan(0);
+        expect(botOpp, `${tc.name} spec(-35) bottom matches top(145)`).toBeGreaterThanOrEqual(top145 * 0.75);
+
+        // GPU refraction postMask1 (gpm_1): all 4 edges have active bevel weight
+        const gpu = cache.getGpuRefractionMaps({
+          width: tc.width,
+          height: tc.height,
+          guardPad: 24,
+          cornerRadius: tc.cornerRadius,
+          squircleExponent: tc.squircleExponent,
+          bevelWidth: SOFT_GLASS_BASE_OPTICS.bevelWidth,
+          effectiveScale: SOFT_GLASS_BASE_OPTICS.refractionStrength,
+          chromaticDispersion: SOFT_GLASS_BASE_OPTICS.chromaticDispersion,
+          shape: { kind: 'rect' },
+        });
+        const pm1 = byUrl.get(gpu.postMask1Url)!;
+        const pmx = Math.floor(pm1.width / 2);
+        const pmy = Math.floor(pm1.height / 2);
+        const pmTop = maxAlphaBox(pm1, pmx - 1, pmx + 1, 0, Math.min(3, pm1.height - 1));
+        const pmBot = maxAlphaBox(pm1, pmx - 1, pmx + 1, Math.max(0, pm1.height - 4), pm1.height - 1);
+        const pmLeft = maxAlphaBox(pm1, 0, Math.min(3, pm1.width - 1), pmy - 1, pmy + 1);
+        const pmRight = maxAlphaBox(pm1, Math.max(0, pm1.width - 4), pm1.width - 1, pmy - 1, pmy + 1);
+        expect(pmTop, `${tc.name} gpm_1 top`).toBeGreaterThan(0);
+        expect(pmBot, `${tc.name} gpm_1 bottom`).toBeGreaterThanOrEqual(pmTop * 0.75);
+        expect(pmLeft, `${tc.name} gpm_1 left`).toBeGreaterThan(0);
+        expect(pmRight, `${tc.name} gpm_1 right`).toBeGreaterThanOrEqual(pmLeft * 0.75);
+
+        // Valve-SDF clip map (c_clip_sdf): interior center strictly inside (> 128)
+        const clip = cache.getClipSdfMap({
+          width: tc.width,
+          height: tc.height,
+          cornerRadius: tc.cornerRadius,
+          squircleExponent: tc.squircleExponent,
+          shape: { kind: 'rect' },
+        });
+        const cf = byUrl.get(clip.url)!;
+        const centerClipA = cf.data[(Math.floor(cf.height / 2) * cf.width + Math.floor(cf.width / 2)) * 4 + 3];
+        expect(centerClipA, `${tc.name} c_clip_sdf center`).toBeGreaterThan(128);
+
+        // Normal buffer: 4 outward edge normals point outward with non-zero bevel sheen & glass alpha
+        const nb = getPointLightNormalBuffer({
+          width: tc.width,
+          height: tc.height,
+          cornerRadius: tc.cornerRadius,
+          squircleExponent: tc.squircleExponent,
+          bevelWidth: SOFT_GLASS_BASE_OPTICS.bevelWidth,
+          shape: { kind: 'rect' },
+        });
+        const nmx = Math.floor(nb.width / 2);
+        const nmy = Math.floor(nb.height / 2);
+        const topPix = (0 * nb.width + nmx) * 4;
+        const botPix = ((nb.height - 1) * nb.width + nmx) * 4;
+        const leftPix = (nmy * nb.width + 0) * 4;
+        const rightPix = (nmy * nb.width + (nb.width - 1)) * 4;
+        expect(nb.data[topPix + 1], `${tc.name} top ny < 0`).toBeLessThan(90);
+        expect(nb.data[botPix + 1], `${tc.name} bottom ny > 0`).toBeGreaterThan(165);
+        expect(nb.data[leftPix], `${tc.name} left nx < 0`).toBeLessThan(90);
+        expect(nb.data[rightPix], `${tc.name} right nx > 0`).toBeGreaterThan(165);
+        expect(nb.data[topPix + 2]).toBeGreaterThan(0);
+        expect(nb.data[botPix + 2]).toBeGreaterThan(0);
+        expect(nb.data[leftPix + 2]).toBeGreaterThan(0);
+        expect(nb.data[rightPix + 2]).toBeGreaterThan(0);
+      }
+
+      // 2. Non-convex l-panel (Region A 1850x1002): outer edges AND inner reflex arms retain strong lighting
+      const lShape: SoftGlassShape = {
+        kind: 'l-panel',
+        orientation: 'top-left',
+        armWidth: 315,
+        armHeight: 46,
+        innerCornerRadius: 12,
+      };
+      const lRim = cache.getRimMask({
+        width: 1850,
+        height: 1002,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+        rimInnerHaloWidth: SOFT_GLASS_BASE_OPTICS.rimInnerHaloWidth,
+        rimDirectionalAngle: SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle,
+        rimDirectionalBias: SOFT_GLASS_BASE_OPTICS.rimDirectionalBias,
+        shape: lShape,
+      });
+      const lRimFrame = byUrl.get(lRim.url)!;
+      // Outer titlebar top, outer sidebar left (at 1850px wide, x=0 texel center is 3.08px inward > rimWidth 2.4px),
+      // inner titlebar bottom (y ~ 46/1002 * 300 = 14), inner sidebar right (x ~ 315/1850 * 300 = 51)
+      expect(maxAlphaBox(lRimFrame, 150, 170, 0, 2)).toBeGreaterThanOrEqual(80);
+      expect(maxAlphaBox(lRimFrame, 0, 2, 140, 160)).toBeGreaterThanOrEqual(16);
+      expect(maxAlphaBox(lRimFrame, 150, 170, 11, 16)).toBeGreaterThanOrEqual(80);
+      expect(maxAlphaBox(lRimFrame, 48, 54, 140, 160)).toBeGreaterThanOrEqual(80);
+
+      // Standard-width l-panel (1200x800, half-texel <= 2.0px < rimWidth 2.4px): ALL outer & inner edges >= 80
+      const lRimStd = cache.getRimMask({
+        width: 1200,
+        height: 800,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+        rimInnerHaloWidth: SOFT_GLASS_BASE_OPTICS.rimInnerHaloWidth,
+        rimDirectionalAngle: SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle,
+        rimDirectionalBias: SOFT_GLASS_BASE_OPTICS.rimDirectionalBias,
+        shape: {
+          kind: 'l-panel',
+          orientation: 'top-left',
+          armWidth: 260,
+          armHeight: 46,
+          innerCornerRadius: 12,
+        },
+      });
+      const lStdFrame = byUrl.get(lRimStd.url)!;
+      expect(maxAlphaBox(lStdFrame, 150, 170, 0, 2)).toBeGreaterThanOrEqual(80);
+      expect(maxAlphaBox(lStdFrame, 0, 2, 140, 160)).toBeGreaterThanOrEqual(80);
+      expect(maxAlphaBox(lStdFrame, 150, 170, 15, 20)).toBeGreaterThanOrEqual(80);
+      expect(maxAlphaBox(lStdFrame, 62, 68, 140, 160)).toBeGreaterThanOrEqual(80);
+
+      const lNorm = getPointLightNormalBuffer({
+        width: 1850,
+        height: 1002,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        bevelWidth: SOFT_GLASS_BASE_OPTICS.bevelWidth,
+        shape: lShape,
+      });
+      // Open notch interior (x=1200, y=600) MUST have strict 0 alpha
+      const notchX = Math.floor((1200 / 1850) * lNorm.width);
+      const notchY = Math.floor((600 / 1002) * lNorm.height);
+      expect(lNorm.data[(notchY * lNorm.width + notchX) * 4 + 3]).toBe(0);
+      // Solid sidebar interior (x=150, y=500) MUST have positive glass alpha
+      const armX = Math.floor((150 / 1850) * lNorm.width);
+      const armY = Math.floor((500 / 1002) * lNorm.height);
+      expect(lNorm.data[(armY * lNorm.width + armX) * 4 + 3]).toBeGreaterThan(128);
+
+      // 3. Non-convex hollow-rect ("回"): outer 4 edges AND inner 4 hole edges retain strong lighting; hole center alpha === 0
+      const hollowShape: SoftGlassShape = {
+        kind: 'hollow-rect',
+        inset: 44,
+        innerCornerRadius: 12,
+      };
+      const hRim = cache.getRimMask({
+        width: 600,
+        height: 400,
+        cornerRadius: 20,
+        squircleExponent: 2.0,
+        rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+        rimInnerHaloWidth: SOFT_GLASS_BASE_OPTICS.rimInnerHaloWidth,
+        rimDirectionalAngle: SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle,
+        rimDirectionalBias: SOFT_GLASS_BASE_OPTICS.rimDirectionalBias,
+        shape: hollowShape,
+      });
+      const hRimFrame = byUrl.get(hRim.url)!;
+      const hmx = Math.floor(hRimFrame.width / 2);
+      const hmy = Math.floor(hRimFrame.height / 2);
+      const innerTopY = Math.round((44 / 400) * hRimFrame.height);
+      const innerBotY = Math.round(((400 - 44) / 400) * hRimFrame.height);
+      const innerLeftX = Math.round((44 / 600) * hRimFrame.width);
+      const innerRightX = Math.round(((600 - 44) / 600) * hRimFrame.width);
+      // Outer 4 edges
+      expect(maxAlphaBox(hRimFrame, hmx - 2, hmx + 2, 0, 2)).toBeGreaterThanOrEqual(80);
+      expect(maxAlphaBox(hRimFrame, hmx - 2, hmx + 2, hRimFrame.height - 3, hRimFrame.height - 1)).toBeGreaterThanOrEqual(80);
+      expect(maxAlphaBox(hRimFrame, 0, 2, hmy - 2, hmy + 2)).toBeGreaterThanOrEqual(80);
+      expect(maxAlphaBox(hRimFrame, hRimFrame.width - 3, hRimFrame.width - 1, hmy - 2, hmy + 2)).toBeGreaterThanOrEqual(80);
+      // Inner 4 hole edges
+      expect(maxAlphaBox(hRimFrame, hmx - 2, hmx + 2, innerTopY - 3, innerTopY + 3)).toBeGreaterThanOrEqual(80);
+      expect(maxAlphaBox(hRimFrame, hmx - 2, hmx + 2, innerBotY - 3, innerBotY + 3)).toBeGreaterThanOrEqual(80);
+      expect(maxAlphaBox(hRimFrame, innerLeftX - 3, innerLeftX + 3, hmy - 2, hmy + 2)).toBeGreaterThanOrEqual(80);
+      expect(maxAlphaBox(hRimFrame, innerRightX - 3, innerRightX + 3, hmy - 2, hmy + 2)).toBeGreaterThanOrEqual(80);
+
+      const hNorm = getPointLightNormalBuffer({
+        width: 600,
+        height: 400,
+        cornerRadius: 20,
+        squircleExponent: 2.0,
+        bevelWidth: SOFT_GLASS_BASE_OPTICS.bevelWidth,
+        shape: hollowShape,
+      });
+      const holeCenterIdx = (Math.floor(hNorm.height / 2) * hNorm.width + Math.floor(hNorm.width / 2)) * 4;
+      expect(hNorm.data[holeCenterIdx + 3]).toBe(0);
+
+      // 4. Degenerate, extreme-aspect, and malformed (NaN/Infinity/negative/sub-pixel) inputs MUST NEVER throw or exceed caps
+      const degenerateInputs: Array<{ width: number; height: number; shape: SoftGlassShape }> = [
+        { width: 1, height: 2000, shape: { kind: 'rect' } },
+        { width: 4000, height: 2, shape: { kind: 'rect' } },
+        { width: 0.5, height: 0.5, shape: { kind: 'rect' } },
+        { width: 0, height: 0, shape: { kind: 'rect' } },
+        { width: -40, height: -20, shape: { kind: 'rect' } },
+        { width: Number.NaN, height: 100, shape: { kind: 'rect' } },
+        { width: 100, height: Number.NaN, shape: { kind: 'rect' } },
+        { width: Number.POSITIVE_INFINITY, height: 50, shape: { kind: 'rect' } },
+        { width: 50, height: Number.NEGATIVE_INFINITY, shape: { kind: 'rect' } },
+        { width: Number.NaN, height: Number.NaN, shape: { kind: 'rect' } },
+        {
+          width: 4000,
+          height: 2,
+          shape: { kind: 'l-panel', orientation: 'bottom-right', armWidth: 300, armHeight: 40, innerCornerRadius: 12 },
+        },
+        {
+          width: 2,
+          height: 4000,
+          shape: { kind: 'l-panel', orientation: 'bottom-left', armWidth: 300, armHeight: 40, innerCornerRadius: 12 },
+        },
+        {
+          width: Number.NaN,
+          height: 800,
+          shape: { kind: 'l-panel', orientation: 'top-right', armWidth: 200, armHeight: 46, innerCornerRadius: 12 },
+        },
+        {
+          width: 2000,
+          height: 3,
+          shape: { kind: 'hollow-rect', inset: 40, innerCornerRadius: 10 },
+        },
+        {
+          width: 0.5,
+          height: 0.5,
+          shape: { kind: 'hollow-rect', inset: { top: 20, right: 20, bottom: 20, left: 20 }, innerCornerRadius: 8 },
+        },
+      ];
+
+      const degenerateViolations: string[] = [];
+      const check = (cond: boolean, msg: string) => {
+        if (!cond) degenerateViolations.push(msg);
+      };
+
+      for (const d of degenerateInputs) {
+        const label = `${d.shape.kind}(${d.width}x${d.height})`;
+        try {
+          const r = cache.getRimMask({
+            width: d.width,
+            height: d.height,
+            cornerRadius: 16,
+            squircleExponent: 2.0,
+            rimWidth: 2.4,
+            rimInnerHaloWidth: 10.5,
+            rimDirectionalAngle: 145,
+            rimDirectionalBias: 1,
+            shape: d.shape,
+          });
+          const rf = byUrl.get(r.url);
+          check(!!rf && rf.width >= 2 && rf.width <= 300, `${label} rim.w=${rf?.width}`);
+          check(!!rf && rf.height >= 2 && rf.height <= 300, `${label} rim.h=${rf?.height}`);
+
+          const s = cache.getSpecularMask({
+            width: d.width,
+            height: d.height,
+            cornerRadius: 16,
+            squircleExponent: 2.0,
+            rimWidth: 2.4,
+            rimDirectionalAngle: 145,
+            rimDirectionalBias: 1,
+            shape: d.shape,
+          });
+          const sf = byUrl.get(s.url);
+          check(!!sf && sf.width >= 2 && sf.width <= 256, `${label} spec.w=${sf?.width}`);
+          check(!!sf && sf.height >= 2 && sf.height <= 256, `${label} spec.h=${sf?.height}`);
+
+          const c = cache.getClipSdfMap({
+            width: d.width,
+            height: d.height,
+            cornerRadius: 16,
+            squircleExponent: 2.0,
+            shape: d.shape,
+          });
+          const cf = byUrl.get(c.url);
+          check(!!cf && cf.width >= 2 && cf.width <= 256, `${label} clip.w=${cf?.width}`);
+          check(!!cf && cf.height >= 2 && cf.height <= 256, `${label} clip.h=${cf?.height}`);
+          check(Number.isFinite(c.sdfRangePx) && c.sdfRangePx > 0, `${label} clip.sdfRangePx=${c.sdfRangePx}`);
+
+          const g = cache.getGpuRefractionMaps({
+            width: d.width,
+            height: d.height,
+            guardPad: 24,
+            cornerRadius: 16,
+            squircleExponent: 2.0,
+            bevelWidth: 24,
+            effectiveScale: 185,
+            chromaticDispersion: 4.5,
+            shape: d.shape,
+          });
+          const pf = byUrl.get(g.postMask1Url);
+          check(!!pf && pf.width >= 2 && pf.width <= 160, `${label} post1.w=${pf?.width}`);
+          check(!!pf && pf.height >= 2 && pf.height <= 160, `${label} post1.h=${pf?.height}`);
+          check(Number.isFinite(g.paddedWidth) && Number.isFinite(g.paddedHeight), `${label} gpu.padded=${g.paddedWidth}x${g.paddedHeight}`);
+          for (const tap of [...g.shell1Taps, ...g.shell2Taps]) {
+            const tf = byUrl.get(tap.url);
+            check(!!tf && tf.width >= 2 && tf.width <= 96, `${label} gpuTap(${tap.octant}).w=${tf?.width}`);
+            check(!!tf && tf.height >= 2 && tf.height <= 96, `${label} gpuTap(${tap.octant}).h=${tf?.height}`);
+          }
+
+          const rl = cache.getRimLensingMaps({
+            width: d.width,
+            height: d.height,
+            cornerRadius: 16,
+            squircleExponent: 2.0,
+            rimInwardShift: 125,
+            rimLensingBlur: 32,
+            shape: d.shape,
+          });
+          check(Number.isFinite(rl.paddedWidth) && Number.isFinite(rl.paddedHeight), `${label} rl.padded=${rl.paddedWidth}x${rl.paddedHeight}`);
+          check(Number.isFinite(rl.effectiveShift) && Number.isFinite(rl.effectiveLensBlur), `${label} rl.eff=${rl.effectiveShift}/${rl.effectiveLensBlur}`);
+          for (const tap of rl.taps) {
+            const tf = byUrl.get(tap.url);
+            check(!!tf && tf.width >= 2 && tf.width <= 84, `${label} rimLensTap(${tap.octant}).w=${tf?.width}`);
+            check(!!tf && tf.height >= 2 && tf.height <= 84, `${label} rimLensTap(${tap.octant}).h=${tf?.height}`);
+          }
+
+          const disp = cache.getDisplacementMap({
+            width: d.width,
+            height: d.height,
+            cornerRadius: 16,
+            squircleExponent: 2.0,
+            bevelWidth: 24,
+            effectiveScale: 185,
+            chromaticDispersion: 4.5,
+            shape: d.shape,
+          });
+          const df = byUrl.get(disp.url);
+          check(!!df && df.width >= 2 && df.width <= 512, `${label} disp.w=${df?.width}`);
+          check(!!df && df.height >= 2 && df.height <= 512, `${label} disp.h=${df?.height}`);
+
+          const nb = getPointLightNormalBuffer({
+            width: d.width,
+            height: d.height,
+            cornerRadius: 16,
+            squircleExponent: 2.0,
+            bevelWidth: 24,
+            shape: d.shape,
+          });
+          check(nb.width >= 2 && nb.width <= 512, `${label} nb.w=${nb.width}`);
+          check(nb.height >= 2 && nb.height <= 512, `${label} nb.h=${nb.height}`);
+          check(nb.data.length === nb.width * nb.height * 4, `${label} nb.len=${nb.data.length}`);
+          check(Number.isFinite(nb.sdfRangePx) && nb.sdfRangePx > 0, `${label} nb.sdfRangePx=${nb.sdfRangePx}`);
+        } catch (err) {
+          degenerateViolations.push(`${label} threw: ${String(err)}`);
+        }
+      }
+      expect(degenerateViolations).toEqual([]);
+      expect(recorder.getImageDataCalls()).toBe(0);
+    } finally {
+      cache.dispose();
+      recorder.restore();
+    }
+  });
+
+  it('keeps exact <feImage> filter boxes with sizeQuantization: 4 while deduplicating cached SDF PNG URLs when quantizeFilterPool is false', () => {
+    const recorder = installCanvas2DRecorder('exact-box');
+    const engine = createSoftGlassEngine(document);
+    try {
+      const el1 = document.createElement('div');
+      const el2 = document.createElement('div');
+      const el3 = document.createElement('div');
+      // All three quantize to 152x40 at step=4, yet have distinct exact dimensions
+      expect(quantizeDimension(151.48, 4)).toBe(152);
+      expect(quantizeDimension(152.3, 4)).toBe(152);
+      expect(quantizeDimension(40, 4)).toBe(40);
+      expect(quantizeDimension(40.4, 4)).toBe(40);
+      mockRect(el1, { top: 40, left: 40, width: 151.48, height: 40 });
+      mockRect(el2, { top: 100, left: 40, width: 152.3, height: 40 });
+      mockRect(el3, { top: 160, left: 40, width: 152.3, height: 40.4 });
+      document.body.append(el1, el2, el3);
+
+      const h1 = engine.attachSurface(el1, {
+        shape: { kind: 'rect' },
+        params: { cornerRadius: 20, squircleExponent: 2.0 },
+        sizeQuantization: 4,
+        quantizeFilterPool: false,
+        viewportCulling: false,
+      });
+      const encodesAfterFirst = recorder.getEncodeCount();
+      expect(encodesAfterFirst).toBeGreaterThan(0);
+
+      // Same height (40), different width within same 4px bucket (151.48 vs 152.3 -> 152x40)
+      const h2 = engine.attachSurface(el2, {
+        shape: { kind: 'rect' },
+        params: { cornerRadius: 20, squircleExponent: 2.0 },
+        sizeQuantization: 4,
+        quantizeFilterPool: false,
+        viewportCulling: false,
+      });
+      expect(recorder.getEncodeCount(), 'same-height 4px-bucket reuse').toBe(encodesAfterFirst);
+      expect(h2.getDiagnostics().cacheHit).toBe(true);
+      expect(h1.getDiagnostics().filterId).not.toBe(h2.getDiagnostics().filterId);
+
+      // Sub-pixel short-axis height variation inside the SAME 4px bucket (40 vs 40.4 -> 152x40)
+      const h3 = engine.attachSurface(el3, {
+        shape: { kind: 'rect' },
+        params: { cornerRadius: 20, squircleExponent: 2.0 },
+        sizeQuantization: 4,
+        quantizeFilterPool: false,
+        viewportCulling: false,
+      });
+      expect(
+        recorder.getEncodeCount(),
+        'sub-pixel short-axis height in same 4px bucket reuse'
+      ).toBe(encodesAfterFirst);
+      expect(h3.getDiagnostics().cacheHit).toBe(true);
+      expect(h3.getDiagnostics().filterId).not.toBe(h1.getDiagnostics().filterId);
+      expect(h3.getDiagnostics().filterId).not.toBe(h2.getDiagnostics().filterId);
+
+      const f1 = document.getElementById(h1.getDiagnostics().filterId)!;
+      const f2 = document.getElementById(h2.getDiagnostics().filterId)!;
+      const f3 = document.getElementById(h3.getDiagnostics().filterId)!;
+      for (const maskResult of ['b_rim_mask', 'b_spec_mask', 'gpm_1']) {
+        const m1 = f1.querySelector(`feImage[result="${maskResult}"]`)!;
+        const m2 = f2.querySelector(`feImage[result="${maskResult}"]`)!;
+        const m3 = f3.querySelector(`feImage[result="${maskResult}"]`)!;
+        expect(m1, `f1 ${maskResult}`).not.toBeNull();
+        expect(m2, `f2 ${maskResult}`).not.toBeNull();
+        expect(m3, `f3 ${maskResult}`).not.toBeNull();
+
+        expect(Number(m1.getAttribute('x'))).toBe(0);
+        expect(Number(m1.getAttribute('y'))).toBe(0);
+        expect(Number(m1.getAttribute('width'))).toBeCloseTo(151.48, 2);
+        expect(Number(m1.getAttribute('height'))).toBeCloseTo(40, 2);
+
+        expect(Number(m2.getAttribute('x'))).toBe(0);
+        expect(Number(m2.getAttribute('y'))).toBe(0);
+        expect(Number(m2.getAttribute('width'))).toBeCloseTo(152.3, 2);
+        expect(Number(m2.getAttribute('height'))).toBeCloseTo(40, 2);
+
+        expect(Number(m3.getAttribute('x'))).toBe(0);
+        expect(Number(m3.getAttribute('y'))).toBe(0);
+        expect(Number(m3.getAttribute('width'))).toBeCloseTo(152.3, 2);
+        expect(Number(m3.getAttribute('height'))).toBeCloseTo(40.4, 2);
+
+        const href1 = m1.getAttribute('href') ?? m1.getAttribute('xlink:href');
+        const href2 = m2.getAttribute('href') ?? m2.getAttribute('xlink:href');
+        const href3 = m3.getAttribute('href') ?? m3.getAttribute('xlink:href');
+        expect(href1).toBeTruthy();
+        expect(href2).toBe(href1);
+        expect(href3).toBe(href1);
+      }
+
+      // Tap <feImage> nodes (bm_rl_* and gm_s*) also stay finite and capped
+      for (const f of [f1, f2, f3]) {
+        const taps = Array.from(f.querySelectorAll('feImage[result^="bm_rl_"], feImage[result^="gm_s"]'));
+        expect(taps.length).toBeGreaterThan(0);
+        for (const tap of taps) {
+          expect(Number.isFinite(Number(tap.getAttribute('x')))).toBe(true);
+          expect(Number.isFinite(Number(tap.getAttribute('y')))).toBe(true);
+          expect(Number(tap.getAttribute('width'))).toBeGreaterThan(0);
+          expect(Number(tap.getAttribute('height'))).toBeGreaterThan(0);
+        }
+      }
+      expect(recorder.getImageDataCalls()).toBe(0);
+    } finally {
+      engine.dispose();
+      recorder.restore();
+    }
   });
 });

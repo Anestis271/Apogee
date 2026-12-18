@@ -218,6 +218,32 @@ function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
 
+function sanitizeDim(v: number): number {
+  return Number.isFinite(v) ? Math.max(1, v) : 1;
+}
+
+function sanitizeNonNeg(v: number, fallback = 0): number {
+  return Number.isFinite(v) ? Math.max(0, v) : fallback;
+}
+
+/**
+ * Independently clamps each map axis to `[2, maxDim]` so wide horizontal bars
+ * (e.g. Prompt Composer, wide User Bubbles, collapsed Region A top bar) retain full
+ * short-axis CSS pixel resolution while staying strictly below Skia's >320px resample cliff.
+ */
+function clampPerAxisMapDims(
+  width: number,
+  height: number,
+  maxDim: number
+): { mapW: number; mapH: number } {
+  const safeW = sanitizeDim(width);
+  const safeH = sanitizeDim(height);
+  return {
+    mapW: Math.max(2, Math.min(maxDim, Math.ceil(safeW))),
+    mapH: Math.max(2, Math.min(maxDim, Math.ceil(safeH))),
+  };
+}
+
 function roundKey(v: number, decimals = 2): string {
   const factor = Math.pow(10, decimals);
   return String(Math.round(v * factor) / factor);
@@ -280,21 +306,24 @@ export interface ResolvedHollowGeometry {
 }
 
 export function resolveHollowGeometry(
-  width: number,
-  height: number,
-  cornerRadius: number,
+  rawWidth: number,
+  rawHeight: number,
+  rawCornerRadius: number,
   inset: number | SoftGlassInsetBox,
   innerCornerRadius?: number
 ): ResolvedHollowGeometry {
+  const width = sanitizeDim(rawWidth);
+  const height = sanitizeDim(rawHeight);
+  const cornerRadius = sanitizeNonNeg(rawCornerRadius);
   const raw: SoftGlassInsetBox =
     typeof inset === 'number'
       ? { top: inset, right: inset, bottom: inset, left: inset }
       : inset;
 
-  let left = Math.max(4, raw.left);
-  let right = Math.max(4, raw.right);
-  let top = Math.max(4, raw.top);
-  let bottom = Math.max(4, raw.bottom);
+  let left = Math.max(4, sanitizeNonNeg(raw.left, 4));
+  let right = Math.max(4, sanitizeNonNeg(raw.right, 4));
+  let top = Math.max(4, sanitizeNonNeg(raw.top, 4));
+  let bottom = Math.max(4, sanitizeNonNeg(raw.bottom, 4));
 
   const maxHoriz = Math.max(8, width - 8);
   if (left + right > maxHoriz) {
@@ -312,8 +341,7 @@ export function resolveHollowGeometry(
 
   const holeW = Math.max(4, width - left - right);
   const holeH = Math.max(4, height - top - bottom);
-  const resolvedInnerR = Math.max(
-    0,
+  const resolvedInnerR = sanitizeNonNeg(
     innerCornerRadius !== undefined ? innerCornerRadius : cornerRadius * 0.65
   );
 
@@ -342,15 +370,23 @@ export interface ResolvedLPanelGeometry {
 }
 
 export function resolveLPanelGeometry(
-  width: number,
-  height: number,
-  cornerRadius: number,
-  squircleExponent: number,
+  rawWidth: number,
+  rawHeight: number,
+  rawCornerRadius: number,
+  rawSquircleExponent: number,
   orientation: SoftGlassLPanelOrientation,
-  armWidth: number,
-  armHeight: number,
+  rawArmWidth: number,
+  rawArmHeight: number,
   innerCornerRadius?: number
 ): ResolvedLPanelGeometry {
+  const width = sanitizeDim(rawWidth);
+  const height = sanitizeDim(rawHeight);
+  const cornerRadius = sanitizeNonNeg(rawCornerRadius);
+  const squircleExponent = Number.isFinite(rawSquircleExponent)
+    ? clamp(rawSquircleExponent, 2, 8)
+    : 2.4;
+  const armWidth = sanitizeNonNeg(rawArmWidth);
+  const armHeight = sanitizeNonNeg(rawArmHeight);
   const rawArmW = armWidth > 0 && armWidth <= 1 ? armWidth * width : armWidth;
   const rawArmH = armHeight > 0 && armHeight <= 1 ? armHeight * height : armHeight;
 
@@ -405,10 +441,12 @@ export function resolveLPanelGeometry(
 }
 
 export function computeMinBarThickness(
-  width: number,
-  height: number,
+  rawWidth: number,
+  rawHeight: number,
   shape?: SoftGlassShape
 ): number {
+  const width = sanitizeDim(rawWidth);
+  const height = sanitizeDim(rawHeight);
   let minBar = Math.min(width, height);
   if (shape && shape.kind === 'hollow-rect') {
     const g = resolveHollowGeometry(
@@ -436,21 +474,25 @@ export function computeMinBarThickness(
 }
 
 export function computeEffectiveRimLensing(
-  width: number,
-  height: number,
+  rawWidth: number,
+  rawHeight: number,
   rimInwardShift: number,
   rimLensingBlur: number,
   shape?: SoftGlassShape
 ): EffectiveRimLensingGeometry {
+  const width = sanitizeDim(rawWidth);
+  const height = sanitizeDim(rawHeight);
+  const safeShift = sanitizeNonNeg(rimInwardShift);
+  const safeBlur = sanitizeNonNeg(rimLensingBlur, 2);
   const isSimpleRect = !shape || shape.kind === 'rect';
   const minDim = Math.max(1, Math.min(width, height));
   const minBar = computeMinBarThickness(width, height, shape);
   const effectiveShift = Math.min(
-    Math.max(0, rimInwardShift),
+    safeShift,
     isSimpleRect ? 0.34 * minDim : Math.min(0.34 * minDim, 0.52 * minBar)
   );
   const effectiveLensBlur = Math.min(
-    Math.max(2, rimLensingBlur),
+    Math.max(2, safeBlur),
     Math.max(4, 0.45 * minBar)
   );
   const wedgeInwardLimit = Math.min(
@@ -472,12 +514,14 @@ export function computeEffectiveRimLensing(
  * while leaving full-size cards (e.g. 410x410 reference card) 100% unchanged.
  */
 export function computeEffectiveBevelWidth(
-  width: number,
-  height: number,
+  rawWidth: number,
+  rawHeight: number,
   bevelWidth: number,
   shape?: SoftGlassShape
 ): number {
-  const rawBevel = Math.max(0, bevelWidth);
+  const width = sanitizeDim(rawWidth);
+  const height = sanitizeDim(rawHeight);
+  const rawBevel = sanitizeNonNeg(bevelWidth);
   if (rawBevel <= 0) {
     return 0;
   }
@@ -492,13 +536,16 @@ export function computeEffectiveBevelWidth(
  * `rect` cards (e.g. 409.2x409.2 Tab 5 at scale=185) 100% untouched.
  */
 export function computeMaxSafeRefractionScale(
-  width: number,
-  height: number,
+  rawWidth: number,
+  rawHeight: number,
   refractionStrength: number,
   chromaticDispersion: number,
   shape?: SoftGlassShape
 ): number {
-  const raw = Math.max(0, refractionStrength);
+  const width = sanitizeDim(rawWidth);
+  const height = sanitizeDim(rawHeight);
+  const raw = sanitizeNonNeg(refractionStrength);
+  const safeCd = sanitizeNonNeg(chromaticDispersion);
   if (raw <= 0) {
     return 0;
   }
@@ -510,7 +557,7 @@ export function computeMaxSafeRefractionScale(
 
   const minBar = computeMinBarThickness(width, height, shape);
   const maxShiftPx = Math.max(0, minBar - 4) * 0.68;
-  const cdDelta = Math.max(0, chromaticDispersion) * 1.5;
+  const cdDelta = safeCd * 1.5;
   const maxSafeScale = Math.max(0, maxShiftPx * 2 - cdDelta);
   return Math.min(raw, maxSafeScale);
 }
@@ -1297,12 +1344,20 @@ function encodeCanvasSync(
  */
 function renderDisplacementCanvas(
   doc: Document,
-  params: DisplacementMapParams
+  rawParams: DisplacementMapParams
 ): HTMLCanvasElement {
-  const maxDim = Math.max(params.width, params.height, 1);
-  const scale = maxDim > MAX_DISP_MAP_DIM ? MAX_DISP_MAP_DIM / maxDim : 1;
-  const mapW = Math.max(2, Math.ceil(params.width * scale));
-  const mapH = Math.max(2, Math.ceil(params.height * scale));
+  const params: DisplacementMapParams = {
+    ...rawParams,
+    width: sanitizeDim(rawParams.width),
+    height: sanitizeDim(rawParams.height),
+    cornerRadius: sanitizeNonNeg(rawParams.cornerRadius),
+    bevelWidth: sanitizeNonNeg(rawParams.bevelWidth),
+  };
+  const { mapW, mapH } = clampPerAxisMapDims(
+    params.width,
+    params.height,
+    MAX_DISP_MAP_DIM
+  );
 
   const canvas = createOffscreenCanvas(doc, mapW, mapH);
   const ctx = canvas.getContext('2d');
@@ -1340,18 +1395,19 @@ function renderDisplacementCanvas(
     params.squircleExponent
   );
 
-  // Fast interior skip box ONLY for simple convex rect (hollow-rect & l-panel have inner edges!)
-  const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
-  const activeMargin = Math.ceil((bevel + cornerInset + 3) * scale);
-  const skipMinX = activeMargin;
-  const skipMaxX = mapW - activeMargin;
-  const skipMinY = activeMargin;
-  const skipMaxY = mapH - activeMargin;
-  const canSkipInterior =
-    isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
-
   const invScaleX = params.width / mapW;
   const invScaleY = params.height / mapH;
+  // Fast interior skip box ONLY for simple convex rect (hollow-rect & l-panel have inner edges!)
+  const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
+  const activeSpan = bevel + cornerInset + 3;
+  const activeMarginX = Math.ceil(activeSpan / invScaleX);
+  const activeMarginY = Math.ceil(activeSpan / invScaleY);
+  const skipMinX = activeMarginX;
+  const skipMaxX = mapW - activeMarginX;
+  const skipMinY = activeMarginY;
+  const skipMaxY = mapH - activeMarginY;
+  const canSkipInterior =
+    isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
   const blueNoise = getBlueNoiseField64();
   const noiseMask = BLUE_NOISE_SIZE - 1;
   const effScale = params.effectiveScale ?? 60;
@@ -1676,7 +1732,7 @@ function fillAlphaDirectCanvas(
  */
 function renderGpuRefractionCanvases(
   doc: Document,
-  params: GpuRefractionMapParams
+  rawParams: GpuRefractionMapParams
 ): {
   shell1Taps: BuiltOctantTapCanvas[];
   shell2Taps: BuiltOctantTapCanvas[];
@@ -1689,6 +1745,16 @@ function renderGpuRefractionCanvases(
   shell2Px: number;
   hasShell2: boolean;
 } {
+  const params: GpuRefractionMapParams = {
+    ...rawParams,
+    width: sanitizeDim(rawParams.width),
+    height: sanitizeDim(rawParams.height),
+    guardPad: sanitizeNonNeg(rawParams.guardPad),
+    cornerRadius: sanitizeNonNeg(rawParams.cornerRadius),
+    bevelWidth: sanitizeNonNeg(rawParams.bevelWidth),
+    effectiveScale: sanitizeNonNeg(rawParams.effectiveScale),
+    chromaticDispersion: sanitizeNonNeg(rawParams.chromaticDispersion),
+  };
   const isSimpleRect = !params.shape || params.shape.kind === 'rect';
   const guardPad = Math.max(0, Math.round(params.guardPad));
   const paddedWidth = params.width + guardPad * 2;
@@ -1710,11 +1776,11 @@ function renderGpuRefractionCanvases(
       : baseShift * 1.1
     : 0;
 
-  const maxPadDim = Math.max(paddedWidth, paddedHeight, 1);
-  const scale =
-    maxPadDim > MAX_GPU_REFRACT_DIM ? MAX_GPU_REFRACT_DIM / maxPadDim : 1;
-  const mapW = Math.max(2, Math.ceil(paddedWidth * scale));
-  const mapH = Math.max(2, Math.ceil(paddedHeight * scale));
+  const { mapW, mapH } = clampPerAxisMapDims(
+    paddedWidth,
+    paddedHeight,
+    MAX_GPU_REFRACT_DIM
+  );
   const texelCount = mapW * mapH;
   const invScaleX = paddedWidth / mapW;
   const invScaleY = paddedHeight / mapH;
@@ -1759,11 +1825,13 @@ function renderGpuRefractionCanvases(
 
   if (bevel > 0.1 && baseShift > 0.05) {
     const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
-    const activeMargin = Math.ceil((guardPad + bevel + cornerInset + 3) * scale);
-    const skipMinX = activeMargin;
-    const skipMaxX = mapW - activeMargin;
-    const skipMinY = activeMargin;
-    const skipMaxY = mapH - activeMargin;
+    const activeSpan = guardPad + bevel + cornerInset + 3;
+    const activeMarginX = Math.ceil(activeSpan / invScaleX);
+    const activeMarginY = Math.ceil(activeSpan / invScaleY);
+    const skipMinX = activeMarginX;
+    const skipMaxX = mapW - activeMarginX;
+    const skipMinY = activeMarginY;
+    const skipMaxY = mapH - activeMarginY;
     const canSkipInterior =
       isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
 
@@ -1960,26 +2028,28 @@ function renderGpuRefractionCanvases(
       )
     : [];
 
-  // Post-blur bevel isolation masks over [0, 0, width, height] capped at MAX_POST_MASK_DIM (160)
-  const maxBoxDim = Math.max(params.width, params.height, 1);
-  const maskScale =
-    maxBoxDim > MAX_POST_MASK_DIM ? MAX_POST_MASK_DIM / maxBoxDim : 1;
-  const maskW = Math.max(2, Math.ceil(params.width * maskScale));
-  const maskH = Math.max(2, Math.ceil(params.height * maskScale));
+  // Post-blur bevel isolation masks over [0, 0, width, height] capped per-axis at MAX_POST_MASK_DIM (160)
+  const { mapW: maskW, mapH: maskH } = clampPerAxisMapDims(
+    params.width,
+    params.height,
+    MAX_POST_MASK_DIM
+  );
   const postMask1Alpha = new Uint8Array(maskW * maskH);
   const postMask2Alpha = hasShell2 ? new Uint8Array(maskW * maskH) : null;
   let postMask2Any = false;
 
   if (bevel > 0.1 && baseShift > 0.05) {
-    const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
-    const activeMargin = Math.ceil((bevel + cornerInset + 3) * maskScale);
-    const sMinX = activeMargin;
-    const sMaxX = maskW - activeMargin;
-    const sMinY = activeMargin;
-    const sMaxY = maskH - activeMargin;
-    const canSkipMask = isSimpleRect && sMaxX > sMinX && sMaxY > sMinY;
     const invMaskX = params.width / maskW;
     const invMaskY = params.height / maskH;
+    const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
+    const activeSpan = bevel + cornerInset + 3;
+    const activeMarginX = Math.ceil(activeSpan / invMaskX);
+    const activeMarginY = Math.ceil(activeSpan / invMaskY);
+    const sMinX = activeMarginX;
+    const sMaxX = maskW - activeMarginX;
+    const sMinY = activeMarginY;
+    const sMaxY = maskH - activeMarginY;
+    const canSkipMask = isSimpleRect && sMaxX > sMinX && sMaxY > sMinY;
     const postDepth2Limit = 16 * (bevel / 24);
     const invS1 = 1 / Math.max(0.1, shell1Px);
     const invS2Span = hasShell2 ? 1 / Math.max(0.1, baseShift - shell1Px) : 0;
@@ -2082,7 +2152,7 @@ function renderGpuRefractionCanvases(
  */
 function renderRimLensingCanvases(
   doc: Document,
-  params: RimLensingMapParams
+  rawParams: RimLensingMapParams
 ): {
   taps: BuiltOctantTapCanvas[];
   paddedWidth: number;
@@ -2091,6 +2161,14 @@ function renderRimLensingCanvases(
   effectiveShift: number;
   effectiveLensBlur: number;
 } {
+  const params: RimLensingMapParams = {
+    ...rawParams,
+    width: sanitizeDim(rawParams.width),
+    height: sanitizeDim(rawParams.height),
+    cornerRadius: sanitizeNonNeg(rawParams.cornerRadius),
+    rimInwardShift: sanitizeNonNeg(rawParams.rimInwardShift),
+    rimLensingBlur: sanitizeNonNeg(rawParams.rimLensingBlur, 2),
+  };
   const isSimpleRect = !params.shape || params.shape.kind === 'rect';
   const geom = computeEffectiveRimLensing(
     params.width,
@@ -2114,11 +2192,11 @@ function renderRimLensingCanvases(
     };
   }
 
-  const maxPadDim = Math.max(paddedWidth, paddedHeight, 1);
-  const scale =
-    maxPadDim > MAX_RIM_LENS_DIM ? MAX_RIM_LENS_DIM / maxPadDim : 1;
-  const mapW = Math.max(2, Math.ceil(paddedWidth * scale));
-  const mapH = Math.max(2, Math.ceil(paddedHeight * scale));
+  const { mapW, mapH } = clampPerAxisMapDims(
+    paddedWidth,
+    paddedHeight,
+    MAX_RIM_LENS_DIM
+  );
   const texelCount = mapW * mapH;
   const invScaleX = paddedWidth / mapW;
   const invScaleY = paddedHeight / mapH;
@@ -2145,13 +2223,13 @@ function renderRimLensingCanvases(
     params.squircleExponent
   );
   const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
-  const activeMargin = Math.ceil(
-    (guardPad + geom.wedgeInwardLimit + cornerInset + 3) * scale
-  );
-  const skipMinX = activeMargin;
-  const skipMaxX = mapW - activeMargin;
-  const skipMinY = activeMargin;
-  const skipMaxY = mapH - activeMargin;
+  const activeSpan = guardPad + geom.wedgeInwardLimit + cornerInset + 3;
+  const activeMarginX = Math.ceil(activeSpan / invScaleX);
+  const activeMarginY = Math.ceil(activeSpan / invScaleY);
+  const skipMinX = activeMarginX;
+  const skipMaxX = mapW - activeMarginX;
+  const skipMinY = activeMarginY;
+  const skipMaxY = mapH - activeMarginY;
   const canSkipInterior =
     isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
 
@@ -2316,11 +2394,18 @@ function computeLightSourceVector(angleDeg: number): { lx: number; ly: number } 
  * `rect`, `hollow-rect` (lighting both outer frame and inner 270-deg hole rim, 0 inside hole),
  * and `l-panel` (smoothly lighting the 270-deg concave reflex fillet).
  */
-function renderRimMaskCanvas(doc: Document, params: RimMapParams): HTMLCanvasElement {
-  const maxDim = Math.max(params.width, params.height, 1);
-  const scale = maxDim > MAX_RIM_MAP_DIM ? MAX_RIM_MAP_DIM / maxDim : 1;
-  const mapW = Math.max(2, Math.ceil(params.width * scale));
-  const mapH = Math.max(2, Math.ceil(params.height * scale));
+function renderRimMaskCanvas(doc: Document, rawParams: RimMapParams): HTMLCanvasElement {
+  const params: RimMapParams = {
+    ...rawParams,
+    width: sanitizeDim(rawParams.width),
+    height: sanitizeDim(rawParams.height),
+    cornerRadius: sanitizeNonNeg(rawParams.cornerRadius),
+  };
+  const { mapW, mapH } = clampPerAxisMapDims(
+    params.width,
+    params.height,
+    MAX_RIM_MAP_DIM
+  );
 
   const canvas = createOffscreenCanvas(doc, mapW, mapH);
   const ctx = canvas.getContext('2d');
@@ -2358,14 +2443,14 @@ function renderRimMaskCanvas(doc: Document, params: RimMapParams): HTMLCanvasEle
   const haloCutoff = rimW + haloW * 2.6;
 
   const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
-  const activeMargin = Math.ceil(
-    (Math.max(maxDepth, dilateOuter ? dilateMargin : 1.5) + cornerInset + 3) *
-      scale
-  );
-  const skipMinX = activeMargin;
-  const skipMaxX = mapW - activeMargin;
-  const skipMinY = activeMargin;
-  const skipMaxY = mapH - activeMargin;
+  const activeSpan =
+    Math.max(maxDepth, dilateOuter ? dilateMargin : 1.5) + cornerInset + 3;
+  const activeMarginX = Math.ceil(activeSpan / invScaleX);
+  const activeMarginY = Math.ceil(activeSpan / invScaleY);
+  const skipMinX = activeMarginX;
+  const skipMaxX = mapW - activeMarginX;
+  const skipMinY = activeMarginY;
+  const skipMaxY = mapH - activeMarginY;
   const canSkipInterior =
     isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
 
@@ -2487,12 +2572,19 @@ function renderRimMaskCanvas(doc: Document, params: RimMapParams): HTMLCanvasEle
  */
 function renderSpecularMaskCanvas(
   doc: Document,
-  params: SpecularMapParams
+  rawParams: SpecularMapParams
 ): HTMLCanvasElement {
-  const maxDim = Math.max(params.width, params.height, 1);
-  const scale = maxDim > MAX_SPEC_MAP_DIM ? MAX_SPEC_MAP_DIM / maxDim : 1;
-  const mapW = Math.max(2, Math.ceil(params.width * scale));
-  const mapH = Math.max(2, Math.ceil(params.height * scale));
+  const params: SpecularMapParams = {
+    ...rawParams,
+    width: sanitizeDim(rawParams.width),
+    height: sanitizeDim(rawParams.height),
+    cornerRadius: sanitizeNonNeg(rawParams.cornerRadius),
+  };
+  const { mapW, mapH } = clampPerAxisMapDims(
+    params.width,
+    params.height,
+    MAX_SPEC_MAP_DIM
+  );
 
   const canvas = createOffscreenCanvas(doc, mapW, mapH);
   const ctx = canvas.getContext('2d');
@@ -2524,14 +2616,14 @@ function renderSpecularMaskCanvas(
   const dilateMargin = Math.max(3.5, 2.5 * Math.max(invScaleX, invScaleY));
 
   const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
-  const activeMargin = Math.ceil(
-    (Math.max(maxDepth, dilateOuter ? dilateMargin : 1.0) + cornerInset + 3) *
-      scale
-  );
-  const skipMinX = activeMargin;
-  const skipMaxX = mapW - activeMargin;
-  const skipMinY = activeMargin;
-  const skipMaxY = mapH - activeMargin;
+  const activeSpan =
+    Math.max(maxDepth, dilateOuter ? dilateMargin : 1.0) + cornerInset + 3;
+  const activeMarginX = Math.ceil(activeSpan / invScaleX);
+  const activeMarginY = Math.ceil(activeSpan / invScaleY);
+  const skipMinX = activeMarginX;
+  const skipMaxX = mapW - activeMarginX;
+  const skipMinY = activeMarginY;
+  const skipMaxY = mapH - activeMarginY;
   const canSkipInterior =
     isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
 
@@ -2622,12 +2714,19 @@ function renderSpecularMaskCanvas(
  */
 function renderClipSdfCanvas(
   doc: Document,
-  params: ClipSdfMapParams
+  rawParams: ClipSdfMapParams
 ): { canvas: HTMLCanvasElement; sdfRangePx: number; zeroLevel: number } {
-  const maxDim = Math.max(params.width, params.height, 1);
-  const scale = maxDim > MAX_CLIP_SDF_DIM ? MAX_CLIP_SDF_DIM / maxDim : 1;
-  const mapW = Math.max(2, Math.ceil(params.width * scale));
-  const mapH = Math.max(2, Math.ceil(params.height * scale));
+  const params: ClipSdfMapParams = {
+    ...rawParams,
+    width: sanitizeDim(rawParams.width),
+    height: sanitizeDim(rawParams.height),
+    cornerRadius: sanitizeNonNeg(rawParams.cornerRadius),
+  };
+  const { mapW, mapH } = clampPerAxisMapDims(
+    params.width,
+    params.height,
+    MAX_CLIP_SDF_DIM
+  );
   const invScaleX = params.width / mapW;
   const invScaleY = params.height / mapH;
   const maxInvScale = Math.max(invScaleX, invScaleY);
@@ -2654,11 +2753,13 @@ function renderClipSdfCanvas(
     params.squircleExponent
   );
   const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
-  const activeMargin = Math.ceil((sdfRangePx + cornerInset + 3) * scale);
-  const skipMinX = activeMargin;
-  const skipMaxX = mapW - activeMargin;
-  const skipMinY = activeMargin;
-  const skipMaxY = mapH - activeMargin;
+  const activeSpan = sdfRangePx + cornerInset + 3;
+  const activeMarginX = Math.ceil(activeSpan / invScaleX);
+  const activeMarginY = Math.ceil(activeSpan / invScaleY);
+  const skipMinX = activeMarginX;
+  const skipMaxX = mapW - activeMarginX;
+  const skipMinY = activeMarginY;
+  const skipMaxY = mapH - activeMarginY;
   const canSkipInterior =
     isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
 
@@ -2727,8 +2828,15 @@ function renderClipSdfCanvas(
  *      `excludeRects` so fragment AA matches `<filter>` Valve-SDF clipping with 0.000 leak.
  */
 export function getPointLightNormalBuffer(
-  params: PointLightNormalBufferParams
+  rawParams: PointLightNormalBufferParams
 ): PointLightNormalBuffer {
+  const params: PointLightNormalBufferParams = {
+    ...rawParams,
+    width: sanitizeDim(rawParams.width),
+    height: sanitizeDim(rawParams.height),
+    cornerRadius: sanitizeNonNeg(rawParams.cornerRadius),
+    bevelWidth: sanitizeNonNeg(rawParams.bevelWidth),
+  };
   const shapeKey = serializeShapeKey(params.shape);
   const exclKey = serializeExcludeRectsKey(params.excludeRects);
   const key =
@@ -2743,10 +2851,11 @@ export function getPointLightNormalBuffer(
     return cached;
   }
 
-  const maxDim = Math.max(params.width, params.height, 1);
-  const scale = maxDim > MAX_NORMAL_BUF_DIM ? MAX_NORMAL_BUF_DIM / maxDim : 1;
-  const mapW = Math.max(2, Math.ceil(params.width * scale));
-  const mapH = Math.max(2, Math.ceil(params.height * scale));
+  const { mapW, mapH } = clampPerAxisMapDims(
+    params.width,
+    params.height,
+    MAX_NORMAL_BUF_DIM
+  );
 
   const data = new Uint8Array(mapW * mapH * 4);
   const bevel = computeEffectiveBevelWidth(

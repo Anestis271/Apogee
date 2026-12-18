@@ -364,7 +364,7 @@ const AGY_NATIVE_CIRCULAR_SQUIRCLE = 2.0;
  * - Primary-only `@apogee/soft-glass` integration:
  *   - Plane 1: `#apogee-region-a-glass` (`l-panel` top-left, collapses to top-bar `rect` when sidebar closed).
  *   - Plane 2: Flattened Prompt Composer, standalone New Conversation Device/Project pill,
- *     User Message Bubbles (quantized pool + viewport culling + scroll-ancestor isolation unlock),
+ *     User Message Bubbles (exact-box <filter> backed by 4px SdfMapCache + viewport culling + scroll-ancestor isolation unlock),
  *     Overview Panel (`single` vs `cards` mutual exclusion), leaf-plate Menus & Popovers.
  *   - Plane 3: Top-most WebGL2 `GlassPointLightEngine` synced with `softGlass.masterIntensity`,
  *     `softGlass.lightPalette` (including `AutoStage` 6-stop OKLCH), `PerfGovernor` suspension,
@@ -860,8 +860,7 @@ const themeOpticsPlugin: ApogeePlugin = {
               squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
             },
             viewportCulling: isBubble,
-            quantizeFilterPool: isBubble,
-            sizeQuantization: isBubble ? 8 : 4,
+            sizeQuantization: 4,
             label: target.role,
           });
           managedPlane2.set(target.element, {

@@ -43,7 +43,7 @@
 
 - **Region A 壳体透底与 Region B 贴边画布**：透底化 Region A 内不透明宿主色块（`bg-sidebar`、`shell-canvas` 顶角簇、行悬停渐变遮罩），使 Plane 0 自然穿透 `#apogee-region-a-glass`。Region B 经 `--card-gap: 0px` 紧贴右/底边缘并移除原生 `0.5px` `--card-edge` 发丝边框，仅在 Region A 与 Region B 交界处保留单一锐利的 `12px` 270° 内倒角。
 - **扁平化单层 Prompt 输入框**：将原生双层输入框扁平化为匹配外层轮廓的单一 `.surface-composer-card` 柔光玻璃表面；隐藏原生 `holiday-frost-overlay`；偏移适配 `holiday-snow-overlay` 贴合扁平化上缘；在新建对话（无上下文）视图下，设备/项目选择栏以**独立紧凑左对齐柔光玻璃胶囊**悬浮于积雪层与输入框上方，**绝不做 DOM 重挂（零 DOM Reparenting）**以确保 React 协调安全。
-- **用户消息气泡**：采用经验证的合成器锁定 SVG 柔光玻璃，配合滚动祖先 `isolation: auto` 解锁 backdrop-root、共享 `IntersectionObserver` 视口剔除（`rootMargin: '260px 0px'`）、量化滤镜池（`quantizeFilterPool: true`）与 `rAF` 合并的 `ResizeObserver` 更新；助手回复保持平铺在 Region B 上，保证阅读零干扰。
+- **用户消息气泡**：采用经验证的合成器锁定 SVG 柔光玻璃，配合滚动祖先 `isolation: auto` 解锁 backdrop-root、共享 `IntersectionObserver` 视口剔除（`rootMargin: '260px 0px'`）、精确边界 `<filter>` 尺寸与 `4px` 量化 `SdfMapCache` PNG 复用（`sizeQuantization: 4`）以及 `rAF` 合并的 `ResizeObserver` 更新；助手回复保持平铺在 Region B 上，保证阅读零干扰。
 - **Overview 面板（`single` vs `cards` 互斥）**：仅允许外层 Overview 面板或内部卡片之一启用柔光玻璃，绝不同时双层嵌套。
 - **Model Picker 与 `Thinking effort` 子菜单（叶级背板）**：由于 Antigravity 将 `Thinking effort`（及三级 Context Window）子菜单直接作为 DOM 子节点渲染在父 Model Picker 弹窗内部，父弹窗必须在自有**叶级背板（Leaf Backing Plate）**（`position: absolute; inset: 0; z-index: -1; pointer-events: none`）上挂载柔光玻璃，避免父级 `clip-path` 裁切子菜单、防止破坏 `position: fixed` 视口包含块，并保持子菜单为非嵌套柔光玻璃兄弟。
 - **权限选择器与 Context Viewer**：顶层 Base UI 弹出层（`Turbo v` 权限菜单、圆形 Context Viewer 弹窗）直接挂载柔光玻璃（内部条目平铺无嵌套）。

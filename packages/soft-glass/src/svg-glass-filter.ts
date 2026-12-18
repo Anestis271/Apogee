@@ -1484,8 +1484,8 @@ export class SvgGlassFilterEngine {
       (params.rimWidth > 0.02 || params.rimInnerHaloWidth > 0.05);
 
     const rimLensGeom = computeEffectiveRimLensing(
-      width,
-      height,
+      qW,
+      qH,
       params.rimInwardShift,
       params.rimLensingBlur,
       options.shape
@@ -1501,8 +1501,8 @@ export class SvgGlassFilterEngine {
         params.ambientScatterRadius > 0.5);
 
     const effectiveScale = computeMaxSafeRefractionScale(
-      width,
-      height,
+      qW,
+      qH,
       params.refractionStrength,
       params.chromaticDispersion,
       options.shape

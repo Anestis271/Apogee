@@ -23,7 +23,7 @@
    - **零**不安全 HTML 写入槽（`innerHTML` / `outerHTML` / `insertAdjacentHTML`，同样约束 `@apogee/soft-glass` —— 所有 SVG `<filter>`/`<defs>` 节点均经 `document.createElementNS` 创建；因门禁采用原始正则扫描，连注释中亦不可出现禁用标识）。
 6. **零视觉性能污染与严格反嵌套**：
    - **严禁朴素全列表模糊与嵌套柔光玻璃**：严禁将朴素 `backdrop-filter` 挂在高频滚动的对话容器或无界长列表上；**严格禁止柔光玻璃内部再嵌套柔光玻璃** —— 同时由**结构约束**（含 DOM 子菜单的弹窗采用叶级背板、Overview 面板 `single` vs `cards` 互斥、Region A 内部高亮采用平铺半透明填充）与**运行时祖先守卫**双重强制（拒绝在已有柔光玻璃祖先内部再次挂载）。彼此独立悬浮重叠的柔光玻璃（如 Model Picker 浮于 Prompt Composer 之上、`Thinking effort` 子菜单紧邻 Model Picker、Console 浮于 Region A/Overview 之上）合法且由 Plane-3 SDF 遮挡精准裁切。
-   - **经验证的合成器锁定气泡玻璃**：在严格性能守卫下明确允许用户消息气泡采用 SVG 柔光玻璃（滚动祖先 `isolation: auto` 解锁 backdrop-root、共享 `IntersectionObserver` 视口剔除 `rootMargin: '260px 0px'`、量化滤镜池 `quantizeFilterPool: true` 消除同步 `toDataURL` 抖动，以及 `rAF` 合并的 `ResizeObserver` 重建）；助手回复保持平铺在 Region B 上。
+   - **经验证的合成器锁定气泡玻璃**：在严格性能守卫下明确允许用户消息气泡采用 SVG 柔光玻璃（滚动祖先 `isolation: auto` 解锁 backdrop-root、共享 `IntersectionObserver` 视口剔除 `rootMargin: '260px 0px'`、精确边界 `<filter>` 尺寸配合 `4px` 量化 `SdfMapCache` PNG 复用（`sizeQuantization: 4`）以确保四边光边贴合且避免同步 `toDataURL` 抖动，以及 `rAF` 合并的 `ResizeObserver` 重建）；助手回复保持平铺在 Region B 上。
    - 严禁在渲染主线程读取视频/画布像素（禁用 `getImageData`），严禁高频定时动画修改 `:root` CSS 变量。
    - 动态 Plane-0 背景（视频、WE、引导页光效、字符海波纹）与像素伴侣默认在 `PerfGovernor` 进入 `streaming`、`scrolling`、`blurred` 或 `hidden` 时降至 `0 FPS`（覆盖开关语义见 §4）；Plane-3 `GlassPointLightEngine` 在光标阻尼收敛、指针移出或 `PerfGovernor` 挂起时自动休眠至 `0 FPS`。
 
@@ -189,7 +189,7 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
 3. **Plane 2 — 原生 Antigravity DOM 柔光玻璃表面与 Shadow DOM 控制台 `[Implemented]`**：
    - 100% 保留原生几何尺寸、圆角与布局节奏，并严格守住**零嵌套柔光玻璃不变量**（结构约束 + 运行时祖先守卫）：
      - **扁平化单层 Prompt 输入框**：将 Antigravity 原生双层输入框扁平化为匹配外层轮廓的单一 `.surface-composer-card` 柔光玻璃表面；隐藏原生 `holiday-frost-overlay`；偏移适配 `holiday-snow-overlay` 贴合扁平化上缘；在新建对话（无上下文）视图下，设备/项目选择条以独立紧凑左对齐的柔光玻璃胶囊悬浮于积雪层与输入框上方，且**不做任何 DOM 重挂（零 DOM Reparenting）**以确保 React 协调安全。
-     - **用户消息气泡**：采用经验证的合成器锁定 SVG 柔光玻璃，配合滚动祖先 `isolation: auto` 解锁 backdrop-root、共享 `IntersectionObserver` 视口剔除（`rootMargin: '260px 0px'`）、量化滤镜池（`quantizeFilterPool: true`）与 `rAF` 合并的 `ResizeObserver` 更新；助手回复保持平铺在 Region B 上。
+     - **用户消息气泡**：采用经验证的合成器锁定 SVG 柔光玻璃，配合滚动祖先 `isolation: auto` 解锁 backdrop-root、共享 `IntersectionObserver` 视口剔除（`rootMargin: '260px 0px'`）、精确边界 `<filter>` 尺寸与 `4px` 量化 `SdfMapCache` PNG 复用（`sizeQuantization: 4`）以及 `rAF` 合并的 `ResizeObserver` 更新；助手回复保持平铺在 Region B 上。
      - **Overview 面板**：强制执行 `single` vs `cards` 互斥 —— 仅允许外层面板或内部卡片之一启用柔光玻璃，绝不双层嵌套。
      - **Model Picker 与 `Thinking effort` 子菜单**：在父弹窗内挂载自有**叶级背板（Leaf Backing Plate）**（`position: absolute; inset: 0; z-index: -1; pointer-events: none`），使作为 DOM 子节点渲染的 `Thinking effort`（及三级 Context Window）子菜单免受父级 `clip-path` 裁切、不破坏 `position: fixed` 包含块，并保持非嵌套柔光玻璃兄弟关系。
      - **权限/模式选择器与 Context Viewer**：顶层 Base UI 弹出层直接挂载柔光玻璃（内部行结构平铺，无嵌套卡片）。
