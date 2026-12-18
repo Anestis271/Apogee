@@ -22,7 +22,7 @@
    - **配色（Palette）**：内置低疲劳精选深/浅色板，以及由进程外纯 Rust OKLCH 提取的背景自适应配色。
    - **背景（Stage）**：位于 Plane 0 贯穿全窗的背景媒体与程序化光学画布，统一受 `PerfGovernor` 调度治理。
    - **材质（Material — 柔光玻璃）**：基于共享 `@apogee/soft-glass` 的 SVG 折射柔光玻璃，**全部 37 项 `SOFT_GLASS_BASE_OPTICS` 参数锁定默认（零冗杂材质滑块）**，在 Plane 1（Region A L 形外框）与 Plane 2（原生 Antigravity 界面 + Shadow DOM 控制台）间严格执行零嵌套不变量。
-   - **质感（Finish — 指针点光源与平铺高亮）**：顶层 WebGL2 `GlassPointLightEngine`（Plane 3）照亮柔光玻璃倒角与内部体积光（默认 `prism-sectoral` 或 `AutoStage` OKLCH 6 色标扇区渐变），仅暴露两项极简用户控制（`masterIntensity` + `lightPalette`），并规定承载于柔光玻璃之上的强调控件严格使用平铺半透明填充 + 原生发丝边框。
+   - **质感（Finish — 下沉原生层叠点光源与平铺高亮）**：原生层叠 WebGL2 `GlassPointLightEngine`（Plane 3）将柔光玻璃倒角与内部散射光严格置于**玻璃背板之上、文字/光标/图标与上层控件之下**（默认 `prism-sectoral` 或 `AutoStage` OKLCH 6 色标扇区渐变），仅暴露两项极简用户控制（`masterIntensity` + `lightPalette`），并规定承载于柔光玻璃之上的强调控件严格使用平铺半透明填充 + 原生发丝边框。
 
 ---
 
@@ -36,18 +36,18 @@
 | :--- | :--- | :--- | :--- |
 | **Plane 0 — 全窗背景舞台** | `#apogee-bg-stage`（`wallpaper`） | 贯穿全窗 `100vw × 100vh` 的媒体或程序化背景舞台（`StaticImage`、`VideoLoop`、`WallpaperEngine`、`OnboardingAmbientGlow`、`CharacterSeaRipple`） | `contain: strict; isolation: isolate`；`PerfGovernor` 在 `streaming`/`scrolling`/`blurred`/`hidden` 时硬停帧至 `0 FPS` |
 | **Plane 1 — Region A L 形柔光玻璃** | `#apogee-region-a-glass`（`theme-optics` + `@apogee/soft-glass`） | 覆盖顶部标题栏 + 左侧导航栏的单一 L 形柔光玻璃外框（`shape: 'l-panel'`、`orientation: 'top-left'`、`innerCornerRadius: 12`、`cornerRadius: 0`、`skipFilterSdfClip: true`，窗口贴边外缘启用 `openEdges: { top, right, bottom, left }`） | 严格锚定在 **Region B 之下**（对话画布通过 `--card-gap: 0px` 紧贴右/底边且移除原生 `0.5px` `--card-edge` 发丝边框）；`1:1` 三瓦片内界掩膜 + 局部高精折射使玻璃边缘仅作用于 Region A/B 内交界；对话滚动与流式输出永不使 Plane 1 失效 |
-| **Plane 2 — 原生 DOM 与控制台柔光玻璃** | 原生 Antigravity 组件 + Shadow DOM 控制台 `.ap-rail` | 完整保留原生几何：扁平化 Prompt 输入框、新建对话设备/项目胶囊、用户消息气泡、Overview 面板、Model Picker（+ 叶级背板子菜单）、权限选择器、Context Viewer、Console `.ap-rail` | **严格禁止嵌套**（结构约束 + 运行时祖先守卫）；宽/高矩形采用 `1:1` 三瓦片/八瓦片环形不相交边缘掩膜（`arithmetic k2=1, k3=1`）消除圆角锯齿颗粒；允许独立浮层重叠；Console 在 ShadowRoot 内使用按 `TreeScope` 挂载的 SVG `<defs>` |
-| **Plane 3 — 指针点光源覆层** | `GlassPointLightEngine` 双 WebGL2 画布（`z-index: 2147483009 / 2147483010`） | 位于最顶层的体积减淡高光 + 硬件叠加倒角发丝镜面光，覆盖所有 Plane 1/2 柔光玻璃表面（默认 `prism-sectoral`） | 全形态片元着色器精确解析 SDF（`rect` `uShapeKind=3`、`l-panel`、`hollow-rect`）+ `uOpenEdges`（彻底消除 512px 法线贴图角部毛刺及贴窗外缘高光），并对非凸/开放边表面局部准直置 `0`；支持 ShadowRoot + 层叠上下文 SDF 遮挡及不透明模态框 `setOccluderRects`；静止自动休眠至 `0 FPS` |
+| **Plane 2 — 原生 DOM 与控制台柔光玻璃** | 原生 Antigravity 组件 + Shadow DOM 控制台 `.ap-rail` | 统一叶级背板（`z-index: -2`）完整保留原生几何：扁平化 Prompt 输入框、新建对话设备/项目胶囊、用户消息气泡、Overview 面板、Model Picker（+ 子菜单）、权限选择器、Context Viewer、Console `.ap-rail` | **严格禁止嵌套**（结构约束 + 运行时祖先守卫）；宿主 `isolation: auto; overflow: visible` 保障 `backdrop-filter` 畅通与外扩微光不裁切；宽/高矩形采用 `1:1` 三瓦片/八瓦片环形不相交边缘掩膜（`arithmetic k2=1, k3=1`）；Console 在 ShadowRoot 内按 `TreeScope` 挂载 SVG `<defs>` |
+| **Plane 3 — 下沉原生层叠指针点光源** | `GlassPointLightEngine`（Region A 根级 `root-underlay` `z-index: -1` + 全局单离屏 WebGL2 → 逐表面 `local-underlay` `z-index: -1`） | 4× RGSS 抗锯齿倒角高光、6px 纯色外扩微光与柔和内部体积散射严格渲染在**玻璃之上、文字与上层控件之下**（默认 `prism-sectoral`；零顶层 `2147483009/10` 覆层） | Region A 在 `#root` 之前保留完整 `color-dodge` + `normal` 双层；Plane 2 采用单遍 `uRenderRole=3` 预乘硬件叠加（`mix-blend-mode: normal`，零 Backdrop Root 阻断）与 100% Chromium 原生 DOM 层叠遮挡；具备中轴线准直投影、内部 TIR 导光、`uOpenEdges` 与 `0 FPS` 静止休眠 |
 
 ### 2.2 逐组件适配与原生几何校准
 
 - **Region A 壳体透底、窗口外缘开放裁切与 Region B 贴边画布**：透底化 Region A 内不透明宿主色块（`bg-sidebar`、`shell-canvas` 顶角簇、行悬停渐变遮罩），使 Plane 0 自然穿透 `#apogee-region-a-glass`。Region A 通过 `openEdges` 标记贴合窗口外框的边界（L 形面板为 `{ top, right, bottom, left }`，收起侧边栏顶部栏为 `{ top, right, left }`，纯侧边栏为 `{ top, bottom, left }`），使所有贴窗外缘**不呈现**玻璃边缘焦散、倒角折射或点光源高光 —— 仅 Region A ↔ Region B 内部交界（侧边栏右缘、`12px` 270° 内倒角、标题栏底缘）呈现全分辨率 `1:1` 玻璃边缘光学。Region B 经 `--card-gap: 0px` 紧贴右/底边缘并移除原生 `0.5px` `--card-edge` 发丝边框。
-- **扁平化单层 Prompt 输入框**：将原生双层输入框扁平化为匹配外层轮廓的单一 `.surface-composer-card` 柔光玻璃表面；隐藏原生 `holiday-frost-overlay`；偏移适配 `holiday-snow-overlay` 贴合扁平化上缘；在新建对话（无上下文）视图下，设备/项目选择栏以**独立紧凑左对齐柔光玻璃胶囊**悬浮于积雪层与输入框上方，**绝不做 DOM 重挂（零 DOM Reparenting）**以确保 React 协调安全。
-- **用户消息气泡**：采用经验证的合成器锁定 SVG 柔光玻璃，配合滚动祖先 `isolation: auto` 解锁 backdrop-root、共享 `IntersectionObserver` 视口剔除（`rootMargin: '260px 0px'`）、精确边界 `<filter>` 尺寸与 `4px` 量化 `SdfMapCache` PNG 复用（`sizeQuantization: 4`）以及 `rAF` 合并的 `ResizeObserver` 更新；助手回复保持平铺在 Region B 上，保证阅读零干扰。
+- **统一 Plane 2 叶级背板（`z-index: -2`）与局部点光源底层（`z-index: -1`）**：全部 Plane 2 宿主（扁平化 Prompt 输入框、独立设备/项目胶囊、用户消息气泡、Overview 面板、Model Picker + DOM 子菜单、权限选择器、Context Viewer、Shadow DOM 控制台 `.ap-rail`）均在非 Backdrop Root 的局部层叠上下文容器（`isolation: auto; overflow: visible`）内，将 SVG 柔光玻璃 `backdrop-filter` 挂载于叶级背板（`z-index: -2`），并将局部点光源画布紧跟其后挂载于 `z-index: -1`（`mix-blend-mode: normal` 预乘纯光叠加）。文字、光标、图标及更高层级的原生控件（`↓` 滚动到底部按钮、Tooltip、弹窗、模态框）天然绘制在光晕上方，彻底消除文字发粗/发虚并实现像素级原生遮挡。
+- **扁平化单层 Prompt 输入框**：将原生双层输入框扁平化为匹配外层轮廓的单一 `.surface-composer-card` 柔光玻璃叶背板宿主；隐藏原生 `holiday-frost-overlay`；`holiday-snow-overlay`（`z-index: 2`）贴合扁平化上缘且自然高于输入框（`z-index: 1`）；在新建对话（无上下文）视图下，设备/项目选择栏以**独立紧凑左对齐柔光玻璃胶囊**悬浮于积雪层与输入框上方，**绝不做 DOM 重挂（零 DOM Reparenting）**以确保 React 协调安全。
+- **用户消息气泡**：采用合成器锁定 SVG 柔光玻璃叶背板（外层气泡开放 `overflow: visible` 以保留 6px 外扩微光，内层 `[data-testid="user-message-content"]` 保留原生 `max-h-[9em] overflow-hidden` 文本裁剪），配合滚动祖先 `isolation: auto` 解锁 backdrop-root、共享 `IntersectionObserver` 视口剔除（`rootMargin: '260px 0px'`）、精确边界 `<filter>` 尺寸与 `4px` 量化 `SdfMapCache` PNG 复用（`sizeQuantization: 4`）以及 `rAF` 合并的 `ResizeObserver` 更新；助手回复保持平铺在 Region B 上，保证阅读零干扰。
 - **Overview 面板（`single` vs `cards` 互斥）**：仅允许外层 Overview 面板或内部卡片之一启用柔光玻璃，绝不同时双层嵌套。
-- **Model Picker 与 `Thinking effort` 子菜单（叶级背板）**：由于 Antigravity 将 `Thinking effort`（及三级 Context Window）子菜单直接作为 DOM 子节点渲染在父 Model Picker 弹窗内部，父弹窗必须在自有**叶级背板（Leaf Backing Plate）**（`position: absolute; inset: 0; z-index: -1; pointer-events: none`）上挂载柔光玻璃，避免父级 `clip-path` 裁切子菜单、防止破坏 `position: fixed` 视口包含块，并保持子菜单为非嵌套柔光玻璃兄弟。
-- **权限选择器与 Context Viewer**：顶层 Base UI 弹出层（`Turbo v` 权限菜单、圆形 Context Viewer 弹窗）直接挂载柔光玻璃（内部条目平铺无嵌套）。
-- **Shadow DOM Apogee 控制台（`.ap-rail`）**：在 `#apogee-console-host` 的 `ShadowRoot`（`el.getRootNode()`）内按 **`TreeScope` 挂载独立 SVG `<defs>`**，确保 Chromium 在 Shadow DOM 内准确解析 `backdrop-filter: url(#...)` 并按作用域引用计数释放。
+- **菜单与 Base UI 弹出层（Model Picker + DOM 子菜单、权限选择器、Context Viewer）**：叶级背板（`isolation: auto; overflow: visible`）避免父级 `clip-path` 裁切作为 DOM 子节点渲染的 `Thinking effort`（及三级 Context Window）子菜单、防止破坏 `position: fixed` 视口包含块，并保持子菜单为非嵌套柔光玻璃兄弟。
+- **Shadow DOM Apogee 控制台（`.ap-rail`）**：在 `#apogee-console-host` 的 `ShadowRoot` 内由 `.ap-rail` 承载 `.ap-rail-glass-plate`（`z-index: -2`）、`local-underlay` 点光源画布（`z-index: -1`）与 `.ap-rail-inner`（`z-index: 0; overflow: hidden`），按 **`TreeScope` 挂载独立 SVG `<defs>`**（`el.getRootNode()`），在 Shadow DOM 内稳定解析 `backdrop-filter: url(#...)`、按作用域引用计数释放，并保留完整 6px 圆角外扩微光。
 - **柔光玻璃上的高亮强调项（侧边栏活跃行与 `+ New Conversation`）**：位于 Region A 柔光玻璃内部的交互强调项严禁嵌套柔光玻璃，严格保持**平铺半透明强调填充 + 原生内嵌发丝边框**。
 
 ### 2.3 锁定默认光学参数、极简控制与严格反嵌套
@@ -62,7 +62,7 @@
      - `IceCyanSolid`（`ice-cyan-solid`）
      - `PureWhiteSoftLight`（`pure-white-soft-light`）
      - `AutoStage`（`auto-stage` —— 由进程外纯 Rust OKLCH 提取自当前 Stage 媒体的 6 色标扇区 LUT）
-- **允许浮层重叠，严禁玻璃嵌套**：独立悬浮的柔光玻璃弹出层/面板允许覆盖在底层柔光玻璃之上（如 Model Picker 浮于 Prompt Composer 之上、`Thinking effort` 紧邻 Model Picker、Console 浮于 Region A/Overview 之上），由 Plane 3 结合 ShadowRoot 与层叠上下文执行 SDF 遮挡裁切底层高光；**严禁柔光玻璃内部再嵌套柔光玻璃**，由结构约束与运行时祖先守卫双重阻断。
+- **允许浮层重叠，严禁玻璃嵌套**：独立悬浮的柔光玻璃弹出层/面板允许覆盖在底层柔光玻璃之上（如 Model Picker 浮于 Prompt Composer 之上、`Thinking effort` 紧邻 Model Picker、Console 浮于 Region A/Overview 之上），更高层级的非玻璃控件（`↓` 滚动到底部按钮、Tooltip、模态框）亦自动经由 Chromium 原生 DOM 层叠顺序自然遮挡底层光晕；**严禁柔光玻璃内部再嵌套柔光玻璃**，由结构约束与运行时祖先守卫双重阻断。
 
 ---
 

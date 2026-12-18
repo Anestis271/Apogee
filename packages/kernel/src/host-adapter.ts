@@ -98,7 +98,7 @@ export interface HostDiagnostics {
 
 const tid = (id: string): string => `[data-testid="${id}"]`;
 const OWNED =
-  '[data-apogee-owned="1"],#apogee-stage-root,#apogee-bg-stage,#apogee-region-a-glass,[data-apogee-glass-plate="1"],#apogee-console-root,#apogee-console-host';
+  '[data-apogee-owned="1"],#apogee-stage-root,#apogee-bg-stage,#apogee-region-a-glass,[data-apogee-glass-plate="1"],[data-apogee-glass-light="1"],#apogee-console-root,#apogee-console-host';
 
 const SLOT_SELECTORS: Record<HostSlotId, string> = {
   shell: `.agy-shell,.agy-inset-shell,.monaco-workbench,${tid('workbench-shell')},#root>div`,
@@ -1326,13 +1326,16 @@ export class HostAdapter {
   }
 
   /**
-   * Collects all Plane-2 Soft Glass target surfaces with strict structural non-nesting:
-   * - `'composer'` (`.surface-composer-card`, direct)
-   * - `'composer-context-bar'` (standalone visible Device/Project pill, direct)
-   * - `'user-bubble'` (`[data-testid="user-message-bubble"]`, direct)
+   * Collects all Plane-2 Soft Glass target surfaces with strict structural non-nesting.
+   * Every Plane-2 surface uses `leaf-plate` so both the SVG `backdrop-filter` glass plate (`z-index: -2`)
+   * and the local under-content point-light canvas (`z-index: -1`) sit strictly behind native UI text,
+   * icons, carets, and upper host controls while obeying Chromium's native DOM stacking order:
+   * - `'composer'` (`.surface-composer-card`)
+   * - `'composer-context-bar'` (standalone visible Device/Project pill)
+   * - `'user-bubble'` (`[data-testid="user-message-bubble"]`)
    * - `'overview'` (mutually exclusive outer host on `data-layout="single"` OR inner cards on `cards`)
-   * - `'menu'` (Model Picker, DOM-child submenus, Permissions menu — ALWAYS `leaf-plate`)
-   * - `'popover'` (Context Viewer popup — ALWAYS `leaf-plate`)
+   * - `'menu'` (Model Picker, DOM-child Level-2/Level-3 submenus, Permissions menu)
+   * - `'popover'` (Context Viewer popup)
    */
   collectSoftGlassTargets(): SoftGlassTargetDescriptor[] {
     const out: SoftGlassTargetDescriptor[] = [];
@@ -1376,7 +1379,7 @@ export class HostAdapter {
           out.push({
             element: composer.card,
             role: 'composer',
-            mountMode: 'direct',
+            mountMode: 'leaf-plate',
             radiusPx: this.sampleNativeRadiusPx(composer.card, 20, rect),
           });
         }
@@ -1390,7 +1393,7 @@ export class HostAdapter {
           out.push({
             element: composer.deviceProjectBar,
             role: 'composer-context-bar',
-            mountMode: 'direct',
+            mountMode: 'leaf-plate',
             radiusPx: pillRadius,
           });
         }
@@ -1404,7 +1407,7 @@ export class HostAdapter {
         out.push({
           element: bubble,
           role: 'user-bubble',
-          mountMode: 'direct',
+          mountMode: 'leaf-plate',
           radiusPx: this.sampleNativeRadiusPx(bubble, 20, rect),
         });
       }
@@ -1425,7 +1428,7 @@ export class HostAdapter {
             out.push({
               element: card,
               role: 'overview',
-              mountMode: 'direct',
+              mountMode: 'leaf-plate',
               radiusPx: this.sampleNativeRadiusPx(card, 16, rect),
             });
           }
@@ -1436,7 +1439,7 @@ export class HostAdapter {
             out.push({
               element: host,
               role: 'overview',
-              mountMode: 'direct',
+              mountMode: 'leaf-plate',
               radiusPx: this.sampleNativeRadiusPx(host, 12, rect),
             });
           }

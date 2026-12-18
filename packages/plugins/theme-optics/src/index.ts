@@ -317,13 +317,23 @@ function sameRegionAFrame(a: RegionAFrame | null, b: RegionAFrame | null): boole
 
 /**
  * Runtime ancestor anti-nesting guard: crosses ShadowRoot boundaries via `root.host`
- * and refuses Soft Glass attachment whenever any ancestor already hosts Soft Glass.
+ * and refuses Soft Glass attachment whenever any ancestor already hosts Soft Glass
+ * (strictly permitting DOM-child submenus inside `'menu'` / `'popover'` leaf-plate hosts,
+ * whose glass lives on a non-enclosing sibling plate).
  */
 function hasSoftGlassAncestor(el: HTMLElement): boolean {
   let cur: Node | null = el.parentNode;
   while (cur) {
-    if (cur instanceof HTMLElement && cur.getAttribute('data-apogee-glass-attached') === '1') {
-      return true;
+    if (cur instanceof HTMLElement) {
+      if (cur.getAttribute('data-apogee-glass-attached') === '1') {
+        return true;
+      }
+      if (cur.getAttribute('data-apogee-glass-host') === 'leaf-plate') {
+        const hostRole = cur.getAttribute('data-apogee-glass-role');
+        if (hostRole !== 'menu' && hostRole !== 'popover') {
+          return true;
+        }
+      }
     }
     if (cur.parentNode) {
       cur = cur.parentNode;
@@ -642,7 +652,9 @@ const themeOpticsPlugin: ApogeePlugin = {
         entry.plateEl.remove();
         if (entry.hostEl.isConnected) {
           entry.hostEl.removeAttribute('data-apogee-glass-host');
+          entry.hostEl.removeAttribute('data-apogee-glass-role');
           entry.hostEl.removeAttribute('data-apogee-leaf-host-static');
+          entry.hostEl.removeAttribute('data-apogee-leaf-host-auto-z');
         }
       } else if (entry.hostEl.isConnected) {
         entry.hostEl.removeAttribute('data-apogee-glass-role');
@@ -756,11 +768,17 @@ const themeOpticsPlugin: ApogeePlugin = {
           params: { cornerRadius: 0, squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE },
           skipFilterSdfClip: true,
           viewportCulling: false,
+          pointLightLayer: 'root-underlay',
           label: 'region-a',
         });
         engine.notifySurfaceOrderChanged();
       } else {
-        regionAHandle.setOptions({ shape, skipFilterSdfClip: true, viewportCulling: false });
+        regionAHandle.setOptions({
+          shape,
+          skipFilterSdfClip: true,
+          viewportCulling: false,
+          pointLightLayer: 'root-underlay',
+        });
         regionAHandle.refresh();
       }
     };
@@ -807,16 +825,27 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
 
         if (target.mountMode === 'leaf-plate') {
-          if (hasSoftGlassAncestor(target.element)) {
+          const allowsChildSubmenus = target.role === 'menu' || target.role === 'popover';
+          if (
+            hasSoftGlassAncestor(target.element) ||
+            (!allowsChildSubmenus && hasSoftGlassDescendant(target.element))
+          ) {
             continue;
           }
           const cs = doc.defaultView?.getComputedStyle(target.element);
           const isStatic = !cs || cs.position === '' || cs.position === 'static';
+          const isAutoZ = !cs || cs.zIndex === '' || cs.zIndex === 'auto';
           target.element.setAttribute('data-apogee-glass-host', 'leaf-plate');
+          target.element.setAttribute('data-apogee-glass-role', target.role);
           if (isStatic) {
             target.element.setAttribute('data-apogee-leaf-host-static', '1');
           } else {
             target.element.removeAttribute('data-apogee-leaf-host-static');
+          }
+          if (isAutoZ) {
+            target.element.setAttribute('data-apogee-leaf-host-auto-z', '1');
+          } else {
+            target.element.removeAttribute('data-apogee-leaf-host-auto-z');
           }
 
           const plate = doc.createElement('div');
@@ -824,21 +853,17 @@ const themeOpticsPlugin: ApogeePlugin = {
           plate.setAttribute('data-apogee-glass-plate', '1');
           target.element.prepend(plate);
 
-          if (hasSoftGlassAncestor(plate)) {
-            plate.remove();
-            target.element.removeAttribute('data-apogee-glass-host');
-            target.element.removeAttribute('data-apogee-leaf-host-static');
-            continue;
-          }
-
           plate.setAttribute('data-apogee-glass-attached', '1');
+          const isBubble = target.role === 'user-bubble';
           const handle = engine.attachSurface(plate, {
             shape: { kind: 'rect' },
             params: {
               cornerRadius: target.radiusPx,
               squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
             },
-            viewportCulling: false,
+            viewportCulling: isBubble,
+            sizeQuantization: 4,
+            pointLightLayer: 'local-underlay',
             label: target.role,
           });
           managedPlane2.set(target.element, {

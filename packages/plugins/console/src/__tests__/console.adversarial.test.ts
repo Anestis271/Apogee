@@ -265,9 +265,12 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     const rail = shadow.querySelector<HTMLElement>('.ap-rail');
     expect(rail).not.toBeNull();
     expect(rail!.getAttribute('data-apogee-soft-glass')).toBe('1');
-    expect(rail!.getAttribute('data-apogee-glass-attached')).toBe('1');
-    expect(rail!.style.borderRadius).toBe('12px');
-    expect(rail!.style.clipPath).toBe('');
+    expect(rail!.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+    const railPlate = rail!.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+    expect(railPlate).not.toBeNull();
+    expect(railPlate!.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(railPlate!.style.borderRadius).toBe('12px');
+    expect(railPlate!.style.clipPath).toBe('');
     expect(shadow.querySelector('[result="c_clip_sdf"]')).toBeNull();
     expect(getSharedSoftGlassRefCount(document)).toBe(1);
     // Per-TreeScope SVG <defs> mounted inside ShadowRoot
@@ -412,7 +415,10 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     expect(getSharedSoftGlassRefCount(document)).toBe(2);
     const rail = shadow.querySelector<HTMLElement>('.ap-rail');
     expect(rail).not.toBeNull();
-    expect(rail!.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(rail!.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+    const railPlate = rail!.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+    expect(railPlate).not.toBeNull();
+    expect(railPlate!.getAttribute('data-apogee-glass-attached')).toBe('1');
     expect(preEngine.getSurfaceCount()).toBe(1);
 
     // Verify zero legacy blur/strategy controls anywhere in Console Optics tab
@@ -460,8 +466,15 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       expect(cssText).not.toContain('-webkit-backdrop-filter');
       const railGlassRule = cssText.match(/\.ap-rail\[data-apogee-soft-glass="1"\]\{[^}]+\}/)?.[0];
       expect(railGlassRule).toBeDefined();
-      expect(railGlassRule!).toContain('background:#ffffff01');
+      expect(railGlassRule!).toContain('isolation:auto');
+      expect(railGlassRule!).toContain('overflow:visible');
       expect(railGlassRule!).not.toContain('color-mix(');
+
+      const railPlateRule = cssText.match(/\.ap-rail-glass-plate\{[^}]+\}/)?.[0];
+      expect(railPlateRule).toBeDefined();
+      expect(railPlateRule!).toContain('background:#ffffff01');
+      expect(railPlateRule!).toContain('z-index:-2');
+      expect(railPlateRule!).not.toContain('color-mix(');
 
       const triggerRule = cssText.match(/\.ap-trigger\{[^}]+\}/)?.[0];
       expect(triggerRule).toBeDefined();
@@ -532,22 +545,23 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
 
     const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
     const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
-    expect(rail.style.borderRadius).toBe('12px');
-    expect(rail.style.clipPath).toBe('');
+    const railPlate = rail.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+    expect(railPlate.style.borderRadius).toBe('12px');
+    expect(railPlate.style.clipPath).toBe('');
     expect(shadow.querySelector('[result="c_clip_sdf"]')).toBeNull();
 
-    // Update native panel radius dynamically -> rail tracks new circular radius with zero c_clip_sdf
+    // Update native panel radius dynamically -> rail plate tracks new circular radius with zero c_clip_sdf
     insetShell.style.setProperty('--card-radius', '14px');
     window.dispatchEvent(new Event('resize'));
     raf!.flushAll();
 
-    expect(rail.style.borderRadius).toBe('14px');
-    expect(rail.style.clipPath).toBe('');
+    expect(railPlate.style.borderRadius).toBe('14px');
+    expect(railPlate.style.clipPath).toBe('');
     expect(shadow.querySelector('[result="c_clip_sdf"]')).toBeNull();
 
-    // Close console -> restores inline border-radius on rail before teardown & cleans ShadowRoot SVG
+    // Close console -> restores inline border-radius on rail plate before teardown & cleans ShadowRoot SVG
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    expect(rail.style.borderRadius).toBe('');
+    expect(railPlate.style.borderRadius).toBe('');
     expect(shadow.querySelector('.ap-rail')).toBeNull();
     expect(shadow.querySelector('svg[data-apogee-owned="1"]')).toBeNull();
   });
@@ -1091,6 +1105,308 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       });
     } finally {
       listenerAc.abort();
+    }
+  });
+
+  it('mounts Shadow DOM .ap-rail-glass-plate (z=-2) + local-underlay sg-point-light-local (z=-1) strictly before .ap-rail-inner (z=0), never spawns top-level overlay canvases, survives tab switches, and cleans up with zero residue on close & abort', () => {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+    const glByCanvas = new WeakMap<HTMLCanvasElement, WebGL2RenderingContext>();
+    const ctx2dByCanvas = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+    const webgl2Canvases: HTMLCanvasElement[] = [];
+    const draws: Array<{ canvas: HTMLCanvasElement; renderRole: number; quadPad: number }> = [];
+    const blits2d: Array<{ dstCanvas: HTMLCanvasElement; src: unknown }> = [];
+    let getImageDataCalls = 0;
+    let dataUrlSeq = 0;
+
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1440 });
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 900 });
+
+    HTMLCanvasElement.prototype.getContext = vi.fn(function (this: HTMLCanvasElement, type: string) {
+      const canvas = this;
+      if (type === 'webgl2') {
+        if (ctx2dByCanvas.has(canvas)) return null;
+        const existing = glByCanvas.get(canvas);
+        if (existing) return existing;
+        let currentRenderRole = 0;
+        let currentQuadPad = 0;
+        let nextUniformId = 1;
+        const uniformNames = new Map<object, string>();
+        const gl = {
+          canvas,
+          VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82,
+          ARRAY_BUFFER: 0x8892, STATIC_DRAW: 0x88e4, FLOAT: 0x1406, TEXTURE_2D: 0x0de1,
+          TEXTURE_MIN_FILTER: 0x2801, TEXTURE_MAG_FILTER: 0x2800, TEXTURE_WRAP_S: 0x2802, TEXTURE_WRAP_T: 0x2803,
+          LINEAR: 0x2601, REPEAT: 0x2901, CLAMP_TO_EDGE: 0x812f, UNPACK_ALIGNMENT: 0x0cf5,
+          RGBA: 0x1908, UNSIGNED_BYTE: 0x1401, TEXTURE0: 0x84c0, TEXTURE1: 0x84c1,
+          SCISSOR_TEST: 0x0c11, COLOR_BUFFER_BIT: 0x4000, BLEND: 0x0be2, ZERO: 0, ONE: 1,
+          ONE_MINUS_SRC_ALPHA: 0x0303, TRIANGLES: 0x0004, MAX_TEXTURE_SIZE: 0x0d33,
+          createShader: vi.fn(() => ({} as WebGLShader)), shaderSource: vi.fn(), compileShader: vi.fn(),
+          getShaderParameter: vi.fn(() => true), deleteShader: vi.fn(),
+          createProgram: vi.fn(() => ({} as WebGLProgram)), attachShader: vi.fn(), linkProgram: vi.fn(),
+          getProgramParameter: vi.fn(() => true), deleteProgram: vi.fn(),
+          createVertexArray: vi.fn(() => ({} as WebGLVertexArrayObject)), bindVertexArray: vi.fn(), deleteVertexArray: vi.fn(),
+          createBuffer: vi.fn(() => ({} as WebGLBuffer)), bindBuffer: vi.fn(), bufferData: vi.fn(), deleteBuffer: vi.fn(),
+          getAttribLocation: vi.fn(() => 0), enableVertexAttribArray: vi.fn(), vertexAttribPointer: vi.fn(),
+          createTexture: vi.fn(() => ({} as WebGLTexture)), bindTexture: vi.fn(), texParameteri: vi.fn(),
+          texImage2D: vi.fn(), deleteTexture: vi.fn(), pixelStorei: vi.fn(), activeTexture: vi.fn(),
+          getUniformLocation: vi.fn((_p: WebGLProgram, name: string) => {
+            const tok = { id: nextUniformId++, name };
+            uniformNames.set(tok, name);
+            return tok as unknown as WebGLUniformLocation;
+          }),
+          useProgram: vi.fn(), enable: vi.fn(), disable: vi.fn(), viewport: vi.fn(), scissor: vi.fn(),
+          clearColor: vi.fn(), clear: vi.fn(), blendFunc: vi.fn(), blendFuncSeparate: vi.fn(),
+          getParameter: vi.fn((p: number) => (p === 0x0d33 ? 4096 : 16)),
+          uniform1i: vi.fn((loc: WebGLUniformLocation | null, v: number) => {
+            if (loc && uniformNames.get(loc) === 'uRenderRole') currentRenderRole = v;
+          }),
+          uniform1f: vi.fn((loc: WebGLUniformLocation | null, v: number) => {
+            if (loc && uniformNames.get(loc) === 'uQuadPad') currentQuadPad = v;
+          }),
+          uniform2f: vi.fn(), uniform4f: vi.fn(), uniform4fv: vi.fn(), uniform1fv: vi.fn(),
+          drawArrays: vi.fn(() => {
+            draws.push({ canvas, renderRole: currentRenderRole, quadPad: currentQuadPad });
+          }),
+          getExtension: vi.fn(() => ({ loseContext: vi.fn() })),
+        } as unknown as WebGL2RenderingContext;
+        glByCanvas.set(canvas, gl);
+        webgl2Canvases.push(canvas);
+        return gl;
+      }
+      if (type === '2d') {
+        if (glByCanvas.has(canvas)) return null;
+        const existing = ctx2dByCanvas.get(canvas);
+        if (existing) return existing;
+        const ctx2d = {
+          canvas, globalAlpha: 1, globalCompositeOperation: 'source-over', fillStyle: '',
+          save: vi.fn(), restore: vi.fn(), clearRect: vi.fn(), fillRect: vi.fn(),
+          drawImage: vi.fn((src: unknown) => {
+            blits2d.push({ dstCanvas: canvas, src });
+          }),
+          createImageData: vi.fn((w: number, h: number) => ({
+            width: w, height: h, data: new Uint8ClampedArray(Math.max(0, w) * Math.max(0, h) * 4),
+          })),
+          putImageData: vi.fn(),
+          getImageData: vi.fn(() => {
+            getImageDataCalls += 1;
+            throw new Error('getImageData is strictly forbidden on renderer main thread');
+          }),
+        } as unknown as CanvasRenderingContext2D;
+        ctx2dByCanvas.set(canvas, ctx2d);
+        return ctx2d;
+      }
+      return null;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.toDataURL = vi.fn(() => {
+      dataUrlSeq += 1;
+      return `data:image/png;base64,${btoa(`console-underlay-${dataUrlSeq}`)}`;
+    });
+
+    try {
+      // 1. Verify console.css & LightningCSS minified stacking contract:
+      //    .ap-rail[data-apogee-soft-glass='1']: isolation: auto, overflow: visible
+      //    .ap-rail-glass-plate: z-index: -2
+      //    .ap-rail-inner: z-index: 0, overflow: hidden
+      const consoleCss = fs.readFileSync(path.resolve(import.meta.dirname, '../console.css'), 'utf8');
+      const minified = new TextDecoder().decode(
+        lightningTransform({
+          filename: 'console.css',
+          code: Buffer.from(consoleCss, 'utf8'),
+          minify: true,
+        }).code
+      );
+      const railGlassRule = minified.match(/\.ap-rail\[data-apogee-soft-glass="1"\]\{[^}]+\}/)?.[0];
+      expect(railGlassRule).toBeDefined();
+      expect(railGlassRule!).toContain('isolation:auto');
+      expect(railGlassRule!).toContain('overflow:visible');
+
+      const railPlateRule = minified.match(/\.ap-rail-glass-plate\{[^}]+\}/)?.[0];
+      expect(railPlateRule).toBeDefined();
+      expect(railPlateRule!).toContain('z-index:-2');
+
+      const railInnerRule = minified.match(/\.ap-rail-inner\{[^}]+\}/)?.[0];
+      expect(railInnerRule).toBeDefined();
+      expect(railInnerRule!).toContain('z-index:0');
+      expect(railInnerRule!).toContain('overflow:hidden');
+
+      // 2. Spy on attachSurface and provide realistic .ap-rail / .ap-rail-glass-plate rect in happy-dom
+      const railRect = { top: 46, left: 1056, width: 376, height: 846 };
+      const origAttach = SoftGlassEngine.prototype.attachSurface;
+      const attachSpy = vi
+        .spyOn(SoftGlassEngine.prototype, 'attachSurface')
+        .mockImplementation(function (this: SoftGlassEngine, el, opts) {
+          Object.defineProperty(el, 'getBoundingClientRect', {
+            configurable: true,
+            value: () => ({
+              ...railRect,
+              right: railRect.left + railRect.width,
+              bottom: railRect.top + railRect.height,
+              x: railRect.left,
+              y: railRect.top,
+              toJSON: () => railRect,
+            }),
+          });
+          return origAttach.call(this, el, opts);
+        });
+
+      const h = createHarness();
+      harnesses.push(h);
+      const ac = new AbortController();
+      controllers.push(ac);
+
+      consolePlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll();
+
+      // Open Console via Alt+Shift+A
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+      );
+      raf!.flushAll();
+
+      expect(attachSpy).toHaveBeenCalledTimes(1);
+      const [attachedEl, attachOpts] = attachSpy.mock.calls[0];
+      expect(attachedEl.classList.contains('ap-rail-glass-plate')).toBe(true);
+      expect(attachOpts?.pointLightLayer).toBe('local-underlay');
+
+      const consoleHost = document.getElementById(CONSOLE_HOST_ID)!;
+      const shadow = consoleHost.shadowRoot!;
+      const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
+      const railPlate = rail.querySelector<HTMLElement>(':scope > .ap-rail-glass-plate')!;
+      const railInner = rail.querySelector<HTMLElement>(':scope > .ap-rail-inner')!;
+      expect(rail).not.toBeNull();
+      expect(railPlate).not.toBeNull();
+      expect(railInner).not.toBeNull();
+      expect(rail.getAttribute('data-apogee-soft-glass')).toBe('1');
+      expect(rail.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(railPlate.getAttribute('data-apogee-glass-plate')).toBe('1');
+      expect(railPlate.getAttribute('data-apogee-glass-attached')).toBe('1');
+
+      // 3. Hover cursor near Console rail -> sg-point-light-local mounts inside ShadowRoot
+      //    strictly between .ap-rail-glass-plate (z=-2) and .ap-rail-inner (z=0)
+      const engine = getSharedSoftGlassEngine(document);
+      try {
+        engine.setPointLightCursor(1180, 260, true, true);
+
+        // ZERO top-level overlay canvases anywhere in Light DOM or ShadowRoot!
+        expect(document.body.querySelectorAll('.sg-point-light-overlay, .sg-point-light-dodge')).toHaveLength(0);
+        expect(document.body.querySelectorAll('.sg-point-light-local')).toHaveLength(0);
+        expect(shadow.querySelectorAll('.sg-point-light-overlay, .sg-point-light-dodge')).toHaveLength(0);
+
+        // Single detached offscreen WebGL2 renderer (never mounted in DOM)
+        expect(webgl2Canvases).toHaveLength(1);
+        expect(webgl2Canvases[0].isConnected).toBe(false);
+        expect(draws.length).toBeGreaterThanOrEqual(1);
+        for (const d of draws) {
+          expect(d.canvas).toBe(webgl2Canvases[0]);
+          expect(d.renderRole).toBe(3);
+          expect(d.quadPad).toBe(6);
+        }
+
+        const localCanvas = railPlate.nextElementSibling as HTMLCanvasElement | null;
+        expect(localCanvas, 'missing ShadowRoot sg-point-light-local canvas').not.toBeNull();
+        expect(localCanvas!.tagName).toBe('CANVAS');
+        expect(localCanvas!.classList.contains('sg-point-light-local')).toBe(true);
+        expect(localCanvas!.getAttribute('data-apogee-owned')).toBe('1');
+        expect(localCanvas!.getAttribute('data-apogee-glass-light')).toBe('1');
+        expect(localCanvas!.style.zIndex).toBe('-1');
+        expect(localCanvas!.style.pointerEvents).toBe('none');
+        expect(['', 'normal']).toContain(localCanvas!.style.mixBlendMode);
+        expect(localCanvas!.style.display).not.toBe('none');
+        expect(localCanvas!.getRootNode()).toBe(shadow);
+        expect(Array.from(rail.children)).toEqual([railPlate, localCanvas, railInner]);
+        expect(blits2d.some((b) => b.dstCanvas === localCanvas && b.src === webgl2Canvases[0])).toBe(true);
+
+        // 4. Cursor moves far away -> ShadowRoot local canvas immediately hides (display: none)
+        engine.setPointLightCursor(20, 20, true, true);
+        expect(localCanvas!.style.display).toBe('none');
+
+        // Cursor returns & user switches Console tabs -> localCanvas re-lights and preserves exact DOM sibling order!
+        engine.setPointLightCursor(1200, 300, true, true);
+        expect(localCanvas!.style.display).not.toBe('none');
+        for (const tabLabel of ['Stage', 'Core', 'Optics']) {
+          const tab = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+            (t) => t.textContent === tabLabel
+          )!;
+          tab.click();
+          engine.setPointLightCursor(1205, 305, true, true);
+          expect(Array.from(rail.children)).toEqual([railPlate, localCanvas, railInner]);
+        }
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+
+      // 5. Close Console via Escape -> zero residue inside ShadowRoot & Light DOM, refCount === 0
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(shadow.querySelector('.ap-rail')).toBeNull();
+      expect(shadow.querySelector('.sg-point-light-local')).toBeNull();
+      expect(shadow.querySelector('svg[data-apogee-owned="1"]')).toBeNull();
+      expect(document.querySelectorAll('canvas')).toHaveLength(0);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+      // 6. Coexistence with shared root-underlay engine (simulating theme-optics active):
+      //    opening & closing Console attaches ONLY ShadowRoot local-underlay without touching root-underlay or spawning overlay canvases
+      const regionA = document.createElement('div');
+      regionA.id = 'apogee-region-a-glass';
+      Object.defineProperty(regionA, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ top: 0, left: 0, width: 1440, height: 900, right: 1440, bottom: 900, x: 0, y: 0, toJSON: () => ({}) }),
+      });
+      const rootEl = document.createElement('div');
+      rootEl.id = 'root';
+      document.body.append(regionA, rootEl);
+
+      const sharedWithTheme = getSharedSoftGlassEngine(document);
+      const regionHandle = sharedWithTheme.attachSurface(regionA, {
+        shape: {
+          kind: 'l-panel',
+          orientation: 'top-left',
+          armWidth: 260,
+          armHeight: 46,
+          innerCornerRadius: 12,
+          openEdges: { top: true, right: true, bottom: true, left: true },
+        },
+        params: { cornerRadius: 0, squircleExponent: 2.0 },
+        skipFilterSdfClip: true,
+        viewportCulling: false,
+        pointLightLayer: 'root-underlay',
+      });
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+
+      // Re-open Console while root-underlay is active -> refCount=2, zero overlay canvases
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+      );
+      raf!.flushAll();
+      expect(getSharedSoftGlassRefCount(document)).toBe(2);
+
+      sharedWithTheme.setPointLightCursor(1180, 260, true, true);
+      expect(shadow.querySelector('.sg-point-light-local')).not.toBeNull();
+      expect(document.querySelectorAll('.sg-point-light-root-dodge, .sg-point-light-root-overlay')).toHaveLength(2);
+      expect(document.querySelectorAll('.sg-point-light-overlay, .sg-point-light-dodge')).toHaveLength(0);
+
+      // Abort Console while open & lit -> removes ONLY Console's ShadowRoot local canvas & host; root-underlay stays intact!
+      ac.abort();
+      raf!.flushAll();
+
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+      expect(document.getElementById(CONSOLE_HOST_ID)).toBeNull();
+      expect(document.getElementById(TRIGGER_STYLE_ID)).toBeNull();
+      expect(shadow.querySelectorAll('.sg-point-light-local, [data-apogee-owned="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('.sg-point-light-root-dodge, .sg-point-light-root-overlay')).toHaveLength(2);
+
+      // Release theme-optics' simulated shared ref -> 0 residue everywhere
+      regionHandle.dispose();
+      releaseSharedSoftGlassEngine(document);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('canvas')).toHaveLength(0);
+      expect(getImageDataCalls).toBe(0);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      HTMLCanvasElement.prototype.toDataURL = origToDataURL;
     }
   });
 });

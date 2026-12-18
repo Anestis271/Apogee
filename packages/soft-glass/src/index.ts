@@ -2,7 +2,9 @@ export * from './types';
 export * from './svg-glass-filter';
 export {
   DEFAULT_POINT_LIGHT_DODGE_Z_INDEX,
+  DEFAULT_POINT_LIGHT_LOCAL_UNDERLAY_Z_INDEX,
   DEFAULT_POINT_LIGHT_OVERLAY_Z_INDEX,
+  DEFAULT_POINT_LIGHT_ROOT_UNDERLAY_Z_INDEX,
   GlassPointLightEngine,
   type PointLightSurfaceDescriptor,
 } from './point-light';

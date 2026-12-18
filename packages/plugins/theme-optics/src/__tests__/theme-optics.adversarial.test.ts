@@ -561,13 +561,19 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     expect(dom.frost.getAttribute('data-apogee-composer-frost')).toBe('1');
     expect(dom.snow.getAttribute('data-apogee-composer-snow')).toBe('1');
     expect(dom.composerCard.getAttribute('data-apogee-glass-role')).toBe('composer');
-    expect(dom.composerCard.getAttribute('data-apogee-glass-attached')).toBe('1');
-    expect(dom.composerCard.style.borderRadius).toBe('20px');
-    expect(dom.composerCard.style.clipPath).toBe('');
+    expect(dom.composerCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+    const composerPlate = dom.composerCard.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+    expect(composerPlate).not.toBeNull();
+    expect(composerPlate!.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(composerPlate!.style.borderRadius).toBe('20px');
+    expect(composerPlate!.style.clipPath).toBe('');
     expect(dom.bubble.getAttribute('data-apogee-glass-role')).toBe('user-bubble');
-    expect(dom.bubble.getAttribute('data-apogee-glass-attached')).toBe('1');
-    expect(dom.bubble.style.borderRadius).toBe('20px');
-    expect(dom.bubble.style.clipPath).toBe('');
+    expect(dom.bubble.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+    const bubblePlate = dom.bubble.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+    expect(bubblePlate).not.toBeNull();
+    expect(bubblePlate!.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(bubblePlate!.style.borderRadius).toBe('20px');
+    expect(bubblePlate!.style.clipPath).toBe('');
     expect(document.querySelector('[result="c_clip_sdf"]')).toBeNull();
 
     // Sidebar accents MUST stay flat translucent (never Soft Glass!)
@@ -889,10 +895,12 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     themeOpticsPlugin.mount(h.ctx, ac.signal);
     raf!.flushAll();
 
-    // Anti-nesting: outer bubble & composer attached; nested bubble & trapped menu REFUSED!
-    expect(dom.bubble.getAttribute('data-apogee-glass-attached')).toBe('1');
-    expect(nestedBubble.getAttribute('data-apogee-glass-attached')).toBeNull();
+    // Anti-nesting: outer bubble & composer attached via leaf-plate; nested bubble & trapped menu REFUSED!
+    expect(dom.bubble.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+    expect(dom.bubble.querySelector(':scope > [data-apogee-glass-plate="1"]')?.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(nestedBubble.getAttribute('data-apogee-glass-host')).toBeNull();
     expect(nestedBubble.getAttribute('data-apogee-glass-role')).toBeNull();
+    expect(nestedBubble.querySelector('[data-apogee-glass-plate="1"]')).toBeNull();
     expect(trappedMenu.getAttribute('data-apogee-glass-host')).toBeNull();
     expect(trappedMenu.querySelector('[data-apogee-glass-plate="1"]')).toBeNull();
 
@@ -901,19 +909,24 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     expect(contextBar.parentElement).toBe(a3Inner);
     expect(a3Wrapper.getAttribute('data-apogee-composer-context-wrapper')).toBe('1');
     expect(contextBar.getAttribute('data-apogee-glass-role')).toBe('composer-context-bar');
-    expect(contextBar.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(contextBar.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+    expect(contextBar.querySelector(':scope > [data-apogee-glass-plate="1"]')?.getAttribute('data-apogee-glass-attached')).toBe('1');
     expect(dom.composerOuter.style.getPropertyValue('--apogee-composer-card-offset-top')).toBe('42px');
 
     // Overview `single` mode -> outer host attached, inner card NOT attached
-    expect(overviewHost.getAttribute('data-apogee-glass-attached')).toBe('1');
-    expect(overviewCard.getAttribute('data-apogee-glass-attached')).toBeNull();
+    expect(overviewHost.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+    expect(overviewHost.querySelector(':scope > [data-apogee-glass-plate="1"]')?.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(overviewCard.getAttribute('data-apogee-glass-host')).toBeNull();
+    expect(overviewCard.querySelector('[data-apogee-glass-plate="1"]')).toBeNull();
 
     // Switch Overview to `cards` mode -> outer host detaches, inner card attaches
     overviewPanel.setAttribute('data-layout', 'cards');
     window.dispatchEvent(new Event('resize'));
     raf!.flushAll();
-    expect(overviewHost.getAttribute('data-apogee-glass-attached')).toBeNull();
-    expect(overviewCard.getAttribute('data-apogee-glass-attached')).toBe('1');
+    expect(overviewHost.getAttribute('data-apogee-glass-host')).toBeNull();
+    expect(overviewHost.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+    expect(overviewCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+    expect(overviewCard.querySelector(':scope > [data-apogee-glass-plate="1"]')?.getAttribute('data-apogee-glass-attached')).toBe('1');
 
     // Verify CSS rules for Region A flush (--card-gap: 0px), hairline removal, isolation: auto + mask-image: none,
     // pure Demo rgba(255, 255, 255, 0.002) glass base (no veil), zero redundant -webkit-backdrop-filter pairs,
@@ -923,8 +936,8 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     expect(css).toContain('--card-edge: transparent');
     expect(css).toContain('isolation: auto');
     expect(css).toMatch(/\[data-apogee-backdrop-unlock='1'\][\s\S]*?mask-image:\s*none\s*!important/i);
-    expect(css).toMatch(/\[data-apogee-glass-role\]\s*\{[\s\S]*?background-color:\s*rgba\(255,\s*255,\s*255,\s*0\.002\)\s*!important/i);
-    expect(css).toMatch(/\[data-apogee-glass-plate='1'\]\s*\{[\s\S]*?background-color:\s*rgba\(255,\s*255,\s*255,\s*0\.002\)/i);
+    expect(css).toMatch(/\[data-apogee-glass-role\]:not\(\[data-apogee-glass-host='leaf-plate'\]\)\s*\{[\s\S]*?background-color:\s*rgba\(255,\s*255,\s*255,\s*0\.002\)\s*!important/i);
+    expect(css).toMatch(/\[data-apogee-glass-plate='1'\]\s*\{[\s\S]*?z-index:\s*-2;[\s\S]*?background-color:\s*rgba\(255,\s*255,\s*255,\s*0\.002\)/i);
     expect(css).not.toContain('-webkit-backdrop-filter');
     expect(css).not.toContain('-webkit-mask-image');
     expect(css).toContain('align-self: flex-start');
@@ -932,7 +945,8 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
     ac.abort();
     expect(dom.composerOuter.style.getPropertyValue('--apogee-composer-card-offset-top')).toBe('');
-    expect(overviewCard.getAttribute('data-apogee-glass-attached')).toBeNull();
+    expect(overviewCard.getAttribute('data-apogee-glass-host')).toBeNull();
+    expect(overviewCard.querySelector('[data-apogee-glass-plate="1"]')).toBeNull();
   });
 
   it('8. syncs Region A & notifies SoftGlassEngine on sidebar-split/aux-pane-split resize & transitionend/transitioncancel without feedback loops, and removes all listeners on abort', async () => {
@@ -1139,7 +1153,9 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       expect(backdropUnlockRule!).toContain('isolation:auto!important');
       expect(backdropUnlockRule!).toContain('mask-image:none!important');
 
-      const glassRoleRule = cssText.match(/\[data-apogee-glass-role\]\{[^}]+\}/)?.[0];
+      const glassRoleRule = cssText.match(
+        /\[data-apogee-glass-role\]:not\(\[data-apogee-glass-host=leaf-plate\]\)\{[^}]+\}/
+      )?.[0];
       expect(glassRoleRule).toBeDefined();
       expect(glassRoleRule!).toContain('background-color:#ffffff01!important');
       expect(glassRoleRule!).not.toContain('color-mix(');
@@ -1147,6 +1163,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       const glassPlateRule = cssText.match(/\[data-apogee-glass-plate="1"\]\{[^}]+\}/)?.[0];
       expect(glassPlateRule).toBeDefined();
       expect(glassPlateRule!).toContain('background-color:#ffffff01');
+      expect(glassPlateRule!).toContain('z-index:-2');
       expect(glassPlateRule!).not.toContain('color-mix(');
     };
 
@@ -1400,11 +1417,14 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       const filterById = new Map<string, { filterId: string; hrefs: Record<string, string[]> }>();
       for (const { el, spec } of bubbles) {
         expect(el.getAttribute('data-apogee-glass-role')).toBe('user-bubble');
-        expect(el.getAttribute('data-apogee-glass-attached')).toBe('1');
-        expect(el.style.borderRadius).toBe(spec.radius);
-        expect(el.style.clipPath).toBe('');
+        expect(el.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+        const plate = el.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+        expect(plate, `${spec.id} missing leaf-plate`).not.toBeNull();
+        expect(plate!.getAttribute('data-apogee-glass-attached')).toBe('1');
+        expect(plate!.style.borderRadius).toBe(spec.radius);
+        expect(plate!.style.clipPath).toBe('');
 
-        const bf = el.style.backdropFilter;
+        const bf = plate!.style.backdropFilter;
         const idMatch = bf.match(/url\(["']?#([^"')]+)["']?\)/);
         expect(idMatch, `${spec.id} backdropFilter=${bf}`).not.toBeNull();
         const filterId = idMatch![1];
@@ -1875,6 +1895,691 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       // Surface any State 1 L-panel inner-boundary tile/pixel defects
       expect(state1Defects, 'Plane 1 Region A L-panel must have zero inner-boundary defects').toEqual([]);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+    }
+  });
+
+  it('13. mounts Under-Content Native-Stacking Point Light across Plane 1 root-underlay & ALL Plane 2 leaf-plate local-underlay targets with ZERO top-level overlay canvases, strict anti-nesting, and zero-residue teardown', async () => {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+    const glByCanvas = new WeakMap<HTMLCanvasElement, WebGL2RenderingContext>();
+    const ctx2dByCanvas = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+    const webgl2Canvases: HTMLCanvasElement[] = [];
+    const draws: Array<{ canvas: HTMLCanvasElement; renderRole: number; quadPad: number }> = [];
+    let getImageDataCalls = 0;
+    let dataUrlSeq = 0;
+
+    const makeGrad = () => ({ addColorStop: vi.fn() });
+    HTMLCanvasElement.prototype.getContext = vi.fn(function (
+      this: HTMLCanvasElement,
+      type: string
+    ) {
+      const canvas = this;
+      if (type === 'webgl2') {
+        if (ctx2dByCanvas.has(canvas)) return null;
+        const existing = glByCanvas.get(canvas);
+        if (existing) return existing;
+
+        let currentRenderRole = 0;
+        let currentQuadPad = 0;
+        let nextUniformId = 1;
+        const uniformNames = new Map<object, string>();
+        const gl = {
+          canvas,
+          VERTEX_SHADER: 0x8b31,
+          FRAGMENT_SHADER: 0x8b30,
+          COMPILE_STATUS: 0x8b81,
+          LINK_STATUS: 0x8b82,
+          ARRAY_BUFFER: 0x8892,
+          STATIC_DRAW: 0x88e4,
+          FLOAT: 0x1406,
+          TEXTURE_2D: 0x0de1,
+          TEXTURE_MIN_FILTER: 0x2801,
+          TEXTURE_MAG_FILTER: 0x2800,
+          TEXTURE_WRAP_S: 0x2802,
+          TEXTURE_WRAP_T: 0x2803,
+          LINEAR: 0x2601,
+          REPEAT: 0x2901,
+          CLAMP_TO_EDGE: 0x812f,
+          UNPACK_ALIGNMENT: 0x0cf5,
+          RGBA: 0x1908,
+          UNSIGNED_BYTE: 0x1401,
+          TEXTURE0: 0x84c0,
+          TEXTURE1: 0x84c1,
+          SCISSOR_TEST: 0x0c11,
+          COLOR_BUFFER_BIT: 0x4000,
+          BLEND: 0x0be2,
+          ZERO: 0,
+          ONE: 1,
+          ONE_MINUS_SRC_ALPHA: 0x0303,
+          TRIANGLES: 0x0004,
+          MAX_TEXTURE_SIZE: 0x0d33,
+          createShader: vi.fn(() => ({} as WebGLShader)),
+          shaderSource: vi.fn(),
+          compileShader: vi.fn(),
+          getShaderParameter: vi.fn(() => true),
+          getShaderInfoLog: vi.fn(() => ''),
+          deleteShader: vi.fn(),
+          createProgram: vi.fn(() => ({} as WebGLProgram)),
+          attachShader: vi.fn(),
+          linkProgram: vi.fn(),
+          getProgramParameter: vi.fn(() => true),
+          getProgramInfoLog: vi.fn(() => ''),
+          deleteProgram: vi.fn(),
+          createVertexArray: vi.fn(() => ({} as WebGLVertexArrayObject)),
+          bindVertexArray: vi.fn(),
+          deleteVertexArray: vi.fn(),
+          createBuffer: vi.fn(() => ({} as WebGLBuffer)),
+          bindBuffer: vi.fn(),
+          bufferData: vi.fn(),
+          deleteBuffer: vi.fn(),
+          getAttribLocation: vi.fn(() => 0),
+          enableVertexAttribArray: vi.fn(),
+          vertexAttribPointer: vi.fn(),
+          createTexture: vi.fn(() => ({} as WebGLTexture)),
+          bindTexture: vi.fn(),
+          texParameteri: vi.fn(),
+          texImage2D: vi.fn(),
+          deleteTexture: vi.fn(),
+          pixelStorei: vi.fn(),
+          activeTexture: vi.fn(),
+          getUniformLocation: vi.fn((_p: WebGLProgram, name: string) => {
+            const tok = { id: nextUniformId++, name };
+            uniformNames.set(tok, name);
+            return tok as unknown as WebGLUniformLocation;
+          }),
+          useProgram: vi.fn(),
+          enable: vi.fn(),
+          disable: vi.fn(),
+          viewport: vi.fn(),
+          scissor: vi.fn(),
+          clearColor: vi.fn(),
+          clear: vi.fn(),
+          blendFunc: vi.fn(),
+          blendFuncSeparate: vi.fn(),
+          getParameter: vi.fn((p: number) => (p === 0x0d33 ? 4096 : 16)),
+          uniform1i: vi.fn((loc: WebGLUniformLocation | null, v: number) => {
+            if (loc && uniformNames.get(loc) === 'uRenderRole') currentRenderRole = v;
+          }),
+          uniform1f: vi.fn((loc: WebGLUniformLocation | null, v: number) => {
+            if (loc && uniformNames.get(loc) === 'uQuadPad') currentQuadPad = v;
+          }),
+          uniform2f: vi.fn(),
+          uniform4f: vi.fn(),
+          uniform4fv: vi.fn(),
+          uniform1fv: vi.fn(),
+          drawArrays: vi.fn(() => {
+            draws.push({ canvas, renderRole: currentRenderRole, quadPad: currentQuadPad });
+          }),
+          getExtension: vi.fn(() => ({ loseContext: vi.fn() })),
+        } as unknown as WebGL2RenderingContext;
+        glByCanvas.set(canvas, gl);
+        webgl2Canvases.push(canvas);
+        return gl;
+      }
+      if (type === '2d') {
+        if (glByCanvas.has(canvas)) return null;
+        const existing = ctx2dByCanvas.get(canvas);
+        if (existing) return existing;
+        const ctx2d = {
+          canvas,
+          globalAlpha: 1,
+          globalCompositeOperation: 'source-over',
+          fillStyle: '',
+          strokeStyle: '',
+          lineWidth: 1,
+          save: vi.fn(),
+          restore: vi.fn(),
+          setTransform: vi.fn(),
+          translate: vi.fn(),
+          scale: vi.fn(),
+          beginPath: vi.fn(),
+          closePath: vi.fn(),
+          moveTo: vi.fn(),
+          lineTo: vi.fn(),
+          arc: vi.fn(),
+          rect: vi.fn(),
+          clip: vi.fn(),
+          fill: vi.fn(),
+          stroke: vi.fn(),
+          clearRect: vi.fn(),
+          fillRect: vi.fn(),
+          fillText: vi.fn(),
+          drawImage: vi.fn(),
+          createLinearGradient: vi.fn(makeGrad),
+          createRadialGradient: vi.fn(makeGrad),
+          createImageData: vi.fn((w: number, h: number) => ({
+            width: w,
+            height: h,
+            data: new Uint8ClampedArray(Math.max(0, w) * Math.max(0, h) * 4),
+          })),
+          putImageData: vi.fn(),
+          getImageData: vi.fn(() => {
+            getImageDataCalls += 1;
+            throw new Error('getImageData is strictly forbidden on renderer main thread');
+          }),
+        } as unknown as CanvasRenderingContext2D;
+        ctx2dByCanvas.set(canvas, ctx2d);
+        return ctx2d;
+      }
+      return null;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    HTMLCanvasElement.prototype.toDataURL = vi.fn(() => {
+      dataUrlSeq += 1;
+      return `data:image/png;base64,${btoa(`to-underlay-${dataUrlSeq}`)}`;
+    }) as unknown as typeof HTMLCanvasElement.prototype.toDataURL;
+
+    try {
+      // Build realistic primary workbench DOM inside #root so Plane 1 root-underlay sits strictly before #root
+      const dom = mountAntigravityWorkbenchDom();
+      const rootEl = document.createElement('div');
+      rootEl.id = 'root';
+      dom.shell.remove();
+      rootEl.appendChild(dom.shell);
+      document.body.appendChild(rootEl);
+
+      // Give every Plane 2 host realistic text/content children so we can verify strict child order:
+      // [data-apogee-glass-plate="1"] (z=-2) -> canvas.sg-point-light-local (z=-1) -> hostContent
+      const bubbleText = document.createElement('p');
+      bubbleText.textContent = 'User message text';
+      dom.bubble.appendChild(bubbleText);
+
+      const composerInput = document.createElement('textarea');
+      dom.composerCard.appendChild(composerInput);
+
+      // New Conversation Context Pill
+      const a3Wrapper = document.createElement('div');
+      a3Wrapper.style.gridTemplateRows = '1fr';
+      const a3Inner = document.createElement('div');
+      const contextBar = document.createElement('div');
+      contextBar.setAttribute('data-testid', 'input-box-bottom-toolbar');
+      const contextLabel = document.createElement('span');
+      contextLabel.textContent = 'Workspace pill';
+      contextBar.appendChild(contextLabel);
+      mockRect(a3Wrapper, { top: 830, left: 480, width: 240, height: 32 });
+      mockRect(contextBar, { top: 830, left: 480, width: 240, height: 32 });
+      a3Inner.appendChild(contextBar);
+      a3Wrapper.appendChild(a3Inner);
+      dom.composerOuter.insertBefore(a3Wrapper, dom.composerCard);
+
+      // Overview Panel (`single` initially, with inner card for `cards` switch)
+      const overviewHost = document.createElement('div');
+      overviewHost.setAttribute('data-testid', 'overview-panel-host-sibling');
+      overviewHost.style.borderRadius = '12px';
+      mockRect(overviewHost, { top: 58, left: 1571, width: 320, height: 391 });
+      const overviewPanel = document.createElement('div');
+      overviewPanel.setAttribute('data-testid', 'overview-panel');
+      overviewPanel.setAttribute('data-layout', 'single');
+      const overviewCard = document.createElement('div');
+      overviewCard.setAttribute('data-testid', 'overview-panel-overview-card');
+      overviewCard.style.borderRadius = '16px';
+      const overviewCardTitle = document.createElement('h4');
+      overviewCardTitle.textContent = 'Card title';
+      overviewCard.appendChild(overviewCardTitle);
+      mockRect(overviewCard, { top: 70, left: 1580, width: 300, height: 120 });
+      // Trap: popover nested inside overview host -> MUST be refused by anti-nesting!
+      const trappedPopoverInOverview = document.createElement('div');
+      trappedPopoverInOverview.setAttribute('data-popover-popup', '');
+      trappedPopoverInOverview.setAttribute('data-open', '');
+      mockRect(trappedPopoverInOverview, { top: 200, left: 1580, width: 180, height: 60 });
+      overviewPanel.append(overviewCard, trappedPopoverInOverview);
+      overviewHost.appendChild(overviewPanel);
+      rootEl.appendChild(overviewHost);
+
+      // Traps on non-menu/popover leaf-plate hosts: nested bubble inside bubble + menu inside composer -> MUST be refused!
+      const nestedBubble = document.createElement('div');
+      nestedBubble.setAttribute('data-testid', 'user-message-bubble');
+      mockRect(nestedBubble, { top: 190, left: 530, width: 200, height: 32 });
+      dom.bubble.appendChild(nestedBubble);
+
+      const trappedMenuInComposer = document.createElement('div');
+      trappedMenuInComposer.setAttribute('role', 'menu');
+      trappedMenuInComposer.className = 'agy-overlay';
+      mockRect(trappedMenuInComposer, { top: 890, left: 500, width: 160, height: 40 });
+      dom.composerCard.appendChild(trappedMenuInComposer);
+
+      // Base UI Portal with explicit numeric z-index: 6000 Model Picker + DOM-child Thinking effort + Level-3 submenu + Popover
+      const portal = document.createElement('div');
+      portal.setAttribute('data-base-ui-portal', '');
+
+      const modelMenu = document.createElement('div');
+      modelMenu.setAttribute('role', 'menu');
+      modelMenu.setAttribute('data-open', '');
+      modelMenu.className = 'agy-overlay';
+      modelMenu.style.position = 'fixed';
+      modelMenu.style.zIndex = '6000';
+      modelMenu.style.borderRadius = '10px';
+      const modelList = document.createElement('ul');
+      modelMenu.appendChild(modelList);
+      mockRect(modelMenu, { top: 420, left: 450, width: 320, height: 280 });
+
+      const effortSubmenu = document.createElement('div');
+      effortSubmenu.setAttribute('role', 'menu');
+      effortSubmenu.setAttribute('data-open', '');
+      effortSubmenu.className = 'agy-overlay';
+      effortSubmenu.style.position = 'fixed';
+      effortSubmenu.style.zIndex = '6001';
+      effortSubmenu.style.borderRadius = '10px';
+      const effortItems = document.createElement('ul');
+      effortSubmenu.appendChild(effortItems);
+      mockRect(effortSubmenu, { top: 440, left: 774, width: 180, height: 140 });
+
+      const popover = document.createElement('div');
+      popover.setAttribute('data-popover-popup', '');
+      popover.setAttribute('data-open', '');
+      popover.style.position = 'fixed';
+      popover.style.zIndex = '6000';
+      popover.style.borderRadius = '8px';
+      const popoverBody = document.createElement('div');
+      popoverBody.textContent = 'Context Viewer';
+      popover.appendChild(popoverBody);
+      mockRect(popover, { top: 500, left: 1020, width: 300, height: 180 });
+
+      modelMenu.appendChild(effortSubmenu);
+      portal.append(modelMenu, popover);
+      document.body.appendChild(portal);
+
+      // Spy on attachSurface & ensure #apogee-region-a-glass reports its styled rect in happy-dom
+      const origAttach = SoftGlassEngine.prototype.attachSurface;
+      const attachSpy = vi
+        .spyOn(SoftGlassEngine.prototype, 'attachSurface')
+        .mockImplementation(function (this: SoftGlassEngine, el, opts) {
+          if (el.id === REGION_A_GLASS_ID) {
+            Object.defineProperty(el, 'getBoundingClientRect', {
+              configurable: true,
+              value: () => {
+                const w = Number.parseFloat(el.style.width) || 0;
+                const h = Number.parseFloat(el.style.height) || 0;
+                return {
+                  top: 0, left: 0, width: w, height: h, right: w, bottom: h, x: 0, y: 0,
+                  toJSON: () => ({ top: 0, left: 0, width: w, height: h }),
+                };
+              },
+            });
+          }
+          return origAttach.call(this, el, opts);
+        });
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const wpAc = trackAc();
+      const themeAc = trackAc();
+
+      wallpaperPlugin.mount(h.ctx, wpAc.signal);
+      themeOpticsPlugin.mount(h.ctx, themeAc.signal);
+      raf!.flushAll();
+
+      // 1. Verify attachSurface pointLightLayer contract across Plane 1 & ALL Plane 2 targets
+      const regionACall = attachSpy.mock.calls.find(([el]) => el.id === REGION_A_GLASS_ID);
+      expect(regionACall, '#apogee-region-a-glass must be attached').toBeDefined();
+      expect(regionACall![1]?.pointLightLayer).toBe('root-underlay');
+
+      const plane2Hosts = [
+        { name: 'composer', el: dom.composerCard, content: composerInput, autoZ: true, cx: 600, cy: 900 },
+        { name: 'composer-context-bar', el: contextBar, content: contextLabel, autoZ: true, cx: 560, cy: 845 },
+        { name: 'user-bubble', el: dom.bubble, content: bubbleText, autoZ: true, cx: 600, cy: 210 },
+        { name: 'overview-single', el: overviewHost, content: overviewPanel, autoZ: true, cx: 1650, cy: 200 },
+        { name: 'menu-parent', el: modelMenu, content: modelList, autoZ: false, cx: 550, cy: 520 },
+        { name: 'menu-submenu', el: effortSubmenu, content: effortItems, autoZ: false, cx: 840, cy: 500 },
+        { name: 'popover', el: popover, content: popoverBody, autoZ: false, cx: 1120, cy: 560 },
+      ];
+
+      for (const target of plane2Hosts) {
+        expect(target.el.getAttribute('data-apogee-glass-host'), `${target.name} leaf-plate host`).toBe('leaf-plate');
+        expect(target.el.getAttribute('data-apogee-glass-attached'), `${target.name} host never directly attached`).toBeNull();
+        const plate = target.el.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+        expect(plate, `${target.name} missing leaf plate`).not.toBeNull();
+        expect(plate!.getAttribute('data-apogee-glass-attached')).toBe('1');
+        expect(target.el.firstElementChild, `${target.name} plate must be first child`).toBe(plate);
+
+        if (target.autoZ) {
+          expect(target.el.getAttribute('data-apogee-leaf-host-auto-z'), `${target.name} auto z-index`).toBe('1');
+          expect(target.el.getAttribute('data-apogee-leaf-host-static'), `${target.name} static position`).toBe('1');
+        } else {
+          expect(target.el.getAttribute('data-apogee-leaf-host-auto-z'), `${target.name} preserves explicit numeric z-index`).toBeNull();
+          expect(target.el.getAttribute('data-apogee-leaf-host-static'), `${target.name} preserves position: fixed`).toBeNull();
+        }
+
+        const call = attachSpy.mock.calls.find(([el]) => el === plate);
+        expect(call, `${target.name} attachSurface call`).toBeDefined();
+        expect(call![1]?.pointLightLayer, `${target.name} pointLightLayer`).toBe('local-underlay');
+      }
+
+      // 2. Verify anti-nesting: non-menu/popover leaf-plate hosts strictly refuse nested glass, while DOM-child submenu is permitted
+      for (const [label, trapped] of [
+        ['nestedBubble', nestedBubble],
+        ['trappedMenuInComposer', trappedMenuInComposer],
+        ['trappedPopoverInOverview', trappedPopoverInOverview],
+        ['overviewCard in single mode', overviewCard],
+      ] as const) {
+        expect(trapped.getAttribute('data-apogee-glass-host'), `${label} must be refused`).toBeNull();
+        expect(trapped.getAttribute('data-apogee-glass-attached'), `${label} must be refused`).toBeNull();
+        expect(trapped.querySelector('[data-apogee-glass-plate="1"]'), `${label} must have no plate`).toBeNull();
+      }
+
+      // 3. Sweep cursor across Plane 1 & ALL Plane 2 targets using shared engine
+      const engine = getSharedSoftGlassEngine(document);
+      try {
+        for (const pt of [
+          [260, 46],
+          [600, 210],
+          [600, 880],
+          [600, 520],
+          [1120, 560],
+          [1650, 200],
+        ] as const) {
+          engine.setPointLightCursor(pt[0], pt[1], true, true);
+        }
+
+        // ZERO top-level overlay canvases (z-index 2147483009/2147483010) on document.body!
+        expect(document.body.querySelectorAll('.sg-point-light-overlay, .sg-point-light-dodge')).toHaveLength(0);
+        for (const c of Array.from(document.querySelectorAll<HTMLCanvasElement>('canvas'))) {
+          expect(Number(c.style.zIndex)).toBeLessThan(2147483009);
+        }
+
+        // Exact Plane 0 -> Plane 1 -> root-underlay -> #root stacking order!
+        const stage = document.getElementById(STAGE_ID)!;
+        const regionA = document.getElementById(REGION_A_GLASS_ID)!;
+        const rootDodge = document.querySelector<HTMLCanvasElement>('canvas.sg-point-light-root-dodge');
+        const rootOverlay = document.querySelector<HTMLCanvasElement>('canvas.sg-point-light-root-overlay');
+        expect(rootDodge).not.toBeNull();
+        expect(rootOverlay).not.toBeNull();
+        expect(stage.nextElementSibling).toBe(regionA);
+        expect(regionA.nextElementSibling).toBe(rootDodge);
+        expect(rootDodge!.nextElementSibling).toBe(rootOverlay);
+        expect(rootOverlay!.nextElementSibling).toBe(rootEl);
+        expect(rootDodge!.style.zIndex).toBe('-1');
+        expect(rootDodge!.style.mixBlendMode).toBe('color-dodge');
+        expect(rootOverlay!.style.zIndex).toBe('-1');
+        expect(['', 'normal']).toContain(rootOverlay!.style.mixBlendMode);
+
+        // Exactly 3 WebGL2 contexts total across entire workbench: 2 root-underlay + 1 shared detached offscreen local-underlay!
+        expect(webgl2Canvases).toHaveLength(3);
+        const offscreenLocalGl = webgl2Canvases.find((c) => !c.isConnected);
+        expect(offscreenLocalGl).toBeDefined();
+
+        // Every Plane 2 target has its local-underlay canvas strictly between its plate (z=-2) and host content!
+        for (const target of plane2Hosts) {
+          const plate = target.el.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+          const localCanvas = plate.nextElementSibling as HTMLCanvasElement | null;
+          expect(localCanvas, `${target.name} missing sg-point-light-local sibling`).not.toBeNull();
+          expect(localCanvas!.tagName).toBe('CANVAS');
+          expect(localCanvas!.classList.contains('sg-point-light-local')).toBe(true);
+          expect(localCanvas!.getAttribute('data-apogee-owned')).toBe('1');
+          expect(localCanvas!.getAttribute('data-apogee-glass-light')).toBe('1');
+          expect(localCanvas!.style.zIndex).toBe('-1');
+          expect(['', 'normal']).toContain(localCanvas!.style.mixBlendMode);
+          // Host content MUST follow localCanvas in DOM order (plate -> localCanvas -> host content)
+          const children = Array.from(target.el.children);
+          expect(children.indexOf(plate)).toBe(0);
+          expect(children.indexOf(localCanvas!)).toBe(1);
+          expect(children.indexOf(target.content)).toBeGreaterThan(1);
+        }
+
+        // 4. Verify theme.css & LightningCSS minified rules for leaf-plate hosts (isolation: auto, overflow: visible, auto-z, static, plate z-index: -2)
+        const minified = new TextDecoder().decode(
+          lightningTransform({
+            filename: 'theme.css',
+            code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+            minify: true,
+          }).code
+        );
+        const leafHostRule = minified.match(/\[data-apogee-glass-host=leaf-plate\]\{[^}]+\}/)?.[0];
+        expect(leafHostRule).toBeDefined();
+        expect(leafHostRule!).toContain('isolation:auto!important');
+        expect(leafHostRule!).toContain('overflow:visible!important');
+        expect(leafHostRule!).toContain('backdrop-filter:none!important');
+        expect(minified).toMatch(/\[data-apogee-glass-host=leaf-plate\]\[data-apogee-leaf-host-static="1"\]\{position:relative!important\}/);
+        expect(minified).toMatch(/\[data-apogee-glass-host=leaf-plate\]\[data-apogee-leaf-host-auto-z="1"\]\{z-index:0!important\}/);
+        expect(minified).toMatch(/\[data-apogee-glass-plate="1"\]\{[^}]*z-index:-2/);
+
+        // 5. Dynamic Overview switch `single` -> `cards`: outer host cleans up plate + local canvas + auto-z; inner card attaches via leaf-plate + local-underlay
+        overviewPanel.setAttribute('data-layout', 'cards');
+        window.dispatchEvent(new Event('resize'));
+        raf!.flushAll();
+        engine.setPointLightCursor(1650, 120, true, true);
+
+        expect(overviewHost.getAttribute('data-apogee-glass-host')).toBeNull();
+        expect(overviewHost.getAttribute('data-apogee-leaf-host-auto-z')).toBeNull();
+        expect(overviewHost.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+        expect(overviewHost.querySelector(':scope > .sg-point-light-local')).toBeNull();
+
+        expect(overviewCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+        expect(overviewCard.getAttribute('data-apogee-leaf-host-auto-z')).toBe('1');
+        const cardPlate = overviewCard.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+        expect(cardPlate).not.toBeNull();
+        const cardLocal = cardPlate.nextElementSibling as HTMLCanvasElement | null;
+        expect(cardLocal?.classList.contains('sg-point-light-local')).toBe(true);
+        expect(cardLocal?.nextElementSibling).toBe(overviewCardTitle);
+
+        // 6. Closing DOM-child submenu removes its plate, host attrs & local canvas while keeping parent menu intact
+        effortSubmenu.removeAttribute('data-open');
+        effortSubmenu.setAttribute('data-closed', '');
+        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 0));
+        raf!.flushAll();
+        expect(effortSubmenu.querySelector('[data-apogee-glass-plate="1"]')).toBeNull();
+        expect(effortSubmenu.querySelector('.sg-point-light-local')).toBeNull();
+        expect(effortSubmenu.getAttribute('data-apogee-glass-host')).toBeNull();
+        expect(modelMenu.querySelector(':scope > [data-apogee-glass-plate="1"]')).not.toBeNull();
+
+        // 7. Disabling stage via onConfig tears down ALL plates, auto-z, root-underlay & local-underlay cleanly
+        const disabledCfg = makeDefaultConfig({ wallpaper: { enabled: false, source: { kind: 'none' } } });
+        h.setConfig(disabledCfg);
+        themeOpticsPlugin.onConfig?.(disabledCfg);
+        raf!.flushAll();
+        expect(document.querySelectorAll('[data-apogee-leaf-host-auto-z]')).toHaveLength(0);
+        expect(document.querySelectorAll('[data-apogee-leaf-host-static]')).toHaveLength(0);
+        expect(document.querySelectorAll('[data-apogee-glass-host]')).toHaveLength(0);
+        expect(document.querySelectorAll('[data-apogee-glass-plate]')).toHaveLength(0);
+        expect(document.querySelectorAll('.sg-point-light-local')).toHaveLength(0);
+        expect(document.querySelectorAll('.sg-point-light-root-dodge, .sg-point-light-root-overlay')).toHaveLength(0);
+        expect(document.querySelectorAll('.sg-point-light-dodge, .sg-point-light-overlay')).toHaveLength(0);
+
+        // Re-enable stage, re-light, then full abort() -> zero-residue teardown!
+        h.setConfig(cfg);
+        themeOpticsPlugin.onConfig?.(cfg);
+        raf!.flushAll();
+        engine.setPointLightCursor(600, 880, true, true);
+        expect(document.querySelectorAll('.sg-point-light-root-dodge, .sg-point-light-root-overlay')).toHaveLength(2);
+        expect(document.querySelectorAll('.sg-point-light-local').length).toBeGreaterThanOrEqual(1);
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+
+      themeAc.abort();
+      wpAc.abort();
+
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.querySelectorAll('[data-apogee-leaf-host-auto-z]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-leaf-host-static]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-host]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-plate]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-attached]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-role]')).toHaveLength(0);
+      expect(document.querySelectorAll('.sg-point-light-local')).toHaveLength(0);
+      expect(document.querySelectorAll('.sg-point-light-root-dodge, .sg-point-light-root-overlay')).toHaveLength(0);
+      expect(document.querySelectorAll('.sg-point-light-dodge, .sg-point-light-overlay')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('canvas')).toHaveLength(0);
+      expect(getImageDataCalls).toBe(0);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+    }
+  });
+
+  it('14. preserves Plane 1 root-underlay sibling order under reverse plugin mount order (theme-optics before wallpaper) & sidebar collapse, and handles position:relative/z-index:auto vs explicit z-index:0 leaf-plate hosts', () => {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+    const glByCanvas = new WeakMap<HTMLCanvasElement, WebGL2RenderingContext>();
+    const ctx2dByCanvas = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+    let getImageDataCalls = 0;
+
+    HTMLCanvasElement.prototype.getContext = vi.fn(function (this: HTMLCanvasElement, type: string) {
+      const canvas = this;
+      if (type === 'webgl2') {
+        if (ctx2dByCanvas.has(canvas)) return null;
+        const existing = glByCanvas.get(canvas);
+        if (existing) return existing;
+        const gl = {
+          canvas,
+          VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82,
+          ARRAY_BUFFER: 0x8892, STATIC_DRAW: 0x88e4, FLOAT: 0x1406, TEXTURE_2D: 0x0de1,
+          TEXTURE_MIN_FILTER: 0x2801, TEXTURE_MAG_FILTER: 0x2800, TEXTURE_WRAP_S: 0x2802, TEXTURE_WRAP_T: 0x2803,
+          LINEAR: 0x2601, REPEAT: 0x2901, CLAMP_TO_EDGE: 0x812f, UNPACK_ALIGNMENT: 0x0cf5,
+          RGBA: 0x1908, UNSIGNED_BYTE: 0x1401, TEXTURE0: 0x84c0, TEXTURE1: 0x84c1,
+          SCISSOR_TEST: 0x0c11, COLOR_BUFFER_BIT: 0x4000, BLEND: 0x0be2, ZERO: 0, ONE: 1,
+          ONE_MINUS_SRC_ALPHA: 0x0303, TRIANGLES: 0x0004, MAX_TEXTURE_SIZE: 0x0d33,
+          createShader: vi.fn(() => ({} as WebGLShader)), shaderSource: vi.fn(), compileShader: vi.fn(),
+          getShaderParameter: vi.fn(() => true), deleteShader: vi.fn(),
+          createProgram: vi.fn(() => ({} as WebGLProgram)), attachShader: vi.fn(), linkProgram: vi.fn(),
+          getProgramParameter: vi.fn(() => true), deleteProgram: vi.fn(),
+          createVertexArray: vi.fn(() => ({} as WebGLVertexArrayObject)), bindVertexArray: vi.fn(), deleteVertexArray: vi.fn(),
+          createBuffer: vi.fn(() => ({} as WebGLBuffer)), bindBuffer: vi.fn(), bufferData: vi.fn(), deleteBuffer: vi.fn(),
+          getAttribLocation: vi.fn(() => 0), enableVertexAttribArray: vi.fn(), vertexAttribPointer: vi.fn(),
+          createTexture: vi.fn(() => ({} as WebGLTexture)), bindTexture: vi.fn(), texParameteri: vi.fn(),
+          texImage2D: vi.fn(), deleteTexture: vi.fn(), pixelStorei: vi.fn(), activeTexture: vi.fn(),
+          getUniformLocation: vi.fn(() => ({} as WebGLUniformLocation)), useProgram: vi.fn(),
+          enable: vi.fn(), disable: vi.fn(), viewport: vi.fn(), scissor: vi.fn(), clearColor: vi.fn(),
+          clear: vi.fn(), blendFunc: vi.fn(), blendFuncSeparate: vi.fn(),
+          getParameter: vi.fn((p: number) => (p === 0x0d33 ? 4096 : 16)),
+          uniform1i: vi.fn(), uniform1f: vi.fn(), uniform2f: vi.fn(), uniform4f: vi.fn(),
+          uniform4fv: vi.fn(), uniform1fv: vi.fn(), drawArrays: vi.fn(),
+          getExtension: vi.fn(() => ({ loseContext: vi.fn() })),
+        } as unknown as WebGL2RenderingContext;
+        glByCanvas.set(canvas, gl);
+        return gl;
+      }
+      if (type === '2d') {
+        if (glByCanvas.has(canvas)) return null;
+        const existing = ctx2dByCanvas.get(canvas);
+        if (existing) return existing;
+        const makeGrad = () => ({ addColorStop: vi.fn() });
+        const ctx2d = {
+          canvas, globalAlpha: 1, globalCompositeOperation: 'source-over', fillStyle: '',
+          save: vi.fn(), restore: vi.fn(), clearRect: vi.fn(), fillRect: vi.fn(), fillText: vi.fn(),
+          drawImage: vi.fn(), createLinearGradient: vi.fn(makeGrad), createRadialGradient: vi.fn(makeGrad),
+          createImageData: vi.fn((w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(Math.max(0, w) * Math.max(0, h) * 4) })),
+          putImageData: vi.fn(),
+          getImageData: vi.fn(() => {
+            getImageDataCalls += 1;
+            throw new Error('getImageData forbidden');
+          }),
+        } as unknown as CanvasRenderingContext2D;
+        ctx2dByCanvas.set(canvas, ctx2d);
+        return ctx2d;
+      }
+      return null;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.toDataURL = vi.fn(() => 'data:image/png;base64,AA==');
+
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+      const rootEl = document.createElement('div');
+      rootEl.id = 'root';
+      dom.shell.remove();
+      rootEl.appendChild(dom.shell);
+      document.body.appendChild(rootEl);
+
+      // Host with position: relative + z-index: auto (must stamp auto-z="1", NOT static="1")
+      dom.composerCard.style.position = 'relative';
+      dom.composerCard.style.zIndex = 'auto';
+
+      // Host with position: relative + explicit numeric z-index: 0 (must stamp NEITHER static nor auto-z)
+      dom.bubble.style.position = 'relative';
+      dom.bubble.style.zIndex = '0';
+
+      // Nested user-message-bubble inside composerCard -> strictly refused by anti-nesting!
+      const bubbleInComposer = document.createElement('div');
+      bubbleInComposer.setAttribute('data-testid', 'user-message-bubble');
+      mockRect(bubbleInComposer, { top: 890, left: 500, width: 160, height: 32 });
+      dom.composerCard.appendChild(bubbleInComposer);
+
+      const origAttach = SoftGlassEngine.prototype.attachSurface;
+      vi.spyOn(SoftGlassEngine.prototype, 'attachSurface').mockImplementation(function (this: SoftGlassEngine, el, opts) {
+        if (el.id === REGION_A_GLASS_ID) {
+          Object.defineProperty(el, 'getBoundingClientRect', {
+            configurable: true,
+            value: () => {
+              const w = Number.parseFloat(el.style.width) || 0;
+              const h = Number.parseFloat(el.style.height) || 0;
+              return { top: 0, left: 0, width: w, height: h, right: w, bottom: h, x: 0, y: 0, toJSON: () => ({ top: 0, left: 0, width: w, height: h }) };
+            },
+          });
+        }
+        return origAttach.call(this, el, opts);
+      });
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const themeAc = trackAc();
+      const wpAc = trackAc();
+
+      // Reverse mount order: theme-optics mounts & renders BEFORE wallpaper mounts #apogee-bg-stage!
+      themeOpticsPlugin.mount(h.ctx, themeAc.signal);
+      raf!.flushAll();
+      const engine = getSharedSoftGlassEngine(document);
+      try {
+        engine.setPointLightCursor(260, 46, true, true);
+
+        // Now wallpaper mounts #apogee-bg-stage
+        wallpaperPlugin.mount(h.ctx, wpAc.signal);
+        raf!.flushAll();
+        engine.setPointLightCursor(265, 48, true, true);
+
+        const stage = document.getElementById(STAGE_ID)!;
+        const regionA = document.getElementById(REGION_A_GLASS_ID)!;
+        const rootDodge = document.querySelector<HTMLCanvasElement>('.sg-point-light-root-dodge')!;
+        const rootOverlay = document.querySelector<HTMLCanvasElement>('.sg-point-light-root-overlay')!;
+        expect(stage).not.toBeNull();
+        expect(regionA).not.toBeNull();
+        expect(rootDodge).not.toBeNull();
+        expect(rootOverlay).not.toBeNull();
+        expect(stage.nextElementSibling).toBe(regionA);
+        expect(regionA.nextElementSibling).toBe(rootDodge);
+        expect(rootDodge.nextElementSibling).toBe(rootOverlay);
+        expect(rootOverlay.nextElementSibling).toBe(rootEl);
+
+        // Collapse sidebar -> Plane 1 switches to topbar rect while staying root-underlay strictly before #root
+        dom.sheet.setAttribute('data-sidebar-closed', '');
+        mockRect(dom.sheet, { top: 0, left: 0, width: 1911, height: 1002 });
+        mockRect(dom.header, { top: 0, left: 0, width: 1911, height: 46 });
+        window.dispatchEvent(new Event('resize'));
+        raf!.flushAll();
+        engine.setPointLightCursor(400, 30, true, true);
+
+        expect(regionA.style.height).toBe('46px');
+        expect(document.querySelectorAll('.sg-point-light-overlay, .sg-point-light-dodge')).toHaveLength(0);
+        expect(regionA.nextElementSibling).toBe(rootDodge);
+        expect(rootDodge.nextElementSibling).toBe(rootOverlay);
+        expect(rootOverlay.nextElementSibling).toBe(rootEl);
+
+        // Position/z-index attribute precision
+        expect(dom.composerCard.getAttribute('data-apogee-leaf-host-static')).toBeNull();
+        expect(dom.composerCard.getAttribute('data-apogee-leaf-host-auto-z')).toBe('1');
+        expect(dom.bubble.getAttribute('data-apogee-leaf-host-static')).toBeNull();
+        expect(dom.bubble.getAttribute('data-apogee-leaf-host-auto-z')).toBeNull();
+
+        // Nested bubble inside composerCard strictly refused
+        expect(bubbleInComposer.getAttribute('data-apogee-glass-host')).toBeNull();
+        expect(bubbleInComposer.querySelector('[data-apogee-glass-plate="1"]')).toBeNull();
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+
+      themeAc.abort();
+      wpAc.abort();
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.querySelectorAll('[data-apogee-leaf-host-auto-z], [data-apogee-glass-host], [data-apogee-glass-plate], .sg-point-light-local, .sg-point-light-root-dodge, .sg-point-light-root-overlay')).toHaveLength(0);
+      expect(getImageDataCalls).toBe(0);
     } finally {
       HTMLCanvasElement.prototype.getContext = origGetContext;
       HTMLCanvasElement.prototype.toDataURL = origToDataURL;

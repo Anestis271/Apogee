@@ -10,6 +10,7 @@ import {
   type SoftGlassExcludeRect,
   type SoftGlassParams,
   type SoftGlassPointLightConfig,
+  type SoftGlassPointLightLayer,
   type SoftGlassPresetName,
   type SoftGlassRefractionMode,
   type SoftGlassShape,
@@ -71,6 +72,7 @@ interface ResolvedSurfaceOptions {
   refractionMode: SoftGlassRefractionMode;
   viewportCulling: boolean;
   pointLight: boolean;
+  pointLightLayer: SoftGlassPointLightLayer;
   excludeRects: SoftGlassExcludeRect[];
   applySquircleClip: boolean;
   skipFilterSdfClip: boolean;
@@ -506,6 +508,13 @@ function measureLocalElementSize(el: HTMLElement): { width: number; height: numb
     return { width: offW, height: offH };
   }
   const rect = el.getBoundingClientRect();
+  if (
+    (rect.width < 2 || rect.height < 2) &&
+    el.getAttribute('data-apogee-glass-plate') === '1' &&
+    el.parentElement
+  ) {
+    return measureLocalElementSize(el.parentElement);
+  }
   return {
     width: roundSubpixel(rect.width),
     height: roundSubpixel(rect.height),
@@ -582,6 +591,7 @@ export class SvgGlassFilterEngine {
       refractionMode: options?.refractionMode ?? 'gpu',
       viewportCulling: options?.viewportCulling ?? true,
       pointLight: options?.pointLight ?? true,
+      pointLightLayer: options?.pointLightLayer ?? 'overlay',
       excludeRects: options?.excludeRects
         ? options.excludeRects.map((r) => ({ ...r }))
         : [],
@@ -686,6 +696,9 @@ export class SvgGlassFilterEngine {
         }
         if (patch.pointLight !== undefined) {
           record.options.pointLight = patch.pointLight;
+        }
+        if (patch.pointLightLayer !== undefined) {
+          record.options.pointLightLayer = patch.pointLightLayer;
         }
         if (patch.excludeRects !== undefined) {
           record.options.excludeRects = patch.excludeRects.map((r) => ({ ...r }));
@@ -1447,6 +1460,7 @@ export class SvgGlassFilterEngine {
     this.pointLight.syncSurface({
       element: record.element,
       enabled: record.options.pointLight,
+      pointLightLayer: record.options.pointLightLayer,
       culledByViewport: record.culledByViewport,
       localWidth: width,
       localHeight: height,

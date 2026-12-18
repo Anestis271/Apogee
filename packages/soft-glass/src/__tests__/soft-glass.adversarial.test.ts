@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_POINT_LIGHT_CONFIG,
   DEFAULT_POINT_LIGHT_DODGE_Z_INDEX,
+  DEFAULT_POINT_LIGHT_LOCAL_UNDERLAY_Z_INDEX,
   DEFAULT_POINT_LIGHT_OVERLAY_Z_INDEX,
+  DEFAULT_POINT_LIGHT_ROOT_UNDERLAY_Z_INDEX,
   GlassPointLightEngine,
   SOFT_GLASS_BASE_OPTICS,
   POINT_LIGHT_PRESETS,
@@ -28,6 +30,7 @@ import {
   type ResolvedOpenEdges,
   type SdfMaskTileResult,
   type SoftGlassOpenEdges,
+  type SoftGlassPointLightLayer,
   type SoftGlassShape,
 } from '../index';
 
@@ -8565,7 +8568,9 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       expect(rgssBlock).toMatch(/localPos\s*-\s*dpx\s*\*\s*0\.125\s*-\s*dpy\s*\*\s*0\.375/);
       expect(rgssBlock).toMatch(/localPos\s*\+\s*dpx\s*\*\s*0\.375\s*-\s*dpy\s*\*\s*0\.125/);
       expect(rgssBlock).toMatch(/localPos\s*-\s*dpx\s*\*\s*0\.375\s*\+\s*dpy\s*\*\s*0\.125/);
-      expect(rgssBlock).toMatch(/\bif\s*\(\s*uRenderRole\s*==\s*0\s*\)\s*\{[\s\S]*evalOuterMicroHaloAt/);
+      expect(rgssBlock).toMatch(
+        /\bif\s*\(\s*uRenderRole\s*==\s*0(?:\s*\|\|\s*uRenderRole\s*==\s*3)?\s*\)\s*\{[\s\S]*evalOuterMicroHaloAt/
+      );
 
       // Ensure 4x RGSS sub-pixel taps (evalAnalyticalSignedDepth calls & 0.125/0.375 offsets) NEVER run outside that guard
       const mainWithoutRgss =
@@ -8590,7 +8595,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       // Role 1 (dodge) and Role 2 (occlusion) paths never leak outward micro-halo; rimEnergyOut is multiplied by rimDrive
       expect(mainBody).toMatch(/\bfloat\s+rimEnergyOut\s*=\s*rimOuterHalo\s*\*\s*rimDrive\s*;/);
       expect(mainBody).toMatch(
-        /\bif\s*\(\s*uShapeKind\s*!=\s*0\s*&&\s*uRenderRole\s*==\s*0\s*&&\s*depth\s*<\s*0\.0\s*\)\s*\{\s*rimOuterHalo\s*=\s*evalOuterMicroHaloAt\s*\(\s*depth\s*,\s*cleanMask\s*\)\s*\*\s*edgeMask\s*;\s*\}/
+        /\bif\s*\(\s*uShapeKind\s*!=\s*0\s*&&\s*(?:uRenderRole\s*==\s*0|\(\s*uRenderRole\s*==\s*0\s*\|\|\s*uRenderRole\s*==\s*3\s*\))\s*&&\s*depth\s*<\s*0\.0\s*\)\s*\{\s*rimOuterHalo\s*=\s*evalOuterMicroHaloAt\s*\(\s*depth\s*,\s*cleanMask\s*\)\s*\*\s*edgeMask\s*;\s*\}/
       );
       const role2Match = /\bif\s*\(\s*uRenderRole\s*==\s*2\s*\)\s*\{/.exec(mainBody);
       expect(role2Match).not.toBeNull();
@@ -9094,5 +9099,1410 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
         delete (window as unknown as Record<string, unknown>).devicePixelRatio;
       }
     }
+  });
+});
+
+interface UnderlayDrawRecord {
+  canvas: HTMLCanvasElement;
+  canvasWidth: number;
+  canvasHeight: number;
+  renderRole: number;
+  quadRect: [number, number, number, number];
+  quadPad: number;
+  viewportUniform: [number, number] | null;
+  glViewport: [number, number, number, number] | null;
+  scissor: [number, number, number, number] | null;
+  scissorEnabled: boolean;
+  shapeKind: number;
+  collimation: number;
+  openEdges: [number, number, number, number];
+  intensity: number;
+  blendFunc: [number, number] | null;
+  blendFuncSeparate: [number, number, number, number] | null;
+  hasNaNUniform: boolean;
+}
+
+interface UnderlayGraphicsRecorder {
+  webgl2Canvases: HTMLCanvasElement[];
+  context2dCanvases: HTMLCanvasElement[];
+  draws: UnderlayDrawRecord[];
+  clears: Array<{ canvas: HTMLCanvasElement; scissorEnabled: boolean; scissor: [number, number, number, number] | null }>;
+  blits2d: Array<{ dstCanvas: HTMLCanvasElement; src: unknown; args: unknown[] }>;
+  clearRects2d: Array<{ dstCanvas: HTMLCanvasElement; args: [number, number, number, number] }>;
+  fillRects2d: Array<{ dstCanvas: HTMLCanvasElement; args: [number, number, number, number] }>;
+  shaderSources: Array<{ canvas: HTMLCanvasElement; source: string }>;
+  texUploads: Array<{ canvas: HTMLCanvasElement; width: number; height: number }>;
+  createdTextures: number;
+  deletedTextures: number;
+  loseContextCalls: number;
+  getImageDataCalls: number;
+  restore(): void;
+}
+
+function installUnderlayGraphicsMock(options?: {
+  allowWebGL2?: boolean;
+  maxTextureSize?: number;
+}): UnderlayGraphicsRecorder {
+  const allowWebGL2 = options?.allowWebGL2 ?? true;
+  const maxTextureSize = options?.maxTextureSize ?? 4096;
+  const origGetContext = HTMLCanvasElement.prototype.getContext;
+  const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+
+  const glByCanvas = new WeakMap<HTMLCanvasElement, WebGL2RenderingContext>();
+  const ctx2dByCanvas = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+  let dataUrlSeq = 0;
+
+  const rec: UnderlayGraphicsRecorder = {
+    webgl2Canvases: [],
+    context2dCanvases: [],
+    draws: [],
+    clears: [],
+    blits2d: [],
+    clearRects2d: [],
+    fillRects2d: [],
+    shaderSources: [],
+    texUploads: [],
+    createdTextures: 0,
+    deletedTextures: 0,
+    loseContextCalls: 0,
+    getImageDataCalls: 0,
+    restore() {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+    },
+  };
+
+  const makeGradient = () => ({ addColorStop: vi.fn() });
+
+  HTMLCanvasElement.prototype.getContext = vi.fn(function (
+    this: HTMLCanvasElement,
+    type: string
+  ) {
+    const canvas = this;
+
+    if (type === 'webgl2') {
+      if (!allowWebGL2 || ctx2dByCanvas.has(canvas)) {
+        return null;
+      }
+      const existingGl = glByCanvas.get(canvas);
+      if (existingGl) {
+        return existingGl;
+      }
+
+      let currentShapeKind = 0;
+      let currentRenderRole = 0;
+      let currentCollimation = 0;
+      let currentQuadPad = 0;
+      let currentIntensity = 0;
+      let currentQuadRect: [number, number, number, number] = [0, 0, 0, 0];
+      let currentOpenEdges: [number, number, number, number] = [0, 0, 0, 0];
+      let currentViewportUniform: [number, number] | null = null;
+      let currentGlViewport: [number, number, number, number] | null = null;
+      let currentScissor: [number, number, number, number] | null = null;
+      let currentBlendFunc: [number, number] | null = null;
+      let currentBlendFuncSeparate: [number, number, number, number] | null = null;
+      let scissorEnabled = false;
+      let hasNaNUniform = false;
+      let nextUniformId = 1;
+      const uniformNames = new Map<object, string>();
+
+      const checkFinite = (...vals: number[]) => {
+        for (const v of vals) {
+          if (!Number.isFinite(v)) hasNaNUniform = true;
+        }
+      };
+
+      const makeUniformLoc = (name: string) => {
+        const tok = { id: nextUniformId++, name };
+        uniformNames.set(tok, name);
+        return tok as unknown as WebGLUniformLocation;
+      };
+
+      const gl = {
+        canvas,
+        VERTEX_SHADER: 0x8b31,
+        FRAGMENT_SHADER: 0x8b30,
+        COMPILE_STATUS: 0x8b81,
+        LINK_STATUS: 0x8b82,
+        ARRAY_BUFFER: 0x8892,
+        STATIC_DRAW: 0x88e4,
+        FLOAT: 0x1406,
+        TEXTURE_2D: 0x0de1,
+        TEXTURE_MIN_FILTER: 0x2801,
+        TEXTURE_MAG_FILTER: 0x2800,
+        TEXTURE_WRAP_S: 0x2802,
+        TEXTURE_WRAP_T: 0x2803,
+        LINEAR: 0x2601,
+        REPEAT: 0x2901,
+        CLAMP_TO_EDGE: 0x812f,
+        UNPACK_ALIGNMENT: 0x0cf5,
+        RGBA: 0x1908,
+        UNSIGNED_BYTE: 0x1401,
+        TEXTURE0: 0x84c0,
+        TEXTURE1: 0x84c1,
+        SCISSOR_TEST: 0x0c11,
+        COLOR_BUFFER_BIT: 0x4000,
+        BLEND: 0x0be2,
+        ZERO: 0,
+        ONE: 1,
+        SRC_ALPHA: 0x0302,
+        ONE_MINUS_SRC_ALPHA: 0x0303,
+        DST_ALPHA: 0x0304,
+        ONE_MINUS_DST_ALPHA: 0x0305,
+        FUNC_ADD: 0x8006,
+        TRIANGLES: 0x0004,
+        MAX_TEXTURE_SIZE: 0x0d33,
+        createShader: vi.fn(() => ({} as WebGLShader)),
+        shaderSource: vi.fn((_shader: WebGLShader, source: string) => {
+          rec.shaderSources.push({ canvas, source });
+        }),
+        compileShader: vi.fn(),
+        getShaderParameter: vi.fn(() => true),
+        getShaderInfoLog: vi.fn(() => ''),
+        deleteShader: vi.fn(),
+        createProgram: vi.fn(() => ({} as WebGLProgram)),
+        attachShader: vi.fn(),
+        linkProgram: vi.fn(),
+        getProgramParameter: vi.fn(() => true),
+        getProgramInfoLog: vi.fn(() => ''),
+        deleteProgram: vi.fn(),
+        createVertexArray: vi.fn(() => ({} as WebGLVertexArrayObject)),
+        bindVertexArray: vi.fn(),
+        deleteVertexArray: vi.fn(),
+        createBuffer: vi.fn(() => ({} as WebGLBuffer)),
+        bindBuffer: vi.fn(),
+        bufferData: vi.fn(),
+        deleteBuffer: vi.fn(),
+        getAttribLocation: vi.fn(() => 0),
+        enableVertexAttribArray: vi.fn(),
+        vertexAttribPointer: vi.fn(),
+        createTexture: vi.fn(() => {
+          rec.createdTextures += 1;
+          return {} as WebGLTexture;
+        }),
+        bindTexture: vi.fn(),
+        texParameteri: vi.fn(),
+        texImage2D: vi.fn((...args: unknown[]) => {
+          if (args.length >= 9 && typeof args[3] === 'number' && typeof args[4] === 'number') {
+            rec.texUploads.push({ canvas, width: args[3], height: args[4] });
+          } else if (args.length >= 6) {
+            const src = args[5] as { width?: number; height?: number } | null;
+            rec.texUploads.push({
+              canvas,
+              width: Number(src?.width ?? 0),
+              height: Number(src?.height ?? 0),
+            });
+          }
+        }),
+        deleteTexture: vi.fn((tex: WebGLTexture | null) => {
+          if (tex) rec.deletedTextures += 1;
+        }),
+        pixelStorei: vi.fn(),
+        activeTexture: vi.fn(),
+        getUniformLocation: vi.fn((_prog: WebGLProgram, name: string) => makeUniformLoc(name)),
+        useProgram: vi.fn(),
+        enable: vi.fn((cap: number) => {
+          if (cap === 0x0c11) scissorEnabled = true;
+        }),
+        disable: vi.fn((cap: number) => {
+          if (cap === 0x0c11) {
+            scissorEnabled = false;
+            currentScissor = null;
+          }
+        }),
+        viewport: vi.fn((x: number, y: number, w: number, h: number) => {
+          currentGlViewport = [x, y, w, h];
+        }),
+        scissor: vi.fn((x: number, y: number, w: number, h: number) => {
+          currentScissor = [x, y, w, h];
+        }),
+        clearColor: vi.fn(),
+        clear: vi.fn(() => {
+          rec.clears.push({
+            canvas,
+            scissorEnabled,
+            scissor: currentScissor ? [...currentScissor] : null,
+          });
+        }),
+        blendEquation: vi.fn(),
+        blendEquationSeparate: vi.fn(),
+        blendFunc: vi.fn((s: number, d: number) => {
+          currentBlendFunc = [s, d];
+          currentBlendFuncSeparate = null;
+        }),
+        blendFuncSeparate: vi.fn((sr: number, dr: number, sa: number, da: number) => {
+          currentBlendFuncSeparate = [sr, dr, sa, da];
+          currentBlendFunc = null;
+        }),
+        colorMask: vi.fn(),
+        depthMask: vi.fn(),
+        flush: vi.fn(),
+        finish: vi.fn(),
+        isContextLost: vi.fn(() => false),
+        getParameter: vi.fn((p: number) => (p === 0x0d33 ? maxTextureSize : 16)),
+        uniform1i: vi.fn((loc: WebGLUniformLocation | null, val: number) => {
+          checkFinite(val);
+          const name = loc ? uniformNames.get(loc) : undefined;
+          if (name === 'uShapeKind') currentShapeKind = val;
+          if (name === 'uRenderRole') currentRenderRole = val;
+        }),
+        uniform1f: vi.fn((loc: WebGLUniformLocation | null, val: number) => {
+          checkFinite(val);
+          const name = loc ? uniformNames.get(loc) : undefined;
+          if (name === 'uCollimation') currentCollimation = val;
+          if (name === 'uQuadPad') currentQuadPad = val;
+          if (name === 'uIntensity') currentIntensity = val;
+        }),
+        uniform2f: vi.fn((loc: WebGLUniformLocation | null, x: number, y: number) => {
+          checkFinite(x, y);
+          const name = loc ? uniformNames.get(loc) : undefined;
+          if (name === 'uViewport') currentViewportUniform = [x, y];
+        }),
+        uniform3f: vi.fn((_loc: WebGLUniformLocation | null, x: number, y: number, z: number) => {
+          checkFinite(x, y, z);
+        }),
+        uniform4f: vi.fn((loc: WebGLUniformLocation | null, x: number, y: number, z: number, w: number) => {
+          checkFinite(x, y, z, w);
+          const name = loc ? uniformNames.get(loc) : undefined;
+          if (name === 'uQuadRect') currentQuadRect = [x, y, z, w];
+          if (name === 'uOpenEdges') currentOpenEdges = [x, y, z, w];
+        }),
+        uniform4fv: vi.fn((_loc: WebGLUniformLocation | null, vals: ArrayLike<number>) => {
+          for (let i = 0; i < vals.length; i += 1) checkFinite(vals[i]);
+        }),
+        uniform1fv: vi.fn((_loc: WebGLUniformLocation | null, vals: ArrayLike<number>) => {
+          for (let i = 0; i < vals.length; i += 1) checkFinite(vals[i]);
+        }),
+        drawArrays: vi.fn(() => {
+          rec.draws.push({
+            canvas,
+            canvasWidth: canvas.width,
+            canvasHeight: canvas.height,
+            renderRole: currentRenderRole,
+            quadRect: [...currentQuadRect],
+            quadPad: currentQuadPad,
+            viewportUniform: currentViewportUniform ? [...currentViewportUniform] : null,
+            glViewport: currentGlViewport ? [...currentGlViewport] : null,
+            scissor: currentScissor ? [...currentScissor] : null,
+            scissorEnabled,
+            shapeKind: currentShapeKind,
+            collimation: currentCollimation,
+            openEdges: [...currentOpenEdges],
+            intensity: currentIntensity,
+            blendFunc: currentBlendFunc ? [...currentBlendFunc] : null,
+            blendFuncSeparate: currentBlendFuncSeparate ? [...currentBlendFuncSeparate] : null,
+            hasNaNUniform,
+          });
+          hasNaNUniform = false;
+        }),
+        getExtension: vi.fn(() => ({
+          loseContext: vi.fn(() => {
+            rec.loseContextCalls += 1;
+          }),
+        })),
+      } as unknown as WebGL2RenderingContext;
+
+      glByCanvas.set(canvas, gl);
+      rec.webgl2Canvases.push(canvas);
+      return gl;
+    }
+
+    if (type === '2d') {
+      if (glByCanvas.has(canvas)) {
+        return null;
+      }
+      const existing2d = ctx2dByCanvas.get(canvas);
+      if (existing2d) {
+        return existing2d;
+      }
+
+      const ctx2d = {
+        canvas,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        filter: 'none',
+        shadowBlur: 0,
+        shadowColor: 'transparent',
+        save: vi.fn(),
+        restore: vi.fn(),
+        setTransform: vi.fn(),
+        resetTransform: vi.fn(),
+        translate: vi.fn(),
+        scale: vi.fn(),
+        rotate: vi.fn(),
+        beginPath: vi.fn(),
+        closePath: vi.fn(),
+        moveTo: vi.fn(),
+        lineTo: vi.fn(),
+        arc: vi.fn(),
+        arcTo: vi.fn(),
+        quadraticCurveTo: vi.fn(),
+        bezierCurveTo: vi.fn(),
+        rect: vi.fn(),
+        roundRect: vi.fn(),
+        clip: vi.fn(),
+        fill: vi.fn(),
+        stroke: vi.fn(),
+        createLinearGradient: vi.fn(makeGradient),
+        createRadialGradient: vi.fn(makeGradient),
+        createConicGradient: vi.fn(makeGradient),
+        createImageData: vi.fn((w: number, h: number) => ({
+          width: w,
+          height: h,
+          data: new Uint8ClampedArray(Math.max(0, w) * Math.max(0, h) * 4),
+        })),
+        putImageData: vi.fn(),
+        drawImage: vi.fn((src: unknown, ...rest: unknown[]) => {
+          rec.blits2d.push({ dstCanvas: canvas, src, args: rest });
+        }),
+        clearRect: vi.fn((x: number, y: number, w: number, h: number) => {
+          rec.clearRects2d.push({ dstCanvas: canvas, args: [x, y, w, h] });
+        }),
+        fillRect: vi.fn((x: number, y: number, w: number, h: number) => {
+          rec.fillRects2d.push({ dstCanvas: canvas, args: [x, y, w, h] });
+        }),
+        strokeRect: vi.fn(),
+        getImageData: vi.fn(() => {
+          rec.getImageDataCalls += 1;
+          throw new Error('getImageData is strictly forbidden on renderer main thread');
+        }),
+      } as unknown as CanvasRenderingContext2D;
+
+      ctx2dByCanvas.set(canvas, ctx2d);
+      rec.context2dCanvases.push(canvas);
+      return ctx2d;
+    }
+
+    return null;
+  }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+  HTMLCanvasElement.prototype.toDataURL = vi.fn(function (this: HTMLCanvasElement) {
+    dataUrlSeq += 1;
+    return `data:image/png;base64,${btoa(`underlay-${dataUrlSeq}`)}`;
+  }) as unknown as typeof HTMLCanvasElement.prototype.toDataURL;
+
+  return rec;
+}
+
+describe('Adversarial: Under-Content Native-Stacking Point Light Architecture (root-underlay & local-underlay)', () => {
+  let gfx: UnderlayGraphicsRecorder | null = null;
+  const origDprDesc = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1440, 900);
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 });
+  });
+
+  afterEach(() => {
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    gfx?.restore();
+    gfx = null;
+    if (origDprDesc) {
+      Object.defineProperty(window, 'devicePixelRatio', origDprDesc);
+    } else {
+      delete (window as unknown as Record<string, unknown>).devicePixelRatio;
+    }
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it('enforces root-underlay contract: exact sibling anchoring after Plane 1 anchor at z-index -1, zero overlay canvases, setOverlayZIndex immunity, DOM-shift re-anchoring, and clean layer switching / teardown', () => {
+    expect(DEFAULT_POINT_LIGHT_ROOT_UNDERLAY_Z_INDEX).toBe(-1);
+    expect(DEFAULT_POINT_LIGHT_LOCAL_UNDERLAY_Z_INDEX).toBe(-1);
+
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true });
+
+    const stage = document.createElement('div');
+    stage.id = 'apogee-bg-stage';
+    const regionA = document.createElement('div');
+    regionA.id = 'apogee-region-a-glass';
+    regionA.style.position = 'fixed';
+    regionA.style.zIndex = '-1';
+    mockRect(regionA, { top: 0, left: 0, width: 1440, height: 900 });
+    const rootEl = document.createElement('div');
+    rootEl.id = 'root';
+    document.body.append(stage, regionA, rootEl);
+
+    const engine = createSoftGlassEngine(document);
+    try {
+      const layer: SoftGlassPointLightLayer = 'root-underlay';
+      const handle = engine.attachSurface(regionA, {
+        shape: {
+          kind: 'l-panel',
+          orientation: 'top-left',
+          armWidth: 260,
+          armHeight: 46,
+          innerCornerRadius: 12,
+          openEdges: { top: true, right: true, bottom: true, left: true },
+        },
+        params: { cornerRadius: 0, squircleExponent: 2.0 },
+        skipFilterSdfClip: true,
+        viewportCulling: false,
+        pointLightLayer: layer,
+      });
+
+      engine.setPointLightCursor(260, 46, true, true);
+
+      // ZERO top-level overlay canvases when no 'overlay' surface exists
+      expect(document.querySelectorAll('.sg-point-light-overlay, .sg-point-light-dodge')).toHaveLength(0);
+      for (const c of Array.from(document.querySelectorAll<HTMLCanvasElement>('canvas'))) {
+        expect(Number(c.style.zIndex)).toBeLessThan(DEFAULT_POINT_LIGHT_DODGE_Z_INDEX);
+      }
+
+      // Exact sibling ordering: #apogee-bg-stage -> #apogee-region-a-glass -> root-dodge -> root-overlay -> #root
+      const rootDodge = document.querySelector<HTMLCanvasElement>('canvas.sg-point-light-root-dodge');
+      const rootOverlay = document.querySelector<HTMLCanvasElement>('canvas.sg-point-light-root-overlay');
+      expect(rootDodge).not.toBeNull();
+      expect(rootOverlay).not.toBeNull();
+      expect(regionA.nextElementSibling).toBe(rootDodge);
+      expect(rootDodge!.nextElementSibling).toBe(rootOverlay);
+      expect(rootOverlay!.nextElementSibling).toBe(rootEl);
+
+      expect(rootDodge!.style.zIndex).toBe('-1');
+      expect(rootDodge!.style.mixBlendMode).toBe('color-dodge');
+      expect(rootDodge!.style.pointerEvents).toBe('none');
+      expect(rootDodge!.getAttribute('data-apogee-owned')).toBe('1');
+
+      expect(rootOverlay!.style.zIndex).toBe('-1');
+      expect(['', 'normal']).toContain(rootOverlay!.style.mixBlendMode);
+      expect(rootOverlay!.style.pointerEvents).toBe('none');
+      expect(rootOverlay!.getAttribute('data-apogee-owned')).toBe('1');
+
+      // setOverlayZIndex MUST NOT alter root-underlay z-index (-1)
+      engine.setPointLightZIndex(2147483500, 2147483499);
+      engine.setPointLightCursor(270, 52, true, true);
+      expect(rootDodge!.style.zIndex).toBe('-1');
+      expect(rootOverlay!.style.zIndex).toBe('-1');
+
+      // DOM order shift: intruder inserted between regionA and root-dodge -> must re-anchor right after regionA
+      const intruder = document.createElement('div');
+      intruder.id = 'host-intruder';
+      document.body.insertBefore(intruder, rootDodge);
+      expect(regionA.nextElementSibling).toBe(intruder);
+
+      engine.notifySurfaceOrderChanged();
+      engine.setPointLightCursor(264, 48, true, true);
+      expect(regionA.nextElementSibling).toBe(rootDodge);
+      expect(rootDodge!.nextElementSibling).toBe(rootOverlay);
+      expect(rootOverlay!.nextElementSibling).toBe(intruder);
+
+      // Anchor moved before stage -> root canvases follow anchor to its new sibling position
+      document.body.insertBefore(regionA, stage);
+      engine.notifySurfaceOrderChanged();
+      engine.setPointLightCursor(262, 47, true, true);
+      expect(regionA.nextElementSibling).toBe(rootDodge);
+      expect(rootDodge!.nextElementSibling).toBe(rootOverlay);
+      expect(rootOverlay!.nextElementSibling).toBe(stage);
+
+      // Layer switch: root-underlay -> local-underlay disposes & removes root canvases cleanly
+      const loseBeforeSwitch = gfx.loseContextCalls;
+      handle.setOptions({ pointLightLayer: 'local-underlay' });
+      engine.setPointLightCursor(262, 47, true, true);
+      expect(document.querySelectorAll('.sg-point-light-root-dodge, .sg-point-light-root-overlay')).toHaveLength(0);
+      expect(document.querySelectorAll('.sg-point-light-dodge, .sg-point-light-overlay')).toHaveLength(0);
+      expect(gfx.loseContextCalls).toBeGreaterThanOrEqual(loseBeforeSwitch + 2);
+      expect(regionA.nextElementSibling?.classList.contains('sg-point-light-local')).toBe(true);
+
+      // Switch back: local-underlay -> root-underlay removes local canvas and re-mounts root-underlay right after anchor
+      handle.setOptions({ pointLightLayer: 'root-underlay' });
+      engine.setPointLightCursor(262, 47, true, true);
+      expect(document.querySelectorAll('.sg-point-light-local')).toHaveLength(0);
+      expect(document.querySelectorAll('.sg-point-light-dodge, .sg-point-light-overlay')).toHaveLength(0);
+      const rootDodge2 = document.querySelector<HTMLCanvasElement>('canvas.sg-point-light-root-dodge');
+      const rootOverlay2 = document.querySelector<HTMLCanvasElement>('canvas.sg-point-light-root-overlay');
+      expect(rootDodge2).not.toBeNull();
+      expect(rootOverlay2).not.toBeNull();
+      expect(regionA.nextElementSibling).toBe(rootDodge2);
+      expect(rootDodge2!.nextElementSibling).toBe(rootOverlay2);
+      expect(rootDodge2!.style.zIndex).toBe('-1');
+      expect(rootOverlay2!.style.zIndex).toBe('-1');
+
+      // Detaching last root-underlay surface disposes & removes root canvases cleanly
+      const loseBeforeDetach = gfx.loseContextCalls;
+      handle.dispose();
+      expect(document.querySelectorAll('.sg-point-light-root-dodge, .sg-point-light-root-overlay')).toHaveLength(0);
+      expect(document.querySelectorAll('canvas')).toHaveLength(0);
+      expect(gfx.loseContextCalls).toBeGreaterThanOrEqual(loseBeforeDetach + 2);
+      expect(gfx.getImageDataCalls).toBe(0);
+    } finally {
+      engine.dispose();
+    }
+    expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+  });
+
+  it('disposes top-level overlay canvases (z-index 2147483009/2147483010) when the last overlay surface switches to root-underlay/local-underlay or detaches while underlay surfaces remain', () => {
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true });
+
+    const regionA = document.createElement('div');
+    regionA.id = 'apogee-region-a-glass';
+    mockRect(regionA, { top: 0, left: 0, width: 1440, height: 900 });
+    const card = document.createElement('div');
+    mockRect(card, { top: 200, left: 200, width: 240, height: 100 });
+    document.body.append(regionA, card);
+
+    const engine = createSoftGlassEngine(document);
+    try {
+      const regionHandle = engine.attachSurface(regionA, {
+        shape: { kind: 'rect' },
+        params: { cornerRadius: 0, squircleExponent: 2.0 },
+        viewportCulling: false,
+        pointLightLayer: 'overlay',
+      });
+      engine.setPointLightCursor(260, 220, true, true);
+      expect(document.querySelectorAll('.sg-point-light-dodge, .sg-point-light-overlay')).toHaveLength(2);
+
+      // Switching the sole overlay surface to root-underlay MUST dispose & remove top-level overlay canvases
+      regionHandle.setOptions({ pointLightLayer: 'root-underlay' });
+      engine.setPointLightCursor(260, 220, true, true);
+      expect(
+        document.querySelectorAll('.sg-point-light-dodge, .sg-point-light-overlay'),
+        'overlay canvases must be removed when 0 overlay surfaces remain after layer switch'
+      ).toHaveLength(0);
+
+      // Attaching a temporary overlay surface alongside a root-underlay surface, then detaching it,
+      // MUST also remove top-level overlay canvases while preserving root-underlay
+      const overlayHandle = engine.attachSurface(card, {
+        shape: { kind: 'rect' },
+        params: { cornerRadius: 12, squircleExponent: 2.0 },
+        viewportCulling: false,
+        pointLightLayer: 'overlay',
+      });
+      engine.setPointLightCursor(260, 220, true, true);
+      expect(document.querySelectorAll('.sg-point-light-dodge, .sg-point-light-overlay')).toHaveLength(2);
+
+      overlayHandle.dispose();
+      engine.setPointLightCursor(260, 220, true, true);
+      expect(
+        document.querySelectorAll('.sg-point-light-dodge, .sg-point-light-overlay'),
+        'overlay canvases must be removed when last overlay surface detaches'
+      ).toHaveLength(0);
+      expect(document.querySelectorAll('.sg-point-light-root-dodge, .sg-point-light-root-overlay')).toHaveLength(2);
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it('root-underlay degrades cleanly to Canvas2D anchored immediately after the surface at z-index -1 when WebGL2 fails', () => {
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: false });
+
+    const stage = document.createElement('div');
+    stage.id = 'apogee-bg-stage';
+    const regionA = document.createElement('div');
+    regionA.id = 'apogee-region-a-glass';
+    mockRect(regionA, { top: 0, left: 0, width: 1440, height: 900 });
+    const rootEl = document.createElement('div');
+    rootEl.id = 'root';
+    document.body.append(stage, regionA, rootEl);
+
+    const engine = createSoftGlassEngine(document);
+    try {
+      const handle = engine.attachSurface(regionA, {
+        shape: {
+          kind: 'l-panel',
+          orientation: 'top-left',
+          armWidth: 260,
+          armHeight: 46,
+          innerCornerRadius: 12,
+          openEdges: { top: true, right: true, bottom: true, left: true },
+        },
+        params: { cornerRadius: 0, squircleExponent: 2.0 },
+        skipFilterSdfClip: true,
+        viewportCulling: false,
+        pointLightLayer: 'root-underlay',
+      });
+
+      expect(() => engine.setPointLightCursor(260, 46, true, true)).not.toThrow();
+      expect(engine.getPointLightStats().backend).toBe('canvas2d');
+
+      const canvases = Array.from(document.body.querySelectorAll<HTMLCanvasElement>('canvas'));
+      expect(canvases.length).toBeGreaterThanOrEqual(1);
+      // Anchored right after regionA and strictly before #root
+      expect(regionA.nextElementSibling).toBe(canvases[0]);
+      expect(canvases[canvases.length - 1].nextElementSibling).toBe(rootEl);
+
+      for (const c of canvases) {
+        expect(c.style.zIndex).toBe('-1');
+        expect(c.getAttribute('data-apogee-owned')).toBe('1');
+        expect(c.style.pointerEvents).toBe('none');
+      }
+      // Never mounts top-level overlay at 2147483009/2147483010
+      expect(document.querySelectorAll('.sg-point-light-overlay, .sg-point-light-dodge')).toHaveLength(0);
+
+      // setOverlayZIndex still ignored on Canvas2D root-underlay
+      engine.setPointLightZIndex(2147483600, 2147483599);
+      engine.setPointLightCursor(265, 50, true, true);
+      for (const c of canvases) {
+        expect(c.style.zIndex).toBe('-1');
+      }
+
+      // Detaching removes Canvas2D root-underlay cleanly
+      handle.dispose();
+      expect(document.querySelectorAll('canvas')).toHaveLength(0);
+
+      // Local-underlay also degrades cleanly to Canvas2D when WebGL2 fails (no throw, sibling at z-index -1, normal blend)
+      const localHost = document.createElement('div');
+      const localPlate = document.createElement('div');
+      localPlate.setAttribute('data-apogee-glass-plate', '1');
+      mockRect(localPlate, { top: 200, left: 200, width: 220, height: 80 });
+      const localContent = document.createElement('span');
+      localHost.append(localPlate, localContent);
+      document.body.appendChild(localHost);
+
+      const localHandle = engine.attachSurface(localPlate, {
+        preset: 'ide-dark-card',
+        params: { cornerRadius: 12, squircleExponent: 2.0 },
+        viewportCulling: false,
+        pointLightLayer: 'local-underlay',
+      });
+      expect(() => engine.setPointLightCursor(260, 240, true, true)).not.toThrow();
+      const localCanvas = localPlate.nextElementSibling as HTMLCanvasElement | null;
+      expect(localCanvas).not.toBeNull();
+      expect(localCanvas!.classList.contains('sg-point-light-local')).toBe(true);
+      expect(localCanvas!.style.zIndex).toBe('-1');
+      expect(['', 'normal']).toContain(localCanvas!.style.mixBlendMode);
+      expect(localCanvas!.nextElementSibling).toBe(localContent);
+      expect(document.querySelectorAll('.sg-point-light-overlay, .sg-point-light-dodge')).toHaveLength(0);
+
+      // Out-of-range in Canvas2D fallback mode also immediately hides local canvas
+      engine.setPointLightCursor(1350, 850, true, true);
+      expect(localCanvas!.style.display).toBe('none');
+
+      localHandle.dispose();
+      expect(document.querySelectorAll('canvas')).toHaveLength(0);
+      expect(gfx.getImageDataCalls).toBe(0);
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it('enforces local-underlay contract: single shared detached offscreen WebGL2 renderer across 12 Light DOM & ShadowRoot surfaces, uRenderRole=3, sibling placement with normal blend, and re-anchoring', () => {
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true });
+
+    const engine = createSoftGlassEngine(document);
+    const surfaces: Array<{
+      label: string;
+      parent: Element;
+      plate: HTMLElement;
+      content: HTMLElement;
+      cx: number;
+      cy: number;
+    }> = [];
+
+    try {
+      // 10 Light DOM leaf-plate hosts arranged in a compact reachable grid
+      for (let i = 0; i < 10; i += 1) {
+        const host = document.createElement('div');
+        host.style.position = 'relative';
+        host.style.zIndex = '0';
+        const plate = document.createElement('div');
+        plate.setAttribute('data-apogee-glass-plate', '1');
+        const left = 60 + (i % 5) * 180;
+        const top = 60 + Math.floor(i / 5) * 120;
+        mockRect(plate, { top, left, width: 150, height: 80 });
+        const content = document.createElement('span');
+        content.textContent = `item-${i}`;
+        host.append(plate, content);
+        document.body.appendChild(host);
+
+        engine.attachSurface(plate, {
+          preset: 'ide-dark-card',
+          params: { cornerRadius: 12, squircleExponent: 2.0 },
+          viewportCulling: false,
+          pointLightLayer: 'local-underlay',
+          label: `light-${i}`,
+        });
+        surfaces.push({ label: `light-${i}`, parent: host, plate, content, cx: left + 75, cy: top + 40 });
+      }
+
+      // 2 distinct ShadowRoot leaf-plate hosts (simulating Console Rail + second Shadow widget)
+      const shadowRoots: ShadowRoot[] = [];
+      for (let s = 0; s < 2; s += 1) {
+        const srHost = document.createElement('div');
+        const sr = srHost.attachShadow({ mode: 'open' });
+        shadowRoots.push(sr);
+        const rail = document.createElement('aside');
+        const plate = document.createElement('div');
+        plate.setAttribute('data-apogee-glass-plate', '1');
+        const left = 1000 + s * 200;
+        const top = 80;
+        mockRect(plate, { top, left, width: 170, height: 220 });
+        const inner = document.createElement('div');
+        inner.className = 'ap-rail-inner';
+        rail.append(plate, inner);
+        sr.appendChild(rail);
+        document.body.appendChild(srHost);
+
+        engine.attachSurface(plate, {
+          preset: 'ide-dark-card',
+          params: { cornerRadius: 12, squircleExponent: 2.0 },
+          viewportCulling: false,
+          pointLightLayer: 'local-underlay',
+          label: `shadow-${s}`,
+        });
+        surfaces.push({ label: `shadow-${s}`, parent: rail, plate, content: inner, cx: left + 85, cy: top + 110 });
+      }
+
+      // Sweep cursor so every single one of the 12 surfaces gets lit at least once
+      for (const pos of [
+        [240, 120],
+        [720, 180],
+        [1180, 190],
+      ] as const) {
+        engine.setPointLightCursor(pos[0], pos[1], true, true);
+      }
+
+      // CRITICAL INVARIANT 1: EXACTLY ONE shared WebGL2 context created across ALL 12 surfaces,
+      // and its offscreen canvas is NEVER mounted in the DOM!
+      expect(gfx.webgl2Canvases).toHaveLength(1);
+      const sharedOffscreenGlCanvas = gfx.webgl2Canvases[0];
+      expect(sharedOffscreenGlCanvas.isConnected).toBe(false);
+      expect(document.contains(sharedOffscreenGlCanvas)).toBe(false);
+      for (const sr of shadowRoots) {
+        expect(sr.contains(sharedOffscreenGlCanvas)).toBe(false);
+      }
+
+      // CRITICAL INVARIANT 2: ZERO overlay or root-underlay canvases mounted anywhere
+      expect(
+        document.querySelectorAll(
+          '.sg-point-light-overlay, .sg-point-light-dodge, .sg-point-light-root-dodge, .sg-point-light-root-overlay'
+        )
+      ).toHaveLength(0);
+
+      // CRITICAL INVARIANT 3: Every surface (10 Light DOM + 2 ShadowRoot) has its own sibling
+      // <canvas class="sg-point-light-local" data-apogee-owned="1" data-apogee-glass-light="1">
+      // right after plate and strictly before content, at z-index: -1 with NO non-normal mix-blend-mode!
+      for (const surf of surfaces) {
+        const localCanvas = surf.plate.nextElementSibling as HTMLCanvasElement | null;
+        expect(localCanvas, `${surf.label} missing local canvas sibling`).not.toBeNull();
+        expect(localCanvas!.tagName).toBe('CANVAS');
+        expect(localCanvas!.classList.contains('sg-point-light-local')).toBe(true);
+        expect(localCanvas!.getAttribute('data-apogee-owned')).toBe('1');
+        expect(localCanvas!.getAttribute('data-apogee-glass-light')).toBe('1');
+        expect(localCanvas!.style.zIndex).toBe('-1');
+        expect(localCanvas!.style.pointerEvents).toBe('none');
+        expect(['', 'normal']).toContain(localCanvas!.style.mixBlendMode);
+        expect(localCanvas!.style.mixBlendMode).not.toBe('color-dodge');
+        expect(localCanvas!.style.mixBlendMode).not.toBe('screen');
+        expect(localCanvas!.nextElementSibling).toBe(surf.content);
+        expect(localCanvas!.getRootNode()).toBe(surf.plate.getRootNode());
+      }
+
+      // CRITICAL INVARIANT 4: All WebGL2 draws ran on the single detached offscreen canvas with uRenderRole === 3
+      // and uQuadPad === 6, and blitted GPU-to-GPU via drawImage(sharedOffscreenGlCanvas, ...) with 0 getImageData!
+      expect(gfx.draws.length).toBeGreaterThanOrEqual(12);
+      for (const draw of gfx.draws) {
+        expect(draw.canvas).toBe(sharedOffscreenGlCanvas);
+        expect(draw.renderRole).toBe(3);
+        expect(draw.quadPad).toBe(6);
+        expect(draw.hasNaNUniform).toBe(false);
+      }
+      expect(gfx.blits2d.length).toBeGreaterThanOrEqual(12);
+      for (const blit of gfx.blits2d) {
+        expect(blit.src).toBe(sharedOffscreenGlCanvas);
+        expect(blit.dstCanvas.classList.contains('sg-point-light-local')).toBe(true);
+      }
+      // Offscreen GL buffer must be cleared before each local surface draw (no cross-surface bleed!)
+      const offscreenClears = gfx.clears.filter((c) => c.canvas === sharedOffscreenGlCanvas);
+      expect(offscreenClears.length).toBeGreaterThanOrEqual(gfx.draws.length);
+
+      // Re-anchoring check: intruder inserted between ShadowRoot plate & localCanvas -> re-anchors cleanly
+      const srSurf = surfaces[10];
+      const srLocalCanvas = srSurf.plate.nextElementSibling as HTMLCanvasElement;
+      const srIntruder = document.createElement('span');
+      srSurf.parent.insertBefore(srIntruder, srLocalCanvas);
+      expect(srSurf.plate.nextElementSibling).toBe(srIntruder);
+
+      engine.notifySurfaceOrderChanged();
+      engine.setPointLightCursor(srSurf.cx, srSurf.cy, true, true);
+      expect(srSurf.plate.nextElementSibling).toBe(srLocalCanvas);
+      expect(srLocalCanvas.nextElementSibling).toBe(srIntruder);
+      expect(gfx.getImageDataCalls).toBe(0);
+    } finally {
+      engine.dispose();
+    }
+
+    // Zero residue across Light DOM and both ShadowRoots + offscreen GL context lost
+    expect(document.querySelectorAll('.sg-point-light-local, [data-apogee-owned="1"]')).toHaveLength(0);
+    for (const surf of surfaces) {
+      expect(surf.parent.querySelectorAll('.sg-point-light-local, [data-apogee-owned="1"]')).toHaveLength(0);
+    }
+    expect(gfx.loseContextCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it('immediately clears & hides local-underlay canvases when out-of-range, offscreen-culled, opacity:0, suspended, disabled, or cursor-left-viewport, and leaves zero residue on switch/detach/dispose', () => {
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true });
+
+    const makeHostPlate = (rect: { top: number; left: number; width: number; height: number }) => {
+      const host = document.createElement('div');
+      const plate = document.createElement('div');
+      plate.setAttribute('data-apogee-glass-plate', '1');
+      mockRect(plate, rect);
+      const body = document.createElement('div');
+      host.append(plate, body);
+      document.body.appendChild(host);
+      return { host, plate, body };
+    };
+
+    const near = makeHostPlate({ top: 100, left: 100, width: 180, height: 80 });
+    const far = makeHostPlate({ top: 750, left: 1200, width: 180, height: 80 });
+    const zeroOpacity = makeHostPlate({ top: 110, left: 110, width: 180, height: 80 });
+    zeroOpacity.plate.style.opacity = '0';
+    const parentZeroOpacity = makeHostPlate({ top: 120, left: 120, width: 180, height: 80 });
+    parentZeroOpacity.host.style.opacity = '0';
+    const culled = makeHostPlate({ top: 105, left: 105, width: 180, height: 80 });
+
+    const pl = new GlassPointLightEngine(document);
+    try {
+      const syncLocal = (el: HTMLElement, rect: { width: number; height: number }, opts?: { enabled?: boolean; culled?: boolean; layer?: SoftGlassPointLightLayer }) => {
+        pl.syncSurface({
+          element: el,
+          enabled: opts?.enabled ?? true,
+          pointLightLayer: opts?.layer ?? 'local-underlay',
+          culledByViewport: opts?.culled ?? false,
+          localWidth: rect.width,
+          localHeight: rect.height,
+          quantizedWidth: rect.width,
+          quantizedHeight: rect.height,
+          cornerRadius: 12,
+          squircleExponent: 2.0,
+          bevelWidth: 24,
+          shape: { kind: 'rect' },
+        });
+      };
+
+      syncLocal(near.plate, { width: 180, height: 80 });
+      syncLocal(far.plate, { width: 180, height: 80 });
+      syncLocal(zeroOpacity.plate, { width: 180, height: 80 });
+      syncLocal(parentZeroOpacity.plate, { width: 180, height: 80 });
+      syncLocal(culled.plate, { width: 180, height: 80 }, { culled: true });
+
+      // Frame 1: cursor over `near` -> ONLY `near` should be lit and visible!
+      gfx.draws.length = 0;
+      pl.setCursor(180, 140, true, true);
+
+      const nearCanvas = near.host.querySelector<HTMLCanvasElement>('.sg-point-light-local');
+      expect(nearCanvas).not.toBeNull();
+      expect(nearCanvas!.style.display).not.toBe('none');
+      expect(gfx.draws).toHaveLength(1);
+      expect(gfx.draws[0].renderRole).toBe(3);
+
+      // Unlit / out-of-range / opacity:0 / parent opacity:0 / culled surfaces never created (or hidden)
+      for (const [name, host] of [
+        ['far', far.host],
+        ['zeroOpacity', zeroOpacity.host],
+        ['parentZeroOpacity', parentZeroOpacity.host],
+        ['culled', culled.host],
+      ] as const) {
+        const c = host.querySelector<HTMLCanvasElement>('.sg-point-light-local');
+        if (c) {
+          expect(c.style.display, `${name} must remain hidden`).toBe('none');
+        }
+      }
+
+      // Frame 2: cursor moves far away to `far` -> `near` immediately clears & hides, `far` lights up!
+      gfx.clearRects2d.length = 0;
+      pl.setCursor(1280, 790, true, true);
+      expect(nearCanvas!.style.display).toBe('none');
+      expect(gfx.clearRects2d.some((cr) => cr.dstCanvas === nearCanvas)).toBe(true);
+
+      const farCanvas = far.host.querySelector<HTMLCanvasElement>('.sg-point-light-local');
+      expect(farCanvas).not.toBeNull();
+      expect(farCanvas!.style.display).not.toBe('none');
+
+      // Frame 3: cursor leaves viewport -> `far` immediately clears & hides!
+      gfx.clearRects2d.length = 0;
+      pl.setCursor(1280, 790, false, true);
+      expect(farCanvas!.style.display).toBe('none');
+      expect(gfx.clearRects2d.some((cr) => cr.dstCanvas === farCanvas)).toBe(true);
+
+      // Frame 4: re-enter viewport -> visible, then setSuspended(true) -> immediately clears & hides!
+      pl.setCursor(1280, 790, true, true);
+      expect(farCanvas!.style.display).not.toBe('none');
+      gfx.clearRects2d.length = 0;
+      pl.setSuspended(true);
+      expect(farCanvas!.style.display).toBe('none');
+      expect(gfx.clearRects2d.some((cr) => cr.dstCanvas === farCanvas)).toBe(true);
+
+      // Resume -> re-lights cleanly
+      pl.setSuspended(false);
+      pl.setCursor(1280, 790, true, true);
+      expect(farCanvas!.style.display).not.toBe('none');
+
+      // Dynamic opacity: 0 on previously lit surface -> notifyPositionChanged refreshes opacity & immediately clears/hides
+      gfx.clearRects2d.length = 0;
+      far.plate.style.opacity = '0';
+      pl.notifyPositionChanged(far.plate);
+      pl.setCursor(1281, 790, true, true);
+      expect(farCanvas!.style.display).toBe('none');
+      expect(gfx.clearRects2d.some((cr) => cr.dstCanvas === farCanvas)).toBe(true);
+
+      // Restore opacity -> re-lights, then disabling pointLight (`enabled: false`) clears & hides/removes
+      far.plate.style.opacity = '1';
+      pl.notifyPositionChanged(far.plate);
+      pl.setCursor(1282, 790, true, true);
+      expect(farCanvas!.style.display).not.toBe('none');
+      syncLocal(far.plate, { width: 180, height: 80 }, { enabled: false });
+      pl.setCursor(1283, 790, true, true);
+      const farAfterDisable = far.host.querySelector<HTMLCanvasElement>('.sg-point-light-local');
+      if (farAfterDisable) {
+        expect(farAfterDisable.style.display).toBe('none');
+      }
+
+      // Layer switch: re-light `near`, then switch `near` from 'local-underlay' -> 'root-underlay'
+      pl.setCursor(180, 140, true, true);
+      expect(near.host.querySelector('.sg-point-light-local')).not.toBeNull();
+      syncLocal(near.plate, { width: 180, height: 80 }, { layer: 'root-underlay' });
+      expect(near.host.querySelector('.sg-point-light-local')).toBeNull();
+
+      // Switch back to local-underlay & detachSurface -> immediately removes sibling canvas
+      syncLocal(near.plate, { width: 180, height: 80 }, { layer: 'local-underlay' });
+      pl.setCursor(180, 140, true, true);
+      expect(near.host.querySelector('.sg-point-light-local')).not.toBeNull();
+
+      // Abrupt DOM removal without prior detachSurface must not throw and clears/hides local canvas cleanly
+      near.plate.remove();
+      expect(() => pl.setCursor(181, 140, true, true)).not.toThrow();
+      const orphanCanvas = near.host.querySelector<HTMLCanvasElement>('.sg-point-light-local');
+      if (orphanCanvas) {
+        expect(orphanCanvas.style.display).toBe('none');
+      }
+      pl.detachSurface(near.plate);
+      expect(near.host.querySelector('.sg-point-light-local')).toBeNull();
+
+      // Completely scroll-clipped local-underlay surface inside overflow:auto ancestor must not draw & must hide
+      const scrollWrap = document.createElement('div');
+      scrollWrap.style.overflow = 'auto';
+      mockRect(scrollWrap, { top: 400, left: 400, width: 300, height: 200 });
+      const clippedHost = document.createElement('div');
+      const clippedPlate = document.createElement('div');
+      clippedPlate.setAttribute('data-apogee-glass-plate', '1');
+      // Initially visible inside scrollWrap
+      mockRect(clippedPlate, { top: 450, left: 450, width: 150, height: 60 });
+      clippedHost.appendChild(clippedPlate);
+      scrollWrap.appendChild(clippedHost);
+      document.body.appendChild(scrollWrap);
+
+      syncLocal(clippedPlate, { width: 150, height: 60 });
+      pl.setCursor(500, 480, true, true);
+      const clippedCanvas = clippedHost.querySelector<HTMLCanvasElement>('.sg-point-light-local');
+      expect(clippedCanvas).not.toBeNull();
+      expect(clippedCanvas!.style.display).not.toBe('none');
+
+      // Scroll completely above scrollWrap viewport (bottom = 390 < scrollWrap.top = 400)
+      mockRect(clippedPlate, { top: 330, left: 450, width: 150, height: 60 });
+      pl.notifyPositionChanged(clippedPlate);
+      pl.setCursor(500, 380, true, true);
+      expect(clippedCanvas!.style.display).toBe('none');
+      pl.detachSurface(clippedPlate);
+      expect(clippedHost.querySelector('.sg-point-light-local')).toBeNull();
+    } finally {
+      pl.dispose();
+      pl.dispose(); // idempotent double-dispose must never throw
+    }
+
+    // Zero residue & post-dispose event immunity
+    expect(document.querySelectorAll('.sg-point-light-local, canvas, [data-apogee-owned="1"]')).toHaveLength(0);
+    expect(() => {
+      window.dispatchEvent(new Event('resize'));
+      document.dispatchEvent(new MouseEvent('pointermove', { clientX: 150, clientY: 140 }));
+    }).not.toThrow();
+    expect(document.querySelectorAll('canvas')).toHaveLength(0);
+    expect(gfx.getImageDataCalls).toBe(0);
+  });
+
+  it('survives extreme/degenerate local-underlay dimensions (>4096px, fractional, zero/NaN), enforces uQuadPad=0 on excludeRects>4 fallback, and cleanly coexists with root-underlay', () => {
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true, maxTextureSize: 4096 });
+
+    const makePlate = (rect: { top: number; left: number; width: number; height: number }) => {
+      const host = document.createElement('div');
+      const plate = document.createElement('div');
+      plate.setAttribute('data-apogee-glass-plate', '1');
+      mockRect(plate, rect);
+      host.appendChild(plate);
+      document.body.appendChild(host);
+      return { host, plate };
+    };
+
+    const regionA = document.createElement('div');
+    regionA.id = 'apogee-region-a-glass';
+    mockRect(regionA, { top: 0, left: 0, width: 1440, height: 900 });
+    document.body.appendChild(regionA);
+
+    const ultraWide = makePlate({ top: 100, left: -200, width: 5400, height: 120 });
+    const ultraTall = makePlate({ top: -100, left: 200, width: 120, height: 5400 });
+    const fractional = makePlate({ top: 80.63, left: 100.37, width: 318.38, height: 40.4 });
+    const zeroBox = makePlate({ top: 100, left: 100, width: 0, height: 0 });
+    const fallback5 = makePlate({ top: 140, left: 160, width: 320, height: 160 });
+
+    const pl = new GlassPointLightEngine(document);
+    try {
+      // Plane 1 root-underlay coexisting in same engine
+      pl.syncSurface({
+        element: regionA,
+        enabled: true,
+        pointLightLayer: 'root-underlay',
+        culledByViewport: false,
+        localWidth: 1440,
+        localHeight: 900,
+        quantizedWidth: 1440,
+        quantizedHeight: 900,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        bevelWidth: 24,
+        shape: {
+          kind: 'l-panel',
+          orientation: 'top-left',
+          armWidth: 260,
+          armHeight: 46,
+          innerCornerRadius: 12,
+          openEdges: { top: true, right: true, bottom: true, left: true },
+        },
+      });
+
+      const addLocal = (
+        el: HTMLElement,
+        w: number,
+        h: number,
+        excludeRects?: Array<{ x: number; y: number; width: number; height: number; radius?: number }>
+      ) => {
+        pl.syncSurface({
+          element: el,
+          enabled: true,
+          pointLightLayer: 'local-underlay',
+          culledByViewport: false,
+          localWidth: w,
+          localHeight: h,
+          quantizedWidth: w,
+          quantizedHeight: h,
+          cornerRadius: 16,
+          squircleExponent: 2.0,
+          bevelWidth: 24,
+          shape: { kind: 'rect' },
+          excludeRects,
+        });
+      };
+
+      addLocal(ultraWide.plate, 5400, 120);
+      addLocal(ultraTall.plate, 120, 5400);
+      addLocal(fractional.plate, 318.38, 40.4);
+      addLocal(zeroBox.plate, 0, 0);
+      addLocal(fallback5.plate, 320, 160, [
+        { x: 10, y: 10, width: 24, height: 24, radius: 4 },
+        { x: 46, y: 10, width: 24, height: 24, radius: 4 },
+        { x: 82, y: 10, width: 24, height: 24, radius: 4 },
+        { x: 118, y: 10, width: 24, height: 24, radius: 4 },
+        { x: 154, y: 10, width: 24, height: 24, radius: 4 },
+      ]);
+
+      for (const dpr of [1, 2]) {
+        Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: dpr });
+        window.dispatchEvent(new Event('resize'));
+        gfx.draws.length = 0;
+
+        expect(() => pl.setCursor(250, 150, true, true)).not.toThrow();
+
+        // ZERO top-level overlay canvases
+        expect(document.querySelectorAll('.sg-point-light-overlay, .sg-point-light-dodge')).toHaveLength(0);
+
+        // Total WebGL2 contexts: 2 root-underlay + 1 shared offscreen local-underlay = 3
+        expect(gfx.webgl2Canvases).toHaveLength(3);
+        const offscreenCanvas = gfx.webgl2Canvases.find((c) => !c.isConnected)!;
+        expect(offscreenCanvas).toBeDefined();
+        expect(offscreenCanvas.width).toBeLessThanOrEqual(4096);
+        expect(offscreenCanvas.height).toBeLessThanOrEqual(4096);
+
+        const localDraws = gfx.draws.filter((d) => d.canvas === offscreenCanvas);
+        const rootDraws = gfx.draws.filter((d) => d.canvas !== offscreenCanvas);
+
+        // Root-underlay drew ONLY Region A (uShapeKind === 2, collimation === 0, role 0 & 1)
+        expect(rootDraws.length).toBeGreaterThanOrEqual(2);
+        for (const rd of rootDraws) {
+          expect(rd.shapeKind).toBe(2);
+          expect(rd.collimation).toBe(0);
+          expect([0, 1]).toContain(rd.renderRole);
+          expect(rd.hasNaNUniform).toBe(false);
+        }
+
+        // Local-underlay drew ONLY role=3, with valid non-negative scissor/viewport clamped within offscreen FB
+        expect(localDraws).toHaveLength(4); // ultraWide, ultraTall, fractional, fallback5
+        for (const ld of localDraws) {
+          expect(ld.renderRole).toBe(3);
+          expect(ld.hasNaNUniform).toBe(false);
+          expect(ld.canvasWidth).toBeGreaterThan(0);
+          expect(ld.canvasWidth).toBeLessThanOrEqual(4096);
+          expect(ld.canvasHeight).toBeGreaterThan(0);
+          expect(ld.canvasHeight).toBeLessThanOrEqual(4096);
+          if (ld.glViewport) {
+            const [vx, vy, vw, vh] = ld.glViewport;
+            expect(vx).toBeGreaterThanOrEqual(0);
+            expect(vy).toBeGreaterThanOrEqual(0);
+            expect(vw).toBeGreaterThan(0);
+            expect(vh).toBeGreaterThan(0);
+            expect(vx + vw).toBeLessThanOrEqual(ld.canvasWidth);
+            expect(vy + vh).toBeLessThanOrEqual(ld.canvasHeight);
+          }
+          if (ld.scissor) {
+            const [sx, sy, sw, sh] = ld.scissor;
+            expect(sx).toBeGreaterThanOrEqual(0);
+            expect(sy).toBeGreaterThanOrEqual(0);
+            expect(sw).toBeGreaterThan(0);
+            expect(sh).toBeGreaterThan(0);
+            expect(sx + sw).toBeLessThanOrEqual(ld.canvasWidth);
+            expect(sy + sh).toBeLessThanOrEqual(ld.canvasHeight);
+          }
+        }
+
+        // Analytical surfaces use uQuadPad === 6 while excludeRects > 4 fallback resets uQuadPad === 0!
+        const analyticalLocal = localDraws.filter((d) => d.shapeKind !== 0);
+        const fallbackLocal = localDraws.filter((d) => d.shapeKind === 0);
+        expect(analyticalLocal).toHaveLength(3);
+        for (const d of analyticalLocal) {
+          expect(d.quadPad).toBe(6);
+        }
+        expect(fallbackLocal).toHaveLength(1);
+        expect(fallbackLocal[0].quadPad).toBe(0);
+
+        // Degenerate zeroBox never created a visible local canvas
+        const zeroCanvas = zeroBox.host.querySelector<HTMLCanvasElement>('.sg-point-light-local');
+        if (zeroCanvas) expect(zeroCanvas.style.display).toBe('none');
+      }
+
+      // Detaching fallback5 must delete its normal texture on the offscreen GL context
+      const deletedBefore = gfx.deletedTextures;
+      pl.detachSurface(fallback5.plate);
+      expect(gfx.deletedTextures).toBeGreaterThan(deletedBefore);
+    } finally {
+      pl.dispose();
+    }
+
+    // All created textures must be released cleanly on dispose
+    expect(gfx.deletedTextures).toBe(gfx.createdTextures);
+    expect(document.querySelectorAll('canvas')).toHaveLength(0);
+  });
+
+  it('rejects non-finite (NaN / Infinity) surface dimensions and rects on local-underlay without emitting NaN uniforms or invalid GL scissor calls', () => {
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true, maxTextureSize: 4096 });
+
+    const host = document.createElement('div');
+    const nanPlate = document.createElement('div');
+    nanPlate.setAttribute('data-apogee-glass-plate', '1');
+    mockRect(nanPlate, { top: Number.NaN, left: 100, width: Number.NaN, height: 40 });
+    host.appendChild(nanPlate);
+    document.body.appendChild(host);
+
+    const pl = new GlassPointLightEngine(document);
+    try {
+      pl.syncSurface({
+        element: nanPlate,
+        enabled: true,
+        pointLightLayer: 'local-underlay',
+        culledByViewport: false,
+        localWidth: Number.NaN,
+        localHeight: 40,
+        quantizedWidth: Number.NaN,
+        quantizedHeight: 40,
+        cornerRadius: 16,
+        squircleExponent: 2.0,
+        bevelWidth: 24,
+        shape: { kind: 'rect' },
+      });
+
+      expect(() => pl.setCursor(150, 150, true, true)).not.toThrow();
+      expect(gfx.draws, 'NaN-dimensioned surface must be rejected before issuing WebGL2 draws').toHaveLength(0);
+      const localCanvas = host.querySelector<HTMLCanvasElement>('.sg-point-light-local');
+      if (localCanvas) {
+        expect(localCanvas.style.display).toBe('none');
+      }
+    } finally {
+      pl.dispose();
+    }
+  });
+
+  it('enforces real ESSL 3.00 / ANGLE shader hygiene on uRenderRole == 3: zero struct ternaries, uniform-control-flow derivatives before returns, RGSS + outward micro-halo on role 3, and zero halo leak into role 1 or 2', () => {
+    const baseOpticsSnapshot = structuredClone(SOFT_GLASS_BASE_OPTICS);
+    const pointLightSnapshot = structuredClone(DEFAULT_POINT_LIGHT_CONFIG);
+
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true });
+    const plate = document.createElement('div');
+    mockRect(plate, { top: 100, left: 100, width: 280, height: 90 });
+    document.body.appendChild(plate);
+
+    const pl = new GlassPointLightEngine(document);
+    try {
+      pl.syncSurface({
+        element: plate,
+        enabled: true,
+        pointLightLayer: 'local-underlay',
+        culledByViewport: false,
+        localWidth: 280,
+        localHeight: 90,
+        quantizedWidth: 280,
+        quantizedHeight: 90,
+        cornerRadius: 16,
+        squircleExponent: 2.0,
+        bevelWidth: 24,
+        shape: { kind: 'rect' },
+      });
+      pl.setCursor(200, 140, true, true);
+    } finally {
+      pl.dispose();
+    }
+
+    const vsRaw = gfx.shaderSources.find((s) => /\bgl_Position\b/.test(s.source))?.source;
+    const fsRaw = gfx.shaderSources.find((s) => /\bout\s+vec4\s+outColor\s*;/.test(s.source))?.source;
+    expect(vsRaw, 'missing compiled local-underlay vertex shader').toBeDefined();
+    expect(fsRaw, 'missing compiled local-underlay fragment shader').toBeDefined();
+    expect(vsRaw!).toMatch(/^#version 300 es\r?\n/);
+    expect(fsRaw!).toMatch(/^#version 300 es\r?\n/);
+
+    const stripComments = (src: string): string =>
+      src
+        .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+        .replace(/\/\/[^\n]*/g, '');
+    const extractBlock = (code: string, openIdx: number): string => {
+      let depth = 0;
+      for (let i = openIdx; i < code.length; i += 1) {
+        if (code[i] === '{') depth += 1;
+        else if (code[i] === '}') {
+          depth -= 1;
+          if (depth === 0) return code.slice(openIdx + 1, i);
+        }
+      }
+      throw new Error(`Unclosed GLSL block at ${openIdx}`);
+    };
+
+    const vsCode = stripComments(vsRaw!);
+    const fsCode = stripComments(fsRaw!);
+
+    // 1. Uniform-control-flow derivatives before ANY early return or discard
+    const mainMatch = /\bvoid\s+main\s*\(\s*\)\s*\{/.exec(fsCode);
+    expect(mainMatch).not.toBeNull();
+    const mainOpen = mainMatch!.index + mainMatch![0].length - 1;
+    const mainBody = extractBlock(fsCode, mainOpen);
+    const firstReturn = /\breturn\b/.exec(mainBody);
+    expect(firstReturn).not.toBeNull();
+    expect(/\bdiscard\b/.test(mainBody.slice(0, firstReturn!.index))).toBe(false);
+
+    const derivMatches = Array.from(fsCode.matchAll(/\b(dFdx|dFdy|fwidth)\s*\(/g));
+    expect(derivMatches.length).toBeGreaterThanOrEqual(3);
+    for (const m of derivMatches) {
+      const rel = m.index! - (mainOpen + 1);
+      expect(rel, `${m[1]} must execute before first return`).toBeGreaterThanOrEqual(0);
+      expect(rel, `${m[1]} must execute before first return`).toBeLessThan(firstReturn!.index);
+      let braceDepth = 0;
+      for (let i = 0; i < rel; i += 1) {
+        if (mainBody[i] === '{') braceDepth += 1;
+        else if (mainBody[i] === '}') braceDepth -= 1;
+      }
+      expect(braceDepth, `${m[1]} must sit at brace depth 0 (uniform control flow)`).toBe(0);
+    }
+
+    // 2. uRenderRole == 3 included in RGSS outer micro-halo + non-RGSS depth < 0 outer micro-halo
+    const rgssMatch = /\bif\s*\(\s*uShapeKind\s*!=\s*0\s*&&\s*abs\s*\(\s*depth\s*\)\s*<\s*3\.0\s*\)\s*\{/.exec(mainBody);
+    expect(rgssMatch).not.toBeNull();
+    const rgssBlock = extractBlock(mainBody, rgssMatch!.index + rgssMatch![0].length - 1);
+    expect(rgssBlock).toMatch(/uRenderRole\s*==\s*3/);
+    expect(rgssBlock).toMatch(/evalOuterMicroHaloAt/);
+    expect(mainBody).toMatch(
+      /\bif\s*\(\s*uShapeKind\s*!=\s*0\s*&&\s*\(\s*uRenderRole\s*==\s*0\s*\|\|\s*uRenderRole\s*==\s*3\s*\)\s*&&\s*depth\s*<\s*0\.0\s*\)\s*\{[\s\S]*?evalOuterMicroHaloAt/
+    );
+
+    // Zero rimOuterHalo / rimEnergyOut leak in role 1 (dodge) or role 2 (occlusion), and both return early
+    let lastEarlyRoleEnd = 0;
+    for (const roleNum of [1, 2] as const) {
+      const matches = Array.from(mainBody.matchAll(new RegExp(`\\bif\\s*\\(\\s*uRenderRole\\s*==\\s*${roleNum}\\s*\\)\\s*\\{`, 'g')));
+      expect(matches.length, `missing uRenderRole == ${roleNum} block`).toBeGreaterThanOrEqual(1);
+      for (const rm of matches) {
+        const openIdx = rm.index! + rm[0].length - 1;
+        const blk = extractBlock(mainBody, openIdx);
+        expect(blk, `uRenderRole == ${roleNum} must never touch rimOuterHalo/rimEnergyOut`).not.toMatch(
+          /\brimOuterHalo\b|\brimEnergyOut\b/
+        );
+        expect(blk, `uRenderRole == ${roleNum} must return before role 0/3 epilogue`).toMatch(/\breturn\s*;/);
+        lastEarlyRoleEnd = Math.max(lastEarlyRoleEnd, openIdx + blk.length + 2);
+      }
+    }
+
+    // Post-role1/role2 output epilogue explicitly differentiates uRenderRole == 3 with calibrated interior
+    // radiance, outward micro-bloom (rimEnergyOut), orthogonal rim dimming (uOrthogonalDim), and vec4 outColor
+    const role03Epilogue = mainBody.slice(lastEarlyRoleEnd);
+    expect(role03Epilogue, 'output epilogue must explicitly handle uRenderRole == 3').toMatch(
+      /\buRenderRole\s*==\s*3\b/
+    );
+    expect(role03Epilogue).toMatch(/\brimEnergyOut\b/);
+    expect(role03Epilogue).toMatch(/\buVolumetricDodge\b/);
+    expect(role03Epilogue).toMatch(/\buOrthogonalDim\b/);
+    expect(role03Epilogue).toMatch(/\boutColor\s*=\s*vec4\s*\(/);
+
+    // 3. Zero struct-valued ternaries across BOTH VS and FS (ESSL 3.00 / ANGLE strict rule)
+    for (const [stage, code] of [
+      ['VS', vsCode],
+      ['FS', fsCode],
+    ] as const) {
+      const structNames = new Set<string>();
+      for (const m of code.matchAll(/\bstruct\s+([A-Za-z_]\w*)\s*\{/g)) structNames.add(m[1]);
+      const structTokens = new Set<string>(structNames);
+      for (const st of structNames) {
+        for (const m of code.matchAll(new RegExp(`\\b${st}\\b\\s+([A-Za-z_]\\w*)`, 'g'))) {
+          structTokens.add(m[1]);
+        }
+      }
+      const violations: string[] = [];
+      for (let q = 0; q < code.length; q += 1) {
+        if (code[q] !== '?') continue;
+        let pD = 0, bD = 0, cD = 0, nestQ = 0, colon = -1;
+        for (let j = q + 1; j < code.length; j += 1) {
+          const ch = code[j];
+          if (ch === '(') pD += 1;
+          else if (ch === ')') { if (pD === 0) break; pD -= 1; }
+          else if (ch === '[') bD += 1;
+          else if (ch === ']') { if (bD === 0) break; bD -= 1; }
+          else if (ch === '{') cD += 1;
+          else if (ch === '}') { if (cD === 0) break; cD -= 1; }
+          else if (pD === 0 && bD === 0 && cD === 0) {
+            if (ch === '?') nestQ += 1;
+            else if (ch === ':') { if (nestQ > 0) nestQ -= 1; else { colon = j; break; } }
+          }
+        }
+        expect(colon, `${stage}: unmatched '?'`).toBeGreaterThan(q);
+        const trueBr = code.slice(q + 1, colon).trim().replace(/^\(+|\)+$/g, '');
+        let end = code.length;
+        pD = 0; bD = 0; cD = 0; nestQ = 0;
+        for (let j = colon + 1; j < code.length; j += 1) {
+          const ch = code[j];
+          if (ch === '(') pD += 1;
+          else if (ch === ')') { if (pD === 0) { end = j; break; } pD -= 1; }
+          else if (ch === '[') bD += 1;
+          else if (ch === ']') { if (bD === 0) { end = j; break; } bD -= 1; }
+          else if (ch === '{') cD += 1;
+          else if (ch === '}') { if (cD === 0) { end = j; break; } cD -= 1; }
+          else if (pD === 0 && bD === 0 && cD === 0) {
+            if (ch === '?') nestQ += 1;
+            else if (ch === ':') { if (nestQ > 0) nestQ -= 1; else { end = j; break; } }
+            else if (ch === ';' || ch === ',') { end = j; break; }
+          }
+        }
+        const falseBr = code.slice(colon + 1, end).trim().replace(/^\(+|\)+$/g, '');
+        const check = (expr: string) => {
+          const id = expr.match(/^([A-Za-z_]\w*)(?:\s*\([\s\S]*\))?$/);
+          return id ? structTokens.has(id[1]) : false;
+        };
+        if (check(trueBr)) violations.push(`${stage} true: ${trueBr}`);
+        if (check(falseBr)) violations.push(`${stage} false: ${falseBr}`);
+      }
+      expect(violations, `${stage} struct-valued ternary violations`).toEqual([]);
+    }
+
+    expect(SOFT_GLASS_BASE_OPTICS).toEqual(baseOpticsSnapshot);
+    expect(DEFAULT_POINT_LIGHT_CONFIG).toEqual(pointLightSnapshot);
   });
 });

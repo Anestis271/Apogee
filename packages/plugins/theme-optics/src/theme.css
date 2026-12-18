@@ -305,20 +305,23 @@
 }
 
 /*
- * Plane 2 Direct Soft Glass Surfaces (composer, context pill, user bubbles, overview):
- * Clears opaque host background fills to pure Demo anti-cull base (rgba(255, 255, 255, 0.002))
- * over the locked Soft Glass SVG backdrop-filter with zero extra tint veil.
+ * Plane 2 Fallback Direct Soft Glass Surfaces (when not using leaf-plate):
+ * Clears opaque host background fills to pure Demo anti-cull base (rgba(255, 255, 255, 0.002)).
  */
-:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-glass-role] {
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role]:not([data-apogee-glass-host='leaf-plate']) {
   background-color: rgba(255, 255, 255, 0.002) !important;
   background-image: none !important;
   border-color: transparent !important;
 }
 
 /*
- * Plane 2 Leaf Backing Plate Hosts (menus & popovers):
- * Host popup keeps zero clip-path / zero backdrop-filter / isolation: auto / overflow: visible
- * so DOM-child submenus remain unclipped, viewport-fixed, and non-nested Soft Glass siblings.
+ * Plane 2 Leaf Backing Plate Hosts (all Plane 2 surfaces: composer, context pill, user bubbles,
+ * overview, menus, popovers):
+ * Host keeps zero clip-path / zero backdrop-filter / isolation: auto / overflow: visible so:
+ * - leaf glass plate (z-index: -2) reads Plane 0 through a non-Backdrop-Root local stacking context,
+ * - local point-light canvas (z-index: -1) sits strictly above glass plate & strictly below UI text,
+ * - outward 6px micro-bloom & DOM-child submenus remain unclipped, non-nested Soft Glass siblings.
  */
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-glass-host='leaf-plate'] {
   background: transparent !important;
@@ -336,10 +339,15 @@
   position: relative !important;
 }
 
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-host='leaf-plate'][data-apogee-leaf-host-auto-z='1'] {
+  z-index: 0 !important;
+}
+
 [data-apogee-glass-plate='1'] {
   position: absolute;
   inset: 0;
-  z-index: -1;
+  z-index: -2;
   pointer-events: none;
   background-color: rgba(255, 255, 255, 0.002);
 }

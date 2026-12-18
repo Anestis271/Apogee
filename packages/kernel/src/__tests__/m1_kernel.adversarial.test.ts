@@ -516,10 +516,10 @@ describe('Schema v3 Soft Glass: HostAdapter SSOT Collectors & Owned Isolation', 
     const targetsSingle = adapter.collectSoftGlassTargets();
     const byEl = new Map(targetsSingle.map((t) => [t.element, t]));
 
-    expect(byEl.get(card)).toMatchObject({ role: 'composer', mountMode: 'direct', radiusPx: 20 });
-    expect(byEl.get(contextBar)).toMatchObject({ role: 'composer-context-bar', mountMode: 'direct', radiusPx: 16 });
-    expect(byEl.get(bubble)).toMatchObject({ role: 'user-bubble', mountMode: 'direct', radiusPx: 20 });
-    expect(byEl.get(overviewHost)).toMatchObject({ role: 'overview', mountMode: 'direct', radiusPx: 12 });
+    expect(byEl.get(card)).toMatchObject({ role: 'composer', mountMode: 'leaf-plate', radiusPx: 20 });
+    expect(byEl.get(contextBar)).toMatchObject({ role: 'composer-context-bar', mountMode: 'leaf-plate', radiusPx: 16 });
+    expect(byEl.get(bubble)).toMatchObject({ role: 'user-bubble', mountMode: 'leaf-plate', radiusPx: 20 });
+    expect(byEl.get(overviewHost)).toMatchObject({ role: 'overview', mountMode: 'leaf-plate', radiusPx: 12 });
     expect(byEl.has(overviewCard)).toBe(false); // Mutually exclusive!
     expect(byEl.get(modelMenu)).toMatchObject({ role: 'menu', mountMode: 'leaf-plate', radiusPx: 10 });
     expect(byEl.get(subMenu)).toMatchObject({ role: 'menu', mountMode: 'leaf-plate', radiusPx: 10 });
@@ -537,7 +537,7 @@ describe('Schema v3 Soft Glass: HostAdapter SSOT Collectors & Owned Isolation', 
     const targetsCards = adapter.collectSoftGlassTargets();
     const byElCards = new Map(targetsCards.map((t) => [t.element, t]));
     expect(byElCards.has(overviewHost)).toBe(false);
-    expect(byElCards.get(overviewCard)).toMatchObject({ role: 'overview', mountMode: 'direct', radiusPx: 16 });
+    expect(byElCards.get(overviewCard)).toMatchObject({ role: 'overview', mountMode: 'leaf-plate', radiusPx: 16 });
     expect(byElCards.has(contextBar)).toBe(false);
     // Native bubble radius MUST remain cached at 20px, not drop to 0px
     expect(byElCards.get(bubble)?.radiusPx).toBe(20);

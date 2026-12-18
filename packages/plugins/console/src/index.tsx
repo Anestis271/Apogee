@@ -371,6 +371,7 @@ const consolePlugin: ApogeePlugin = {
 
     let hostEl: HTMLElement | null = null;
     let railEl: HTMLElement | null = null;
+    let railPlateEl: HTMLDivElement | null = null;
     let railEngine: SoftGlassEngine | null = null;
     let ownsEngineRef = false;
     let railHandle: SurfaceHandle | null = null;
@@ -433,7 +434,11 @@ const consolePlugin: ApogeePlugin = {
         }
         railHandle = null;
       }
+      if (railPlateEl) {
+        railPlateEl.removeAttribute('data-apogee-glass-attached');
+      }
       if (railEl) {
+        railEl.removeAttribute('data-apogee-glass-host');
         railEl.removeAttribute('data-apogee-glass-attached');
         railEl.removeAttribute('data-apogee-soft-glass');
       }
@@ -451,7 +456,7 @@ const consolePlugin: ApogeePlugin = {
     };
 
     const syncRailGlass = () => {
-      if (signal.aborted || !open() || !railEl || !railEl.isConnected) {
+      if (signal.aborted || !open() || !railEl || !railEl.isConnected || !railPlateEl || !railPlateEl.isConnected) {
         detachRailGlass();
         return;
       }
@@ -463,14 +468,16 @@ const consolePlugin: ApogeePlugin = {
 
       if (!railHandle) {
         railEl.setAttribute('data-apogee-soft-glass', '1');
-        railEl.setAttribute('data-apogee-glass-attached', '1');
-        railHandle = railEngine.attachSurface(railEl, {
+        railEl.setAttribute('data-apogee-glass-host', 'leaf-plate');
+        railPlateEl.setAttribute('data-apogee-glass-attached', '1');
+        railHandle = railEngine.attachSurface(railPlateEl, {
           shape: { kind: 'rect' },
           params: {
             cornerRadius: panelRadiusPx,
             squircleExponent: 2.0,
           },
           viewportCulling: false,
+          pointLightLayer: 'local-underlay',
           label: 'console-rail',
         });
         railEngine.notifySurfaceOrderChanged();
@@ -799,6 +806,21 @@ const consolePlugin: ApogeePlugin = {
                 role="dialog"
                 aria-label="Apogee Console"
               >
+                <div
+                  ref={(el) => {
+                    railPlateEl = el;
+                    onCleanup(() => {
+                      if (railPlateEl === el) {
+                        railPlateEl = null;
+                      }
+                    });
+                  }}
+                  class="ap-rail-glass-plate"
+                  data-apogee-owned="1"
+                  data-apogee-glass-plate="1"
+                  aria-hidden="true"
+                />
+                <div class="ap-rail-inner">
                 <header class="ap-header">
                   <div class="ap-brand">
                     <span class="ap-brand-title">Apogee</span>
@@ -1282,6 +1304,7 @@ const consolePlugin: ApogeePlugin = {
                   <span>GOV:{activity().toUpperCase()}</span>
                   <span>MIT · PURE LOCAL</span>
                 </footer>
+                </div>
               </aside>
             </Show>
           </>
@@ -1353,6 +1376,7 @@ const consolePlugin: ApogeePlugin = {
         triggerStyleEl.remove();
         hostEl = null;
         railEl = null;
+        railPlateEl = null;
       },
       { once: true }
     );

@@ -190,6 +190,18 @@ export interface PointLightOccluderRect {
 
 export type SoftGlassRefractionMode = 'gpu' | 'displacement';
 
+/**
+ * Point-light compositing plane for an attached Soft Glass surface:
+ * - `'overlay'` (default): top-level full-viewport dual-layer WebGL2 canvases (`dodgeZIndex` / `overlayZIndex`).
+ * - `'root-underlay'`: root-level dual-layer WebGL2 canvases mounted immediately after the surface at
+ *   `z-index: -1` (keeps true `color-dodge` + specular rim strictly behind `#root` UI & portals, ideal for Plane 1 Region A).
+ * - `'local-underlay'`: per-surface sibling `<canvas>` mounted immediately after a `leaf-plate` element at
+ *   `z-index: -1` with `mix-blend-mode: normal` premultiplied hardware-additive blending fed GPU-to-GPU from
+ *   a single shared offscreen WebGL2 renderer (strictly behind UI text/icons, zero Backdrop Root isolation,
+ *   100% native Chromium DOM stacking occlusion).
+ */
+export type SoftGlassPointLightLayer = 'overlay' | 'root-underlay' | 'local-underlay';
+
 export interface SurfaceOptions {
   /** Initial preset name (defaults to engine active preset). */
   preset?: SoftGlassPresetName;
@@ -203,6 +215,8 @@ export interface SurfaceOptions {
   viewportCulling?: boolean;
   /** Enable 3D virtual mouse point-light specular bevel & frosted scatter layer. Default: true. */
   pointLight?: boolean;
+  /** Point-light compositing plane for this surface. Default: `'overlay'`. */
+  pointLightLayer?: SoftGlassPointLightLayer;
   /** Local sub-rectangles masked out from point-light scatter (e.g. embedded opaque media/cutouts). */
   excludeRects?: SoftGlassExcludeRect[];
   /** Apply superellipse / CSG clip-path matching shape, cornerRadius & squircleExponent. Default: true. */

@@ -11,6 +11,7 @@ import {
   type PointLightStats,
   type SoftGlassExcludeRect,
   type SoftGlassPointLightConfig,
+  type SoftGlassPointLightLayer,
   type SoftGlassShape,
 } from './types';
 import {
@@ -28,10 +29,13 @@ import {
 
 export const DEFAULT_POINT_LIGHT_DODGE_Z_INDEX = 2147483009;
 export const DEFAULT_POINT_LIGHT_OVERLAY_Z_INDEX = 2147483010;
+export const DEFAULT_POINT_LIGHT_ROOT_UNDERLAY_Z_INDEX = -1;
+export const DEFAULT_POINT_LIGHT_LOCAL_UNDERLAY_Z_INDEX = -1;
 
 const MAX_ANALYTICAL_EXCLUDE_RECTS = 4;
 const MAX_TRANSITION_TRACK_MS = 900;
 const OUTER_HALO_PAD = 6;
+const MAX_LOCAL_GL_DIM = 4096;
 
 const TRACKED_TRANSITION_EXACT_PROPS = new Set([
   'all',
@@ -79,6 +83,7 @@ function isTrackedTransitionProperty(propertyName: string | undefined): boolean 
 export interface PointLightSurfaceDescriptor {
   element: HTMLElement;
   enabled: boolean;
+  pointLightLayer?: SoftGlassPointLightLayer;
   culledByViewport: boolean;
   localWidth: number;
   localHeight: number;
@@ -131,6 +136,10 @@ interface ManagedLightSurface {
   ancClipRight: number;
   ancClipBottom: number;
   effectiveOpacity: number;
+  localCanvas: HTMLCanvasElement | null;
+  localCtx2d: CanvasRenderingContext2D | null;
+  localCleared: boolean;
+  localVisible: boolean;
 }
 
 interface UniformLocations {
@@ -217,6 +226,9 @@ void main() {
  * - 1 (dodge canvas):            vibrant self-illuminating glass interior volumetric scatter &
  *                                color-preserving rim halo for CSS mix-blend-mode: color-dodge.
  * - 2 (normal canvas occlusion): upper-card SDF occlusion pass suppressing lower-card highlights.
+ * - 3 (local-underlay canvas):   single-pass premultiplied hardware-additive rim + outward micro-bloom
+ *                                + pure-chroma interior radiance & orthogonal rim dim, mounted behind
+ *                                UI text/icons at z-index: -1 with mix-blend-mode: normal.
  *
  * uShapeKind:
  * - 0: Valve-SDF RGBA8 texture fallback (shapes with > 4 excludeRects)
@@ -676,7 +688,7 @@ void main() {
     float h3 = evalRimHairlineAt(d3, peakD, sigOut, sigIn) * c3;
     rimHairline = 0.25 * (h0 + h1 + h2 + h3) * edgeMask;
 
-    if (uRenderRole == 0) {
+    if (uRenderRole == 0 || uRenderRole == 3) {
       float o0 = evalOuterMicroHaloAt(d0, c0);
       float o1 = evalOuterMicroHaloAt(d1, c1);
       float o2 = evalOuterMicroHaloAt(d2, c2);
@@ -686,7 +698,7 @@ void main() {
   } else {
     cleanMask = smoothstep(-aaHalf, aaHalf, depth);
     rimHairline = evalRimHairlineAt(depth, peakD, sigOut, sigIn) * cleanMask * edgeMask;
-    if (uShapeKind != 0 && uRenderRole == 0 && depth < 0.0) {
+    if (uShapeKind != 0 && (uRenderRole == 0 || uRenderRole == 3) && depth < 0.0) {
       rimOuterHalo = evalOuterMicroHaloAt(depth, cleanMask) * edgeMask;
     }
   }
@@ -826,16 +838,20 @@ void main() {
     return;
   }
 
-  // Layer 2 (mix-blend-mode: normal premultiplied):
+  // Layer 2 / Local Underlay (mix-blend-mode: normal premultiplied):
   // RGB = pure hardware-additive crystalline hairline specular (4x RGSS inner core + delicate
-  //       pure-chroma outward optical diffraction halo) + subtle white sheen floor inside glass
+  //       pure-chroma outward optical diffraction halo) + interior radiance inside glass
   // A   = orthogonal rim contrast darkening strictly inside glass silhouette
+  bool isLocalSinglePass = (uRenderRole == 3);
   vec3 rimTint = mix(lightColor, vec3(1.0, 0.996, 0.985), 0.24);
-  float whiteFloor = mix(0.30, 0.065, uVolumetricDodge);
+  float rimCoreScale = isLocalSinglePass ? 0.88 : 0.78;
+  float interiorScale = isLocalSinglePass
+    ? mix(0.30, 0.26, uVolumetricDodge)
+    : mix(0.30, 0.065, uVolumetricDodge);
   vec3 addRaw =
-    rimTint * (rimEnergyIn * 0.78) +
+    rimTint * (rimEnergyIn * rimCoreScale) +
     lightColor * (rimEnergyOut * 0.85) +
-    lightColor * (intEnv * whiteFloor * uIntensity * cleanMask);
+    lightColor * (intEnv * interiorScale * uIntensity * cleanMask);
   float addPeak = max(addRaw.r, max(addRaw.g, addRaw.b));
   float addCap = 0.98;
   float addScale = addPeak > 1e-4 ? (1.0 / sqrt(1.0 + (addPeak * addPeak) / (addCap * addCap))) : 1.0;
@@ -1438,11 +1454,24 @@ export class GlassPointLightEngine {
   private rimLayer: WebGL2LayerState | null = null;
   private dodgeLayer: WebGL2LayerState | null = null;
   private dodgeInitFailed = false;
+  private overlayInitialized = false;
   private fallbackCanvas: HTMLCanvasElement | null = null;
   private ctx2dFallback: CanvasRenderingContext2D | null = null;
+
+  private rootRimLayer: WebGL2LayerState | null = null;
+  private rootDodgeLayer: WebGL2LayerState | null = null;
+  private rootDodgeInitFailed = false;
+  private rootUnderlayInitialized = false;
+  private rootFallbackCanvas: HTMLCanvasElement | null = null;
+  private rootCtx2dFallback: CanvasRenderingContext2D | null = null;
+  private rootFallbackCleared = true;
+
+  private localGlLayer: WebGL2LayerState | null = null;
+  private localUnderlayInitialized = false;
+  private localFallbackEnabled = false;
+
   private lutBytes: Uint8Array;
   private backend: 'webgl2' | 'canvas2d' | 'none' = 'none';
-  private contextInitialized = false;
 
   private viewportDirty = true;
   private allGeometryDirty = true;
@@ -1775,6 +1804,8 @@ export class GlassPointLightEngine {
     const shouldActivate =
       descriptor.enabled &&
       this.config.enabled &&
+      Number.isFinite(descriptor.localWidth) &&
+      Number.isFinite(descriptor.localHeight) &&
       descriptor.localWidth >= 2 &&
       descriptor.localHeight >= 2;
 
@@ -1805,11 +1836,35 @@ export class GlassPointLightEngine {
         ancClipRight: 0,
         ancClipBottom: 0,
         effectiveOpacity: 1,
+        localCanvas: null,
+        localCtx2d: null,
+        localCleared: true,
+        localVisible: false,
       };
       this.surfaces.set(descriptor.element, managed);
       this.orderDirty = true;
     } else {
+      const prevLayer = this.resolveSurfaceLayer(managed.descriptor);
+      const nextLayer = this.resolveSurfaceLayer(descriptor);
+      if (prevLayer === 'local-underlay' && nextLayer !== 'local-underlay') {
+        this.disposeLocalCanvas(managed);
+        this.deleteSurfaceTextureFromLayer(this.localGlLayer, descriptor.element);
+      }
       managed.descriptor = { ...descriptor };
+      if (
+        prevLayer === 'root-underlay' &&
+        nextLayer !== 'root-underlay' &&
+        !this.hasAnyLayerKind('root-underlay')
+      ) {
+        this.disposeRootUnderlayLayers();
+      }
+      if (
+        prevLayer === 'overlay' &&
+        nextLayer !== 'overlay' &&
+        !this.hasAnyLayerKind('overlay')
+      ) {
+        this.disposeOverlayLayers();
+      }
       managed.geometryDirty = true;
       managed.ancestorsDirty = true;
       this.orderDirty = true;
@@ -1821,8 +1876,13 @@ export class GlassPointLightEngine {
       if (!this.suspended && this.envelope > 0.002) {
         this.renderFrame();
       }
-    } else if (!this.suspended && this.envelope > 0.002) {
-      this.renderFrame();
+    } else {
+      if (managed && this.resolveSurfaceLayer(managed.descriptor) === 'local-underlay') {
+        this.clearLocalCanvas(managed);
+      }
+      if (!this.suspended && this.envelope > 0.002) {
+        this.renderFrame();
+      }
     }
   }
 
@@ -1862,10 +1922,21 @@ export class GlassPointLightEngine {
     if (!managed) {
       return;
     }
+    this.disposeLocalCanvas(managed);
     this.deleteSurfaceTextureFromLayer(this.rimLayer, el);
     this.deleteSurfaceTextureFromLayer(this.dodgeLayer, el);
+    this.deleteSurfaceTextureFromLayer(this.rootRimLayer, el);
+    this.deleteSurfaceTextureFromLayer(this.rootDodgeLayer, el);
+    this.deleteSurfaceTextureFromLayer(this.localGlLayer, el);
     this.surfaces.delete(el);
     this.orderDirty = true;
+
+    if (!this.hasAnyLayerKind('root-underlay')) {
+      this.disposeRootUnderlayLayers();
+    }
+    if (!this.hasAnyLayerKind('overlay')) {
+      this.disposeOverlayLayers();
+    }
 
     if (this.surfaces.size === 0) {
       this.clearTransitionTracking();
@@ -1898,6 +1969,15 @@ export class GlassPointLightEngine {
     if (this.dodgeLayer) {
       this.dodgeLayer.lutDirty = true;
     }
+    if (this.rootRimLayer) {
+      this.rootRimLayer.lutDirty = true;
+    }
+    if (this.rootDodgeLayer) {
+      this.rootDodgeLayer.lutDirty = true;
+    }
+    if (this.localGlLayer) {
+      this.localGlLayer.lutDirty = true;
+    }
 
     if (!this.config.enabled) {
       this.clearTransitionTracking();
@@ -1925,8 +2005,13 @@ export class GlassPointLightEngine {
       this.ensureBackend();
     }
 
-    if (this.config.volumetricDodge <= 0.001 && this.dodgeLayer) {
-      this.clearWebGL2Layer(this.dodgeLayer);
+    if (this.config.volumetricDodge <= 0.001) {
+      if (this.dodgeLayer) {
+        this.clearWebGL2Layer(this.dodgeLayer);
+      }
+      if (this.rootDodgeLayer) {
+        this.clearWebGL2Layer(this.rootDodgeLayer);
+      }
     }
 
     if (!this.suspended && this.hasCursor && this.targetEnvelope > 0) {
@@ -1975,6 +2060,7 @@ export class GlassPointLightEngine {
     this.removeListeners();
 
     for (const managed of this.surfaces.values()) {
+      this.disposeLocalCanvas(managed);
       managed.clipAncestors = [];
       managed.stackingPath = [];
     }
@@ -1982,20 +2068,16 @@ export class GlassPointLightEngine {
     this.orderedSurfaces = [];
     this.occluderRects = [];
 
-    if (this.dodgeLayer) {
-      this.disposeWebGL2Layer(this.dodgeLayer);
-      this.dodgeLayer = null;
-    }
-    if (this.rimLayer) {
-      this.disposeWebGL2Layer(this.rimLayer);
-      this.rimLayer = null;
-    }
-    if (this.fallbackCanvas && this.fallbackCanvas.parentNode) {
-      this.fallbackCanvas.parentNode.removeChild(this.fallbackCanvas);
-    }
+    this.disposeOverlayLayers();
+    this.disposeRootUnderlayLayers();
 
-    this.fallbackCanvas = null;
-    this.ctx2dFallback = null;
+    if (this.localGlLayer) {
+      this.disposeWebGL2Layer(this.localGlLayer);
+      this.localGlLayer = null;
+    }
+    this.localUnderlayInitialized = false;
+    this.localFallbackEnabled = false;
+
     this.backend = 'none';
   }
 
@@ -2187,6 +2269,163 @@ export class GlassPointLightEngine {
     this.listenersAttached = false;
   }
 
+  private resolveSurfaceLayer(
+    desc: PointLightSurfaceDescriptor
+  ): SoftGlassPointLightLayer {
+    return desc.pointLightLayer ?? 'overlay';
+  }
+
+  private hasAnyLayerKind(kind: SoftGlassPointLightLayer): boolean {
+    for (const managed of this.surfaces.values()) {
+      if (this.resolveSurfaceLayer(managed.descriptor) === kind) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private getFirstRootUnderlayAnchor(): HTMLElement | null {
+    for (const managed of this.surfaces.values()) {
+      if (
+        this.resolveSurfaceLayer(managed.descriptor) === 'root-underlay' &&
+        managed.element.isConnected
+      ) {
+        return managed.element;
+      }
+    }
+    return null;
+  }
+
+  private updateBackendLabel(): void {
+    if (this.rimLayer || this.rootRimLayer || this.localGlLayer) {
+      this.backend = 'webgl2';
+    } else if (
+      this.ctx2dFallback ||
+      this.rootCtx2dFallback ||
+      this.localFallbackEnabled
+    ) {
+      this.backend = 'canvas2d';
+    } else {
+      this.backend = 'none';
+    }
+  }
+
+  private disposeLocalCanvas(managed: ManagedLightSurface): void {
+    if (managed.localCanvas && managed.localCanvas.parentNode) {
+      managed.localCanvas.parentNode.removeChild(managed.localCanvas);
+    }
+    managed.localCanvas = null;
+    managed.localCtx2d = null;
+    managed.localCleared = true;
+    managed.localVisible = false;
+  }
+
+  private clearLocalCanvas(managed: ManagedLightSurface): void {
+    if (!managed.localCanvas) {
+      return;
+    }
+    if (!managed.localCleared && managed.localCtx2d) {
+      managed.localCtx2d.clearRect(
+        0,
+        0,
+        managed.localCanvas.width,
+        managed.localCanvas.height
+      );
+      managed.localCleared = true;
+    }
+    if (managed.localVisible) {
+      managed.localCanvas.style.setProperty('display', 'none');
+      managed.localVisible = false;
+    }
+  }
+
+  private ensureLocalCanvasMounted(
+    managed: ManagedLightSurface
+  ): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+    if (this.disposed || !managed.element.isConnected || !managed.element.parentNode) {
+      return null;
+    }
+    if (!managed.localCanvas) {
+      const canvas = this.doc.createElement('canvas');
+      canvas.className = 'sg-point-light-local';
+      canvas.setAttribute('aria-hidden', 'true');
+      canvas.setAttribute('data-apogee-owned', '1');
+      canvas.setAttribute('data-apogee-glass-light', '1');
+      canvas.style.setProperty('position', 'absolute');
+      canvas.style.setProperty('left', '0px');
+      canvas.style.setProperty('top', '0px');
+      canvas.style.setProperty('pointer-events', 'none');
+      canvas.style.setProperty(
+        'z-index',
+        String(DEFAULT_POINT_LIGHT_LOCAL_UNDERLAY_Z_INDEX)
+      );
+      canvas.style.setProperty('background', 'transparent');
+      canvas.style.setProperty('display', 'none');
+      let ctx: CanvasRenderingContext2D | null = null;
+      try {
+        ctx = canvas.getContext('2d');
+      } catch {
+        ctx = null;
+      }
+      if (!ctx) {
+        return null;
+      }
+      managed.localCanvas = canvas;
+      managed.localCtx2d = ctx;
+      managed.localCleared = true;
+      managed.localVisible = false;
+    }
+    const canvas = managed.localCanvas;
+    const ctx = managed.localCtx2d;
+    if (!ctx) {
+      return null;
+    }
+    if (canvas.previousSibling !== managed.element) {
+      managed.element.after(canvas);
+    }
+    return { canvas, ctx };
+  }
+
+  private disposeOverlayLayers(): void {
+    if (this.dodgeLayer) {
+      this.disposeWebGL2Layer(this.dodgeLayer);
+      this.dodgeLayer = null;
+    }
+    if (this.rimLayer) {
+      this.disposeWebGL2Layer(this.rimLayer);
+      this.rimLayer = null;
+    }
+    if (this.fallbackCanvas && this.fallbackCanvas.parentNode) {
+      this.fallbackCanvas.parentNode.removeChild(this.fallbackCanvas);
+    }
+    this.fallbackCanvas = null;
+    this.ctx2dFallback = null;
+    this.fallbackCleared = true;
+    this.overlayInitialized = false;
+    this.dodgeInitFailed = false;
+    this.updateBackendLabel();
+  }
+
+  private disposeRootUnderlayLayers(): void {
+    if (this.rootDodgeLayer) {
+      this.disposeWebGL2Layer(this.rootDodgeLayer);
+      this.rootDodgeLayer = null;
+    }
+    if (this.rootRimLayer) {
+      this.disposeWebGL2Layer(this.rootRimLayer);
+      this.rootRimLayer = null;
+    }
+    if (this.rootFallbackCanvas && this.rootFallbackCanvas.parentNode) {
+      this.rootFallbackCanvas.parentNode.removeChild(this.rootFallbackCanvas);
+    }
+    this.rootFallbackCanvas = null;
+    this.rootCtx2dFallback = null;
+    this.rootFallbackCleared = true;
+    this.rootUnderlayInitialized = false;
+    this.rootDodgeInitFailed = false;
+    this.updateBackendLabel();
+  }
+
   private createOverlayCanvas(
     className: string,
     zIndex: number,
@@ -2222,6 +2461,44 @@ export class GlassPointLightEngine {
     }
   }
 
+  private ensureRootUnderlayMounted(anchorEl: HTMLElement | null): void {
+    if (this.disposed) {
+      return;
+    }
+    if (anchorEl && anchorEl.isConnected && anchorEl.parentNode) {
+      if (this.rootDodgeLayer && this.rootRimLayer) {
+        if (this.rootDodgeLayer.canvas.previousSibling !== anchorEl) {
+          anchorEl.after(this.rootDodgeLayer.canvas);
+          this.viewportDirty = true;
+        }
+        if (this.rootRimLayer.canvas.previousSibling !== this.rootDodgeLayer.canvas) {
+          this.rootDodgeLayer.canvas.after(this.rootRimLayer.canvas);
+          this.viewportDirty = true;
+        }
+      } else if (this.rootRimLayer) {
+        if (this.rootRimLayer.canvas.previousSibling !== anchorEl) {
+          anchorEl.after(this.rootRimLayer.canvas);
+          this.viewportDirty = true;
+        }
+      } else if (this.rootFallbackCanvas) {
+        if (this.rootFallbackCanvas.previousSibling !== anchorEl) {
+          anchorEl.after(this.rootFallbackCanvas);
+          this.viewportDirty = true;
+        }
+      }
+      return;
+    }
+    if (this.rootDodgeLayer) {
+      this.mountCanvasIfDisconnected(this.rootDodgeLayer.canvas);
+    }
+    if (this.rootRimLayer) {
+      this.mountCanvasIfDisconnected(this.rootRimLayer.canvas);
+    }
+    if (this.rootFallbackCanvas) {
+      this.mountCanvasIfDisconnected(this.rootFallbackCanvas);
+    }
+  }
+
   private ensureOverlaysMounted(): void {
     if (this.dodgeLayer) {
       this.mountCanvasIfDisconnected(this.dodgeLayer.canvas);
@@ -2232,18 +2509,38 @@ export class GlassPointLightEngine {
     if (this.fallbackCanvas) {
       this.mountCanvasIfDisconnected(this.fallbackCanvas);
     }
+    if (this.rootRimLayer || this.rootDodgeLayer || this.rootFallbackCanvas) {
+      this.ensureRootUnderlayMounted(this.getFirstRootUnderlayAnchor());
+    }
   }
 
   private initWebGL2Layer(
     className: string,
     zIndex: number,
-    blendMode: 'normal' | 'color-dodge'
+    blendMode: 'normal' | 'color-dodge',
+    mountMode: 'body' | 'root-anchor' | 'offscreen' = 'body',
+    anchorEl?: HTMLElement | null
   ): WebGL2LayerState | null {
-    const canvas = this.createOverlayCanvas(className, zIndex, blendMode);
-    this.mountCanvasIfDisconnected(canvas);
-    this.syncViewportMetrics();
-    canvas.width = this.fbWidth;
-    canvas.height = this.fbHeight;
+    const canvas =
+      mountMode === 'offscreen'
+        ? this.doc.createElement('canvas')
+        : this.createOverlayCanvas(className, zIndex, blendMode);
+
+    if (mountMode === 'offscreen') {
+      canvas.width = 512;
+      canvas.height = 256;
+    } else {
+      if (mountMode === 'root-anchor' && anchorEl && anchorEl.isConnected && anchorEl.parentNode) {
+        anchorEl.after(canvas);
+        this.viewportDirty = true;
+        this.allGeometryDirty = true;
+      } else {
+        this.mountCanvasIfDisconnected(canvas);
+      }
+      this.syncViewportMetrics();
+      canvas.width = this.fbWidth;
+      canvas.height = this.fbHeight;
+    }
 
     let gl: WebGL2RenderingContext | null = null;
     try {
@@ -2422,67 +2719,175 @@ export class GlassPointLightEngine {
     if (this.disposed) {
       return;
     }
-    if (!this.contextInitialized) {
-      this.contextInitialized = true;
-      const rim = this.initWebGL2Layer(
-        'sg-point-light-overlay',
-        this.overlayZIndex,
-        'normal'
-      );
-      if (rim) {
-        this.rimLayer = rim;
-        this.backend = 'webgl2';
+
+    let hasOverlay = false;
+    let hasRootUnderlay = false;
+    let hasLocalUnderlay = false;
+    let rootAnchor: HTMLElement | null = null;
+    for (const managed of this.surfaces.values()) {
+      if (!managed.descriptor.enabled) {
+        continue;
+      }
+      const kind = this.resolveSurfaceLayer(managed.descriptor);
+      if (kind === 'overlay') {
+        hasOverlay = true;
+      } else if (kind === 'root-underlay') {
+        hasRootUnderlay = true;
+        if (!rootAnchor && managed.element.isConnected) {
+          rootAnchor = managed.element;
+        }
       } else {
-        const fbCanvas = this.createOverlayCanvas(
+        hasLocalUnderlay = true;
+      }
+    }
+
+    // 1. Legacy / standalone top-level overlay pipeline (strictly lazy — never mounted when unused)
+    if (hasOverlay) {
+      if (!this.overlayInitialized) {
+        this.overlayInitialized = true;
+        const rim = this.initWebGL2Layer(
           'sg-point-light-overlay',
           this.overlayZIndex,
-          'normal'
+          'normal',
+          'body'
         );
-        fbCanvas.style.setProperty('mix-blend-mode', 'screen');
-        this.mountCanvasIfDisconnected(fbCanvas);
-        this.syncViewportMetrics();
-        fbCanvas.width = this.fbWidth;
-        fbCanvas.height = this.fbHeight;
-        let ctx2d: CanvasRenderingContext2D | null = null;
-        try {
-          ctx2d = fbCanvas.getContext('2d');
-        } catch {
-          ctx2d = null;
-        }
-        if (ctx2d) {
-          this.fallbackCanvas = fbCanvas;
-          this.ctx2dFallback = ctx2d;
-          this.backend = 'canvas2d';
+        if (rim) {
+          this.rimLayer = rim;
         } else {
-          if (fbCanvas.parentNode) {
-            fbCanvas.parentNode.removeChild(fbCanvas);
+          const fbCanvas = this.createOverlayCanvas(
+            'sg-point-light-overlay',
+            this.overlayZIndex,
+            'normal'
+          );
+          fbCanvas.style.setProperty('mix-blend-mode', 'screen');
+          this.mountCanvasIfDisconnected(fbCanvas);
+          this.syncViewportMetrics();
+          fbCanvas.width = this.fbWidth;
+          fbCanvas.height = this.fbHeight;
+          let ctx2d: CanvasRenderingContext2D | null = null;
+          try {
+            ctx2d = fbCanvas.getContext('2d');
+          } catch {
+            ctx2d = null;
           }
-          this.fallbackCanvas = null;
-          this.ctx2dFallback = null;
-          this.backend = 'none';
+          if (ctx2d) {
+            this.fallbackCanvas = fbCanvas;
+            this.ctx2dFallback = ctx2d;
+          } else {
+            if (fbCanvas.parentNode) {
+              fbCanvas.parentNode.removeChild(fbCanvas);
+            }
+            this.fallbackCanvas = null;
+            this.ctx2dFallback = null;
+          }
+        }
+      }
+      if (
+        this.rimLayer &&
+        !this.dodgeLayer &&
+        !this.dodgeInitFailed &&
+        this.config.volumetricDodge > 0.001
+      ) {
+        const dodge = this.initWebGL2Layer(
+          'sg-point-light-dodge',
+          this.dodgeZIndex,
+          'color-dodge',
+          'body'
+        );
+        if (dodge) {
+          this.dodgeLayer = dodge;
+        } else {
+          this.dodgeInitFailed = true;
         }
       }
     }
 
-    // Lazily mount the color-dodge layer only when volumetricDodge > 0.001
-    if (
-      this.backend === 'webgl2' &&
-      !this.dodgeLayer &&
-      !this.dodgeInitFailed &&
-      this.config.volumetricDodge > 0.001
-    ) {
-      const dodge = this.initWebGL2Layer(
-        'sg-point-light-dodge',
-        this.dodgeZIndex,
-        'color-dodge'
-      );
-      if (dodge) {
-        this.dodgeLayer = dodge;
-      } else {
-        this.dodgeInitFailed = true;
+    // 2. Plane 1 Root-Underlay pipeline (z-index: -1 immediately after Region A, strictly before #root)
+    if (hasRootUnderlay) {
+      if (!this.rootUnderlayInitialized) {
+        this.rootUnderlayInitialized = true;
+        const rim = this.initWebGL2Layer(
+          'sg-point-light-root-overlay',
+          DEFAULT_POINT_LIGHT_ROOT_UNDERLAY_Z_INDEX,
+          'normal',
+          'root-anchor',
+          rootAnchor
+        );
+        if (rim) {
+          this.rootRimLayer = rim;
+        } else {
+          const fbCanvas = this.createOverlayCanvas(
+            'sg-point-light-root-overlay',
+            DEFAULT_POINT_LIGHT_ROOT_UNDERLAY_Z_INDEX,
+            'normal'
+          );
+          fbCanvas.style.setProperty('mix-blend-mode', 'screen');
+          if (rootAnchor && rootAnchor.isConnected && rootAnchor.parentNode) {
+            rootAnchor.after(fbCanvas);
+          } else {
+            this.mountCanvasIfDisconnected(fbCanvas);
+          }
+          this.syncViewportMetrics();
+          fbCanvas.width = this.fbWidth;
+          fbCanvas.height = this.fbHeight;
+          let ctx2d: CanvasRenderingContext2D | null = null;
+          try {
+            ctx2d = fbCanvas.getContext('2d');
+          } catch {
+            ctx2d = null;
+          }
+          if (ctx2d) {
+            this.rootFallbackCanvas = fbCanvas;
+            this.rootCtx2dFallback = ctx2d;
+          } else {
+            if (fbCanvas.parentNode) {
+              fbCanvas.parentNode.removeChild(fbCanvas);
+            }
+            this.rootFallbackCanvas = null;
+            this.rootCtx2dFallback = null;
+          }
+        }
+      }
+      if (
+        this.rootRimLayer &&
+        !this.rootDodgeLayer &&
+        !this.rootDodgeInitFailed &&
+        this.config.volumetricDodge > 0.001
+      ) {
+        const dodge = this.initWebGL2Layer(
+          'sg-point-light-root-dodge',
+          DEFAULT_POINT_LIGHT_ROOT_UNDERLAY_Z_INDEX,
+          'color-dodge',
+          'root-anchor',
+          rootAnchor
+        );
+        if (dodge) {
+          this.rootDodgeLayer = dodge;
+        } else {
+          this.rootDodgeInitFailed = true;
+        }
       }
     }
 
+    // 3. Plane 2 Local-Underlay pipeline (single shared detached offscreen WebGL2 renderer)
+    if (hasLocalUnderlay && !this.localUnderlayInitialized) {
+      this.localUnderlayInitialized = true;
+      const localGl = this.initWebGL2Layer(
+        'sg-point-light-local-offscreen',
+        0,
+        'normal',
+        'offscreen'
+      );
+      if (localGl) {
+        this.localGlLayer = localGl;
+        this.localFallbackEnabled = false;
+      } else {
+        this.localGlLayer = null;
+        this.localFallbackEnabled = true;
+      }
+    }
+
+    this.updateBackendLabel();
     this.ensureOverlaysMounted();
   }
 
@@ -2517,6 +2922,8 @@ export class GlassPointLightEngine {
 
     resizeLayer(this.dodgeLayer);
     resizeLayer(this.rimLayer);
+    resizeLayer(this.rootDodgeLayer);
+    resizeLayer(this.rootRimLayer);
 
     if (
       this.fallbackCanvas &&
@@ -2525,6 +2932,14 @@ export class GlassPointLightEngine {
       this.fallbackCanvas.width = nextFbW;
       this.fallbackCanvas.height = nextFbH;
       this.fallbackCleared = true;
+    }
+    if (
+      this.rootFallbackCanvas &&
+      (this.rootFallbackCanvas.width !== nextFbW || this.rootFallbackCanvas.height !== nextFbH)
+    ) {
+      this.rootFallbackCanvas.width = nextFbW;
+      this.rootFallbackCanvas.height = nextFbH;
+      this.rootFallbackCleared = true;
     }
 
     this.viewportDirty = false;
@@ -2655,7 +3070,14 @@ export class GlassPointLightEngine {
 
     managed.effectiveOpacity = effOpacity <= 0.005 ? 0 : clamp(effOpacity, 0, 1);
 
-    const r = el.getBoundingClientRect();
+    let r = el.getBoundingClientRect();
+    if (
+      (r.width < 1 || r.height < 1) &&
+      el.getAttribute('data-apogee-glass-plate') === '1' &&
+      el.parentElement
+    ) {
+      r = el.parentElement.getBoundingClientRect();
+    }
     managed.rectLeft = r.left;
     managed.rectTop = r.top;
     managed.rectWidth = r.width;
@@ -2824,12 +3246,20 @@ export class GlassPointLightEngine {
 
   private clearOverlay(): void {
     this.visibleLitSurfaces = 0;
-    if (this.backend === 'webgl2') {
-      this.clearWebGL2Layer(this.dodgeLayer);
-      this.clearWebGL2Layer(this.rimLayer);
-    } else if (this.backend === 'canvas2d' && this.ctx2dFallback && !this.fallbackCleared) {
+    this.clearWebGL2Layer(this.dodgeLayer);
+    this.clearWebGL2Layer(this.rimLayer);
+    if (this.ctx2dFallback && !this.fallbackCleared) {
       this.ctx2dFallback.clearRect(0, 0, this.fbWidth, this.fbHeight);
       this.fallbackCleared = true;
+    }
+    this.clearWebGL2Layer(this.rootDodgeLayer);
+    this.clearWebGL2Layer(this.rootRimLayer);
+    if (this.rootCtx2dFallback && !this.rootFallbackCleared) {
+      this.rootCtx2dFallback.clearRect(0, 0, this.fbWidth, this.fbHeight);
+      this.rootFallbackCleared = true;
+    }
+    for (const managed of this.surfaces.values()) {
+      this.clearLocalCanvas(managed);
     }
   }
 
@@ -2855,14 +3285,20 @@ export class GlassPointLightEngine {
     const lx = this.currentX;
     const ly = this.currentY;
 
-    // Collect visible, in-range surfaces in back-to-front order (0 DOM reads when clean!)
-    const candidates: ManagedLightSurface[] = [];
+    // Collect visible, in-range surfaces partitioned by compositing plane
+    const overlayCandidates: ManagedLightSurface[] = [];
+    const rootCandidates: ManagedLightSurface[] = [];
+    const localCandidates: ManagedLightSurface[] = [];
+    const litLocalSet = new Set<ManagedLightSurface>();
+
     for (let i = 0; i < this.orderedSurfaces.length; i++) {
       const managed = this.orderedSurfaces[i];
       const desc = managed.descriptor;
       if (
         !desc.enabled ||
         desc.culledByViewport ||
+        !Number.isFinite(desc.localWidth) ||
+        !Number.isFinite(desc.localHeight) ||
         desc.localWidth < 2 ||
         desc.localHeight < 2 ||
         !managed.element.isConnected
@@ -2875,7 +3311,16 @@ export class GlassPointLightEngine {
       }
 
       if (
+        !Number.isFinite(managed.effectiveOpacity) ||
         managed.effectiveOpacity <= 0.005 ||
+        !Number.isFinite(managed.rectLeft) ||
+        !Number.isFinite(managed.rectTop) ||
+        !Number.isFinite(managed.rectWidth) ||
+        !Number.isFinite(managed.rectHeight) ||
+        !Number.isFinite(managed.clipLeft) ||
+        !Number.isFinite(managed.clipTop) ||
+        !Number.isFinite(managed.clipRight) ||
+        !Number.isFinite(managed.clipBottom) ||
         managed.rectWidth < 1 ||
         managed.rectHeight < 1 ||
         managed.clipRight - managed.clipLeft < 1 ||
@@ -2885,41 +3330,136 @@ export class GlassPointLightEngine {
       }
 
       if (
-        lx < managed.rectLeft - r ||
-        lx > managed.rectLeft + managed.rectWidth + r ||
-        ly < managed.rectTop - r ||
-        ly > managed.rectTop + managed.rectHeight + r
+        !(lx >= managed.rectLeft - r) ||
+        !(lx <= managed.rectLeft + managed.rectWidth + r) ||
+        !(ly >= managed.rectTop - r) ||
+        !(ly <= managed.rectTop + managed.rectHeight + r)
       ) {
         continue;
       }
 
-      candidates.push(managed);
+      const kind = this.resolveSurfaceLayer(desc);
+      if (kind === 'root-underlay') {
+        rootCandidates.push(managed);
+      } else if (kind === 'local-underlay') {
+        localCandidates.push(managed);
+        litLocalSet.add(managed);
+      } else {
+        overlayCandidates.push(managed);
+      }
     }
 
-    if (candidates.length === 0) {
+    // Clear & hide any unlit local-underlay canvases immediately (0 compositor layer cost when unlit)
+    for (const managed of this.surfaces.values()) {
+      if (
+        this.resolveSurfaceLayer(managed.descriptor) === 'local-underlay' &&
+        !litLocalSet.has(managed)
+      ) {
+        this.clearLocalCanvas(managed);
+      }
+    }
+
+    const totalLit =
+      overlayCandidates.length + rootCandidates.length + localCandidates.length;
+    if (totalLit === 0) {
       this.clearOverlay();
       return;
     }
 
-    if (this.backend === 'webgl2' && this.rimLayer) {
-      const useDodge = this.config.volumetricDodge > 0.001 && this.dodgeLayer !== null;
-      if (useDodge && this.dodgeLayer) {
-        this.renderLayerWebGL2(this.dodgeLayer, candidates, 1);
-      } else {
-        this.clearWebGL2Layer(this.dodgeLayer);
+    let renderedCount = 0;
+
+    // 1. Legacy/standalone top-level overlay pipeline
+    if (overlayCandidates.length > 0) {
+      if (this.rimLayer) {
+        const useDodge =
+          this.config.volumetricDodge > 0.001 && this.dodgeLayer !== null;
+        if (useDodge && this.dodgeLayer) {
+          this.renderLayerWebGL2(this.dodgeLayer, overlayCandidates, 1, true, true);
+        } else {
+          this.clearWebGL2Layer(this.dodgeLayer);
+        }
+        this.renderLayerWebGL2(
+          this.rimLayer,
+          overlayCandidates,
+          0,
+          useDodge,
+          true
+        );
+        renderedCount += overlayCandidates.length;
+      } else if (this.ctx2dFallback) {
+        this.renderCandidatesCanvas2D(
+          this.ctx2dFallback,
+          overlayCandidates,
+          true
+        );
+        this.fallbackCleared = false;
+        renderedCount += overlayCandidates.length;
       }
-      this.renderLayerWebGL2(this.rimLayer, candidates, 0);
-      this.visibleLitSurfaces = candidates.length;
-      return;
+    } else {
+      this.clearWebGL2Layer(this.dodgeLayer);
+      this.clearWebGL2Layer(this.rimLayer);
+      if (this.ctx2dFallback && !this.fallbackCleared) {
+        this.ctx2dFallback.clearRect(0, 0, this.fbWidth, this.fbHeight);
+        this.fallbackCleared = true;
+      }
     }
 
-    if (this.backend === 'canvas2d' && this.ctx2dFallback) {
-      this.renderCandidatesCanvas2D(candidates);
-      this.visibleLitSurfaces = candidates.length;
-      return;
+    // 2. Plane 1 Root-Underlay pipeline (z-index: -1 right after Region A, strictly before #root)
+    if (rootCandidates.length > 0) {
+      this.ensureRootUnderlayMounted(rootCandidates[0].element);
+      if (this.rootRimLayer) {
+        const useRootDodge =
+          this.config.volumetricDodge > 0.001 && this.rootDodgeLayer !== null;
+        if (useRootDodge && this.rootDodgeLayer) {
+          this.renderLayerWebGL2(
+            this.rootDodgeLayer,
+            rootCandidates,
+            1,
+            true,
+            false
+          );
+        } else {
+          this.clearWebGL2Layer(this.rootDodgeLayer);
+        }
+        this.renderLayerWebGL2(
+          this.rootRimLayer,
+          rootCandidates,
+          0,
+          useRootDodge,
+          false
+        );
+        renderedCount += rootCandidates.length;
+      } else if (this.rootCtx2dFallback) {
+        this.renderCandidatesCanvas2D(
+          this.rootCtx2dFallback,
+          rootCandidates,
+          false
+        );
+        this.rootFallbackCleared = false;
+        renderedCount += rootCandidates.length;
+      }
+    } else {
+      this.clearWebGL2Layer(this.rootDodgeLayer);
+      this.clearWebGL2Layer(this.rootRimLayer);
+      if (this.rootCtx2dFallback && !this.rootFallbackCleared) {
+        this.rootCtx2dFallback.clearRect(0, 0, this.fbWidth, this.fbHeight);
+        this.rootFallbackCleared = true;
+      }
     }
 
-    this.visibleLitSurfaces = 0;
+    // 3. Plane 2 Local-Underlay pipeline (single shared offscreen WebGL2 -> per-surface z:-1 canvas)
+    if (localCandidates.length > 0) {
+      if (this.localGlLayer) {
+        renderedCount += this.renderLocalCandidatesWebGL2(
+          this.localGlLayer,
+          localCandidates
+        );
+      } else if (this.localFallbackEnabled) {
+        renderedCount += this.renderLocalCandidatesCanvas2D(localCandidates);
+      }
+    }
+
+    this.visibleLitSurfaces = renderedCount;
   }
 
   private ensureSurfaceTextureOnLayer(
@@ -3076,7 +3616,9 @@ export class GlassPointLightEngine {
   private renderLayerWebGL2(
     layer: WebGL2LayerState,
     candidates: ManagedLightSurface[],
-    role: 0 | 1
+    role: 0 | 1,
+    hasDodgeLayer: boolean,
+    applyOccluders: boolean
   ): void {
     const gl = layer.gl;
     const uniforms = layer.uniforms;
@@ -3111,8 +3653,7 @@ export class GlassPointLightEngine {
     gl.bindTexture(gl.TEXTURE_2D, layer.lutTexture);
     gl.uniform1i(uniforms.uLutTex, 1);
 
-    const effectiveDodge =
-      this.dodgeLayer !== null ? this.config.volumetricDodge : 0;
+    const effectiveDodge = hasDodgeLayer ? this.config.volumetricDodge : 0;
 
     const baseIntensity = this.config.intensity * this.envelope;
 
@@ -3254,8 +3795,8 @@ export class GlassPointLightEngine {
       }
     }
 
-    // Clear opaque non-glass host occluder rects (dialogs/modals) on both dodge & rim layers
-    if (this.occluderRects.length > 0) {
+    // Clear opaque non-glass host occluder rects (dialogs/modals) on top-level overlay layers
+    if (applyOccluders && this.occluderRects.length > 0) {
       gl.clearColor(0, 0, 0, 0);
       for (let i = 0; i < this.occluderRects.length; i++) {
         const occ = this.occluderRects[i];
@@ -3279,8 +3820,299 @@ export class GlassPointLightEngine {
     layer.cleared = false;
   }
 
-  private renderCandidatesCanvas2D(candidates: ManagedLightSurface[]): void {
-    const ctx = this.ctx2dFallback!;
+  private renderLocalCandidatesWebGL2(
+    layer: WebGL2LayerState,
+    candidates: ManagedLightSurface[]
+  ): number {
+    const gl = layer.gl;
+    const uniforms = layer.uniforms;
+    const dpr = this.dpr;
+
+    // 1. Pre-compute tight monotonic high-water framebuffer dimensions BEFORE binding GL state
+    let maxNeedW = layer.canvas.width;
+    let maxNeedH = layer.canvas.height;
+    for (let i = 0; i < candidates.length; i++) {
+      const m = candidates[i];
+      const pad =
+        (m.descriptor.excludeRects?.length ?? 0) <= MAX_ANALYTICAL_EXCLUDE_RECTS
+          ? OUTER_HALO_PAD
+          : 0;
+      const needW = Math.min(
+        MAX_LOCAL_GL_DIM,
+        Math.max(1, Math.ceil((m.rectWidth + pad * 2) * dpr))
+      );
+      const needH = Math.min(
+        MAX_LOCAL_GL_DIM,
+        Math.max(1, Math.ceil((m.rectHeight + pad * 2) * dpr))
+      );
+      if (needW > maxNeedW) {
+        maxNeedW = Math.min(MAX_LOCAL_GL_DIM, Math.ceil(needW / 64) * 64);
+      }
+      if (needH > maxNeedH) {
+        maxNeedH = Math.min(MAX_LOCAL_GL_DIM, Math.ceil(needH / 64) * 64);
+      }
+    }
+
+    if (layer.canvas.width !== maxNeedW || layer.canvas.height !== maxNeedH) {
+      layer.canvas.width = maxNeedW;
+      layer.canvas.height = maxNeedH;
+      layer.cleared = true;
+    }
+
+    const glW = Math.max(1, layer.canvas.width);
+    const glH = Math.max(1, layer.canvas.height);
+
+    if (layer.lutDirty) {
+      gl.bindTexture(gl.TEXTURE_2D, layer.lutTexture);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        LUT_WIDTH,
+        LUT_HEIGHT,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        this.lutBytes
+      );
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      layer.lutDirty = false;
+    }
+
+    gl.viewport(0, 0, glW, glH);
+    gl.useProgram(layer.program);
+    gl.bindVertexArray(layer.vao);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, layer.lutTexture);
+    gl.uniform1i(uniforms.uLutTex, 1);
+
+    const baseIntensity = this.config.intensity * this.envelope;
+    gl.uniform2f(uniforms.uViewportSize, glW / dpr, glH / dpr);
+    gl.uniform1f(uniforms.uLightZ, this.config.zHeight);
+    gl.uniform1f(uniforms.uLightRadius, this.config.radius);
+    gl.uniform1f(uniforms.uBevelSpecular, this.config.bevelSpecular);
+    gl.uniform1f(uniforms.uRoughness, this.config.bevelRoughness);
+    gl.uniform1f(uniforms.uFrostedScatter, this.config.frostedScatter);
+    gl.uniform1f(uniforms.uRimWidth, this.config.rimWidth);
+    gl.uniform1f(uniforms.uOrthogonalDim, this.config.orthogonalDim);
+    gl.uniform1f(uniforms.uVolumetricDodge, this.config.volumetricDodge);
+    gl.uniform1f(
+      uniforms.uSectorRotRad,
+      (this.config.sectorRotationDeg * Math.PI) / 180
+    );
+
+    gl.enable(gl.BLEND);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.uniform1i(uniforms.uRenderRole, 3);
+
+    let rendered = 0;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const managed = candidates[i];
+      const mounted = this.ensureLocalCanvasMounted(managed);
+      if (!mounted) {
+        continue;
+      }
+
+      const shapeKind = managed.descriptor.shape?.kind ?? 'rect';
+      const isNonConvex = shapeKind === 'l-panel' || shapeKind === 'hollow-rect';
+      const hasOpenEdges = resolveOpenEdges(managed.descriptor.shape).any;
+      const useAnalytical = this.bindAnalyticalShapeUniforms(gl, uniforms, managed);
+      if (useAnalytical) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, layer.lutTexture);
+        gl.uniform1i(uniforms.uNormalTex, 0);
+        gl.uniform1f(uniforms.uSdfRangePx, 6.0);
+        gl.uniform1f(uniforms.uZeroLevel, 128 / 255);
+      } else {
+        const normalTex = this.ensureSurfaceTextureOnLayer(layer, managed);
+        if (!normalTex) {
+          this.clearLocalCanvas(managed);
+          continue;
+        }
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, normalTex);
+        gl.uniform1i(uniforms.uNormalTex, 0);
+        gl.uniform1f(uniforms.uSdfRangePx, managed.sdfRangePx);
+        gl.uniform1f(uniforms.uZeroLevel, managed.zeroLevel);
+      }
+
+      const pad = useAnalytical ? OUTER_HALO_PAD : 0;
+      const needW = Math.min(
+        glW,
+        Math.max(1, Math.ceil((managed.rectWidth + pad * 2) * dpr))
+      );
+      const needH = Math.min(
+        glH,
+        Math.max(1, Math.ceil((managed.rectHeight + pad * 2) * dpr))
+      );
+
+      gl.uniform1f(
+        uniforms.uCollimation,
+        isNonConvex || hasOpenEdges ? 0.0 : this.config.collimation
+      );
+      gl.uniform1f(
+        uniforms.uLightInside,
+        computeLightInsideFactor(this.currentX, this.currentY, managed)
+      );
+      gl.uniform1f(uniforms.uIntensity, baseIntensity * managed.effectiveOpacity);
+      gl.uniform1f(uniforms.uQuadPad, pad);
+      gl.uniform4f(
+        uniforms.uQuadRect,
+        pad,
+        pad,
+        managed.rectWidth,
+        managed.rectHeight
+      );
+      gl.uniform2f(
+        uniforms.uLightPos,
+        this.currentX - managed.rectLeft + pad,
+        this.currentY - managed.rectTop + pad
+      );
+
+      // Clear & draw exclusively into top-left (0, 0 .. needW, needH) in CSS-top coordinates
+      gl.scissor(0, glH - needH, needW, needH);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+      const { canvas, ctx } = mounted;
+      if (canvas.width !== needW || canvas.height !== needH) {
+        canvas.width = needW;
+        canvas.height = needH;
+      }
+      const cssW = `${needW / dpr}px`;
+      const cssH = `${needH / dpr}px`;
+      const cssOff = `${-pad}px`;
+      if (canvas.style.left !== cssOff) canvas.style.setProperty('left', cssOff);
+      if (canvas.style.top !== cssOff) canvas.style.setProperty('top', cssOff);
+      if (canvas.style.width !== cssW) canvas.style.setProperty('width', cssW);
+      if (canvas.style.height !== cssH) canvas.style.setProperty('height', cssH);
+      if (!managed.localVisible) {
+        canvas.style.removeProperty('display');
+        managed.localVisible = true;
+      }
+      ctx.clearRect(0, 0, needW, needH);
+      ctx.drawImage(layer.canvas, 0, 0, needW, needH, 0, 0, needW, needH);
+      managed.localCleared = false;
+      rendered += 1;
+    }
+
+    gl.disable(gl.SCISSOR_TEST);
+    gl.bindVertexArray(null);
+    layer.cleared = false;
+    return rendered;
+  }
+
+  private renderLocalCandidatesCanvas2D(candidates: ManagedLightSurface[]): number {
+    const fallbackHex =
+      this.config.colorMode === 'sectoral' && this.config.sectorStops.length > 0
+        ? this.config.sectorStops[0].color
+        : this.config.solidColor;
+    const [cr, cg, cb] = parseHexColorRgb(fallbackHex);
+    const peakAlpha = clamp(
+      this.config.intensity * this.envelope * 0.26,
+      0,
+      0.85
+    );
+    const dpr = this.dpr;
+    let rendered = 0;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const managed = candidates[i];
+      const mounted = this.ensureLocalCanvasMounted(managed);
+      if (!mounted) {
+        continue;
+      }
+      const { canvas, ctx } = mounted;
+      const needW = Math.max(1, Math.ceil(managed.rectWidth * dpr));
+      const needH = Math.max(1, Math.ceil(managed.rectHeight * dpr));
+      if (canvas.width !== needW || canvas.height !== needH) {
+        canvas.width = needW;
+        canvas.height = needH;
+      }
+      canvas.style.setProperty('left', '0px');
+      canvas.style.setProperty('top', '0px');
+      canvas.style.setProperty('width', `${needW / dpr}px`);
+      canvas.style.setProperty('height', `${needH / dpr}px`);
+      if (!managed.localVisible) {
+        canvas.style.removeProperty('display');
+        managed.localVisible = true;
+      }
+
+      const desc = managed.descriptor;
+      const buf = getPointLightNormalBuffer({
+        width: desc.quantizedWidth,
+        height: desc.quantizedHeight,
+        cornerRadius: desc.cornerRadius,
+        squircleExponent: desc.squircleExponent,
+        bevelWidth: desc.bevelWidth,
+        shape: desc.shape,
+        excludeRects: desc.excludeRects,
+      });
+
+      const temp = this.doc.createElement('canvas');
+      temp.width = buf.width;
+      temp.height = buf.height;
+      let tctx: CanvasRenderingContext2D | null = null;
+      try {
+        tctx = temp.getContext('2d');
+      } catch {
+        tctx = null;
+      }
+      if (!tctx) {
+        continue;
+      }
+      const img = tctx.createImageData(buf.width, buf.height);
+      const span = 2 * buf.sdfRangePx;
+      for (let p = 0; p < buf.data.length; p += 4) {
+        const depth = (buf.data[p + 3] / 255 - buf.zeroLevel) * span;
+        const mask = clamp(depth / 0.85 + 0.5, 0, 1);
+        img.data[p] = 255;
+        img.data[p + 1] = 255;
+        img.data[p + 2] = 255;
+        img.data[p + 3] = Math.round(mask * 255);
+      }
+      tctx.putImageData(img, 0, 0);
+
+      const lx =
+        ((this.currentX - managed.rectLeft) / Math.max(1, managed.rectWidth)) *
+        buf.width;
+      const ly =
+        ((this.currentY - managed.rectTop) / Math.max(1, managed.rectHeight)) *
+        buf.height;
+      const rad =
+        (this.config.radius /
+          Math.max(1, Math.max(managed.rectWidth, managed.rectHeight))) *
+        Math.max(buf.width, buf.height);
+
+      tctx.globalCompositeOperation = 'source-in';
+      const grad = tctx.createRadialGradient(lx, ly, 0, lx, ly, Math.max(4, rad));
+      grad.addColorStop(0, `rgba(${cr}, ${cg}, ${cb}, ${peakAlpha.toFixed(3)})`);
+      grad.addColorStop(1, `rgba(${cr}, ${cg}, ${cb}, 0)`);
+      tctx.fillStyle = grad;
+      tctx.fillRect(0, 0, buf.width, buf.height);
+
+      ctx.clearRect(0, 0, needW, needH);
+      ctx.save();
+      ctx.globalAlpha = managed.effectiveOpacity;
+      ctx.drawImage(temp, 0, 0, needW, needH);
+      ctx.restore();
+      managed.localCleared = false;
+      rendered += 1;
+    }
+
+    return rendered;
+  }
+
+  private renderCandidatesCanvas2D(
+    ctx: CanvasRenderingContext2D,
+    candidates: ManagedLightSurface[],
+    applyOccluders: boolean
+  ): void {
     ctx.clearRect(0, 0, this.fbWidth, this.fbHeight);
 
     const fallbackHex =
@@ -3370,16 +4202,16 @@ export class GlassPointLightEngine {
       ctx.restore();
     }
 
-    for (let i = 0; i < this.occluderRects.length; i++) {
-      const occ = this.occluderRects[i];
-      ctx.clearRect(
-        occ.left * dpr,
-        occ.top * dpr,
-        (occ.right - occ.left) * dpr,
-        (occ.bottom - occ.top) * dpr
-      );
+    if (applyOccluders) {
+      for (let i = 0; i < this.occluderRects.length; i++) {
+        const occ = this.occluderRects[i];
+        ctx.clearRect(
+          occ.left * dpr,
+          occ.top * dpr,
+          (occ.right - occ.left) * dpr,
+          (occ.bottom - occ.top) * dpr
+        );
+      }
     }
-
-    this.fallbackCleared = false;
   }
 }

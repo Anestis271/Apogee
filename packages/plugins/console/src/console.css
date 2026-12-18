@@ -62,10 +62,38 @@
   app-region: no-drag;
 }
 
-/* Soft Glass active on Shadow DOM rail (refraction + bevel rim via @apogee/soft-glass) */
+/* Soft Glass active on Shadow DOM rail (leaf-plate refraction + local-underlay light behind text) */
 .ap-rail[data-apogee-soft-glass='1'] {
-  background: rgba(255, 255, 255, 0.002);
+  background: transparent;
   border-color: transparent;
+  box-shadow: none;
+  isolation: auto;
+  overflow: visible;
+}
+
+.ap-rail-glass-plate {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background: rgba(255, 255, 255, 0.002);
+  border-radius: inherit;
+}
+
+.ap-rail[data-apogee-soft-glass='1'] > .ap-rail-glass-plate {
+  display: block;
+}
+
+.ap-rail-inner {
+  position: relative;
+  z-index: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  border-radius: inherit;
+  overflow: hidden;
 }
 
 .ap-rail[data-apogee-soft-glass='1'] .ap-input,
