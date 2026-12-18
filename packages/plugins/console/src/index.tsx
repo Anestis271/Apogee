@@ -118,6 +118,67 @@ function buildConsoleMonoStack(primaryRaw: string): string {
   return `${quoted}, 'Maple Mono', 'Maple Mono NF CN', 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, monospace`;
 }
 
+const VIDEO_MEDIA_EXT_RE = /(?:^|[\\/])[^\\/]+\.(?:mp4|webm|mov|mkv|m4v)$/i;
+const IMAGE_MEDIA_EXT_RE = /(?:^|[\\/])[^\\/]+\.(?:png|jpe?g|webp|avif|jxl|gif|bmp)$/i;
+
+function safeDecodeUriComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw.replace(/%[0-9a-fA-F]{2}/g, (seq) => {
+      try {
+        return decodeURIComponent(seq);
+      } catch {
+        return seq;
+      }
+    });
+  }
+}
+
+export function normalizeMediaPathInput(raw: string): string {
+  let out = raw.trim();
+  while (
+    out.length >= 2 &&
+    ((out.startsWith('"') && out.endsWith('"')) || (out.startsWith("'") && out.endsWith("'")))
+  ) {
+    out = out.slice(1, -1).trim();
+  }
+  if (!out) return '';
+
+  if (/^file:\/\//i.test(out)) {
+    let rest = out.replace(/^file:\/\//i, '');
+    if (/^localhost(?=\/)/i.test(rest)) {
+      rest = rest.slice('localhost'.length);
+    }
+    const decoded = safeDecodeUriComponent(rest);
+    if (!decoded) return '';
+
+    const winDriveMatch = /^\/?([A-Za-z]:)([\\/].*)?$/.exec(decoded);
+    if (winDriveMatch) {
+      const drive = winDriveMatch[1];
+      const tail = (winDriveMatch[2] ?? '').replace(/\//g, '\\');
+      return `${drive}${tail}`;
+    }
+
+    if (!decoded.startsWith('/')) {
+      return `\\\\${decoded.replace(/\//g, '\\')}`;
+    }
+
+    return decoded;
+  }
+
+  return out;
+}
+
+export function inferMediaSourceKind(
+  mediaPath: string,
+  fallbackKind: 'static-image' | 'video-loop'
+): 'static-image' | 'video-loop' {
+  if (VIDEO_MEDIA_EXT_RE.test(mediaPath)) return 'video-loop';
+  if (IMAGE_MEDIA_EXT_RE.test(mediaPath)) return 'static-image';
+  return fallbackKind;
+}
+
 function extractMediaPath(source: WallpaperSource): string {
   return source.kind === 'static-image' || source.kind === 'video-loop' ? source.path : '';
 }
@@ -273,13 +334,18 @@ const consolePlugin: ApogeePlugin = {
   tier: 'workbench',
 
   mount(ctx: PluginContext, signal: AbortSignal): void {
+    const initialCfg = ctx.getConfig();
+    let lastSyncedMediaPath = extractMediaPath(initialCfg.wallpaper.source);
+    let mediaInputFocused = false;
+    let lastSyncedMonoFamily = initialCfg.typography.monoFamily;
+    let monoInputFocused = false;
+
     const [open, setOpen] = createSignal(false);
     const [embeddedTriggerActive, setEmbeddedTriggerActive] = createSignal(false);
     const [tab, setTab] = createSignal<TabId>('appearance');
-    const [cfg, setCfg] = createSignal<ApogeeConfig>(ctx.getConfig());
-    const [mediaPathDraft, setMediaPathDraft] = createSignal<string>(
-      extractMediaPath(ctx.getConfig().wallpaper.source)
-    );
+    const [cfg, setCfg] = createSignal<ApogeeConfig>(initialCfg);
+    const [mediaPathDraft, setMediaPathDraft] = createSignal<string>(lastSyncedMediaPath);
+    const [monoFamilyDraft, setMonoFamilyDraft] = createSignal<string>(lastSyncedMonoFamily);
     const [activity, setActivity] = createSignal(ctx.perf.state);
     const [wpStatus, setWpStatus] = createSignal(ctx.getWallpaperStatus());
     const [telemetry, setTelemetry] = createSignal(ctx.getTelemetry());
@@ -577,11 +643,29 @@ const consolePlugin: ApogeePlugin = {
       hostEl.setAttribute('data-palette', effective);
     };
 
+    const syncDraftsFromConfig = (nextCfg: ApogeeConfig) => {
+      const nextMediaPath = extractMediaPath(nextCfg.wallpaper.source);
+      if (nextMediaPath !== lastSyncedMediaPath) {
+        if (!mediaInputFocused) {
+          setMediaPathDraft(nextMediaPath);
+        }
+        lastSyncedMediaPath = nextMediaPath;
+      }
+
+      const nextMonoFamily = nextCfg.typography.monoFamily;
+      if (nextMonoFamily !== lastSyncedMonoFamily) {
+        if (!monoInputFocused) {
+          setMonoFamilyDraft(nextMonoFamily);
+        }
+        lastSyncedMonoFamily = nextMonoFamily;
+      }
+    };
+
     const syncAll = () => {
       const nextCfg = ctx.getConfig();
       latestAdaptive = ctx.getAdaptivePalette();
       setCfg(nextCfg);
-      setMediaPathDraft(extractMediaPath(nextCfg.wallpaper.source));
+      syncDraftsFromConfig(nextCfg);
       setActivity(ctx.perf.state);
       setWpStatus(ctx.getWallpaperStatus());
       setTelemetry(ctx.getTelemetry());
@@ -601,6 +685,12 @@ const consolePlugin: ApogeePlugin = {
         e.preventDefault();
         setConsoleOpen((v) => !v);
       } else if (e.key === 'Escape' && open()) {
+        const activeInShadow = hostEl?.shadowRoot?.activeElement;
+        if (activeInShadow instanceof HTMLInputElement) {
+          e.preventDefault();
+          activeInShadow.blur();
+          return;
+        }
         setConsoleOpen(false);
       }
     };
@@ -619,15 +709,39 @@ const consolePlugin: ApogeePlugin = {
       consoleCss,
       () => {
         const c = cfg;
-        const applyMediaPath = () => {
+        let mediaInputEl: HTMLInputElement | null = null;
+        let monoInputEl: HTMLInputElement | null = null;
+        const stopInputEvent = (e: Event) => {
+          e.stopPropagation();
+        };
+        const applyMediaPath = (rawOverride?: string) => {
           const src = c().wallpaper.source;
           if (src.kind !== 'static-image' && src.kind !== 'video-loop') return;
+          const raw = rawOverride ?? mediaInputEl?.value ?? mediaPathDraft();
+          const normalized = normalizeMediaPathInput(raw);
+          setMediaPathDraft(normalized);
+          if (mediaInputEl && mediaInputEl.value !== normalized) {
+            mediaInputEl.value = normalized;
+          }
+          const kind = inferMediaSourceKind(normalized, src.kind);
           ctx.patchConfig({
             wallpaper: {
               ...c().wallpaper,
               enabled: true,
-              source: { kind: src.kind, path: mediaPathDraft().trim() },
+              source: { kind, path: normalized },
             },
+          });
+        };
+        const applyMonoFamily = (rawOverride?: string) => {
+          const raw = rawOverride ?? monoInputEl?.value ?? monoFamilyDraft();
+          const next = raw.trim();
+          if (!next) return;
+          setMonoFamilyDraft(next);
+          if (monoInputEl && monoInputEl.value !== next) {
+            monoInputEl.value = next;
+          }
+          ctx.patchConfig({
+            typography: { ...c().typography, monoFamily: next },
           });
         };
         const regionALabel = () => {
@@ -792,27 +906,60 @@ const consolePlugin: ApogeePlugin = {
                             <Segmented
                               options={MONO_PRESETS}
                               value={c().typography.monoFamily}
-                              onChange={(monoFamily) =>
+                              onChange={(monoFamily) => {
+                                setMonoFamilyDraft(monoFamily);
+                                lastSyncedMonoFamily = monoFamily;
                                 ctx.patchConfig({
                                   typography: { ...c().typography, monoFamily },
-                                })
-                              }
+                                });
+                              }}
                             />
                           </div>
                           <input
+                            ref={(el) => {
+                              monoInputEl = el;
+                              onCleanup(() => {
+                                monoInputFocused = false;
+                                if (monoInputEl === el) monoInputEl = null;
+                              });
+                            }}
                             type="text"
                             class="ap-input"
                             aria-label="Custom monospace font family"
                             placeholder="Maple Mono"
-                            value={c().typography.monoFamily}
-                            onChange={(e) => {
-                              const next = e.currentTarget.value.trim();
-                              if (next) {
-                                ctx.patchConfig({
-                                  typography: { ...c().typography, monoFamily: next },
-                                });
+                            value={monoFamilyDraft()}
+                            on:focus={() => {
+                              monoInputFocused = true;
+                            }}
+                            on:blur={() => {
+                              monoInputFocused = false;
+                            }}
+                            on:input={(e) => {
+                              setMonoFamilyDraft(e.currentTarget.value);
+                            }}
+                            on:change={(e) => {
+                              const raw = e.currentTarget.value;
+                              setMonoFamilyDraft(raw);
+                              const next = raw.trim();
+                              if (next && next !== c().typography.monoFamily) {
+                                applyMonoFamily(next);
                               }
                             }}
+                            on:keydown={(e) => {
+                              e.stopPropagation();
+                              if (e.key === 'Escape') {
+                                e.preventDefault();
+                                e.currentTarget.blur();
+                              } else if (e.key === 'Enter') {
+                                e.preventDefault();
+                                applyMonoFamily(e.currentTarget.value);
+                              }
+                            }}
+                            on:keyup={stopInputEvent}
+                            on:keypress={stopInputEvent}
+                            on:paste={stopInputEvent}
+                            on:copy={stopInputEvent}
+                            on:cut={stopInputEvent}
                           />
                         </div>
                         <ToggleRow
@@ -920,27 +1067,56 @@ const consolePlugin: ApogeePlugin = {
                             <span class="ap-row-desc">Local Media Path</span>
                             <div class="ap-input-group">
                               <input
+                                ref={(el) => {
+                                  mediaInputEl = el;
+                                  onCleanup(() => {
+                                    mediaInputFocused = false;
+                                    if (mediaInputEl === el) mediaInputEl = null;
+                                  });
+                                }}
                                 type="text"
                                 class="ap-input"
                                 aria-label="Local media path"
                                 placeholder="C:\path\to\wallpaper.avif or .mp4"
                                 value={mediaPathDraft()}
-                                onInput={(e) => setMediaPathDraft(e.currentTarget.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
+                                on:focus={() => {
+                                  mediaInputFocused = true;
+                                }}
+                                on:blur={() => {
+                                  mediaInputFocused = false;
+                                }}
+                                on:input={(e) => setMediaPathDraft(e.currentTarget.value)}
+                                on:keydown={(e) => {
+                                  e.stopPropagation();
+                                  if (e.key === 'Escape') {
                                     e.preventDefault();
-                                    applyMediaPath();
+                                    e.currentTarget.blur();
+                                  } else if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    applyMediaPath(e.currentTarget.value);
                                   }
                                 }}
+                                on:keyup={stopInputEvent}
+                                on:keypress={stopInputEvent}
+                                on:paste={stopInputEvent}
+                                on:copy={stopInputEvent}
+                                on:cut={stopInputEvent}
                               />
                               <button
                                 type="button"
                                 class="ap-apply-btn"
-                                onClick={applyMediaPath}
+                                onClick={() => applyMediaPath()}
                               >
                                 Apply
                               </button>
                             </div>
+                            <Show when={wpStatus().lastError?.trim()}>
+                              {(err) => (
+                                <span class="ap-field-error" role="alert">
+                                  {err()}
+                                </span>
+                              )}
+                            </Show>
                           </div>
                         </Show>
 
@@ -1143,12 +1319,16 @@ const consolePlugin: ApogeePlugin = {
       if (signal.aborted) return;
       syncPaletteAttr(nextCfg);
       setCfg(nextCfg);
-      setMediaPathDraft(extractMediaPath(nextCfg.wallpaper.source));
+      syncDraftsFromConfig(nextCfg);
       if (open() && railEl) {
         syncRailGlass();
       }
       syncGeometry();
       syncEmbeddedTrigger();
+    };
+    this.onWallpaperStatus = (status) => {
+      if (signal.aborted) return;
+      setWpStatus(status);
     };
     this.onAdaptivePalette = (palette) => {
       if (signal.aborted) return;
@@ -1164,6 +1344,7 @@ const consolePlugin: ApogeePlugin = {
       'abort',
       () => {
         this.onConfig = undefined;
+        this.onWallpaperStatus = undefined;
         this.onAdaptivePalette = undefined;
         stopDiagPoll();
         detachRailGlass();

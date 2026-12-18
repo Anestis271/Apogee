@@ -10,7 +10,7 @@ import {
   type PluginContext,
   type RpcClient,
 } from '@apogee/kernel';
-import type { ApogeeConfig } from '@apogee/protocol';
+import type { ApogeeConfig, WallpaperStatus } from '@apogee/protocol';
 import {
   SoftGlassEngine,
   clearSoftGlassModuleCaches,
@@ -18,7 +18,7 @@ import {
   getSharedSoftGlassRefCount,
   releaseSharedSoftGlassEngine,
 } from '@apogee/soft-glass';
-import consolePlugin from '../index';
+import consolePlugin, { inferMediaSourceKind, normalizeMediaPathInput } from '../index';
 
 const TRIGGER_STYLE_ID = 'apogee-console-trigger-css';
 const CONSOLE_HOST_ID = 'apogee-console-host';
@@ -81,7 +81,17 @@ function makeDefaultConfig(): ApogeeConfig {
   };
 }
 
-function createHarness(config = makeDefaultConfig()) {
+function createHarness(initialConfig = makeDefaultConfig()) {
+  let config = initialConfig;
+  let wallpaperStatus: WallpaperStatus = {
+    workerRunning: false,
+    paused: true,
+    activeFps: 0,
+    mediaUrl: null,
+    backend: 'off',
+    lastError: null,
+  };
+  const stateListeners = new Set<() => void>();
   const host = new HostAdapter(document);
   const domHub = new DomEventHub();
   const perf = new PerfGovernor(host);
@@ -104,19 +114,15 @@ function createHarness(config = makeDefaultConfig()) {
     getConfig: () => config,
     patchConfig,
     getCapabilities: () => null,
-    getWallpaperStatus: () => ({
-      workerRunning: false,
-      paused: true,
-      activeFps: 0,
-      mediaUrl: null,
-      backend: 'off',
-      lastError: null,
-    }),
+    getWallpaperStatus: () => wallpaperStatus,
     getAdaptivePalette: () => null,
     getTelemetry: () => null,
     getActivePlugins: () => ['console'],
     getDiagnostics: () => host.inspectDiagnostics('primary'),
-    onStateChange: () => {},
+    onStateChange: (fn, signal) => {
+      stateListeners.add(fn);
+      signal.addEventListener('abort', () => stateListeners.delete(fn), { once: true });
+    },
   };
 
   return {
@@ -124,7 +130,17 @@ function createHarness(config = makeDefaultConfig()) {
     host,
     domHub,
     patchConfig,
+    setConfig(next: ApogeeConfig) {
+      config = next;
+    },
+    setWallpaperStatus(next: WallpaperStatus) {
+      wallpaperStatus = next;
+    },
+    emitStateChange() {
+      for (const fn of Array.from(stateListeners)) fn();
+    },
     dispose() {
+      stateListeners.clear();
       domHub.dispose();
       perf.dispose();
       fontLoader.dispose();
@@ -454,6 +470,14 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       const railRule = cssText.match(/\.ap-rail\{[^}]+\}/)?.[0];
       expect(railRule).toBeDefined();
       expect(railRule!).toContain('-webkit-app-region:no-drag');
+
+      const inputRule = cssText.match(/(?:^|[}"'])\.ap-input\{[^}]+\}/)?.[0];
+      expect(inputRule).toBeDefined();
+      expect(inputRule!).toContain('-webkit-user-select:text');
+      expect(inputRule!).toContain('user-select:text');
+      expect(inputRule!).toContain('-webkit-app-region:no-drag');
+      expect(inputRule!).toContain('app-region:no-drag');
+      expect(inputRule!).toContain('pointer-events:auto');
     };
 
     const minified = new TextDecoder().decode(
@@ -526,5 +550,547 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     expect(rail.style.borderRadius).toBe('');
     expect(shadow.querySelector('.ap-rail')).toBeNull();
     expect(shadow.querySelector('svg[data-apogee-owned="1"]')).toBeNull();
+  });
+
+  it('normalizes quoted Windows paths, file:/// URIs, UNC paths, and infers image/video source kinds safely', () => {
+    expect(normalizeMediaPathInput('  "D:\\Repositories\\Demo\\public\\refs\\bg.jpg"  ')).toBe(
+      'D:\\Repositories\\Demo\\public\\refs\\bg.jpg'
+    );
+    expect(normalizeMediaPathInput("  'C:\\Users\\My Name\\wall.avif'  ")).toBe(
+      'C:\\Users\\My Name\\wall.avif'
+    );
+    expect(normalizeMediaPathInput('""')).toBe('');
+    expect(normalizeMediaPathInput('"')).toBe('"');
+    expect(
+      normalizeMediaPathInput('file:///C:/Users/Anestis/My%20Wallpapers/wallhaven-q6821q.avif')
+    ).toBe('C:\\Users\\Anestis\\My Wallpapers\\wallhaven-q6821q.avif');
+    expect(normalizeMediaPathInput('file:///C%3A/Users/%E5%A3%81%E7%BA%B8.png')).toBe(
+      'C:\\Users\\壁纸.png'
+    );
+    expect(normalizeMediaPathInput('file://localhost/D:/Demo/bg.jpg')).toBe('D:\\Demo\\bg.jpg');
+    expect(normalizeMediaPathInput('file://D:/Demo/bg.jpg')).toBe('D:\\Demo\\bg.jpg');
+    expect(normalizeMediaPathInput('"file:///D:/My%20Wall/bg.jpg"')).toBe('D:\\My Wall\\bg.jpg');
+    expect(normalizeMediaPathInput('file:///home/alice/My%20Pics/wall.png')).toBe(
+      '/home/alice/My Pics/wall.png'
+    );
+    expect(normalizeMediaPathInput('file://localhost/home/alice/wall.mp4')).toBe(
+      '/home/alice/wall.mp4'
+    );
+    expect(normalizeMediaPathInput('file://nas/share/loop.webm')).toBe('\\\\nas\\share\\loop.webm');
+    expect(normalizeMediaPathInput('file:///C:/100%25%ZZ/bg.jpg')).toBe('C:\\100%%ZZ\\bg.jpg');
+    expect(normalizeMediaPathInput('file://')).toBe('');
+
+    for (const ext of ['.mp4', '.WEBM', '.mov', '.mkv', '.m4v']) {
+      expect(inferMediaSourceKind(`D:\\clip${ext}`, 'static-image')).toBe('video-loop');
+    }
+    for (const ext of ['.png', '.jpg', '.JPEG', '.webp', '.AVIF', '.jxl', '.gif', '.bmp']) {
+      expect(inferMediaSourceKind(`D:\\img${ext}`, 'video-loop')).toBe('static-image');
+    }
+    expect(inferMediaSourceKind('D:\\custom_asset', 'video-loop')).toBe('video-loop');
+    expect(inferMediaSourceKind('D:\\custom_asset', 'static-image')).toBe('static-image');
+  });
+
+  it('never snaps back Local Media Path or Custom Monospace drafts on telemetry/activity ticks, normalizes & infers kind on Apply/Enter, and renders wpStatus.lastError inline', () => {
+    const initial = makeDefaultConfig();
+    initial.wallpaper.source = {
+      kind: 'static-image',
+      path: 'C:\\Users\\Anestis\\wallhaven-q6821q.avif',
+    };
+    const h = createHarness(initial);
+    harnesses.push(h);
+    const ac = new AbortController();
+    controllers.push(ac);
+
+    consolePlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // Open Console
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+    );
+    const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+
+    // 1. Custom monospace font input draft persists across repeated state ticks
+    const monoInput = shadow.querySelector<HTMLInputElement>(
+      'input[aria-label="Custom monospace font family"]'
+    )!;
+    expect(monoInput).not.toBeNull();
+    expect(monoInput.value).toBe('Maple Mono');
+
+    monoInput.focus();
+    monoInput.value = 'Fira Code';
+    monoInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+    // Telemetry / PerfGovernor / status ticks while focused AND after blur must NOT wipe draft
+    h.emitStateChange();
+    h.emitStateChange();
+    expect(monoInput.value).toBe('Fira Code');
+
+    monoInput.blur();
+    h.emitStateChange();
+    expect(monoInput.value).toBe('Fira Code');
+
+    // External config change while blurred DOES sync draft
+    const extFontCfg: ApogeeConfig = {
+      ...h.ctx.getConfig(),
+      typography: { ...h.ctx.getConfig().typography, monoFamily: 'JetBrains Mono' },
+    };
+    h.setConfig(extFontCfg);
+    h.emitStateChange();
+    expect(monoInput.value).toBe('JetBrains Mono');
+
+    // External config change while focused does NOT wipe active edit
+    monoInput.focus();
+    monoInput.value = 'Iosevka';
+    monoInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const extFontCfg2: ApogeeConfig = {
+      ...h.ctx.getConfig(),
+      typography: { ...h.ctx.getConfig().typography, monoFamily: 'Cascadia Code' },
+    };
+    h.setConfig(extFontCfg2);
+    h.emitStateChange();
+    expect(monoInput.value).toBe('Iosevka');
+
+    // Pressing Enter applies custom mono family
+    monoInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+    expect(h.patchConfig).toHaveBeenLastCalledWith({
+      typography: { ...extFontCfg2.typography, monoFamily: 'Iosevka' },
+    });
+
+    // 2. Switch to Stage tab -> Local Media Path draft persists across repeated state ticks
+    const stageTab = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (t) => t.textContent === 'Stage'
+    )!;
+    stageTab.click();
+
+    const mediaInput = shadow.querySelector<HTMLInputElement>('input[aria-label="Local media path"]')!;
+    const applyBtn = shadow.querySelector<HTMLButtonElement>('button.ap-apply-btn')!;
+    expect(mediaInput).not.toBeNull();
+    expect(mediaInput.value).toBe('C:\\Users\\Anestis\\wallhaven-q6821q.avif');
+    expect(shadow.querySelector('.ap-field-error')).toBeNull();
+
+    mediaInput.focus();
+    mediaInput.value = '"D:\\Repositories\\Demo\\public\\refs\\bg.jpg"';
+    mediaInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+    // Simulate telemetry/activity/status ticks while focused AND after window blur
+    h.emitStateChange();
+    h.emitStateChange();
+    expect(mediaInput.value).toBe('"D:\\Repositories\\Demo\\public\\refs\\bg.jpg"');
+    mediaInput.blur();
+    h.emitStateChange();
+    expect(mediaInput.value).toBe('"D:\\Repositories\\Demo\\public\\refs\\bg.jpg"');
+
+    // Apply strips quotes, updates input value cleanly, and patches static-image
+    applyBtn.click();
+    expect(mediaInput.value).toBe('D:\\Repositories\\Demo\\public\\refs\\bg.jpg');
+    expect(h.patchConfig).toHaveBeenLastCalledWith({
+      wallpaper: {
+        ...h.ctx.getConfig().wallpaper,
+        enabled: true,
+        source: {
+          kind: 'static-image',
+          path: 'D:\\Repositories\\Demo\\public\\refs\\bg.jpg',
+        },
+      },
+    });
+
+    // Pasting a .mp4 path while on static-image auto-infers 'video-loop' on Enter
+    mediaInput.focus();
+    mediaInput.value = 'file:///D:/Clips/aurora%20loop.mp4';
+    mediaInput.dispatchEvent(new Event('input', { bubbles: true }));
+    mediaInput.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true })
+    );
+    expect(mediaInput.value).toBe('D:\\Clips\\aurora loop.mp4');
+    expect(h.patchConfig).toHaveBeenLastCalledWith({
+      wallpaper: {
+        ...h.ctx.getConfig().wallpaper,
+        enabled: true,
+        source: {
+          kind: 'video-loop',
+          path: 'D:\\Clips\\aurora loop.mp4',
+        },
+      },
+    });
+
+    // Inline wpStatus().lastError renders below Local Media Path and clears when resolved
+    h.setWallpaperStatus({
+      workerRunning: true,
+      paused: false,
+      activeFps: 0,
+      mediaUrl: null,
+      backend: 'static-image',
+      lastError: 'file not found: D:\\missing.png',
+    });
+    h.emitStateChange();
+    const errEl = shadow.querySelector<HTMLElement>('.ap-field-error');
+    expect(errEl).not.toBeNull();
+    expect(errEl!.getAttribute('role')).toBe('alert');
+    expect(errEl!.textContent).toBe('file not found: D:\\missing.png');
+
+    h.setWallpaperStatus({
+      workerRunning: true,
+      paused: false,
+      activeFps: 0,
+      mediaUrl: '/media/bg.jpg',
+      backend: 'static-image',
+      lastError: null,
+    });
+    h.emitStateChange();
+    expect(shadow.querySelector('.ap-field-error')).toBeNull();
+  });
+
+  it('stops keyboard & clipboard events from leaking out of Shadow DOM inputs and blurs input on first Escape before closing Console on second Escape', () => {
+    const initial = makeDefaultConfig();
+    initial.wallpaper.source = { kind: 'static-image', path: 'C:\\wall.avif' };
+    const h = createHarness(initial);
+    harnesses.push(h);
+    const ac = new AbortController();
+    controllers.push(ac);
+
+    consolePlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // Open Console
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+    );
+    const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+
+    const leakedEvents: string[] = [];
+    const listenerAc = new AbortController();
+    const hostEventTypes = ['keydown', 'keyup', 'keypress', 'paste', 'copy', 'cut'] as const;
+    for (const type of hostEventTypes) {
+      document.addEventListener(type, () => leakedEvents.push(`doc:${type}`), {
+        signal: listenerAc.signal,
+      });
+      window.addEventListener(type, () => leakedEvents.push(`win:${type}`), {
+        signal: listenerAc.signal,
+      });
+    }
+
+    const assertInputIsolated = (input: HTMLInputElement) => {
+      leakedEvents.length = 0;
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true, composed: true }));
+      input.dispatchEvent(new KeyboardEvent('keyup', { key: 'v', ctrlKey: true, bubbles: true, composed: true }));
+      input.dispatchEvent(new KeyboardEvent('keypress', { key: 'v', bubbles: true, composed: true }));
+      input.dispatchEvent(new Event('paste', { bubbles: true, composed: true }));
+      input.dispatchEvent(new Event('copy', { bubbles: true, composed: true }));
+      input.dispatchEvent(new Event('cut', { bubbles: true, composed: true }));
+      expect(leakedEvents).toEqual([]);
+
+      // First Escape on focused input -> blurs input, Console stays open!
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+      expect(shadow.activeElement).not.toBe(input);
+      expect(shadow.querySelector('.ap-rail')).not.toBeNull();
+      expect(leakedEvents).toEqual([]);
+
+      // First Escape dispatched directly on window while input is focused -> blurs input, Console stays open!
+      input.focus();
+      expect(shadow.activeElement).toBe(input);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(shadow.activeElement).not.toBe(input);
+      expect(shadow.querySelector('.ap-rail')).not.toBeNull();
+    };
+
+    try {
+      // Check Custom monospace font family input (Optics tab)
+      const monoInput = shadow.querySelector<HTMLInputElement>(
+        'input[aria-label="Custom monospace font family"]'
+      )!;
+      assertInputIsolated(monoInput);
+
+      // Check Local Media Path input (Stage tab)
+      const stageTab = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+        (t) => t.textContent === 'Stage'
+      )!;
+      stageTab.click();
+      const mediaInput = shadow.querySelector<HTMLInputElement>(
+        'input[aria-label="Local media path"]'
+      )!;
+      assertInputIsolated(mediaInput);
+
+      // Second Escape (when no input is focused) closes Console cleanly!
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(shadow.querySelector('.ap-rail')).toBeNull();
+    } finally {
+      listenerAc.abort();
+    }
+  });
+
+  it('adversarial normalizeMediaPathInput: malformed percent-encoding, mismatched quotes, UNC/drive quotes, file://localhost, whitespace, and inner-quoted padding', () => {
+    // Malformed percent-encoding must never throw and must preserve valid escapes nearby
+    expect(() => normalizeMediaPathInput('file:///C:/bad%E0%A4%A.png')).not.toThrow();
+    expect(normalizeMediaPathInput('file:///C:/bad%E0%A4%A.png')).toBe('C:\\bad%E0%A4%A.png');
+    expect(normalizeMediaPathInput('file:///C:/bad%E0%A4%A%20wall.png')).toBe(
+      'C:\\bad%E0%A4%A wall.png'
+    );
+
+    // Mismatched quotes must not strip or corrupt either side
+    expect(normalizeMediaPathInput('"C:\\a.png\'')).toBe('"C:\\a.png\'');
+    expect(normalizeMediaPathInput('\'C:\\a.png"')).toBe('\'C:\\a.png"');
+    expect(normalizeMediaPathInput('  "C:\\a.png\'  ')).toBe('"C:\\a.png\'');
+
+    // Double-quoted Windows UNC and drive paths
+    expect(normalizeMediaPathInput('"\\\\server\\share\\wallhaven\\bg.avif"')).toBe(
+      '\\\\server\\share\\wallhaven\\bg.avif'
+    );
+    expect(normalizeMediaPathInput('  "\\\\nas\\media\\my clip.mp4"  ')).toBe(
+      '\\\\nas\\media\\my clip.mp4'
+    );
+    expect(normalizeMediaPathInput('"C:\\Media\\wall.png"')).toBe('C:\\Media\\wall.png');
+    expect(normalizeMediaPathInput('"\'\\\\server\\share\\bg.jpg\'"')).toBe(
+      '\\\\server\\share\\bg.jpg'
+    );
+
+    // file://localhost Windows & mixed-case forms
+    expect(normalizeMediaPathInput('file://localhost/C:/dir/my%20wall.avif')).toBe(
+      'C:\\dir\\my wall.avif'
+    );
+    expect(normalizeMediaPathInput('FILE://LOCALHOST/C:/dir/my%20wall.avif')).toBe(
+      'C:\\dir\\my wall.avif'
+    );
+    expect(normalizeMediaPathInput('"file://localhost/C:/dir/my%20wall.avif"')).toBe(
+      'C:\\dir\\my wall.avif'
+    );
+
+    // Whitespace-only / empty inputs & quoted empty strings
+    for (const emptyLike of ['', '   ', '\t\r\n ', '""', "''", '"   "', "' \t '"]) {
+      expect(normalizeMediaPathInput(emptyLike)).toBe('');
+    }
+
+    // Leading/trailing spaces inside matching quotes
+    expect(normalizeMediaPathInput('"   C:\\dir\\my wall.png   "')).toBe('C:\\dir\\my wall.png');
+    expect(normalizeMediaPathInput("'   /home/alice/my wall.mp4   '")).toBe(
+      '/home/alice/my wall.mp4'
+    );
+    expect(normalizeMediaPathInput('"   file:///C:/dir/my%20wall.avif   "')).toBe(
+      'C:\\dir\\my wall.avif'
+    );
+  });
+
+  it('adversarial inferMediaSourceKind: mixed-case extensions, query/fragment, extensionless, and dot-only filenames', () => {
+    // Uppercase & mixed-case video/image extensions
+    expect(inferMediaSourceKind('D:\\clip.MP4', 'static-image')).toBe('video-loop');
+    expect(inferMediaSourceKind('D:\\clip.WebM', 'static-image')).toBe('video-loop');
+    expect(inferMediaSourceKind('D:\\img.AVIF', 'video-loop')).toBe('static-image');
+    expect(inferMediaSourceKind('D:\\img.JPG', 'video-loop')).toBe('static-image');
+    expect(inferMediaSourceKind('/home/user/.hidden.MP4', 'static-image')).toBe('video-loop');
+    expect(inferMediaSourceKind('/home/user/.hidden.AVIF', 'video-loop')).toBe('static-image');
+
+    // Query/fragment & extensionless paths preserve fallback kind
+    expect(inferMediaSourceKind('D:\\clip.mp4?v=1', 'static-image')).toBe('static-image');
+    expect(inferMediaSourceKind('D:\\img.avif#hero', 'video-loop')).toBe('video-loop');
+    expect(inferMediaSourceKind('D:\\v1.2\\wallpaper', 'static-image')).toBe('static-image');
+    expect(inferMediaSourceKind('D:\\v1.2\\wallpaper', 'video-loop')).toBe('video-loop');
+    expect(inferMediaSourceKind('', 'static-image')).toBe('static-image');
+    expect(inferMediaSourceKind('', 'video-loop')).toBe('video-loop');
+
+    // Dot-only filenames have no basename stem (no extension in Path::extension / path.extname) -> preserve fallback
+    expect(inferMediaSourceKind('.mp4', 'static-image')).toBe('static-image');
+    expect(inferMediaSourceKind('.AVIF', 'video-loop')).toBe('video-loop');
+    expect(inferMediaSourceKind('D:\\dir\\.mp4', 'static-image')).toBe('static-image');
+    expect(inferMediaSourceKind('/tmp/.webm', 'static-image')).toBe('static-image');
+    expect(inferMediaSourceKind('D:\\dir\\.JPG', 'video-loop')).toBe('video-loop');
+  });
+
+  it('adversarial draft persistence & isolation: rapid blur/focus + unrelated ticks, external config sync, zero shortcut/clipboard leakage, and empty-path apply', () => {
+    const initial = makeDefaultConfig();
+    initial.wallpaper.source = { kind: 'static-image', path: 'C:\\init.avif' };
+    const h = createHarness(initial);
+    harnesses.push(h);
+    const ac = new AbortController();
+    controllers.push(ac);
+
+    consolePlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // Open Console
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+    );
+    const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+
+    const leakedEvents: string[] = [];
+    const listenerAc = new AbortController();
+    for (const type of ['keydown', 'paste', 'copy', 'cut'] as const) {
+      document.addEventListener(type, () => leakedEvents.push(`doc:${type}`), {
+        signal: listenerAc.signal,
+      });
+      window.addEventListener(type, () => leakedEvents.push(`win:${type}`), {
+        signal: listenerAc.signal,
+      });
+    }
+
+    try {
+      // 1. Custom monospace font input: rapid blur/focus + unrelated ticks preserve dirty draft
+      const monoInput = shadow.querySelector<HTMLInputElement>(
+        'input[aria-label="Custom monospace font family"]'
+      )!;
+      monoInput.focus();
+      monoInput.value = 'Draft Mono 1';
+      monoInput.dispatchEvent(new Event('input', { bubbles: true }));
+      monoInput.blur();
+      monoInput.focus();
+      monoInput.value = 'Draft Mono 2';
+      monoInput.dispatchEvent(new Event('input', { bubbles: true }));
+      monoInput.blur();
+
+      // Unrelated config/status ticks (palette/intensity/status) while blurred must NOT wipe dirty draft
+      h.setConfig({
+        ...h.ctx.getConfig(),
+        softGlass: { masterIntensity: 1.5, lightPalette: 'aurora-sectoral' },
+      });
+      h.setWallpaperStatus({
+        workerRunning: true,
+        paused: false,
+        activeFps: 30,
+        mediaUrl: '/media/init.avif',
+        backend: 'static-image',
+        lastError: null,
+      });
+      h.emitStateChange();
+      h.emitStateChange();
+      expect(monoInput.value).toBe('Draft Mono 2');
+
+      // Alt+Shift+A / keydown / paste / copy / cut inside monoInput must NOT leak or close Console
+      leakedEvents.length = 0;
+      monoInput.focus();
+      monoInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true, composed: true })
+      );
+      monoInput.dispatchEvent(new Event('paste', { bubbles: true, composed: true }));
+      monoInput.dispatchEvent(new Event('copy', { bubbles: true, composed: true }));
+      monoInput.dispatchEvent(new Event('cut', { bubbles: true, composed: true }));
+      expect(leakedEvents).toEqual([]);
+      expect(shadow.querySelector('.ap-rail')).not.toBeNull();
+
+      // Whitespace-only Enter on monoInput safely does not patch empty font family
+      const patchCountBeforeMonoEmpty = h.patchConfig.mock.calls.length;
+      monoInput.value = '   ';
+      monoInput.dispatchEvent(new Event('input', { bubbles: true }));
+      monoInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true })
+      );
+      expect(h.patchConfig).toHaveBeenCalledTimes(patchCountBeforeMonoEmpty);
+
+      // External monoFamily change while focused keeps focused draft, and subsequent blur + unrelated tick still keeps it
+      h.setConfig({
+        ...h.ctx.getConfig(),
+        typography: { ...h.ctx.getConfig().typography, monoFamily: 'External Mono' },
+      });
+      h.emitStateChange();
+      expect(monoInput.value).toBe('   ');
+
+      monoInput.blur();
+      h.emitStateChange();
+      expect(monoInput.value).toBe('   ');
+
+      // A *new* external monoFamily change while blurred DOES sync
+      h.setConfig({
+        ...h.ctx.getConfig(),
+        typography: { ...h.ctx.getConfig().typography, monoFamily: 'JetBrains Mono' },
+      });
+      h.emitStateChange();
+      expect(monoInput.value).toBe('JetBrains Mono');
+
+      // 2. Switch to Stage tab -> rapid blur/focus + unrelated ticks + empty path apply
+      const stageTab = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+        (t) => t.textContent === 'Stage'
+      )!;
+      stageTab.click();
+
+      const mediaInput = shadow.querySelector<HTMLInputElement>('input[aria-label="Local media path"]')!;
+      const applyBtn = shadow.querySelector<HTMLButtonElement>('button.ap-apply-btn')!;
+
+      mediaInput.focus();
+      mediaInput.value = 'D:\\draft-a.png';
+      mediaInput.dispatchEvent(new Event('input', { bubbles: true }));
+      mediaInput.blur();
+      mediaInput.focus();
+      mediaInput.value = 'D:\\draft-b.png';
+      mediaInput.dispatchEvent(new Event('input', { bubbles: true }));
+      mediaInput.blur();
+
+      // Unrelated ticks while dirty & unfocused must NOT overwrite draft
+      h.setConfig({
+        ...h.ctx.getConfig(),
+        theme: { ...h.ctx.getConfig().theme, palette: 'graphite-warm' },
+      });
+      h.emitStateChange();
+      h.emitStateChange();
+      expect(mediaInput.value).toBe('D:\\draft-b.png');
+
+      // Event isolation on mediaInput
+      leakedEvents.length = 0;
+      mediaInput.focus();
+      mediaInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true, composed: true })
+      );
+      mediaInput.dispatchEvent(new Event('paste', { bubbles: true, composed: true }));
+      mediaInput.dispatchEvent(new Event('copy', { bubbles: true, composed: true }));
+      mediaInput.dispatchEvent(new Event('cut', { bubbles: true, composed: true }));
+      expect(leakedEvents).toEqual([]);
+      expect(shadow.querySelector('.ap-rail')).not.toBeNull();
+
+      // External media path change while focused keeps dirty draft, even after blur + unrelated tick
+      h.setConfig({
+        ...h.ctx.getConfig(),
+        wallpaper: {
+          ...h.ctx.getConfig().wallpaper,
+          source: { kind: 'static-image', path: 'C:\\external-1.avif' },
+        },
+      });
+      h.emitStateChange();
+      expect(mediaInput.value).toBe('D:\\draft-b.png');
+      mediaInput.blur();
+      h.emitStateChange();
+      expect(mediaInput.value).toBe('D:\\draft-b.png');
+
+      // External media path change while blurred DOES sync
+      h.setConfig({
+        ...h.ctx.getConfig(),
+        wallpaper: {
+          ...h.ctx.getConfig().wallpaper,
+          source: { kind: 'video-loop', path: 'C:\\external-2.mp4' },
+        },
+      });
+      h.emitStateChange();
+      expect(mediaInput.value).toBe('C:\\external-2.mp4');
+
+      // Applying empty / whitespace-only / quoted-empty path must not crash and patches normalized ''
+      mediaInput.focus();
+      mediaInput.value = '   ""   ';
+      mediaInput.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(() => applyBtn.click()).not.toThrow();
+      expect(mediaInput.value).toBe('');
+      expect(h.patchConfig).toHaveBeenLastCalledWith({
+        wallpaper: {
+          ...h.ctx.getConfig().wallpaper,
+          enabled: true,
+          source: { kind: 'video-loop', path: '' },
+        },
+      });
+
+      mediaInput.value = '   ';
+      mediaInput.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(() =>
+        mediaInput.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true })
+        )
+      ).not.toThrow();
+      expect(mediaInput.value).toBe('');
+      expect(h.patchConfig).toHaveBeenLastCalledWith({
+        wallpaper: {
+          ...h.ctx.getConfig().wallpaper,
+          enabled: true,
+          source: { kind: 'video-loop', path: '' },
+        },
+      });
+    } finally {
+      listenerAc.abort();
+    }
   });
 });
