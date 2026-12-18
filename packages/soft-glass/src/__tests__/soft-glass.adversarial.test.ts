@@ -5716,4 +5716,847 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       recorder.restore();
     }
   });
+
+  it('enforces WebGL2 ESSL 3.00 / ANGLE shader conformance, dual-canvas WebGL2 mount, and clean Canvas2D fallback on shader compile failure', () => {
+    const VERTEX_SHADER = 0x8b31;
+    const FRAGMENT_SHADER = 0x8b30;
+    const COMPILE_STATUS = 0x8b81;
+
+    interface CapturedShader {
+      type: number;
+      source: string;
+    }
+
+    interface ShaderTestHarness {
+      readonly capturedShaders: CapturedShader[];
+      readonly uniformLookupsByContext: Array<Set<string>>;
+      readonly getStats: () => {
+        contextsCreated: number;
+        loseContextCalls: number;
+        shadersCreated: number;
+        shadersDeleted: number;
+        programsCreated: number;
+        programsDeleted: number;
+        ctx2dDrawCalls: number;
+        getImageDataCalls: number;
+      };
+      restore(): void;
+    }
+
+    const installShaderTestHarness = (failCompileType: number | null): ShaderTestHarness => {
+      const origGetContext = HTMLCanvasElement.prototype.getContext;
+      const capturedShaders: CapturedShader[] = [];
+      const uniformLookupsByContext: Array<Set<string>> = [];
+      let contextsCreated = 0;
+      let loseContextCalls = 0;
+      let shadersCreated = 0;
+      let shadersDeleted = 0;
+      let programsCreated = 0;
+      let programsDeleted = 0;
+      let ctx2dDrawCalls = 0;
+      let getImageDataCalls = 0;
+
+      HTMLCanvasElement.prototype.getContext = vi.fn(function (
+        this: HTMLCanvasElement,
+        type: string
+      ) {
+        if (type === '2d') {
+          const canvas = this;
+          return {
+            canvas,
+            globalAlpha: 1,
+            globalCompositeOperation: 'source-over',
+            fillStyle: '',
+            clearRect: vi.fn(),
+            createImageData: vi.fn((w: number, h: number) => ({
+              width: w,
+              height: h,
+              data: new Uint8ClampedArray(Math.max(0, w) * Math.max(0, h) * 4),
+            })),
+            putImageData: vi.fn(),
+            createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+            fillRect: vi.fn(),
+            save: vi.fn(),
+            beginPath: vi.fn(),
+            rect: vi.fn(),
+            clip: vi.fn(),
+            drawImage: vi.fn(() => {
+              ctx2dDrawCalls += 1;
+            }),
+            restore: vi.fn(),
+            getImageData: vi.fn(() => {
+              getImageDataCalls += 1;
+              throw new Error('getImageData is strictly forbidden on renderer main thread');
+            }),
+          } as unknown as CanvasRenderingContext2D;
+        }
+
+        if (type !== 'webgl2') {
+          return null;
+        }
+
+        contextsCreated += 1;
+        const shaderTypes = new WeakMap<object, number>();
+        const uniformLookups = new Set<string>();
+        uniformLookupsByContext.push(uniformLookups);
+
+        const gl = {
+          VERTEX_SHADER,
+          FRAGMENT_SHADER,
+          COMPILE_STATUS,
+          LINK_STATUS: 0x8b82,
+          ARRAY_BUFFER: 0x8892,
+          STATIC_DRAW: 0x88e4,
+          FLOAT: 0x1406,
+          TEXTURE_2D: 0x0de1,
+          TEXTURE_MIN_FILTER: 0x2801,
+          TEXTURE_MAG_FILTER: 0x2800,
+          TEXTURE_WRAP_S: 0x2802,
+          TEXTURE_WRAP_T: 0x2803,
+          LINEAR: 0x2601,
+          REPEAT: 0x2901,
+          CLAMP_TO_EDGE: 0x812f,
+          UNPACK_ALIGNMENT: 0x0cf5,
+          RGBA: 0x1908,
+          UNSIGNED_BYTE: 0x1401,
+          TEXTURE0: 0x84c0,
+          TEXTURE1: 0x84c1,
+          SCISSOR_TEST: 0x0c11,
+          COLOR_BUFFER_BIT: 0x4000,
+          BLEND: 0x0be2,
+          ZERO: 0,
+          ONE: 1,
+          ONE_MINUS_SRC_ALPHA: 0x0303,
+          TRIANGLES: 0x0004,
+          createShader: vi.fn((shaderType: number) => {
+            shadersCreated += 1;
+            const sh = {} as WebGLShader;
+            shaderTypes.set(sh, shaderType);
+            return sh;
+          }),
+          shaderSource: vi.fn((shader: WebGLShader, source: string) => {
+            capturedShaders.push({
+              type: shaderTypes.get(shader) ?? 0,
+              source,
+            });
+          }),
+          compileShader: vi.fn(),
+          getShaderParameter: vi.fn((shader: WebGLShader, pname: number) => {
+            if (pname === COMPILE_STATUS && failCompileType !== null) {
+              return shaderTypes.get(shader) !== failCompileType;
+            }
+            return true;
+          }),
+          deleteShader: vi.fn(() => {
+            shadersDeleted += 1;
+          }),
+          createProgram: vi.fn(() => {
+            programsCreated += 1;
+            return {} as WebGLProgram;
+          }),
+          attachShader: vi.fn(),
+          linkProgram: vi.fn(),
+          getProgramParameter: vi.fn(() => true),
+          deleteProgram: vi.fn(() => {
+            programsDeleted += 1;
+          }),
+          createVertexArray: vi.fn(() => ({} as WebGLVertexArrayObject)),
+          bindVertexArray: vi.fn(),
+          deleteVertexArray: vi.fn(),
+          createBuffer: vi.fn(() => ({} as WebGLBuffer)),
+          bindBuffer: vi.fn(),
+          bufferData: vi.fn(),
+          deleteBuffer: vi.fn(),
+          getAttribLocation: vi.fn(() => 0),
+          enableVertexAttribArray: vi.fn(),
+          vertexAttribPointer: vi.fn(),
+          createTexture: vi.fn(() => ({} as WebGLTexture)),
+          bindTexture: vi.fn(),
+          texParameteri: vi.fn(),
+          texImage2D: vi.fn(),
+          deleteTexture: vi.fn(),
+          pixelStorei: vi.fn(),
+          activeTexture: vi.fn(),
+          getUniformLocation: vi.fn((_prog: WebGLProgram, name: string) => {
+            uniformLookups.add(name);
+            return { name } as unknown as WebGLUniformLocation;
+          }),
+          useProgram: vi.fn(),
+          enable: vi.fn(),
+          disable: vi.fn(),
+          viewport: vi.fn(),
+          scissor: vi.fn(),
+          clearColor: vi.fn(),
+          clear: vi.fn(),
+          blendFunc: vi.fn(),
+          uniform1i: vi.fn(),
+          uniform1f: vi.fn(),
+          uniform2f: vi.fn(),
+          uniform4f: vi.fn(),
+          uniform4fv: vi.fn(),
+          uniform1fv: vi.fn(),
+          drawArrays: vi.fn(),
+          getExtension: vi.fn((name: string) =>
+            name === 'WEBGL_lose_context'
+              ? {
+                  loseContext: vi.fn(() => {
+                    loseContextCalls += 1;
+                  }),
+                }
+              : null
+          ),
+        };
+
+        return gl as unknown as WebGL2RenderingContext;
+      }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+      return {
+        capturedShaders,
+        uniformLookupsByContext,
+        getStats: () => ({
+          contextsCreated,
+          loseContextCalls,
+          shadersCreated,
+          shadersDeleted,
+          programsCreated,
+          programsDeleted,
+          ctx2dDrawCalls,
+          getImageDataCalls,
+        }),
+        restore: () => {
+          HTMLCanvasElement.prototype.getContext = origGetContext;
+        },
+      };
+    };
+
+    const stripGlslComments = (src: string): string =>
+      src.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' ')).replace(/\/\/[^\n]*/g, '');
+
+    const assertBalancedDelimiters = (code: string, label: string): void => {
+      const stack: string[] = [];
+      const pairs: Record<string, string> = { ')': '(', '}': '{', ']': '[' };
+      for (let i = 0; i < code.length; i += 1) {
+        const ch = code[i];
+        if (ch === '(' || ch === '{' || ch === '[') {
+          stack.push(ch);
+        } else if (ch === ')' || ch === '}' || ch === ']') {
+          expect(stack.length, `${label}: unmatched '${ch}' at offset ${i}`).toBeGreaterThan(0);
+          expect(stack.pop(), `${label}: mismatched '${ch}' at offset ${i}`).toBe(pairs[ch]);
+        }
+      }
+      expect(stack, `${label}: unclosed delimiters remaining`).toEqual([]);
+    };
+
+    interface ParsedGlslFn {
+      returnType: string;
+      name: string;
+      params: string;
+      body: string;
+    }
+
+    const parseGlslModule = (rawSrc: string, label: string) => {
+      const stripped = stripGlslComments(rawSrc);
+      assertBalancedDelimiters(stripped, label);
+      const noPreproc = stripped.replace(/^\s*#[^\n]*/gm, '');
+
+      const structNames = new Set<string>();
+      const declarations: string[] = [];
+      const functions: ParsedGlslFn[] = [];
+
+      let i = 0;
+      const len = noPreproc.length;
+      while (i < len) {
+        while (i < len && /\s/.test(noPreproc[i])) i += 1;
+        if (i >= len) break;
+
+        const start = i;
+        while (i < len && noPreproc[i] !== ';' && noPreproc[i] !== '{') {
+          i += 1;
+        }
+        const header = noPreproc.slice(start, i).trim();
+
+        if (i >= len) {
+          expect(header, `${label}: stray trailing tokens`).toBe('');
+          break;
+        }
+
+        if (noPreproc[i] === ';') {
+          if (header) declarations.push(header);
+          i += 1;
+          continue;
+        }
+
+        // '{' — scan to matching '}'
+        const openBrace = i;
+        let depth = 0;
+        while (i < len) {
+          if (noPreproc[i] === '{') depth += 1;
+          else if (noPreproc[i] === '}') {
+            depth -= 1;
+            if (depth === 0) break;
+          }
+          i += 1;
+        }
+        const closeBrace = i;
+        const body = noPreproc.slice(openBrace + 1, closeBrace);
+        i += 1;
+
+        const structMatch = header.match(/^struct\s+([A-Za-z_]\w*)$/);
+        if (structMatch) {
+          structNames.add(structMatch[1]);
+          while (i < len && /\s/.test(noPreproc[i])) i += 1;
+          if (i < len && noPreproc[i] === ';') i += 1;
+          continue;
+        }
+
+        const fnMatch = header.match(
+          /^([A-Za-z_]\w*(?:\s+[A-Za-z_]\w*)*?)\s+([A-Za-z_]\w*)\s*\(([\s\S]*)\)$/
+        );
+        expect(fnMatch, `${label}: unrecognized top-level block '${header}'`).not.toBeNull();
+        const returnType = fnMatch![1].trim().split(/\s+/).pop()!;
+        functions.push({
+          returnType,
+          name: fnMatch![2],
+          params: fnMatch![3],
+          body,
+        });
+      }
+
+      return { stripped, structNames, declarations, functions };
+    };
+
+    const unwrapOuterParens = (expr: string): string => {
+      let cur = expr.trim();
+      while (cur.startsWith('(') && cur.endsWith(')')) {
+        let depth = 0;
+        let wrapsAll = true;
+        for (let i = 0; i < cur.length; i += 1) {
+          if (cur[i] === '(') depth += 1;
+          else if (cur[i] === ')') {
+            depth -= 1;
+            if (depth === 0 && i < cur.length - 1) {
+              wrapsAll = false;
+              break;
+            }
+          }
+        }
+        if (!wrapsAll) break;
+        cur = cur.slice(1, -1).trim();
+      }
+      return cur;
+    };
+
+    const branchProducesStruct = (
+      branch: string,
+      structNames: Set<string>,
+      structFnNames: Set<string>,
+      structVarNames: Set<string>
+    ): boolean => {
+      const expr = unwrapOuterParens(branch);
+      if (!expr) return false;
+
+      const bareIdent = expr.match(/^([A-Za-z_]\w*)$/);
+      if (bareIdent) {
+        return structVarNames.has(bareIdent[1]);
+      }
+
+      const callHead = expr.match(/^([A-Za-z_]\w*)\s*\(/);
+      if (callHead) {
+        const openIdx = expr.indexOf('(');
+        let depth = 0;
+        let closeIdx = -1;
+        for (let i = openIdx; i < expr.length; i += 1) {
+          if (expr[i] === '(') depth += 1;
+          else if (expr[i] === ')') {
+            depth -= 1;
+            if (depth === 0) {
+              closeIdx = i;
+              break;
+            }
+          }
+        }
+        // Only when the call itself is the branch value (not `.field` member access on it)
+        if (closeIdx === expr.length - 1) {
+          return structNames.has(callHead[1]) || structFnNames.has(callHead[1]);
+        }
+      }
+
+      return false;
+    };
+
+    const extractStructDeclaratorsFromCode = (
+      code: string,
+      structNames: Set<string>
+    ): Set<string> => {
+      const vars = new Set<string>();
+      for (const st of structNames) {
+        const re = new RegExp(`\\b${st}\\b\\s+([A-Za-z_]\\w*)`, 'g');
+        let match: RegExpExecArray | null;
+        while ((match = re.exec(code)) !== null) {
+          vars.add(match[1]);
+          // Collect any comma-separated declarators up to ';' at depth 0
+          let pDepth = 0;
+          let bDepth = 0;
+          let k = re.lastIndex;
+          while (k < code.length) {
+            const ch = code[k];
+            if (ch === '(') pDepth += 1;
+            else if (ch === ')') pDepth = Math.max(0, pDepth - 1);
+            else if (ch === '[') bDepth += 1;
+            else if (ch === ']') bDepth = Math.max(0, bDepth - 1);
+            else if (pDepth === 0 && bDepth === 0) {
+              if (ch === ';') break;
+              if (ch === ',') {
+                const nextIdent = code.slice(k + 1).match(/^\s*([A-Za-z_]\w*)/);
+                if (nextIdent) vars.add(nextIdent[1]);
+              }
+            }
+            k += 1;
+          }
+        }
+      }
+      return vars;
+    };
+
+    const findStructTernaryViolations = (rawSrc: string, label: string): string[] => {
+      const { structNames, declarations, functions } = parseGlslModule(rawSrc, label);
+      if (structNames.size === 0) return [];
+
+      const structFnNames = new Set(
+        functions.filter((f) => structNames.has(f.returnType)).map((f) => f.name)
+      );
+      const globalStructVars = new Set<string>();
+      for (const decl of declarations) {
+        for (const v of extractStructDeclaratorsFromCode(`${decl};`, structNames)) {
+          globalStructVars.add(v);
+        }
+      }
+
+      const violations: string[] = [];
+      const inspectScope = (code: string, structVarNames: Set<string>, scope: string): void => {
+        for (let qIdx = 0; qIdx < code.length; qIdx += 1) {
+          if (code[qIdx] !== '?') continue;
+
+          // Match ':' for this '?'
+          let pDepth = 0;
+          let brDepth = 0;
+          let cuDepth = 0;
+          let nestedQ = 0;
+          let colonIdx = -1;
+          for (let j = qIdx + 1; j < code.length; j += 1) {
+            const ch = code[j];
+            if (ch === '(') pDepth += 1;
+            else if (ch === ')') {
+              if (pDepth === 0) break;
+              pDepth -= 1;
+            } else if (ch === '[') brDepth += 1;
+            else if (ch === ']') {
+              if (brDepth === 0) break;
+              brDepth -= 1;
+            } else if (ch === '{') cuDepth += 1;
+            else if (ch === '}') {
+              if (cuDepth === 0) break;
+              cuDepth -= 1;
+            } else if (pDepth === 0 && brDepth === 0 && cuDepth === 0) {
+              if (ch === '?') nestedQ += 1;
+              else if (ch === ':') {
+                if (nestedQ > 0) nestedQ -= 1;
+                else {
+                  colonIdx = j;
+                  break;
+                }
+              }
+            }
+          }
+          if (colonIdx === -1) {
+            violations.push(`${scope}: ternary '?' missing matching ':'`);
+            continue;
+          }
+
+          const trueBranch = code.slice(qIdx + 1, colonIdx).trim();
+
+          // Scan to end of falseBranch
+          pDepth = 0;
+          brDepth = 0;
+          cuDepth = 0;
+          nestedQ = 0;
+          let endIdx = code.length;
+          for (let j = colonIdx + 1; j < code.length; j += 1) {
+            const ch = code[j];
+            if (ch === '(') pDepth += 1;
+            else if (ch === ')') {
+              if (pDepth === 0) {
+                endIdx = j;
+                break;
+              }
+              pDepth -= 1;
+            } else if (ch === '[') brDepth += 1;
+            else if (ch === ']') {
+              if (brDepth === 0) {
+                endIdx = j;
+                break;
+              }
+              brDepth -= 1;
+            } else if (ch === '{') cuDepth += 1;
+            else if (ch === '}') {
+              if (cuDepth === 0) {
+                endIdx = j;
+                break;
+              }
+              cuDepth -= 1;
+            } else if (pDepth === 0 && brDepth === 0 && cuDepth === 0) {
+              if (ch === '?') nestedQ += 1;
+              else if (ch === ':') {
+                if (nestedQ > 0) nestedQ -= 1;
+                else {
+                  endIdx = j;
+                  break;
+                }
+              } else if (ch === ';' || ch === ',') {
+                endIdx = j;
+                break;
+              }
+            }
+          }
+          const falseBranch = code.slice(colonIdx + 1, endIdx).trim();
+
+          if (branchProducesStruct(trueBranch, structNames, structFnNames, structVarNames)) {
+            violations.push(`${scope}: struct-typed true branch '${trueBranch}'`);
+          }
+          if (branchProducesStruct(falseBranch, structNames, structFnNames, structVarNames)) {
+            violations.push(`${scope}: struct-typed false branch '${falseBranch}'`);
+          }
+        }
+      };
+
+      for (const fn of functions) {
+        const scopeVars = new Set(globalStructVars);
+        for (const rawParam of fn.params.split(',')) {
+          const m = rawParam
+            .trim()
+            .match(/^(?:(?:in|out|inout|const)\s+)*([A-Za-z_]\w*)\s+([A-Za-z_]\w*)(?:\s*\[\s*\d*\s*\])?$/);
+          if (m && structNames.has(m[1])) {
+            scopeVars.add(m[2]);
+          }
+        }
+        for (const v of extractStructDeclaratorsFromCode(fn.body, structNames)) {
+          scopeVars.add(v);
+        }
+        inspectScope(fn.body, scopeVars, `${label}:${fn.name}`);
+      }
+
+      return violations;
+    };
+
+    // Self-check that our ESSL 3.00 struct-ternary detector catches real ANGLE-illegal forms
+    // while allowing scalar member accesses on structs.
+    expect(
+      findStructTernaryViolations(
+        `#version 300 es
+         struct SdfRes { float dist; vec2 n; };
+         SdfRes bad(bool c, SdfRes a, SdfRes b) {
+           SdfRes r = c ? SdfRes(0.0, vec2(0.0)) : b;
+           return c ? a : r;
+         }`,
+        'negative-control'
+      ).length
+    ).toBeGreaterThanOrEqual(4);
+    expect(
+      findStructTernaryViolations(
+        `#version 300 es
+         struct SdfRes { float dist; vec2 n; };
+         vec2 ok(bool c, SdfRes canonical) {
+           return vec2(c ? -canonical.n.x : canonical.n.x, 0.0);
+         }`,
+        'positive-control'
+      )
+    ).toEqual([]);
+
+    const surfaceEl = document.createElement('div');
+    mockRect(surfaceEl, { top: 80, left: 100, width: 320, height: 180 });
+    document.body.appendChild(surfaceEl);
+
+    const makeSurfaceDescriptor = () => ({
+      element: surfaceEl,
+      enabled: true,
+      culledByViewport: false,
+      localWidth: 320,
+      localHeight: 180,
+      quantizedWidth: 320,
+      quantizedHeight: 180,
+      cornerRadius: 16,
+      squircleExponent: 2.8,
+      bevelWidth: 24,
+    });
+
+    // 1. Happy WebGL2 path: capture real VS & FS sources, verify ESSL 3.00 / ANGLE invariants & dual canvases
+    const customDodgeZ = 2147483021;
+    const customOverlayZ = 2147483022;
+    const okHarness = installShaderTestHarness(null);
+    const glEngine = new GlassPointLightEngine(document, {
+      dodgeZIndex: customDodgeZ,
+      overlayZIndex: customOverlayZ,
+    });
+    try {
+      glEngine.syncSurface(makeSurfaceDescriptor());
+      glEngine.setCursor(240, 160, true, true);
+
+      expect(glEngine.getStats().backend).toBe('webgl2');
+      expect(glEngine.getStats().visibleLitSurfaces).toBe(1);
+
+      // Dual WebGL2 canvases mounted with expected blend modes & z-indices
+      const canvases = Array.from(document.body.querySelectorAll<HTMLCanvasElement>('canvas'));
+      expect(canvases).toHaveLength(2);
+      const dodgeCanvas = canvases.find((c) => c.className === 'sg-point-light-dodge');
+      const overlayCanvas = canvases.find((c) => c.className === 'sg-point-light-overlay');
+      expect(dodgeCanvas).toBeDefined();
+      expect(overlayCanvas).toBeDefined();
+
+      expect(dodgeCanvas!.getAttribute('data-apogee-owned')).toBe('1');
+      expect(dodgeCanvas!.style.getPropertyValue('mix-blend-mode')).toBe('color-dodge');
+      expect(Number(dodgeCanvas!.style.zIndex)).toBe(customDodgeZ);
+
+      expect(overlayCanvas!.getAttribute('data-apogee-owned')).toBe('1');
+      const overlayBlend = overlayCanvas!.style.getPropertyValue('mix-blend-mode');
+      expect(overlayBlend === '' || overlayBlend === 'normal').toBe(true);
+      expect(Number(overlayCanvas!.style.zIndex)).toBe(customOverlayZ);
+
+      // Extract captured vertex & fragment shaders from gl.shaderSource
+      const vertexSources = okHarness.capturedShaders
+        .filter((s) => s.type === VERTEX_SHADER)
+        .map((s) => s.source);
+      const fragmentSources = okHarness.capturedShaders
+        .filter((s) => s.type === FRAGMENT_SHADER)
+        .map((s) => s.source);
+      expect(vertexSources.length).toBe(2);
+      expect(fragmentSources.length).toBe(2);
+      expect(vertexSources[0]).toBe(vertexSources[1]);
+      expect(fragmentSources[0]).toBe(fragmentSources[1]);
+
+      const vsSrc = vertexSources[0];
+      const fsSrc = fragmentSources[0];
+
+      // Strict ESSL 3.00 header & forbidden ESSL 1.00 legacy token checks
+      for (const [label, src] of [
+        ['vertex', vsSrc],
+        ['fragment', fsSrc],
+      ] as const) {
+        expect(src, `${label} shader must start at byte 0 with '#version 300 es'`).toMatch(
+          /^#version 300 es\r?\n/
+        );
+        const afterFirstLine = src.slice(src.indexOf('\n') + 1);
+        expect(afterFirstLine, `${label} shader must not repeat #version`).not.toMatch(
+          /^\s*#version\b/m
+        );
+        const stripped = stripGlslComments(src);
+        expect(stripped, `${label} shader must not use legacy ESSL 1.00 tokens`).not.toMatch(
+          /\b(?:attribute|varying|gl_FragColor|gl_FragData|texture2D|textureCube)\b/
+        );
+        expect(
+          findStructTernaryViolations(src, label),
+          `${label} shader must contain zero ANGLE-illegal struct-valued ternaries`
+        ).toEqual([]);
+      }
+
+      // Fragment shader requires explicit float precision & explicit out vec4 target in ESSL 3.00
+      expect(stripGlslComments(fsSrc)).toMatch(/\bprecision\s+(?:highp|mediump|lowp)\s+float\s*;/);
+      expect(stripGlslComments(fsSrc)).toMatch(/\bout\s+vec4\s+[A-Za-z_]\w*\s*;/);
+
+      // Parse modules: balanced delimiters, zero duplicate function definitions, clean uniforms & interface match
+      const vsMod = parseGlslModule(vsSrc, 'vertex');
+      const fsMod = parseGlslModule(fsSrc, 'fragment');
+
+      for (const [label, mod] of [
+        ['vertex', vsMod],
+        ['fragment', fsMod],
+      ] as const) {
+        const fnNames = mod.functions.map((f) => f.name);
+        expect(
+          new Set(fnNames).size,
+          `${label} shader must have zero duplicate function definitions: ${fnNames.join(', ')}`
+        ).toBe(fnNames.length);
+        expect(fnNames.filter((n) => n === 'main')).toHaveLength(1);
+      }
+
+      interface UniformDecl {
+        type: string;
+        arrayLen: number | null;
+      }
+
+      const parseUniformDecls = (
+        declarations: string[],
+        label: string
+      ): Map<string, UniformDecl> => {
+        const map = new Map<string, UniformDecl>();
+        for (const decl of declarations) {
+          if (!/^uniform\b/.test(decl)) continue;
+          const m = decl.match(
+            /^uniform\s+(?:(?:highp|mediump|lowp)\s+)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)(?:\s*\[\s*(\d+)\s*\])?$/
+          );
+          expect(m, `${label}: malformed uniform declaration '${decl}'`).not.toBeNull();
+          const name = m![2];
+          expect(map.has(name), `${label}: duplicate uniform '${name}'`).toBe(false);
+          map.set(name, {
+            type: m![1],
+            arrayLen: m![3] !== undefined ? Number(m![3]) : null,
+          });
+        }
+        return map;
+      };
+
+      const vsUniforms = parseUniformDecls(vsMod.declarations, 'vertex');
+      const fsUniforms = parseUniformDecls(fsMod.declarations, 'fragment');
+
+      // Validate uniform declarations, usage in shader bodies, and undeclared u* reference guard
+      const checkUniformReferences = (
+        mod: ReturnType<typeof parseGlslModule>,
+        uniforms: Map<string, UniformDecl>,
+        label: string
+      ): void => {
+        const allBodies = mod.functions.map((f) => f.body).join('\n');
+        for (const name of uniforms.keys()) {
+          expect(
+            new RegExp(`\\b${name}\\b`).test(allBodies),
+            `${label}: declared uniform '${name}' is never referenced`
+          ).toBe(true);
+        }
+
+        const scalarTypes =
+          '(?:float|int|uint|bool|vec[234]|ivec[234]|uvec[234]|bvec[234]|mat[234](?:x[234])?)';
+        const localDeclRe = new RegExp(`\\b(?:const\\s+)?${scalarTypes}\\s+([A-Za-z_]\\w*)`, 'g');
+        for (const fn of mod.functions) {
+          const locals = new Set<string>();
+          for (const rawParam of fn.params.split(',')) {
+            const pm = rawParam
+              .trim()
+              .match(/^(?:(?:in|out|inout|const)\s+)*[A-Za-z_]\w*\s+([A-Za-z_]\w*)(?:\s*\[\s*\d*\s*\])?$/);
+            if (pm) locals.add(pm[1]);
+          }
+          let lm: RegExpExecArray | null;
+          localDeclRe.lastIndex = 0;
+          while ((lm = localDeclRe.exec(fn.body)) !== null) {
+            locals.add(lm[1]);
+          }
+          for (const sv of extractStructDeclaratorsFromCode(fn.body, mod.structNames)) {
+            locals.add(sv);
+          }
+
+          const refRe = /\b(u[A-Z]\w*)\b/g;
+          let rm: RegExpExecArray | null;
+          while ((rm = refRe.exec(fn.body)) !== null) {
+            const ident = rm[1];
+            if (locals.has(ident)) continue;
+            expect(
+              uniforms.has(ident),
+              `${label}:${fn.name}: referenced uniform-like identifier '${ident}' is not declared as uniform`
+            ).toBe(true);
+          }
+        }
+      };
+
+      checkUniformReferences(vsMod, vsUniforms, 'vertex');
+      checkUniformReferences(fsMod, fsUniforms, 'fragment');
+
+      // Merge VS + FS uniforms (shared uniforms like uQuadRect must match exact type & array length)
+      const allUniforms = new Map<string, UniformDecl>(vsUniforms);
+      for (const [name, info] of fsUniforms) {
+        const existing = allUniforms.get(name);
+        if (existing) {
+          expect(existing, `shared uniform '${name}' type mismatch between VS and FS`).toEqual(info);
+        } else {
+          allUniforms.set(name, info);
+        }
+      }
+      expect(allUniforms.size).toBeGreaterThanOrEqual(20);
+
+      // Bijection between declared shader uniforms and gl.getUniformLocation calls on every WebGL2 layer
+      expect(okHarness.uniformLookupsByContext).toHaveLength(2);
+      for (const lookups of okHarness.uniformLookupsByContext) {
+        for (const [name, info] of allUniforms) {
+          const matched =
+            info.arrayLen !== null
+              ? lookups.has(`${name}[0]`) || lookups.has(name)
+              : lookups.has(name);
+          expect(matched, `declared uniform '${name}' missing getUniformLocation lookup`).toBe(true);
+        }
+        for (const rawLookup of lookups) {
+          const baseName = rawLookup.replace(/\[0\]$/, '');
+          expect(
+            allUniforms.has(baseName),
+            `getUniformLocation('${rawLookup}') has no matching shader uniform declaration`
+          ).toBe(true);
+        }
+      }
+
+      // VS -> FS interface matching (`out` in VS matches `in` in FS with identical type)
+      const parseInterfaceVars = (decls: string[], qualifier: 'in' | 'out') => {
+        const map = new Map<string, string>();
+        const re = new RegExp(`^${qualifier}\\s+([A-Za-z_]\\w*)\\s+([A-Za-z_]\\w*)$`);
+        for (const d of decls) {
+          const m = d.match(re);
+          if (m) map.set(m[2], m[1]);
+        }
+        return map;
+      };
+      const vsOuts = parseInterfaceVars(vsMod.declarations, 'out');
+      const fsIns = parseInterfaceVars(fsMod.declarations, 'in');
+      expect(vsOuts.size).toBeGreaterThanOrEqual(2);
+      expect(fsIns).toEqual(vsOuts);
+    } finally {
+      glEngine.dispose();
+      okHarness.restore();
+    }
+
+    // Zero residual canvases, contexts, shaders, or programs after WebGL2 dispose()
+    expect(document.body.querySelectorAll('canvas')).toHaveLength(0);
+    expect(glEngine.getStats().backend).toBe('none');
+    const okStats = okHarness.getStats();
+    expect(okStats.contextsCreated).toBe(2);
+    expect(okStats.loseContextCalls).toBe(okStats.contextsCreated);
+    expect(okStats.shadersDeleted).toBe(okStats.shadersCreated);
+    expect(okStats.programsDeleted).toBe(okStats.programsCreated);
+
+    // 2. Shader COMPILE_STATUS === false -> graceful Canvas2D fallback (both fragment & vertex compile failure)
+    for (const failType of [FRAGMENT_SHADER, VERTEX_SHADER] as const) {
+      const failHarness = installShaderTestHarness(failType);
+      const fbEngine = new GlassPointLightEngine(document);
+      try {
+        expect(() => {
+          fbEngine.syncSurface(makeSurfaceDescriptor());
+          fbEngine.setCursor(240, 160, true, true);
+        }).not.toThrow();
+
+        expect(fbEngine.getStats().backend).toBe('canvas2d');
+        expect(fbEngine.getStats().visibleLitSurfaces).toBe(1);
+
+        // Exactly ONE Canvas2D fallback canvas with mix-blend-mode: screen & zero orphan WebGL canvases
+        const canvases = Array.from(document.body.querySelectorAll<HTMLCanvasElement>('canvas'));
+        expect(canvases).toHaveLength(1);
+        expect(canvases[0].getAttribute('data-apogee-owned')).toBe('1');
+        expect(canvases[0].style.getPropertyValue('mix-blend-mode')).toBe('screen');
+        expect(Number(canvases[0].style.zIndex)).toBe(DEFAULT_POINT_LIGHT_OVERLAY_Z_INDEX);
+
+        // Failed WebGL2 context & shaders were released immediately (no leak even before dispose())
+        const preDisposeStats = failHarness.getStats();
+        expect(preDisposeStats.contextsCreated).toBe(1);
+        expect(preDisposeStats.loseContextCalls).toBe(1);
+        expect(preDisposeStats.shadersDeleted).toBe(preDisposeStats.shadersCreated);
+        expect(preDisposeStats.programsCreated).toBe(0);
+        expect(preDisposeStats.ctx2dDrawCalls).toBeGreaterThanOrEqual(1);
+        expect(preDisposeStats.getImageDataCalls).toBe(0);
+
+        // dispose() removes fallback canvas cleanly and is idempotent
+        expect(() => {
+          fbEngine.dispose();
+          fbEngine.dispose();
+        }).not.toThrow();
+        expect(document.body.querySelectorAll('canvas')).toHaveLength(0);
+        expect(fbEngine.getStats().backend).toBe('none');
+        expect(failHarness.getStats().loseContextCalls).toBe(failHarness.getStats().contextsCreated);
+      } finally {
+        fbEngine.dispose();
+        failHarness.restore();
+      }
+    }
+  });
 });

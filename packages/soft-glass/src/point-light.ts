@@ -309,57 +309,59 @@ SdfRes evalSquircleSdf(vec2 p, vec2 size, float cornerSpan, float nExp) {
 }
 
 SdfRes evalOpenRectSdf(vec2 p, vec2 size, float cornerSpan, float nExp, vec4 openEdges) {
+  SdfRes outRes = SdfRes(0.0, vec2(0.0));
   if (openEdges.x + openEdges.y + openEdges.z + openEdges.w < 0.5) {
-    return evalSquircleSdf(p, size, cornerSpan, nExp);
-  }
-  float OPEN_DIST = -1e6;
-  float dLeft = openEdges.w > 0.5 ? OPEN_DIST : -p.x;
-  float dRight = openEdges.y > 0.5 ? OPEN_DIST : (p.x - size.x);
-  float dTop = openEdges.x > 0.5 ? OPEN_DIST : -p.y;
-  float dBottom = openEdges.z > 0.5 ? OPEN_DIST : (p.y - size.y);
+    outRes = evalSquircleSdf(p, size, cornerSpan, nExp);
+  } else {
+    float OPEN_DIST = -1e6;
+    float dLeft = openEdges.w > 0.5 ? OPEN_DIST : -p.x;
+    float dRight = openEdges.y > 0.5 ? OPEN_DIST : (p.x - size.x);
+    float dTop = openEdges.x > 0.5 ? OPEN_DIST : -p.y;
+    float dBottom = openEdges.z > 0.5 ? OPEN_DIST : (p.y - size.y);
 
-  float dx = dRight >= dLeft ? dRight : dLeft;
-  float sx = dRight >= dLeft ? 1.0 : -1.0;
-  float dy = dBottom >= dTop ? dBottom : dTop;
-  float sy = dBottom >= dTop ? 1.0 : -1.0;
+    float dx = dRight >= dLeft ? dRight : dLeft;
+    float sx = dRight >= dLeft ? 1.0 : -1.0;
+    float dy = dBottom >= dTop ? dBottom : dTop;
+    float sy = dBottom >= dTop ? 1.0 : -1.0;
 
-  if (cornerSpan <= 0.25) {
-    if (dx > 0.0 && dy > 0.0) {
-      float len = length(vec2(dx, dy));
-      return SdfRes(len, vec2(sx * dx, sy * dy) / max(1e-6, len));
-    }
     if (dx > dy) {
-      return SdfRes(dx, vec2(sx, 0.0));
+      outRes = SdfRes(dx, vec2(sx, 0.0));
+    } else {
+      outRes = SdfRes(dy, vec2(0.0, sy));
     }
-    return SdfRes(dy, vec2(0.0, sy));
-  }
 
-  float qx = dx + cornerSpan;
-  float qy = dy + cornerSpan;
-  if (qx > 0.0 && qy > 0.0) {
-    float n = clamp(nExp, 2.0, 8.0);
-    if (n <= 2.001) {
-      float len = length(vec2(qx, qy));
-      float invLen = len > 1e-6 ? 1.0 / len : 0.0;
-      return SdfRes(len - cornerSpan, vec2(sx * qx, sy * qy) * invLen);
+    if (cornerSpan <= 0.25) {
+      if (dx > 0.0 && dy > 0.0) {
+        float len = length(vec2(dx, dy));
+        outRes = SdfRes(len, vec2(sx * dx, sy * dy) / max(1e-6, len));
+      }
+    } else {
+      float qx = dx + cornerSpan;
+      float qy = dy + cornerSpan;
+      if (qx > 0.0 && qy > 0.0) {
+        float n = clamp(nExp, 2.0, 8.0);
+        if (n <= 2.001) {
+          float len = length(vec2(qx, qy));
+          float invLen = len > 1e-6 ? 1.0 / len : 0.0;
+          outRes = SdfRes(len - cornerSpan, vec2(sx * qx, sy * qy) * invLen);
+        } else {
+          float qMax = max(qx, qy);
+          if (qMax <= 1e-6) {
+            outRes = SdfRes(-cornerSpan, vec2(sx, sy) * 0.70710678);
+          } else {
+            vec2 qn = vec2(qx, qy) / qMax;
+            float sum = safePow(qn.x, n) + safePow(qn.y, n);
+            float lp = qMax * pow(max(1e-12, sum), 1.0 / n);
+            vec2 g = vec2(safePow(qx / lp, n - 1.0), safePow(qy / lp, n - 1.0));
+            float gradLen = length(g);
+            float invGrad = gradLen > 1e-6 ? 1.0 / gradLen : 1.0;
+            outRes = SdfRes((lp - cornerSpan) * invGrad, vec2(sx, sy) * g * invGrad);
+          }
+        }
+      }
     }
-    float qMax = max(qx, qy);
-    if (qMax <= 1e-6) {
-      return SdfRes(-cornerSpan, vec2(sx, sy) * 0.70710678);
-    }
-    vec2 qn = vec2(qx, qy) / qMax;
-    float sum = safePow(qn.x, n) + safePow(qn.y, n);
-    float lp = qMax * pow(max(1e-12, sum), 1.0 / n);
-    vec2 g = vec2(safePow(qx / lp, n - 1.0), safePow(qy / lp, n - 1.0));
-    float gradLen = length(g);
-    float invGrad = gradLen > 1e-6 ? 1.0 / gradLen : 1.0;
-    return SdfRes((lp - cornerSpan) * invGrad, vec2(sx, sy) * g * invGrad);
   }
-
-  if (dx > dy) {
-    return SdfRes(dx, vec2(sx, 0.0));
-  }
-  return SdfRes(dy, vec2(0.0, sy));
+  return outRes;
 }
 
 SdfRes blendInteriorIntersection(SdfRes a, SdfRes b) {
@@ -442,7 +444,11 @@ SdfRes evalLPanelSdf(vec2 p, vec2 size) {
     } else {
       float duWall = u - armW;
       float dvWall = notchH - v;
-      dInner = duWall <= dvWall ? SdfRes(duWall, vec2(1.0, 0.0)) : SdfRes(dvWall, vec2(0.0, -1.0));
+      if (duWall <= dvWall) {
+        dInner = SdfRes(duWall, vec2(1.0, 0.0));
+      } else {
+        dInner = SdfRes(dvWall, vec2(0.0, -1.0));
+      }
     }
 
     if (allOpen) {
