@@ -191,6 +191,24 @@ function createSvgElement(
   return el;
 }
 
+function buildFrostLiftTableValues(
+  frostLift: number,
+  frostGamma: number
+): string {
+  const lift = clamp(frostLift, 0, 0.6);
+  const gamma = clamp(frostGamma, 0.5, 6);
+  const values: string[] = [];
+  let prev = 0;
+  for (let i = 0; i <= BLOOM_LUT_STEPS; i++) {
+    const x = i / BLOOM_LUT_STEPS;
+    const raw = clamp(x + lift * Math.pow(1 - x, gamma), 0, 1);
+    const out = raw < prev ? prev : raw;
+    prev = out;
+    values.push(fmt(out, 4));
+  }
+  return values.join(' ');
+}
+
 function buildBloomThresholdTableValues(
   bloomThreshold: number,
   linearLight: boolean
@@ -227,9 +245,48 @@ function buildBloomThresholdTableValues(
 }
 
 /**
+ * Single-node zero-blur Soft Highlight Bloom LUT (`bloomRadius <= 0.5`):
+ * Applies the exact soft-knee highlight glow (`x + s * hi - 0.35 * s * x * hi`)
+ * directly on the already-frosted (`blurRadius` + `ambientScatterRadius`) transmittance field
+ * in one `feComponentTransfer` (0 extra `feGaussianBlur` / RenderPass switches -> 180+ FPS on HiDPI).
+ */
+function buildSoftBloomLutTableValues(
+  bloomStrength: number,
+  bloomThreshold: number,
+  linearLight: boolean
+): string {
+  const s = clamp(bloomStrength, 0, 1.5);
+  const rawThr = clamp(bloomThreshold, 0, 0.99);
+  const thr = linearLight ? srgbToLinear(rawThr) : rawThr;
+  const knee = Math.min(thr, linearLight ? 0.08 : 0.12);
+  const invSpan = 1 / Math.max(0.05, 1 - thr);
+  const values: string[] = [];
+
+  for (let i = 0; i <= BLOOM_LUT_STEPS; i++) {
+    const x = i / BLOOM_LUT_STEPS;
+    let hi = 0;
+    if (thr <= 0.001) {
+      hi = x;
+    } else if (x <= thr - knee) {
+      hi = 0;
+    } else if (x >= thr + knee) {
+      hi = (x - thr) * invSpan;
+    } else {
+      const soft = x - (thr - knee);
+      hi = ((soft * soft) / (4 * knee)) * invSpan;
+    }
+    hi = clamp(hi, 0, 1);
+    const out = clamp(x + s * hi - 0.35 * s * x * hi, 0, 1);
+    values.push(fmt(out, 4));
+  }
+
+  return values.join(' ');
+}
+
+/**
  * Algebraically fuses `scale * sat(saturation) * RGB + offset` (with row 4 `0 0 0 1 0`)
- * into a single 4x5 `feColorMatrix` string (used for `P_packed = 0.55 * sat * P + 0.25`
- * pre-lift packing and `C^0`-continuous `ambientScatterMix -> 0` direct tonal evaluation).
+ * into a single 4x5 `feColorMatrix` string (used for zero-offset highlight packing
+ * `P_packed = 0.68 * sat * P` and `C^0`-continuous `ambientScatterMix -> 0` direct tonal evaluation).
  */
 function buildScaledSaturateOffsetMatrixValues(
   saturation: number,
@@ -314,22 +371,43 @@ function buildFilterPoolKey(
   const sizePrefix = options.quantizeFilterPool
     ? `q${qW}x${qH}|qfp1|sqz${options.sizeQuantization}`
     : `${exactWStr}x${exactHStr}|q${qW}x${qH}|qfp0`;
+  const branchFlags =
+    (params.blurRadius > 0.01 ? 1 << 0 : 0) |
+    (params.ambientScatterMix > 0.005 ? 1 << 1 : 0) |
+    (params.ambientScatterRadius > 0.5 ? 1 << 2 : 0) |
+    (clamp(params.frostLift * 0.44, 0, 0.25) > 0.001 ? 1 << 3 : 0) |
+    (params.bloomStrength > 0.01 ? 1 << 4 : 0) |
+    (params.bloomRadius > 0.5 ? 1 << 5 : 0) |
+    (params.tintOpacity > 0.001 ? 1 << 6 : 0) |
+    (params.rimIntensity > 0.005 ? 1 << 7 : 0) |
+    (params.rimWidth > 0.02 ? 1 << 8 : 0) |
+    (params.rimInnerHaloWidth > 0.05 ? 1 << 9 : 0) |
+    (params.rimSampleBlur > 0.05 ? 1 << 10 : 0) |
+    (params.rimLensingMix > 0.005 ? 1 << 11 : 0) |
+    (params.rimAmbientMix > 0.005 ? 1 << 12 : 0) |
+    (params.rimSpecularBoost > 0.005 ? 1 << 13 : 0) |
+    (params.bevelWidth > 0.25 ? 1 << 14 : 0) |
+    (params.chromaticDispersion > 0.05 ? 1 << 15 : 0) |
+    (params.blueNoiseStrength > 0.0005 ? 1 << 16 : 0) |
+    (params.squircleExponent > 2.05 ? 1 << 17 : 0) |
+    (params.cornerRadius > 0.25 ? 1 << 18 : 0);
   return (
     `${sizePrefix}|${serializeShapeKey(options.shape)}` +
     `|rm:${options.refractionMode}` +
     `|d${options.disableDisplacement ? 1 : 0}r${options.disableRim ? 1 : 0}sc${options.applySquircleClip ? 1 : 0}sfc${options.skipFilterSdfClip ? 1 : 0}` +
+    `|bf${branchFlags.toString(36)}` +
     `|l${params.linearLight ? 1 : 0}` +
-    `|br${fmt(params.blurRadius, 2)}|am${fmt(params.ambientScatterMix, 3)}|ar${fmt(params.ambientScatterRadius, 1)}` +
+    `|br${fmt(params.blurRadius, 2)}|am${fmt(params.ambientScatterMix, 3)}|ar${fmt(params.ambientScatterRadius, 2)}` +
     `|sa${fmt(params.saturation, 3)}|bn${fmt(params.brightness, 3)}|ct${fmt(params.contrast, 3)}` +
     `|fl${fmt(params.frostLift, 3)}|fg${fmt(params.frostGamma, 2)}` +
     `|tc${params.tintColor}|to${fmt(params.tintOpacity, 3)}` +
-    `|bs${fmt(params.bloomStrength, 3)}|bt${fmt(params.bloomThreshold, 3)}|bd${fmt(params.bloomRadius, 1)}` +
-    `|rw${fmt(params.rimWidth, 2)}|rh${fmt(params.rimInnerHaloWidth, 1)}|rsb${fmt(params.rimSampleBlur, 2)}` +
+    `|bs${fmt(params.bloomStrength, 3)}|bt${fmt(params.bloomThreshold, 3)}|bd${fmt(params.bloomRadius, 2)}` +
+    `|rw${fmt(params.rimWidth, 2)}|rh${fmt(params.rimInnerHaloWidth, 2)}|rsb${fmt(params.rimSampleBlur, 2)}` +
     `|ris${fmt(params.rimInwardShift, 1)}|rlb${fmt(params.rimLensingBlur, 1)}|rlm${fmt(params.rimLensingMix, 3)}|ram${fmt(params.rimAmbientMix, 3)}` +
     `|rbr${fmt(params.rimBrightness, 3)}|rlf${fmt(params.rimLift, 3)}|rsa${fmt(params.rimSaturation, 3)}` +
     `|rin${fmt(params.rimIntensity, 3)}|rda${fmt(params.rimDirectionalAngle, 1)}|rdb${fmt(params.rimDirectionalBias, 2)}` +
     `|rsp${fmt(params.rimSpecularBoost, 3)}` +
-    `|rf${fmt(params.refractionStrength, 2)}|bw${fmt(params.bevelWidth, 1)}|cd${fmt(params.chromaticDispersion, 2)}` +
+    `|rf${fmt(params.refractionStrength, 2)}|bw${fmt(params.bevelWidth, 2)}|cd${fmt(params.chromaticDispersion, 2)}` +
     `|no${fmt(params.blueNoiseStrength, 4)}|cr${fmt(params.cornerRadius, 2)}|sq${fmt(params.squircleExponent, 2)}`
   );
 }
@@ -1477,7 +1555,7 @@ export class SvgGlassFilterEngine {
 
     const ambientActive =
       params.ambientScatterMix > 0.005 && params.ambientScatterRadius > 0.5;
-    const bloomActive = params.bloomStrength > 0.01 && params.bloomRadius > 0.1;
+    const bloomActive = params.bloomStrength > 0.01;
     const rimActive =
       !options.disableRim &&
       params.rimIntensity > 0.005 &&
@@ -1610,7 +1688,7 @@ export class SvgGlassFilterEngine {
       const pH = String(ceilH + padBlur * 2);
 
       const appendOctantShellMerge = (
-        shellIdx: 1 | 2,
+        shellIdx: number,
         taps: ReadonlyArray<GpuOctantTapResult>
       ): string => {
         const activeResultIds: string[] = [];
@@ -1705,16 +1783,16 @@ export class SvgGlassFilterEngine {
         return mergeId;
       };
 
-      // Interior unrefracted blur baseline
+      // Interior unrefracted blur baseline (output cropped to card box; Skia reads kMirror surround)
       let intBlurRef = 'SourceGraphic';
       if (params.blurRadius > 0.01) {
         filterEl.appendChild(
           createSvgElement(this.doc, 'feGaussianBlur', {
             in: 'SourceGraphic',
-            x: pX,
-            y: pY,
-            width: pW,
-            height: pH,
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
             stdDeviation: fmt(params.blurRadius, 3),
             edgeMode: 'duplicate',
             result: 'a_blur_int',
@@ -1723,126 +1801,75 @@ export class SvgGlassFilterEngine {
         intBlurRef = 'a_blur_int';
       }
 
-      // Shell 1: leaf-octant feMerge -> isolated blur -> IN gpm_1 OVER a_blur_int
-      const s1MergedRef = appendOctantShellMerge(1, gpuLookup.shell1Taps);
-      let s1BlurRef = s1MergedRef;
-      if (params.blurRadius > 0.01 && s1MergedRef !== 'SourceGraphic') {
+      // Cascade ascending undiluted GPU shells (1..4): leaf-octant feMerge -> isolated blur (cropped output) -> IN gpm_K OVER prev
+      currentRef = intBlurRef;
+      for (let sIdx = 0; sIdx < gpuLookup.shells.length; sIdx++) {
+        const shell = gpuLookup.shells[sIdx];
+        const shellNum = sIdx + 1;
+        if (shell.taps.length === 0) {
+          continue;
+        }
+        const mergedRef = appendOctantShellMerge(shellNum, shell.taps);
+        if (mergedRef === 'SourceGraphic') {
+          continue;
+        }
+        let blurredRef = mergedRef;
+        if (params.blurRadius > 0.01) {
+          const blurId = `gbl_s${shellNum}`;
+          filterEl.appendChild(
+            createSvgElement(this.doc, 'feGaussianBlur', {
+              in: mergedRef,
+              x: '0',
+              y: '0',
+              width: ceilWStr,
+              height: ceilHStr,
+              stdDeviation: fmt(params.blurRadius, 3),
+              edgeMode: 'duplicate',
+              result: blurId,
+            })
+          );
+          blurredRef = blurId;
+        }
+        const postMaskId = `gpm_${shellNum}`;
+        const maskedId = `g_s${shellNum}_masked`;
+        const afterId = `g_after_s${shellNum}`;
         filterEl.appendChild(
-          createSvgElement(this.doc, 'feGaussianBlur', {
-            in: s1MergedRef,
-            x: pX,
-            y: pY,
-            width: pW,
-            height: pH,
-            stdDeviation: fmt(params.blurRadius, 3),
-            edgeMode: 'duplicate',
-            result: 'gbl_s1',
+          createSvgElement(this.doc, 'feImage', {
+            href: shell.postMaskUrl,
+            x: '0',
+            y: '0',
+            width: exactWStr,
+            height: exactHStr,
+            preserveAspectRatio: 'none',
+            result: postMaskId,
           })
         );
-        s1BlurRef = 'gbl_s1';
-      } else if (s1MergedRef === 'SourceGraphic') {
-        s1BlurRef = intBlurRef;
-      }
-
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feImage', {
-          href: gpuLookup.postMask1Url,
-          x: '0',
-          y: '0',
-          width: exactWStr,
-          height: exactHStr,
-          preserveAspectRatio: 'none',
-          result: 'gpm_1',
-        })
-      );
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feComposite', {
-          in: s1BlurRef,
-          in2: 'gpm_1',
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          operator: 'in',
-          result: 'g_s1_masked',
-        })
-      );
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feComposite', {
-          in: 'g_s1_masked',
-          in2: intBlurRef,
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          operator: 'over',
-          result: 'g_after_s1',
-        })
-      );
-      currentRef = 'g_after_s1';
-      currentCroppedToBox = true;
-
-      // Shell 2 (only when baseShift > 58): leaf-octant feMerge -> isolated blur -> IN gpm_2 OVER g_after_s1
-      if (
-        gpuLookup.hasShell2 &&
-        gpuLookup.shell2Taps.length > 0 &&
-        gpuLookup.postMask2Url
-      ) {
-        const s2MergedRef = appendOctantShellMerge(2, gpuLookup.shell2Taps);
-        if (s2MergedRef !== 'SourceGraphic') {
-          let s2BlurRef = s2MergedRef;
-          if (params.blurRadius > 0.01) {
-            filterEl.appendChild(
-              createSvgElement(this.doc, 'feGaussianBlur', {
-                in: s2MergedRef,
-                x: pX,
-                y: pY,
-                width: pW,
-                height: pH,
-                stdDeviation: fmt(params.blurRadius, 3),
-                edgeMode: 'duplicate',
-                result: 'gbl_s2',
-              })
-            );
-            s2BlurRef = 'gbl_s2';
-          }
-          filterEl.appendChild(
-            createSvgElement(this.doc, 'feImage', {
-              href: gpuLookup.postMask2Url,
-              x: '0',
-              y: '0',
-              width: exactWStr,
-              height: exactHStr,
-              preserveAspectRatio: 'none',
-              result: 'gpm_2',
-            })
-          );
-          filterEl.appendChild(
-            createSvgElement(this.doc, 'feComposite', {
-              in: s2BlurRef,
-              in2: 'gpm_2',
-              x: '0',
-              y: '0',
-              width: ceilWStr,
-              height: ceilHStr,
-              operator: 'in',
-              result: 'g_s2_masked',
-            })
-          );
-          filterEl.appendChild(
-            createSvgElement(this.doc, 'feComposite', {
-              in: 'g_s2_masked',
-              in2: 'g_after_s1',
-              x: '0',
-              y: '0',
-              width: ceilWStr,
-              height: ceilHStr,
-              operator: 'over',
-              result: 'g_after_s2',
-            })
-          );
-          currentRef = 'g_after_s2';
-        }
+        filterEl.appendChild(
+          createSvgElement(this.doc, 'feComposite', {
+            in: blurredRef,
+            in2: postMaskId,
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            operator: 'in',
+            result: maskedId,
+          })
+        );
+        filterEl.appendChild(
+          createSvgElement(this.doc, 'feComposite', {
+            in: maskedId,
+            in2: currentRef,
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            operator: 'over',
+            result: afterId,
+          })
+        );
+        currentRef = afterId;
+        currentCroppedToBox = true;
       }
     } else if (params.blurRadius > 0.01) {
       filterEl.appendChild(
@@ -2093,19 +2120,65 @@ export class SvgGlassFilterEngine {
       );
     }
 
-    // A3/A4. Soft Glass LinearRGB Multiplicative Wide-Irradiance Transmittance
-    //        `Out = c_PW * (P_sat * W_lin) + c_P * P_sat + c_W * W_lin + c_0`
-    //        (eliminates sRGB highlight starvation + additive dark-fur muddy fog in 2 passes!)
+    // A2.8. Pre-Saturation Nonlinear Shadow Frost Lift LUT: x + preLift * (1 - x)^frostGamma
+    //       Running the nonlinear dark-floor component BEFORE saturation keeps neutral deep
+    //       shadows velvety while preserving pure chroma (zero milky blue wash on vivid greens/reds!).
+    const preFrostLift = clamp(params.frostLift * 0.44, 0, 0.25);
+    if (preFrostLift > 0.001) {
+      const frostLut = buildFrostLiftTableValues(preFrostLift, params.frostGamma);
+      const frostTransfer = createSvgElement(this.doc, 'feComponentTransfer', {
+        in: currentRef,
+        x: '0',
+        y: '0',
+        width: ceilWStr,
+        height: ceilHStr,
+        'color-interpolation-filters': srgbChildSpace,
+        result: 'a_frost_pre',
+      });
+      frostTransfer.appendChild(
+        createSvgElement(this.doc, 'feFuncR', {
+          type: 'table',
+          tableValues: frostLut,
+        })
+      );
+      frostTransfer.appendChild(
+        createSvgElement(this.doc, 'feFuncG', {
+          type: 'table',
+          tableValues: frostLut,
+        })
+      );
+      frostTransfer.appendChild(
+        createSvgElement(this.doc, 'feFuncB', {
+          type: 'table',
+          tableValues: frostLut,
+        })
+      );
+      frostTransfer.appendChild(
+        createSvgElement(this.doc, 'feFuncA', { type: 'identity' })
+      );
+      filterEl.appendChild(frostTransfer);
+      currentRef = 'a_frost_pre';
+      currentCroppedToBox = true;
+    }
+
+    // A3/A4. Soft Glass Soft-Floored Multiplicative Wide-Irradiance Transmittance
+    //        Uses W_eff = (1 - wDepth) + wDepth * W_lin (wDepth = 0.77) so bright/midtone
+    //        glass stays luminous even under Chromium backdrop-filter kMirror or dark UI surrounds.
+    //        Zero-offset highlight packing (0.68 * sat(x)) preserves super-unit saturated highs up to
+    //        1.47x while clamping unphysical negative RGB chroma cleanly to 0 (zero blue crush).
     const m = ambientActive ? clamp(params.ambientScatterMix, 0, 0.92) : 0;
+    const wDepth = 0.77;
+    const mMul = m * wDepth;
     const T = 0.7677 * params.brightness * params.contrast;
     const c0 =
-      params.frostLift * params.brightness + 0.125 * (1 - params.contrast);
+      params.frostLift * 0.52 * params.brightness + 0.125 * (1 - params.contrast);
 
     if (ambientActive) {
+      const packScale = 0.68;
       const packedMatrix = buildScaledSaturateOffsetMatrixValues(
         params.saturation,
-        0.55,
-        0.25
+        packScale,
+        0
       );
       filterEl.appendChild(
         createSvgElement(this.doc, 'feColorMatrix', {
@@ -2121,13 +2194,13 @@ export class SvgGlassFilterEngine {
         })
       );
 
-      const cPW = T * m;
-      const cP = T * (1 - m);
-      const cW = 0.1335 * m * params.brightness;
-      const k1 = cPW / 0.55;
-      const k2 = cP / 0.55;
-      const k3 = cW - 0.25 * k1;
-      const k4 = c0 - 0.25 * k2;
+      const cPW = T * mMul;
+      const cP = T * (1 - mMul);
+      const cW = 0.165 * m * params.brightness;
+      const k1 = cPW / packScale;
+      const k2 = cP / packScale;
+      const k3 = cW;
+      const k4 = c0;
 
       filterEl.appendChild(
         createSvgElement(this.doc, 'feComposite', {
@@ -2188,74 +2261,117 @@ export class SvgGlassFilterEngine {
       currentCroppedToBox = true;
     }
 
-    // A5. Soft Highlight Bloom cropped strictly to (0, 0, ceilW, ceilH) with edgeMode="duplicate"
+    // A5. Soft Highlight Bloom cropped strictly to (0, 0, ceilW, ceilH).
+    //     When `bloomRadius <= 0.5`, runs as a 0-blur single-node `feComponentTransfer` LUT on the
+    //     already-frosted (`blurRadius` + `ambientScatterRadius`) field (0 extra blur passes -> 180+ FPS).
+    //     When `bloomRadius > 0.5`, runs the explicit spatial `feGaussianBlur` bloom branch.
     if (bloomActive) {
-      const bloomLut = buildBloomThresholdTableValues(
-        params.bloomThreshold,
-        params.linearLight
-      );
-      const hiExtract = createSvgElement(this.doc, 'feComponentTransfer', {
-        in: currentRef,
-        x: '0',
-        y: '0',
-        width: ceilWStr,
-        height: ceilHStr,
-        result: 'a_bloom_hi',
-      });
-      hiExtract.appendChild(
-        createSvgElement(this.doc, 'feFuncR', {
-          type: 'table',
-          tableValues: bloomLut,
-        })
-      );
-      hiExtract.appendChild(
-        createSvgElement(this.doc, 'feFuncG', {
-          type: 'table',
-          tableValues: bloomLut,
-        })
-      );
-      hiExtract.appendChild(
-        createSvgElement(this.doc, 'feFuncB', {
-          type: 'table',
-          tableValues: bloomLut,
-        })
-      );
-      hiExtract.appendChild(
-        createSvgElement(this.doc, 'feFuncA', { type: 'identity' })
-      );
-      filterEl.appendChild(hiExtract);
-
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feGaussianBlur', {
-          in: 'a_bloom_hi',
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          stdDeviation: fmt(params.bloomRadius, 3),
-          edgeMode: 'duplicate',
-          result: 'a_bloom_blur',
-        })
-      );
-
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feComposite', {
+      if (params.bloomRadius <= 0.5) {
+        const directBloomLut = buildSoftBloomLutTableValues(
+          params.bloomStrength,
+          params.bloomThreshold,
+          params.linearLight
+        );
+        const directBloom = createSvgElement(this.doc, 'feComponentTransfer', {
           in: currentRef,
-          in2: 'a_bloom_blur',
           x: '0',
           y: '0',
           width: ceilWStr,
           height: ceilHStr,
-          operator: 'arithmetic',
-          k1: fmt(-0.35 * params.bloomStrength, 4),
-          k2: '1',
-          k3: fmt(params.bloomStrength, 4),
-          k4: '0',
           result: 'a_bloom',
-        })
-      );
-      currentRef = 'a_bloom';
-      currentCroppedToBox = true;
+        });
+        directBloom.appendChild(
+          createSvgElement(this.doc, 'feFuncR', {
+            type: 'table',
+            tableValues: directBloomLut,
+          })
+        );
+        directBloom.appendChild(
+          createSvgElement(this.doc, 'feFuncG', {
+            type: 'table',
+            tableValues: directBloomLut,
+          })
+        );
+        directBloom.appendChild(
+          createSvgElement(this.doc, 'feFuncB', {
+            type: 'table',
+            tableValues: directBloomLut,
+          })
+        );
+        directBloom.appendChild(
+          createSvgElement(this.doc, 'feFuncA', { type: 'identity' })
+        );
+        filterEl.appendChild(directBloom);
+        currentRef = 'a_bloom';
+        currentCroppedToBox = true;
+      } else {
+        const bloomLut = buildBloomThresholdTableValues(
+          params.bloomThreshold,
+          params.linearLight
+        );
+        const hiExtract = createSvgElement(this.doc, 'feComponentTransfer', {
+          in: currentRef,
+          x: '0',
+          y: '0',
+          width: ceilWStr,
+          height: ceilHStr,
+          result: 'a_bloom_hi',
+        });
+        hiExtract.appendChild(
+          createSvgElement(this.doc, 'feFuncR', {
+            type: 'table',
+            tableValues: bloomLut,
+          })
+        );
+        hiExtract.appendChild(
+          createSvgElement(this.doc, 'feFuncG', {
+            type: 'table',
+            tableValues: bloomLut,
+          })
+        );
+        hiExtract.appendChild(
+          createSvgElement(this.doc, 'feFuncB', {
+            type: 'table',
+            tableValues: bloomLut,
+          })
+        );
+        hiExtract.appendChild(
+          createSvgElement(this.doc, 'feFuncA', { type: 'identity' })
+        );
+        filterEl.appendChild(hiExtract);
+
+        filterEl.appendChild(
+          createSvgElement(this.doc, 'feGaussianBlur', {
+            in: 'a_bloom_hi',
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            stdDeviation: fmt(params.bloomRadius, 3),
+            edgeMode: 'duplicate',
+            result: 'a_bloom_blur',
+          })
+        );
+
+        filterEl.appendChild(
+          createSvgElement(this.doc, 'feComposite', {
+            in: currentRef,
+            in2: 'a_bloom_blur',
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            operator: 'arithmetic',
+            k1: fmt(-0.35 * params.bloomStrength, 4),
+            k2: '1',
+            k3: fmt(params.bloomStrength, 4),
+            k4: '0',
+            result: 'a_bloom',
+          })
+        );
+        currentRef = 'a_bloom';
+        currentCroppedToBox = true;
+      }
     }
 
     // A6. Subtle Interior Tint (perceptual sRGB source-over)

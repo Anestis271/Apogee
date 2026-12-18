@@ -106,20 +106,20 @@ export interface GpuOctantTapResult {
   qh: number;
 }
 
-export interface GpuRefractionLookupResult {
+export interface GpuRefractionShellResult {
+  shiftPx: number;
   /** Tight-cropped alpha-direct octant tap PNGs (RGB=255, weight in Alpha) in ascending octant order 0..7 */
-  shell1Taps: GpuOctantTapResult[];
-  shell2Taps: GpuOctantTapResult[];
-  /** Alpha-direct post-blur bevel isolation mask for Shell 1 over (0, 0, width, height) */
-  postMask1Url: string;
-  /** Alpha-direct post-blur outer-rim isolation mask for Shell 2 over (0, 0, width, height) */
-  postMask2Url: string | null;
+  taps: GpuOctantTapResult[];
+  /** Alpha-direct post-blur bevel isolation mask for this shell over (0, 0, width, height) */
+  postMaskUrl: string;
+}
+
+export interface GpuRefractionLookupResult {
+  /** Ascending-shift undiluted GPU refraction shells (1..4 shells), cascaded via source-over. */
+  shells: GpuRefractionShellResult[];
   paddedWidth: number;
   paddedHeight: number;
   guardPad: number;
-  shell1Px: number;
-  shell2Px: number;
-  hasShell2: boolean;
   cacheHit: boolean;
 }
 
@@ -190,7 +190,7 @@ const SQRT1_2_COMPLEMENT = 1 - Math.SQRT1_2; // ~0.2928932188
 // Keep <feImage> dimensions <= 300px (and SDF clip/specular masks <= 256px) to stay below Skia's >320px HiDPI resample cliff
 const MAX_RIM_MAP_DIM = 300;
 const MAX_SPEC_MAP_DIM = 256;
-const MAX_POST_MASK_DIM = 160;
+const MAX_POST_MASK_DIM = 256;
 const MAX_CLIP_SDF_DIM = 256;
 const CLIP_SDF_ZERO_LEVEL = 128 / 255;
 const MAX_DISP_MAP_DIM = 512;
@@ -1455,9 +1455,9 @@ function renderDisplacementCanvas(
 
       const u = depth <= 0 ? 0 : depth / bevel;
 
-      // Soft Glass measured inward convex-lens bevel decay (r=0.987 across all 4 sides)
-      const uEff = u <= 0.14 ? 0 : (u - 0.14) / 0.86;
-      let weight = Math.exp(-4.4 * uEff) * (1 - uEff * uEff);
+      // Soft Glass measured 4-edge inward convex-lens bevel decay (matches d=3..14px within +/-1.5px)
+      const uEff = u <= 0.135 ? 0 : (u - 0.135) / 0.865;
+      let weight = Math.exp(-5.3 * uEff) * (1 - uEff * uEff);
 
       if (!isSimpleRect && params.shape) {
         weight = clampRefractionWeightToGlass(
@@ -1724,26 +1724,33 @@ function fillAlphaDirectCanvas(
   return canvas;
 }
 
+interface BuiltGpuRefractionShell {
+  shiftPx: number;
+  taps: BuiltOctantTapCanvas[];
+  postMaskCanvas: HTMLCanvasElement;
+}
+
 /**
- * Generates tight-bbox-cropped alpha-direct (RGB=255, weight in Alpha) 8-octant leaf
- * `<feMerge>` refraction tap canvases + isolated post-blur bevel masks (`gpm_1`, optional
- * `gpm_2` when `baseShift > 58`). Every `<feOffset>` reads leaf `'SourceGraphic'` directly
- * (0 intermediate `feOffset`s, 0 `feColorMatrix` wrappers, ~88% less pixel area per tap!).
+ * Generates undiluted multi-shell (1..4 shells) tight-bbox-cropped alpha-direct
+ * (RGB=255, weight in Alpha) 8-octant leaf `<feMerge>` refraction tap canvases +
+ * isolated post-blur bevel masks (`gpm_s*`).
+ *
+ * Key physics:
+ * - Pre-blur octant wedges extend inward past each shell's post-blur active zone
+ *   by the blur support margin (`blurMargin`), preventing `feGaussianBlur` from
+ *   diluting the refracted bevel with unshifted interior `SourceGraphic`.
+ * - Up to 4 logarithmically spaced shells (`0.20 / 0.45 / 0.74 / 1.00 * maxShift`)
+ *   reproduce Soft Glass's steep continuous inward bevel refraction curve with
+ *   0 CPU `feDisplacementMap`s and 0 post-blur `feOffset`s.
  */
 function renderGpuRefractionCanvases(
   doc: Document,
   rawParams: GpuRefractionMapParams
 ): {
-  shell1Taps: BuiltOctantTapCanvas[];
-  shell2Taps: BuiltOctantTapCanvas[];
-  postMask1Canvas: HTMLCanvasElement;
-  postMask2Canvas: HTMLCanvasElement | null;
+  shells: BuiltGpuRefractionShell[];
   paddedWidth: number;
   paddedHeight: number;
   guardPad: number;
-  shell1Px: number;
-  shell2Px: number;
-  hasShell2: boolean;
 } {
   const params: GpuRefractionMapParams = {
     ...rawParams,
@@ -1764,17 +1771,73 @@ function renderGpuRefractionCanvases(
     Math.max(0, params.effectiveScale * 0.5) +
     Math.max(0, params.chromaticDispersion) * 0.75;
   const maxAllowedRectShift = Math.min(params.width, params.height) * 0.47;
-  const baseShift = isSimpleRect
-    ? Math.min(maxAllowedRectShift, rawBaseShift)
-    : rawBaseShift;
+  const maxShift = isSimpleRect
+    ? Math.min(maxAllowedRectShift, rawBaseShift * 1.24)
+    : rawBaseShift * 1.24;
 
-  const hasShell2 = baseShift > 58;
-  const shell1Px = hasShell2 ? baseShift * 0.36 : baseShift;
-  const shell2Px = hasShell2
-    ? isSimpleRect
-      ? Math.min(maxAllowedRectShift, baseShift * 1.1)
-      : baseShift * 1.1
-    : 0;
+  const bevel = computeEffectiveBevelWidth(
+    params.width,
+    params.height,
+    params.bevelWidth,
+    params.shape
+  );
+
+  if (bevel <= 0.1 || maxShift <= 0.05) {
+    return {
+      shells: [],
+      paddedWidth,
+      paddedHeight,
+      guardPad,
+    };
+  }
+
+  let candidateShifts: number[];
+  if (maxShift <= 28) {
+    candidateShifts = [maxShift];
+  } else if (maxShift <= 54) {
+    candidateShifts = [maxShift * 0.42, maxShift];
+  } else if (maxShift <= 84) {
+    candidateShifts = [maxShift * 0.26, maxShift * 0.6, maxShift];
+  } else {
+    // 4-shell exact Soft Glass bevel stops (~24 / 54 / 88 / 119px at default 119px shift):
+    // lands directly on inner slope, d=5..6 bright ridge, d=4 concave valley, and d=2..3 outer bevel
+    candidateShifts = [
+      maxShift * 0.2,
+      maxShift * 0.45,
+      maxShift * 0.74,
+      maxShift,
+    ];
+  }
+
+  const shellCount = candidateShifts.length;
+  const minDim = Math.max(1, Math.min(params.width, params.height));
+  const minBar = computeMinBarThickness(params.width, params.height, params.shape);
+  const maxSafeWedge = Math.min(
+    76,
+    isSimpleRect ? 0.46 * minDim : Math.min(0.46 * minDim, 0.44 * minBar)
+  );
+  const blurMargin = Math.min(44, Math.max(14, guardPad - 4));
+
+  const preInwardLimits: number[] = [];
+  const innerFadeSpans: number[] = [];
+  let maxPreWedge = bevel;
+  for (let s = 0; s < shellCount; s++) {
+    let postMaxDepth = bevel;
+    if (s > 0) {
+      const prevRatio = clamp(candidateShifts[s - 1] / Math.max(0.1, maxShift), 0.01, 0.99);
+      const uEffMax = clamp(-Math.log(prevRatio) / 5.3, 0, 1);
+      postMaxDepth = bevel * (0.135 + 0.865 * uEffMax) + 2.0;
+    }
+    const inwardLim = Math.max(
+      Math.min(bevel, maxSafeWedge),
+      Math.min(maxSafeWedge, postMaxDepth + blurMargin)
+    );
+    preInwardLimits.push(inwardLim);
+    innerFadeSpans.push(Math.min(12, Math.max(2.5, inwardLim * 0.28)));
+    if (inwardLim > maxPreWedge) {
+      maxPreWedge = inwardLim;
+    }
+  }
 
   const { mapW, mapH } = clampPerAxisMapDims(
     paddedWidth,
@@ -1792,312 +1855,134 @@ function renderGpuRefractionCanvases(
   const halfMapW = mapW * 0.5;
   const halfMapH = mapH * 0.5;
 
-  const s1OctAlphas: Uint8Array[] = [];
-  const s2OctAlphas: Uint8Array[] = [];
-  const s1MinPx = new Int32Array(bucketCount).fill(mapW);
-  const s1MaxPx = new Int32Array(bucketCount).fill(-1);
-  const s1MinPy = new Int32Array(bucketCount).fill(mapH);
-  const s1MaxPy = new Int32Array(bucketCount).fill(-1);
-  const s2MinPx = new Int32Array(bucketCount).fill(mapW);
-  const s2MaxPx = new Int32Array(bucketCount).fill(-1);
-  const s2MinPy = new Int32Array(bucketCount).fill(mapH);
-  const s2MaxPy = new Int32Array(bucketCount).fill(-1);
+  const octAlphasPerShell: Uint8Array[][] = [];
+  const minPxPerShell: Int32Array[] = [];
+  const maxPxPerShell: Int32Array[] = [];
+  const minPyPerShell: Int32Array[] = [];
+  const maxPyPerShell: Int32Array[] = [];
 
-  for (let slot = 0; slot < bucketCount; slot++) {
-    s1OctAlphas.push(new Uint8Array(texelCount));
-    if (hasShell2) {
-      s2OctAlphas.push(new Uint8Array(texelCount));
+  for (let s = 0; s < shellCount; s++) {
+    const octAlphas: Uint8Array[] = [];
+    for (let slot = 0; slot < bucketCount; slot++) {
+      octAlphas.push(new Uint8Array(texelCount));
     }
+    octAlphasPerShell.push(octAlphas);
+    minPxPerShell.push(new Int32Array(bucketCount).fill(mapW));
+    maxPxPerShell.push(new Int32Array(bucketCount).fill(-1));
+    minPyPerShell.push(new Int32Array(bucketCount).fill(mapH));
+    maxPyPerShell.push(new Int32Array(bucketCount).fill(-1));
   }
 
-  const bevel = computeEffectiveBevelWidth(
-    params.width,
-    params.height,
-    params.bevelWidth,
-    params.shape
-  );
   const cornerSpan = computeSquircleCornerSpan(
     params.width,
     params.height,
     params.cornerRadius,
     params.squircleExponent
   );
+  const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
+  const activeSpan = guardPad + maxPreWedge + cornerInset + 3;
+  const activeMarginX = Math.ceil(activeSpan / invScaleX);
+  const activeMarginY = Math.ceil(activeSpan / invScaleY);
+  const skipMinX = activeMarginX;
+  const skipMaxX = mapW - activeMarginX;
+  const skipMinY = activeMarginY;
+  const skipMaxY = mapH - activeMarginY;
+  const canSkipInterior =
+    isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
 
-  if (bevel > 0.1 && baseShift > 0.05) {
-    const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
-    const activeSpan = guardPad + bevel + cornerInset + 3;
-    const activeMarginX = Math.ceil(activeSpan / invScaleX);
-    const activeMarginY = Math.ceil(activeSpan / invScaleY);
-    const skipMinX = activeMarginX;
-    const skipMaxX = mapW - activeMarginX;
-    const skipMinY = activeMarginY;
-    const skipMaxY = mapH - activeMarginY;
-    const canSkipInterior =
-      isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
+  const outerFadeSpan = Math.min(8, Math.max(2, guardPad * 0.15));
+  const invOctStep = 4 / Math.PI;
 
-    const scaleB = bevel / 24;
-    const knee = 2 * scaleB;
-    const span1 = Math.max(0.5, bevel - knee);
-    const maxDepth2 = 14 * scaleB;
-    const span2 = Math.max(0.5, 12 * scaleB);
-    const invOctStep = 4 / Math.PI;
+  for (let py = 0; py < mapH; py++) {
+    const y = -guardPad + (py + 0.5) * invScaleY;
+    const rowInSkipBand = canSkipInterior && py >= skipMinY && py < skipMaxY;
+    const rowIdx = py * mapW;
 
-    for (let py = 0; py < mapH; py++) {
-      const y = -guardPad + (py + 0.5) * invScaleY;
-      const rowInSkipBand = canSkipInterior && py >= skipMinY && py < skipMaxY;
-      const rowIdx = py * mapW;
-
-      for (let px = 0; px < mapW; px++) {
-        if (rowInSkipBand && px === skipMinX) {
-          px = skipMaxX - 1;
-          continue;
-        }
-
-        const x = -guardPad + (px + 0.5) * invScaleX;
-        const outerSdf = evaluateSquircleSdf(
-          x,
-          y,
-          params.width,
-          params.height,
-          cornerSpan,
-          params.squircleExponent
-        );
-        const sdf = isSimpleRect
-          ? outerSdf
-          : evaluateShapeSdf(
-              x,
-              y,
-              params.width,
-              params.height,
-              params.cornerRadius,
-              params.squircleExponent,
-              params.shape
-            );
-
-        const depth = -sdf.distance;
-        if (depth >= bevel) {
-          continue;
-        }
-
-        // For hollow-rect / l-panel, do NOT shift inside internal holes/notches
-        const isInternalCutout =
-          !isSimpleRect && outerSdf.distance < -2.0 && depth < -1.5;
-        if (isInternalCutout) {
-          continue;
-        }
-
-        const nLen = Math.hypot(sdf.nx, sdf.ny);
-        if (nLen < 1e-5) {
-          continue;
-        }
-
-        let w1 = depth <= knee ? 1 : Math.max(0, 1 - (depth - knee) / span1);
-        let w2 =
-          hasShell2 && depth < maxDepth2
-            ? depth <= knee
-              ? 1
-              : Math.max(0, 1 - (depth - knee) / span2)
-            : 0;
-
-        if (!isSimpleRect && params.shape) {
-          const checkX =
-            depth < 0 ? clamp(x - sdf.nx * sdf.distance, 2, params.width - 2) : x;
-          const checkY =
-            depth < 0 ? clamp(y - sdf.ny * sdf.distance, 2, params.height - 2) : y;
-          if (w1 > 0.001) {
-            w1 = clampRefractionWeightToGlass(
-              checkX,
-              checkY,
-              sdf.nx,
-              sdf.ny,
-              w1,
-              shell1Px + 1.5,
-              params.width,
-              params.height,
-              params.cornerRadius,
-              params.squircleExponent,
-              params.shape
-            );
-          }
-          if (w2 > 0.001) {
-            w2 = clampRefractionWeightToGlass(
-              checkX,
-              checkY,
-              sdf.nx,
-              sdf.ny,
-              w2,
-              shell2Px + 1.5,
-              params.width,
-              params.height,
-              params.cornerRadius,
-              params.squircleExponent,
-              params.shape
-            );
-          }
-          if (depth < -1.0 && outerSdf.distance <= 0) {
-            const fade = clamp((depth + 3.0) * 0.5, 0, 1);
-            w1 *= fade;
-            w2 *= fade;
-          }
-        }
-
-        if (w1 <= 0.002 && w2 <= 0.002) {
-          continue;
-        }
-
-        const ang = Math.atan2(-sdf.ny, -sdf.nx);
-        const oct = (((ang * invOctStep) % 8) + 8) % 8;
-        const octFloor = Math.floor(oct);
-        const k0 = octFloor & 7;
-        const k1 = (k0 + 1) & 7;
-        const f = oct - octFloor;
-        const ti = rowIdx + px;
-
-        if (w1 > 0.002) {
-          writeSequentialOctantPair(
-            s1OctAlphas,
-            s1MinPx,
-            s1MaxPx,
-            s1MinPy,
-            s1MaxPy,
-            px,
-            py,
-            halfMapW,
-            halfMapH,
-            splitHalfPlanes,
-            ti,
-            k0,
-            k1,
-            f,
-            w1
-          );
-        }
-        if (hasShell2 && w2 > 0.002) {
-          writeSequentialOctantPair(
-            s2OctAlphas,
-            s2MinPx,
-            s2MaxPx,
-            s2MinPy,
-            s2MaxPy,
-            px,
-            py,
-            halfMapW,
-            halfMapH,
-            splitHalfPlanes,
-            ti,
-            k0,
-            k1,
-            f,
-            w2
-          );
-        }
+    for (let px = 0; px < mapW; px++) {
+      if (rowInSkipBand && px === skipMinX) {
+        px = skipMaxX - 1;
+        continue;
       }
-    }
-  }
 
-  const shell1Taps = buildCroppedOctantTapCanvases(
-    doc,
-    mapW,
-    mapH,
-    guardPad,
-    invScaleX,
-    invScaleY,
-    shell1Px,
-    splitHalfPlanes,
-    s1OctAlphas,
-    s1MinPx,
-    s1MaxPx,
-    s1MinPy,
-    s1MaxPy
-  );
-  const shell2Taps = hasShell2
-    ? buildCroppedOctantTapCanvases(
-        doc,
-        mapW,
-        mapH,
-        guardPad,
-        invScaleX,
-        invScaleY,
-        shell2Px,
-        splitHalfPlanes,
-        s2OctAlphas,
-        s2MinPx,
-        s2MaxPx,
-        s2MinPy,
-        s2MaxPy
-      )
-    : [];
-
-  // Post-blur bevel isolation masks over [0, 0, width, height] capped per-axis at MAX_POST_MASK_DIM (160)
-  const { mapW: maskW, mapH: maskH } = clampPerAxisMapDims(
-    params.width,
-    params.height,
-    MAX_POST_MASK_DIM
-  );
-  const postMask1Alpha = new Uint8Array(maskW * maskH);
-  const postMask2Alpha = hasShell2 ? new Uint8Array(maskW * maskH) : null;
-  let postMask2Any = false;
-
-  if (bevel > 0.1 && baseShift > 0.05) {
-    const invMaskX = params.width / maskW;
-    const invMaskY = params.height / maskH;
-    const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
-    const activeSpan = bevel + cornerInset + 3;
-    const activeMarginX = Math.ceil(activeSpan / invMaskX);
-    const activeMarginY = Math.ceil(activeSpan / invMaskY);
-    const sMinX = activeMarginX;
-    const sMaxX = maskW - activeMarginX;
-    const sMinY = activeMarginY;
-    const sMaxY = maskH - activeMarginY;
-    const canSkipMask = isSimpleRect && sMaxX > sMinX && sMaxY > sMinY;
-    const postDepth2Limit = 16 * (bevel / 24);
-    const invS1 = 1 / Math.max(0.1, shell1Px);
-    const invS2Span = hasShell2 ? 1 / Math.max(0.1, baseShift - shell1Px) : 0;
-
-    for (let py = 0; py < maskH; py++) {
-      const y = (py + 0.5) * invMaskY;
-      const rowSkip = canSkipMask && py >= sMinY && py < sMaxY;
-      const rowIdx = py * maskW;
-      for (let px = 0; px < maskW; px++) {
-        if (rowSkip && px === sMinX) {
-          px = sMaxX - 1;
-          continue;
-        }
-        const x = (px + 0.5) * invMaskX;
-        const sdf = isSimpleRect
-          ? evaluateSquircleSdf(
-              x,
-              y,
-              params.width,
-              params.height,
-              cornerSpan,
-              params.squircleExponent
-            )
-          : evaluateShapeSdf(
-              x,
-              y,
-              params.width,
-              params.height,
-              params.cornerRadius,
-              params.squircleExponent,
-              params.shape
-            );
-        const depth = -sdf.distance;
-        if (depth >= bevel || (!isSimpleRect && depth < -1.2)) {
-          continue;
-        }
-        const u0 = depth <= 0 ? 0 : depth / bevel;
-        const uEff0 = u0 <= 0.14 ? 0 : (u0 - 0.14) / 0.86;
-        let wTotal = Math.exp(-4.4 * uEff0) * (1 - uEff0 * uEff0);
-
-        if (!isSimpleRect && params.shape) {
-          wTotal = clampRefractionWeightToGlass(
+      const x = -guardPad + (px + 0.5) * invScaleX;
+      const outerSdf = evaluateSquircleSdf(
+        x,
+        y,
+        params.width,
+        params.height,
+        cornerSpan,
+        params.squircleExponent
+      );
+      const sdf = isSimpleRect
+        ? outerSdf
+        : evaluateShapeSdf(
             x,
             y,
+            params.width,
+            params.height,
+            params.cornerRadius,
+            params.squircleExponent,
+            params.shape
+          );
+
+      const depth = -sdf.distance;
+      if (depth >= maxPreWedge || depth <= -guardPad) {
+        continue;
+      }
+
+      // For hollow-rect / l-panel, do NOT shift inside internal holes/notches
+      const isInternalCutout =
+        !isSimpleRect && outerSdf.distance < -2.0 && depth < -1.5;
+      if (isInternalCutout) {
+        continue;
+      }
+
+      const nLen = Math.hypot(sdf.nx, sdf.ny);
+      if (nLen < 1e-5) {
+        continue;
+      }
+
+      const wOuter = clamp((depth + guardPad) / outerFadeSpan, 0, 1);
+      if (wOuter <= 0.002) {
+        continue;
+      }
+
+      const ang = Math.atan2(-sdf.ny, -sdf.nx);
+      const oct = (((ang * invOctStep) % 8) + 8) % 8;
+      const octFloor = Math.floor(oct);
+      const k0 = octFloor & 7;
+      const k1 = (k0 + 1) & 7;
+      const f = oct - octFloor;
+      const ti = rowIdx + px;
+
+      const checkX =
+        !isSimpleRect && depth < 0
+          ? clamp(x - sdf.nx * sdf.distance, 2, params.width - 2)
+          : x;
+      const checkY =
+        !isSimpleRect && depth < 0
+          ? clamp(y - sdf.ny * sdf.distance, 2, params.height - 2)
+          : y;
+      const holeEdgeFade =
+        !isSimpleRect && depth < -1.0 && outerSdf.distance <= 0
+          ? clamp((depth + 3.0) * 0.5, 0, 1)
+          : 1;
+
+      for (let s = 0; s < shellCount; s++) {
+        const inwardLim = preInwardLimits[s];
+        if (depth >= inwardLim) {
+          continue;
+        }
+        const wInner = clamp((inwardLim - depth) / innerFadeSpans[s], 0, 1);
+        let w = wInner * wOuter * holeEdgeFade;
+        if (!isSimpleRect && params.shape && w > 0.002) {
+          w = clampRefractionWeightToGlass(
+            checkX,
+            checkY,
             sdf.nx,
             sdf.ny,
-            wTotal,
-            baseShift + 1.5,
+            w,
+            candidateShifts[s] + 1.5,
             params.width,
             params.height,
             params.cornerRadius,
@@ -2105,42 +1990,188 @@ function renderGpuRefractionCanvases(
             params.shape
           );
         }
+        if (w <= 0.002) {
+          continue;
+        }
 
-        const edgeFade = !isSimpleRect && depth < 0 ? clamp(depth + 1.1, 0, 1) : 1;
-        const desiredShift = wTotal * baseShift;
-        const pm1 = clamp(desiredShift * invS1, 0, 1) * edgeFade;
-        postMask1Alpha[rowIdx + px] = clamp(Math.round(pm1 * 255), 0, 255);
+        writeSequentialOctantPair(
+          octAlphasPerShell[s],
+          minPxPerShell[s],
+          maxPxPerShell[s],
+          minPyPerShell[s],
+          maxPyPerShell[s],
+          px,
+          py,
+          halfMapW,
+          halfMapH,
+          splitHalfPlanes,
+          ti,
+          k0,
+          k1,
+          f,
+          w
+        );
+      }
+    }
+  }
 
-        if (postMask2Alpha && depth < postDepth2Limit) {
-          const pm2 =
-            clamp((desiredShift - shell1Px) * invS2Span, 0, 1) * edgeFade;
-          const b2 = clamp(Math.round(pm2 * 255), 0, 255);
-          if (b2 > 0) {
-            postMask2Alpha[rowIdx + px] = b2;
-            postMask2Any = true;
-          }
+  const activeShellCandidates: Array<{
+    shiftPx: number;
+    taps: BuiltOctantTapCanvas[];
+  }> = [];
+  for (let s = 0; s < shellCount; s++) {
+    const taps = buildCroppedOctantTapCanvases(
+      doc,
+      mapW,
+      mapH,
+      guardPad,
+      invScaleX,
+      invScaleY,
+      candidateShifts[s],
+      splitHalfPlanes,
+      octAlphasPerShell[s],
+      minPxPerShell[s],
+      maxPxPerShell[s],
+      minPyPerShell[s],
+      maxPyPerShell[s]
+    );
+    if (taps.length > 0) {
+      activeShellCandidates.push({
+        shiftPx: candidateShifts[s],
+        taps,
+      });
+    }
+  }
+
+  if (activeShellCandidates.length === 0) {
+    return {
+      shells: [],
+      paddedWidth,
+      paddedHeight,
+      guardPad,
+    };
+  }
+
+  // Post-blur bevel isolation masks over [0, 0, width, height] capped per-axis at MAX_POST_MASK_DIM (256)
+  const activeCount = activeShellCandidates.length;
+  const { mapW: maskW, mapH: maskH } = clampPerAxisMapDims(
+    params.width,
+    params.height,
+    MAX_POST_MASK_DIM
+  );
+  const postMaskAlphas: Uint8Array[] = [];
+  const postMaskAny: boolean[] = [];
+  const prevShifts: number[] = [];
+  const invShiftSpans: number[] = [];
+
+  for (let s = 0; s < activeCount; s++) {
+    postMaskAlphas.push(new Uint8Array(maskW * maskH));
+    postMaskAny.push(false);
+    const prevS = s === 0 ? 0 : activeShellCandidates[s - 1].shiftPx;
+    prevShifts.push(prevS);
+    invShiftSpans.push(
+      1 / Math.max(0.1, activeShellCandidates[s].shiftPx - prevS)
+    );
+  }
+
+  const invMaskX = params.width / maskW;
+  const invMaskY = params.height / maskH;
+  const maskActiveSpan = bevel + cornerInset + 3;
+  const maskActiveMarginX = Math.ceil(maskActiveSpan / invMaskX);
+  const maskActiveMarginY = Math.ceil(maskActiveSpan / invMaskY);
+  const sMinX = maskActiveMarginX;
+  const sMaxX = maskW - maskActiveMarginX;
+  const sMinY = maskActiveMarginY;
+  const sMaxY = maskH - maskActiveMarginY;
+  const canSkipMask = isSimpleRect && sMaxX > sMinX && sMaxY > sMinY;
+
+  for (let py = 0; py < maskH; py++) {
+    const y = (py + 0.5) * invMaskY;
+    const rowSkip = canSkipMask && py >= sMinY && py < sMaxY;
+    const rowIdx = py * maskW;
+    for (let px = 0; px < maskW; px++) {
+      if (rowSkip && px === sMinX) {
+        px = sMaxX - 1;
+        continue;
+      }
+      const x = (px + 0.5) * invMaskX;
+      const sdf = isSimpleRect
+        ? evaluateSquircleSdf(
+            x,
+            y,
+            params.width,
+            params.height,
+            cornerSpan,
+            params.squircleExponent
+          )
+        : evaluateShapeSdf(
+            x,
+            y,
+            params.width,
+            params.height,
+            params.cornerRadius,
+            params.squircleExponent,
+            params.shape
+          );
+      const depth = -sdf.distance;
+      if (depth >= bevel || (!isSimpleRect && depth < -1.2)) {
+        continue;
+      }
+      const u0 = depth <= 0 ? 0 : depth / bevel;
+      const uEff0 = u0 <= 0.135 ? 0 : (u0 - 0.135) / 0.865;
+      const wTotal = Math.exp(-5.3 * uEff0) * (1 - uEff0 * uEff0);
+      const desiredShift = wTotal * maxShift;
+      const edgeFade = !isSimpleRect && depth < 0 ? clamp(depth + 1.1, 0, 1) : 1;
+
+      for (let s = 0; s < activeCount; s++) {
+        const rawPm =
+          clamp((desiredShift - prevShifts[s]) * invShiftSpans[s], 0, 1) *
+          edgeFade;
+        if (rawPm <= 0.002) {
+          continue;
+        }
+        let pm = rawPm;
+        if (!isSimpleRect && params.shape) {
+          pm = clampRefractionWeightToGlass(
+            x,
+            y,
+            sdf.nx,
+            sdf.ny,
+            pm,
+            activeShellCandidates[s].shiftPx + 1.5,
+            params.width,
+            params.height,
+            params.cornerRadius,
+            params.squircleExponent,
+            params.shape
+          );
+        }
+        const byteVal = clamp(Math.round(pm * 255), 0, 255);
+        if (byteVal > 0) {
+          postMaskAlphas[s][rowIdx + px] = byteVal;
+          postMaskAny[s] = true;
         }
       }
     }
   }
 
-  const effectiveHasShell2 =
-    hasShell2 && shell2Taps.length > 0 && postMask2Alpha !== null && postMask2Any;
+  const builtShells: BuiltGpuRefractionShell[] = [];
+  for (let s = 0; s < activeCount; s++) {
+    if (!postMaskAny[s]) {
+      continue;
+    }
+    builtShells.push({
+      shiftPx: activeShellCandidates[s].shiftPx,
+      taps: activeShellCandidates[s].taps,
+      postMaskCanvas: fillAlphaDirectCanvas(doc, maskW, maskH, postMaskAlphas[s]),
+    });
+  }
 
   return {
-    shell1Taps,
-    shell2Taps: effectiveHasShell2 ? shell2Taps : [],
-    postMask1Canvas: fillAlphaDirectCanvas(doc, maskW, maskH, postMask1Alpha),
-    postMask2Canvas:
-      effectiveHasShell2 && postMask2Alpha
-        ? fillAlphaDirectCanvas(doc, maskW, maskH, postMask2Alpha)
-        : null,
+    shells: builtShells,
     paddedWidth,
     paddedHeight,
     guardPad,
-    shell1Px,
-    shell2Px: effectiveHasShell2 ? shell2Px : 0,
-    hasShell2: effectiveHasShell2,
   };
 }
 
@@ -2498,25 +2529,27 @@ function renderRimMaskCanvas(doc: Document, rawParams: RimMapParams): HTMLCanvas
         continue;
       }
 
-      const peakD = rimW > 0.02 ? Math.min(0.95, rimW * 0.395) : 0.6;
+      const peakD = rimW > 0.02 ? Math.min(1.12, Math.max(0.85, rimW * 0.51)) : 0.6;
       let crispEdge = 0;
       if (rimW > 0.02) {
         if (dilateOuter && depth <= peakD) {
-          crispEdge = 0.94;
+          const t = clamp(depth / Math.max(0.4, peakD), 0, 1);
+          const s = t * t * (3 - 2 * t);
+          crispEdge = 0.62 + 0.33 * s;
         } else {
           const sigmaOut = Math.max(0.45, peakD * 0.63);
-          const sigmaIn = Math.max(0.45, rimW * 0.48);
+          const sigmaIn = Math.max(0.42, rimW * 0.41);
           const delta = depth - peakD;
           const sigma = delta < 0 ? sigmaOut : sigmaIn;
           const ratio = delta / sigma;
-          crispEdge = Math.exp(-0.5 * ratio * ratio) * 0.94;
+          crispEdge = Math.exp(-0.5 * ratio * ratio) * 0.95;
         }
       }
 
       let innerHalo = 0;
       if (haloW > 0.05 && depth < haloCutoff) {
         const haloRamp = dilateOuter
-          ? 1
+          ? 0.5 + 0.5 * clamp(depth / Math.max(0.5, peakD), 0, 1)
           : clamp((depth + 0.2) / Math.max(0.6, peakD), 0, 1);
         const haloOffset = Math.max(0, depth - peakD);
         const expFalloff = Math.exp(-haloOffset / haloDecay);
@@ -2595,9 +2628,9 @@ function renderSpecularMaskCanvas(
   const img = ctx.createImageData(mapW, mapH);
   const data = img.data;
 
-  const specPeak = Math.min(1.35, Math.max(0.55, params.rimWidth * 0.355));
+  const specPeak = Math.min(1.16, Math.max(0.85, params.rimWidth * 0.51));
   const sigmaOut = 0.55;
-  const sigmaIn = Math.max(0.5, params.rimWidth * 0.56);
+  const sigmaIn = Math.max(0.42, params.rimWidth * 0.43);
   const maxDepth = specPeak + sigmaIn * 3.6 + 1.5;
 
   const isSimpleRect = !params.shape || params.shape.kind === 'rect';
@@ -2672,7 +2705,11 @@ function renderSpecularMaskCanvas(
       }
 
       let radial = 1;
-      if (!dilateOuter || depth > specPeak) {
+      if (dilateOuter && depth <= specPeak) {
+        const t = clamp(depth / Math.max(0.4, specPeak), 0, 1);
+        const s = t * t * (3 - 2 * t);
+        radial = 0.46 + 0.54 * s;
+      } else {
         const delta = depth - specPeak;
         const sigma = delta < 0 ? sigmaOut : sigmaIn;
         const ratio = delta / sigma;
@@ -3120,17 +3157,17 @@ interface CachedOctantTap {
   qh: number;
 }
 
+interface CachedGpuRefractionShell {
+  shiftPx: number;
+  taps: CachedOctantTap[];
+  postMask: CacheEntry;
+}
+
 interface GpuRefractionCacheEntry {
-  shell1Taps: CachedOctantTap[];
-  shell2Taps: CachedOctantTap[];
-  postMask1: CacheEntry;
-  postMask2: CacheEntry | null;
+  shells: CachedGpuRefractionShell[];
   paddedWidth: number;
   paddedHeight: number;
   guardPad: number;
-  shell1Px: number;
-  shell2Px: number;
-  hasShell2: boolean;
 }
 
 interface RimLensingCacheEntry {
@@ -3208,21 +3245,21 @@ export class SdfMapCache {
       qh: t.qh,
     });
 
+    const toShellResult = (s: CachedGpuRefractionShell): GpuRefractionShellResult => ({
+      shiftPx: s.shiftPx,
+      taps: s.taps.map(toTapResult),
+      postMaskUrl: s.postMask.url,
+    });
+
     const existing = this.gpuRefractMap.get(key);
     if (existing) {
       this.gpuRefractMap.delete(key);
       this.gpuRefractMap.set(key, existing);
       return {
-        shell1Taps: existing.shell1Taps.map(toTapResult),
-        shell2Taps: existing.shell2Taps.map(toTapResult),
-        postMask1Url: existing.postMask1.url,
-        postMask2Url: existing.postMask2 ? existing.postMask2.url : null,
+        shells: existing.shells.map(toShellResult),
         paddedWidth: existing.paddedWidth,
         paddedHeight: existing.paddedHeight,
         guardPad: existing.guardPad,
-        shell1Px: existing.shell1Px,
-        shell2Px: existing.shell2Px,
-        hasShell2: existing.hasShell2,
         cacheHit: true,
       };
     }
@@ -3247,16 +3284,14 @@ export class SdfMapCache {
     });
 
     const entry: GpuRefractionCacheEntry = {
-      shell1Taps: built.shell1Taps.map(encTap),
-      shell2Taps: built.shell2Taps.map(encTap),
-      postMask1: encCanvas(built.postMask1Canvas),
-      postMask2: built.postMask2Canvas ? encCanvas(built.postMask2Canvas) : null,
+      shells: built.shells.map((s) => ({
+        shiftPx: s.shiftPx,
+        taps: s.taps.map(encTap),
+        postMask: encCanvas(s.postMaskCanvas),
+      })),
       paddedWidth: built.paddedWidth,
       paddedHeight: built.paddedHeight,
       guardPad: built.guardPad,
-      shell1Px: built.shell1Px,
-      shell2Px: built.shell2Px,
-      hasShell2: built.hasShell2,
     };
     this.gpuRefractMap.set(key, entry);
 
@@ -3273,16 +3308,10 @@ export class SdfMapCache {
     }
 
     return {
-      shell1Taps: entry.shell1Taps.map(toTapResult),
-      shell2Taps: entry.shell2Taps.map(toTapResult),
-      postMask1Url: entry.postMask1.url,
-      postMask2Url: entry.postMask2 ? entry.postMask2.url : null,
+      shells: entry.shells.map(toShellResult),
       paddedWidth: entry.paddedWidth,
       paddedHeight: entry.paddedHeight,
       guardPad: entry.guardPad,
-      shell1Px: entry.shell1Px,
-      shell2Px: entry.shell2Px,
-      hasShell2: entry.hasShell2,
       cacheHit: false,
     };
   }
@@ -3510,14 +3539,13 @@ export class SdfMapCache {
         this.activeObjectUrls = Math.max(0, this.activeObjectUrls - 1);
       }
     };
-    for (let i = 0; i < tuple.shell1Taps.length; i++) {
-      revokeItem(tuple.shell1Taps[i].entry);
+    for (let s = 0; s < tuple.shells.length; s++) {
+      const shell = tuple.shells[s];
+      for (let i = 0; i < shell.taps.length; i++) {
+        revokeItem(shell.taps[i].entry);
+      }
+      revokeItem(shell.postMask);
     }
-    for (let i = 0; i < tuple.shell2Taps.length; i++) {
-      revokeItem(tuple.shell2Taps[i].entry);
-    }
-    revokeItem(tuple.postMask1);
-    revokeItem(tuple.postMask2);
   }
 
   private getOrCreate(

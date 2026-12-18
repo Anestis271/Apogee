@@ -32,6 +32,7 @@ export {
   type GpuOctantTapResult,
   type GpuRefractionLookupResult,
   type GpuRefractionMapParams,
+  type GpuRefractionShellResult,
   type PointLightNormalBuffer,
   type PointLightNormalBufferParams,
   type ResolvedHollowGeometry,
