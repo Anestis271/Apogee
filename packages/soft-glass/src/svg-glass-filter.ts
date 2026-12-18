@@ -22,6 +22,7 @@ import {
   type GpuOctantTapResult,
   SdfMapCache,
   type SdfMapEncodingMode,
+  type SdfMaskTileResult,
   buildShapeClipPathData,
   computeEffectiveRimLensing,
   computeMaxSafeRefractionScale,
@@ -447,7 +448,9 @@ function isTransparentCssColor(colorValue: string): boolean {
 
 function cloneShape(shape?: SoftGlassShape): SoftGlassShape {
   if (!shape || shape.kind === 'rect') {
-    return { kind: 'rect' };
+    return shape?.openEdges
+      ? { kind: 'rect', openEdges: { ...shape.openEdges } }
+      : { kind: 'rect' };
   }
   if (shape.kind === 'hollow-rect') {
     return {
@@ -457,7 +460,9 @@ function cloneShape(shape?: SoftGlassShape): SoftGlassShape {
       innerCornerRadius: shape.innerCornerRadius,
     };
   }
-  return { ...shape };
+  return shape.openEdges
+    ? { ...shape, openEdges: { ...shape.openEdges } }
+    : { ...shape };
 }
 
 function measureLocalElementSize(el: HTMLElement): { width: number; height: number } {
@@ -1552,6 +1557,101 @@ export class SvgGlassFilterEngine {
     const ceilHStr = String(ceilH);
     const exactWStr = fmt(width, 2);
     const exactHStr = fmt(height, 2);
+    const maskScaleX = width / Math.max(1, qW);
+    const maskScaleY = height / Math.max(1, qH);
+
+    const appendMaskImageOrTiles = (
+      targetFilter: SVGElement,
+      resultId: string,
+      singleUrl: string,
+      tiles: ReadonlyArray<SdfMaskTileResult> | undefined,
+      colorInterp?: string
+    ): void => {
+      if (!tiles || tiles.length === 0) {
+        targetFilter.appendChild(
+          createSvgElement(this.doc, 'feImage', {
+            href: singleUrl,
+            x: '0',
+            y: '0',
+            width: exactWStr,
+            height: exactHStr,
+            preserveAspectRatio: 'none',
+            'color-interpolation-filters': colorInterp,
+            result: resultId,
+          })
+        );
+        return;
+      }
+
+      if (tiles.length === 1) {
+        const t = tiles[0];
+        const x0 = Math.round(t.x * maskScaleX * 100) / 100;
+        const y0 = Math.round(t.y * maskScaleY * 100) / 100;
+        const x1 = Math.round((t.x + t.width) * maskScaleX * 100) / 100;
+        const y1 = Math.round((t.y + t.height) * maskScaleY * 100) / 100;
+        targetFilter.appendChild(
+          createSvgElement(this.doc, 'feImage', {
+            href: t.url,
+            x: fmt(x0, 2),
+            y: fmt(y0, 2),
+            width: fmt(Math.max(0.01, x1 - x0), 2),
+            height: fmt(Math.max(0.01, y1 - y0), 2),
+            preserveAspectRatio: 'none',
+            'color-interpolation-filters': colorInterp,
+            result: resultId,
+          })
+        );
+        return;
+      }
+
+      let accRef = '';
+      for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        const tileId = `${resultId}_t${i}`;
+        const x0 = Math.round(t.x * maskScaleX * 100) / 100;
+        const y0 = Math.round(t.y * maskScaleY * 100) / 100;
+        const x1 = Math.round((t.x + t.width) * maskScaleX * 100) / 100;
+        const y1 = Math.round((t.y + t.height) * maskScaleY * 100) / 100;
+        targetFilter.appendChild(
+          createSvgElement(this.doc, 'feImage', {
+            href: t.url,
+            x: fmt(x0, 2),
+            y: fmt(y0, 2),
+            width: fmt(Math.max(0.01, x1 - x0), 2),
+            height: fmt(Math.max(0.01, y1 - y0), 2),
+            preserveAspectRatio: 'none',
+            'color-interpolation-filters': colorInterp,
+            result: tileId,
+          })
+        );
+        if (i === 0) {
+          accRef = tileId;
+        } else {
+          const isLast = i === tiles.length - 1;
+          const outId = isLast ? resultId : `${resultId}_m${i}`;
+          // Premultiplied additive partition-of-unity merge for strictly disjoint tiles:
+          // t*a + (1-t)*a === a at any fractional DPR (1.0 / 1.25 / 1.5 / 2.0) with zero seam.
+          targetFilter.appendChild(
+            createSvgElement(this.doc, 'feComposite', {
+              in: accRef,
+              in2: tileId,
+              x: '0',
+              y: '0',
+              width: ceilWStr,
+              height: ceilHStr,
+              operator: 'arithmetic',
+              k1: '0',
+              k2: '1',
+              k3: '1',
+              k4: '0',
+              'color-interpolation-filters': colorInterp,
+              result: outId,
+            })
+          );
+          accRef = outId;
+        }
+      }
+    };
 
     const ambientActive =
       params.ambientScatterMix > 0.005 && params.ambientScatterRadius > 0.5;
@@ -1833,16 +1933,11 @@ export class SvgGlassFilterEngine {
         const postMaskId = `gpm_${shellNum}`;
         const maskedId = `g_s${shellNum}_masked`;
         const afterId = `g_after_s${shellNum}`;
-        filterEl.appendChild(
-          createSvgElement(this.doc, 'feImage', {
-            href: shell.postMaskUrl,
-            x: '0',
-            y: '0',
-            width: exactWStr,
-            height: exactHStr,
-            preserveAspectRatio: 'none',
-            result: postMaskId,
-          })
+        appendMaskImageOrTiles(
+          filterEl,
+          postMaskId,
+          shell.postMaskUrl,
+          shell.postMaskTiles
         );
         filterEl.appendChild(
           createSvgElement(this.doc, 'feComposite', {
@@ -2683,17 +2778,12 @@ export class SvgGlassFilterEngine {
       });
       recordLookup(rimLookup.cacheHit);
 
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feImage', {
-          href: rimLookup.url,
-          x: '0',
-          y: '0',
-          width: exactWStr,
-          height: exactHStr,
-          preserveAspectRatio: 'none',
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'b_rim_mask',
-        })
+      appendMaskImageOrTiles(
+        filterEl,
+        'b_rim_mask',
+        rimLookup.url,
+        rimLookup.tiles,
+        srgbChildSpace
       );
 
       filterEl.appendChild(
@@ -2750,17 +2840,12 @@ export class SvgGlassFilterEngine {
       const floodOpacity = clamp(params.rimSpecularBoost, 0, 1);
       const specScale = params.rimSpecularBoost > 1 ? params.rimSpecularBoost : 1;
 
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feImage', {
-          href: specLookup.url,
-          x: '0',
-          y: '0',
-          width: exactWStr,
-          height: exactHStr,
-          preserveAspectRatio: 'none',
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'b_spec_mask',
-        })
+      appendMaskImageOrTiles(
+        filterEl,
+        'b_spec_mask',
+        specLookup.url,
+        specLookup.tiles,
+        srgbChildSpace
       );
       filterEl.appendChild(
         createSvgElement(this.doc, 'feFlood', {

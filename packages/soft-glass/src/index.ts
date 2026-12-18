@@ -23,6 +23,7 @@ export {
   quantizeDimension,
   resolveHollowGeometry,
   resolveLPanelGeometry,
+  resolveOpenEdges,
   serializeExcludeRectsKey,
   serializeShapeKey,
   type ClipSdfLookupResult,
@@ -37,6 +38,7 @@ export {
   type PointLightNormalBufferParams,
   type ResolvedHollowGeometry,
   type ResolvedLPanelGeometry,
+  type ResolvedOpenEdges,
   type RimLensingLookupResult,
   type RimLensingMapParams,
   type RimMapParams,
@@ -44,6 +46,7 @@ export {
   type SdfCacheStats,
   type SdfEvalResult,
   type SdfMapEncodingMode,
+  type SdfMaskTileResult,
   type SpecularMapParams,
 } from './sdf-maps';
 

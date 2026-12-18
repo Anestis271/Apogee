@@ -720,25 +720,32 @@ const themeOpticsPlugin: ApogeePlugin = {
           armWidth: frame.sidebarWidth,
           armHeight: frame.titlebarHeight,
           innerCornerRadius: frame.innerCornerRadius,
+          openEdges: { top: true, right: true, bottom: true, left: true },
         };
       } else if (frame.titlebarHeight > 0) {
-        // Sidebar closed: collapse cleanly to a top-bar rect.
+        // Sidebar closed: collapse cleanly to a top-bar rect with glass edge strictly on bottom.
         el.style.top = '0px';
         el.style.left = '0px';
         el.style.right = '0px';
         el.style.bottom = 'auto';
         el.style.width = `${frame.viewportWidth}px`;
         el.style.height = `${frame.titlebarHeight}px`;
-        shape = { kind: 'rect' };
+        shape = {
+          kind: 'rect',
+          openEdges: { top: true, right: true, left: true },
+        };
       } else {
-        // Titlebar absent but sidebar present: left-bar rect fallback.
+        // Titlebar absent but sidebar present: left-bar rect fallback with glass edge strictly on right.
         el.style.top = '0px';
         el.style.left = '0px';
         el.style.right = 'auto';
         el.style.bottom = '0px';
         el.style.width = `${frame.sidebarWidth}px`;
         el.style.height = `${frame.viewportHeight}px`;
-        shape = { kind: 'rect' };
+        shape = {
+          kind: 'rect',
+          openEdges: { top: true, bottom: true, left: true },
+        };
       }
 
       if (!regionAHandle) {

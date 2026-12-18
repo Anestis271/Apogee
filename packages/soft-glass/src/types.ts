@@ -143,8 +143,22 @@ export type SoftGlassLPanelOrientation =
   | 'top-left'
   | 'top-right';
 
+export interface SoftGlassOpenEdges {
+  /** Suppress outer glass edge optics along y = 0 (virtually extended past top viewport edge). */
+  readonly top?: boolean;
+  /** Suppress outer glass edge optics along x = width (virtually extended past right viewport edge). */
+  readonly right?: boolean;
+  /** Suppress outer glass edge optics along y = height (virtually extended past bottom viewport edge). */
+  readonly bottom?: boolean;
+  /** Suppress outer glass edge optics along x = 0 (virtually extended past left viewport edge). */
+  readonly left?: boolean;
+}
+
 export type SoftGlassShape =
-  | { kind: 'rect' }
+  | {
+      kind: 'rect';
+      openEdges?: SoftGlassOpenEdges;
+    }
   | {
       kind: 'hollow-rect';
       inset: number | SoftGlassInsetBox;
@@ -156,6 +170,7 @@ export type SoftGlassShape =
       armWidth: number;
       armHeight: number;
       innerCornerRadius?: number;
+      openEdges?: SoftGlassOpenEdges;
     };
 
 export interface SoftGlassExcludeRect {

@@ -9,7 +9,10 @@ import {
   SOFT_GLASS_PRESETS,
   SdfMapCache,
   clearSoftGlassModuleCaches,
+  computeEffectiveBevelWidth,
+  computeEffectiveRimLensing,
   computeMaxSafeRefractionScale,
+  computeMinBarThickness,
   createSoftGlassEngine,
   evaluateShapeSdf,
   getPointLightNormalBuffer,
@@ -20,6 +23,11 @@ import {
   parseSoftGlassParams,
   quantizeDimension,
   releaseSharedSoftGlassEngine,
+  resolveOpenEdges,
+  serializeShapeKey,
+  type ResolvedOpenEdges,
+  type SdfMaskTileResult,
+  type SoftGlassOpenEdges,
   type SoftGlassShape,
 } from '../index';
 
@@ -50,6 +58,13 @@ function setViewportSize(width: number, height: number): void {
   Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: height });
 }
 
+interface RecordedTexUpload {
+  width: number;
+  height: number;
+  activeTextureUnit: number;
+  argCount: number;
+}
+
 interface RecordedDrawCall {
   renderRole: number;
   quadRect: [number, number, number, number];
@@ -57,6 +72,7 @@ interface RecordedDrawCall {
   scissor: [number, number, number, number] | null;
   shapeKind: number;
   collimation: number;
+  openEdges?: [number, number, number, number];
 }
 
 interface RecordedUniformCalls {
@@ -64,6 +80,8 @@ interface RecordedUniformCalls {
   renderRoles: number[];
   scissorClearCount: number;
   draws?: RecordedDrawCall[];
+  shaderSources?: string[];
+  texUploads?: RecordedTexUpload[];
 }
 
 function installMockWebGL2(recorded: RecordedUniformCalls): () => void {
@@ -84,8 +102,10 @@ function installMockWebGL2(recorded: RecordedUniformCalls): () => void {
     let currentCollimation = 0;
     let currentIntensity = 0;
     let currentQuadRect: [number, number, number, number] = [0, 0, 0, 0];
+    let currentOpenEdges: [number, number, number, number] = [0, 0, 0, 0];
     let currentScissor: [number, number, number, number] | null = null;
     let scissorEnabled = false;
+    let activeTextureUnit = 0x84c0;
     let nextUniformId = 1;
     const uniformNames = new Map<object, string>();
 
@@ -124,7 +144,9 @@ function installMockWebGL2(recorded: RecordedUniformCalls): () => void {
       ONE_MINUS_SRC_ALPHA: 0x0303,
       TRIANGLES: 0x0004,
       createShader: vi.fn(() => ({} as WebGLShader)),
-      shaderSource: vi.fn(),
+      shaderSource: vi.fn((_shader: WebGLShader, source: string) => {
+        recorded.shaderSources?.push(source);
+      }),
       compileShader: vi.fn(),
       getShaderParameter: vi.fn(() => true),
       deleteShader: vi.fn(),
@@ -146,10 +168,30 @@ function installMockWebGL2(recorded: RecordedUniformCalls): () => void {
       createTexture: vi.fn(() => ({} as WebGLTexture)),
       bindTexture: vi.fn(),
       texParameteri: vi.fn(),
-      texImage2D: vi.fn(),
+      texImage2D: vi.fn((...args: unknown[]) => {
+        if (!recorded.texUploads) return;
+        if (args.length >= 9 && typeof args[3] === 'number' && typeof args[4] === 'number') {
+          recorded.texUploads.push({
+            width: args[3],
+            height: args[4],
+            activeTextureUnit,
+            argCount: args.length,
+          });
+        } else if (args.length >= 6) {
+          const src = args[5] as { width?: number; height?: number } | null;
+          recorded.texUploads.push({
+            width: Number(src?.width ?? 0),
+            height: Number(src?.height ?? 0),
+            activeTextureUnit,
+            argCount: args.length,
+          });
+        }
+      }),
       deleteTexture: vi.fn(),
       pixelStorei: vi.fn(),
-      activeTexture: vi.fn(),
+      activeTexture: vi.fn((unit: number) => {
+        activeTextureUnit = unit;
+      }),
       getUniformLocation: vi.fn((_prog: WebGLProgram, name: string) => makeUniformLoc(name)),
       useProgram: vi.fn(),
       enable: vi.fn((cap: number) => {
@@ -186,6 +228,7 @@ function installMockWebGL2(recorded: RecordedUniformCalls): () => void {
       uniform4f: vi.fn((loc: WebGLUniformLocation | null, x: number, y: number, z: number, w: number) => {
         const name = loc ? uniformNames.get(loc) : undefined;
         if (name === 'uQuadRect') currentQuadRect = [x, y, z, w];
+        if (name === 'uOpenEdges') currentOpenEdges = [x, y, z, w];
       }),
       uniform4fv: vi.fn(),
       uniform1fv: vi.fn(),
@@ -204,6 +247,7 @@ function installMockWebGL2(recorded: RecordedUniformCalls): () => void {
           scissor: currentScissor ? [...currentScissor] : null,
           shapeKind: currentShapeKind,
           collimation: currentCollimation,
+          openEdges: [...currentOpenEdges],
         });
       }),
       getExtension: vi.fn(() => ({ loseContext: vi.fn() })),
@@ -619,62 +663,64 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
     document.body.append(regionAEl, rectCard, popoverEl, consoleHost);
 
     const engine = createSoftGlassEngine(document);
-    // Attach out of order to prove stacking-context sort is NOT insertion-order dependent
-    engine.attachSurface(consoleRail, { preset: 'ide-dark-card', viewportCulling: false });
-    engine.attachSurface(popoverEl, { preset: 'ide-popover', viewportCulling: false });
-    engine.attachSurface(rectCard, { preset: 'ide-dark-card', viewportCulling: false });
-    engine.attachSurface(regionAEl, {
-      shape: {
-        kind: 'l-panel',
-        orientation: 'top-left',
-        armWidth: 280,
-        armHeight: 46,
-        innerCornerRadius: 12,
-      },
-      params: { cornerRadius: 0 },
-      skipFilterSdfClip: true,
-      viewportCulling: false,
-    });
+    try {
+      // Attach out of order to prove stacking-context sort is NOT insertion-order dependent
+      engine.attachSurface(consoleRail, { preset: 'ide-dark-card', viewportCulling: false });
+      engine.attachSurface(popoverEl, { preset: 'ide-popover', viewportCulling: false });
+      engine.attachSurface(rectCard, { preset: 'ide-dark-card', viewportCulling: false });
+      engine.attachSurface(regionAEl, {
+        shape: {
+          kind: 'l-panel',
+          orientation: 'top-left',
+          armWidth: 280,
+          armHeight: 46,
+          innerCornerRadius: 12,
+        },
+        params: { cornerRadius: 0 },
+        skipFilterSdfClip: true,
+        viewportCulling: false,
+      });
 
-    const ordered = engine.svg.getPointLightEngine().getOrderedSurfaceElements();
-    expect(ordered).toEqual([regionAEl, rectCard, popoverEl, consoleRail]);
+      const ordered = engine.svg.getPointLightEngine().getOrderedSurfaceElements();
+      expect(ordered).toEqual([regionAEl, rectCard, popoverEl, consoleRail]);
 
-    // Sanitize occluder rects (valid kept, NaN/negative/zero dropped)
-    engine.setPointLightOccluderRects([
-      { left: 100, top: 100, width: 300, height: 200 },
-      { left: Number.NaN, top: 0, width: 100, height: 100 },
-      { left: 0, top: 0, width: -20, height: 100 },
-      { left: 0, top: 0, width: 100, height: 0 },
-    ]);
+      // Sanitize occluder rects (valid kept, NaN/negative/zero dropped)
+      engine.setPointLightOccluderRects([
+        { left: 100, top: 100, width: 300, height: 200 },
+        { left: Number.NaN, top: 0, width: 100, height: 100 },
+        { left: 0, top: 0, width: -20, height: 100 },
+        { left: 0, top: 0, width: 100, height: 0 },
+      ]);
 
-    // Trigger immediate frame render
-    engine.setPointLightCursor(520, 420, true, true);
+      // Trigger immediate frame render
+      engine.setPointLightCursor(520, 420, true, true);
 
-    // Top-most dual canvases mounted on document.body with data-apogee-owned="1" and z-index >= 2147483009
-    const canvases = Array.from(document.body.querySelectorAll<HTMLCanvasElement>('canvas'));
-    expect(canvases).toHaveLength(2);
-    for (const c of canvases) {
-      expect(c.getAttribute('data-apogee-owned')).toBe('1');
-      expect(Number(c.style.zIndex)).toBeGreaterThanOrEqual(2147483009);
+      // Top-most dual canvases mounted on document.body with data-apogee-owned="1" and z-index >= 2147483009
+      const canvases = Array.from(document.body.querySelectorAll<HTMLCanvasElement>('canvas'));
+      expect(canvases).toHaveLength(2);
+      for (const c of canvases) {
+        expect(c.getAttribute('data-apogee-owned')).toBe('1');
+        expect(Number(c.style.zIndex)).toBeGreaterThanOrEqual(2147483009);
+      }
+
+      // Overlapping surfaces (regionA, rectCard, popover) trigger uRenderRole === 2 occlusion pass
+      expect(recorded.renderRoles).toContain(2);
+      expect(recorded.renderRoles).toContain(1);
+      expect(recorded.renderRoles).toContain(0);
+
+      // l-panel (uShapeKind === 2) uses localized collimation 0.0, while analytical rect (uShapeKind === 3) uses 0.8
+      const lPanelDraws = recorded.collimationByShapeKind.filter((c) => c.shapeKind === 2);
+      const rectDraws = recorded.collimationByShapeKind.filter((c) => c.shapeKind === 3);
+      expect(lPanelDraws.length).toBeGreaterThanOrEqual(1);
+      for (const d of lPanelDraws) expect(d.collimation).toBe(0);
+      expect(rectDraws.length).toBeGreaterThanOrEqual(1);
+      for (const d of rectDraws) expect(d.collimation).toBeCloseTo(0.8, 5);
+
+      // Only the 1 valid occluder rect produced scissor clears (1 on dodge + 1 on rim = 2)
+      expect(recorded.scissorClearCount).toBe(2);
+    } finally {
+      engine.dispose();
     }
-
-    // Overlapping surfaces (regionA, rectCard, popover) trigger uRenderRole === 2 occlusion pass
-    expect(recorded.renderRoles).toContain(2);
-    expect(recorded.renderRoles).toContain(1);
-    expect(recorded.renderRoles).toContain(0);
-
-    // l-panel (uShapeKind === 2) uses localized collimation 0.0, while rect (uShapeKind === 0) uses 0.8
-    const lPanelDraws = recorded.collimationByShapeKind.filter((c) => c.shapeKind === 2);
-    const rectDraws = recorded.collimationByShapeKind.filter((c) => c.shapeKind === 0);
-    expect(lPanelDraws.length).toBeGreaterThanOrEqual(1);
-    for (const d of lPanelDraws) expect(d.collimation).toBe(0);
-    expect(rectDraws.length).toBeGreaterThanOrEqual(1);
-    for (const d of rectDraws) expect(d.collimation).toBeCloseTo(0.8, 5);
-
-    // Only the 1 valid occluder rect produced scissor clears (1 on dodge + 1 on rim = 2)
-    expect(recorded.scissorClearCount).toBe(2);
-
-    engine.dispose();
     expect(document.body.querySelectorAll('canvas')).toHaveLength(0);
   });
 
@@ -1304,6 +1350,71 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
         },
       ];
 
+      const assertMaskTilesWithinCaps = (
+        label: string,
+        tiles: ReadonlyArray<{ url: string; x: number; y: number; width: number; height: number }> | undefined,
+        fallbackUrl: string,
+        surfaceW: number,
+        surfaceH: number,
+        maxDim: number,
+        expSingle: [number, number]
+      ) => {
+        if (!tiles || tiles.length <= 1) {
+          const frame = byUrl.get(tiles?.[0]?.url ?? fallbackUrl);
+          expect(frame, `${label} frame`).toBeDefined();
+          expect([frame!.width, frame!.height], `${label} dims`).toEqual(expSingle);
+          expect(frame!.width).toBeLessThanOrEqual(maxDim);
+          expect(frame!.height).toBeLessThanOrEqual(maxDim);
+          expect(frame!.width).toBeGreaterThanOrEqual(2);
+          expect(frame!.height).toBeGreaterThanOrEqual(2);
+          return;
+        }
+
+        // Multi-tile 1:1 edge decomposition: every tile fits within Skia caps and partitions [0,W]x[0,H] cleanly
+        let coveredArea = 0;
+        for (let i = 0; i < tiles.length; i += 1) {
+          const t = tiles[i];
+          const frame = byUrl.get(t.url);
+          expect(frame, `${label} tile[${i}] frame`).toBeDefined();
+          expect(frame!.width, `${label} tile[${i}] w <= ${maxDim}`).toBeLessThanOrEqual(maxDim);
+          expect(frame!.height, `${label} tile[${i}] h <= ${maxDim}`).toBeLessThanOrEqual(maxDim);
+          expect(frame!.width, `${label} tile[${i}] w >= 2`).toBeGreaterThanOrEqual(2);
+          expect(frame!.height, `${label} tile[${i}] h >= 2`).toBeGreaterThanOrEqual(2);
+          expect(t.x).toBeGreaterThanOrEqual(0);
+          expect(t.y).toBeGreaterThanOrEqual(0);
+          expect(t.x + t.width).toBeLessThanOrEqual(surfaceW + 0.01);
+          expect(t.y + t.height).toBeLessThanOrEqual(surfaceH + 0.01);
+          coveredArea += t.width * t.height;
+          for (let j = i + 1; j < tiles.length; j += 1) {
+            const o = tiles[j];
+            const overlapW = Math.min(t.x + t.width, o.x + o.width) - Math.max(t.x, o.x);
+            const overlapH = Math.min(t.y + t.height, o.y + o.height) - Math.max(t.y, o.y);
+            expect(overlapW > 0.001 && overlapH > 0.001, `${label} tiles[${i},${j}] disjoint`).toBe(false);
+          }
+        }
+        if (tiles.length === 8) {
+          // 8-tile 1:1 perimeter ring omits empty all-zero center while bounding [0,W]x[0,H] cleanly
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          for (const t of tiles) {
+            minX = Math.min(minX, t.x);
+            minY = Math.min(minY, t.y);
+            maxX = Math.max(maxX, t.x + t.width);
+            maxY = Math.max(maxY, t.y + t.height);
+          }
+          expect(minX, `${label} ring minX`).toBeCloseTo(0, 2);
+          expect(minY, `${label} ring minY`).toBeCloseTo(0, 2);
+          expect(maxX, `${label} ring maxX`).toBeCloseTo(surfaceW, 2);
+          expect(maxY, `${label} ring maxY`).toBeCloseTo(surfaceH, 2);
+          expect(coveredArea, `${label} ring omits empty center`).toBeGreaterThan(0);
+          expect(coveredArea, `${label} ring area < full box`).toBeLessThan(surfaceW * surfaceH);
+        } else {
+          expect(coveredArea, `${label} exact full partition`).toBeCloseTo(surfaceW * surfaceH, 1);
+        }
+      };
+
       for (const tc of cases) {
         const rimRes = cache.getRimMask({
           width: tc.width,
@@ -1316,13 +1427,7 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
           rimDirectionalBias: SOFT_GLASS_BASE_OPTICS.rimDirectionalBias,
           shape: tc.shape,
         });
-        const rimFrame = byUrl.get(rimRes.url);
-        expect(rimFrame, `${tc.name} rimFrame`).toBeDefined();
-        expect([rimFrame!.width, rimFrame!.height], `${tc.name} rim dims`).toEqual(tc.expRim);
-        expect(rimFrame!.width).toBeLessThanOrEqual(300);
-        expect(rimFrame!.height).toBeLessThanOrEqual(300);
-        expect(rimFrame!.width).toBeGreaterThanOrEqual(2);
-        expect(rimFrame!.height).toBeGreaterThanOrEqual(2);
+        assertMaskTilesWithinCaps(`${tc.name} rim`, rimRes.tiles, rimRes.url, tc.width, tc.height, 300, tc.expRim);
 
         const specRes = cache.getSpecularMask({
           width: tc.width,
@@ -1334,11 +1439,7 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
           rimDirectionalBias: SOFT_GLASS_BASE_OPTICS.rimDirectionalBias,
           shape: tc.shape,
         });
-        const specFrame = byUrl.get(specRes.url);
-        expect(specFrame, `${tc.name} specFrame`).toBeDefined();
-        expect([specFrame!.width, specFrame!.height], `${tc.name} spec dims`).toEqual(tc.expSpec);
-        expect(specFrame!.width).toBeLessThanOrEqual(256);
-        expect(specFrame!.height).toBeLessThanOrEqual(256);
+        assertMaskTilesWithinCaps(`${tc.name} spec`, specRes.tiles, specRes.url, tc.width, tc.height, 256, tc.expSpec);
 
         const clipRes = cache.getClipSdfMap({
           width: tc.width,
@@ -1368,11 +1469,15 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
         expect(gpuRes.shells.length, `${tc.name} gpu shells max`).toBeLessThanOrEqual(4);
         for (let sIdx = 0; sIdx < gpuRes.shells.length; sIdx++) {
           const shell = gpuRes.shells[sIdx];
-          const postFrame = byUrl.get(shell.postMaskUrl);
-          expect(postFrame, `${tc.name} shell ${sIdx + 1} postMask`).toBeDefined();
-          expect([postFrame!.width, postFrame!.height], `${tc.name} shell ${sIdx + 1} postMask dims`).toEqual(tc.expPost);
-          expect(postFrame!.width).toBeLessThanOrEqual(256);
-          expect(postFrame!.height).toBeLessThanOrEqual(256);
+          assertMaskTilesWithinCaps(
+            `${tc.name} shell ${sIdx + 1} postMask`,
+            shell.postMaskTiles,
+            shell.postMaskUrl,
+            tc.width,
+            tc.height,
+            256,
+            tc.expPost
+          );
           for (const tap of shell.taps) {
             const tapFrame = byUrl.get(tap.url);
             expect(tapFrame, `${tc.name} gpuRefract s${sIdx + 1} tap ${tap.octant}`).toBeDefined();
@@ -1476,6 +1581,58 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
         { name: 'bubble-217.25x43.5', width: 217.25, height: 43.5, cornerRadius: 18, squircleExponent: 3.4 },
       ];
 
+      const sampleMaskSurfaceAlpha = (
+        tiles: ReadonlyArray<{ url: string; x: number; y: number; width: number; height: number }> | undefined,
+        fallbackUrl: string,
+        surfaceW: number,
+        surfaceH: number,
+        sx: number,
+        sy: number
+      ): number => {
+        const list =
+          tiles && tiles.length > 0
+            ? tiles
+            : [{ url: fallbackUrl, x: 0, y: 0, width: surfaceW, height: surfaceH }];
+        const cx = Math.max(0.01, Math.min(surfaceW - 0.01, sx));
+        const cy = Math.max(0.01, Math.min(surfaceH - 0.01, sy));
+        for (const t of list) {
+          if (cx >= t.x - 1e-4 && cx <= t.x + t.width + 1e-4 && cy >= t.y - 1e-4 && cy <= t.y + t.height + 1e-4) {
+            const frame = byUrl.get(t.url);
+            if (!frame) return 0;
+            const u = Math.max(0, Math.min(0.9999, (cx - t.x) / Math.max(1e-4, t.width)));
+            const v = Math.max(0, Math.min(0.9999, (cy - t.y) / Math.max(1e-4, t.height)));
+            const px = Math.min(frame.width - 1, Math.floor(u * frame.width));
+            const py = Math.min(frame.height - 1, Math.floor(v * frame.height));
+            return frame.data[(py * frame.width + px) * 4 + 3] ?? 0;
+          }
+        }
+        return 0;
+      };
+
+      const maxMaskSurfaceBox = (
+        tiles: ReadonlyArray<{ url: string; x: number; y: number; width: number; height: number }> | undefined,
+        fallbackUrl: string,
+        surfaceW: number,
+        surfaceH: number,
+        x0: number,
+        x1: number,
+        y0: number,
+        y1: number
+      ): number => {
+        let best = 0;
+        const ix0 = Math.max(0, Math.floor(x0));
+        const ix1 = Math.min(Math.ceil(surfaceW) - 1, Math.ceil(x1));
+        const iy0 = Math.max(0, Math.floor(y0));
+        const iy1 = Math.min(Math.ceil(surfaceH) - 1, Math.ceil(y1));
+        for (let y = iy0; y <= iy1; y += 1) {
+          for (let x = ix0; x <= ix1; x += 1) {
+            const a = sampleMaskSurfaceAlpha(tiles, fallbackUrl, surfaceW, surfaceH, x + 0.5, y + 0.5);
+            if (a > best) best = a;
+          }
+        }
+        return best;
+      };
+
       for (const tc of rectCases) {
         for (const bias of [SOFT_GLASS_BASE_OPTICS.rimDirectionalBias, 0]) {
           for (const dilateOuterEdge of [true, false]) {
@@ -1491,46 +1648,77 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
               dilateOuterEdge,
               shape: { kind: 'rect' },
             });
-            const frame = byUrl.get(rim.url)!;
-            const midX = Math.floor(frame.width / 2);
-            const midY = Math.floor(frame.height / 2);
+            const midX = tc.width * 0.5;
+            const midY = tc.height * 0.5;
 
-            // Check EVERY column across the central 40% straight span of top & bottom edges
-            const spanX0 = Math.floor(frame.width * 0.3);
-            const spanX1 = Math.ceil(frame.width * 0.7);
+            // Check across the central 40% straight span of top & bottom edges in full surface coordinates
+            const spanX0 = Math.floor(tc.width * 0.3);
+            const spanX1 = Math.ceil(tc.width * 0.7);
+            const spanStep = Math.max(1, Math.floor((spanX1 - spanX0) / 40));
             let minTopSpan = 255;
             let minBottomSpan = 255;
-            for (let x = spanX0; x <= spanX1; x += 1) {
-              const tA = maxAlphaBox(frame, x, x, 0, Math.min(2, frame.height - 1));
-              const bA = maxAlphaBox(frame, x, x, Math.max(0, frame.height - 3), frame.height - 1);
+            for (let x = spanX0; x <= spanX1; x += spanStep) {
+              const tA = maxMaskSurfaceBox(rim.tiles, rim.url, tc.width, tc.height, x, x, 0, Math.min(3, tc.height - 1));
+              const bA = maxMaskSurfaceBox(
+                rim.tiles,
+                rim.url,
+                tc.width,
+                tc.height,
+                x,
+                x,
+                Math.max(0, tc.height - 4),
+                tc.height - 1
+              );
               if (tA < minTopSpan) minTopSpan = tA;
               if (bA < minBottomSpan) minBottomSpan = bA;
             }
-            const topMid = maxAlphaBox(frame, midX - 1, midX + 1, 0, Math.min(2, frame.height - 1));
-            const botMid = maxAlphaBox(
-              frame,
+            const topMid = maxMaskSurfaceBox(
+              rim.tiles,
+              rim.url,
+              tc.width,
+              tc.height,
               midX - 1,
               midX + 1,
-              Math.max(0, frame.height - 3),
-              frame.height - 1
+              0,
+              Math.min(3, tc.height - 1)
             );
-            const leftMid = maxAlphaBox(frame, 0, Math.min(2, frame.width - 1), midY - 1, midY + 1);
-            const rightMid = maxAlphaBox(
-              frame,
-              Math.max(0, frame.width - 3),
-              frame.width - 1,
+            const botMid = maxMaskSurfaceBox(
+              rim.tiles,
+              rim.url,
+              tc.width,
+              tc.height,
+              midX - 1,
+              midX + 1,
+              Math.max(0, tc.height - 4),
+              tc.height - 1
+            );
+            const leftMid = maxMaskSurfaceBox(
+              rim.tiles,
+              rim.url,
+              tc.width,
+              tc.height,
+              0,
+              Math.min(3, tc.width - 1),
+              midY - 1,
+              midY + 1
+            );
+            const rightMid = maxMaskSurfaceBox(
+              rim.tiles,
+              rim.url,
+              tc.width,
+              tc.height,
+              Math.max(0, tc.width - 4),
+              tc.width - 1,
               midY - 1,
               midY + 1
             );
 
             const tag = `${tc.name} bias=${bias} dilate=${dilateOuterEdge}`;
-            // With Demo d91d455 tighter rimWidth=2.02 & rimInnerHaloWidth=3.0, half-texel <= 2.02px holds for dim <= 1212px
-            const topBottomMin = tc.height <= 1200 ? 80 : 10;
-            const leftRightMin = tc.width <= 1200 ? 80 : 10;
-            expect(minTopSpan, `${tag} top span`).toBeGreaterThanOrEqual(topBottomMin);
-            expect(minBottomSpan, `${tag} bottom span`).toBeGreaterThanOrEqual(topBottomMin);
-            expect(leftMid, `${tag} left mid`).toBeGreaterThanOrEqual(leftRightMin);
-            expect(rightMid, `${tag} right mid`).toBeGreaterThanOrEqual(leftRightMin);
+            // With 1:1 edge-tiled masks, every rect surface retains crisp >= 80 rim alpha on ALL 4 edges!
+            expect(minTopSpan, `${tag} top span`).toBeGreaterThanOrEqual(80);
+            expect(minBottomSpan, `${tag} bottom span`).toBeGreaterThanOrEqual(80);
+            expect(leftMid, `${tag} left mid`).toBeGreaterThanOrEqual(80);
+            expect(rightMid, `${tag} right mid`).toBeGreaterThanOrEqual(80);
 
             // Strong top/bottom and left/right symmetry (never clipped/skipped on bottom or right)
             expect(botMid, `${tag} bottom vs top`).toBeGreaterThanOrEqual(topMid * 0.75);
@@ -1553,31 +1741,34 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
           rimDirectionalBias: 0,
           shape: { kind: 'rect' },
         });
-        const specIsoFrame = byUrl.get(specIso.url)!;
-        const smx = Math.floor(specIsoFrame.width / 2);
-        const smy = Math.floor(specIsoFrame.height / 2);
-        const isoTop = maxAlphaBox(specIsoFrame, smx - 1, smx + 1, 0, Math.min(2, specIsoFrame.height - 1));
-        const isoBot = maxAlphaBox(
-          specIsoFrame,
+        const smx = tc.width * 0.5;
+        const smy = tc.height * 0.5;
+        const isoTop = maxMaskSurfaceBox(specIso.tiles, specIso.url, tc.width, tc.height, smx - 1, smx + 1, 0, Math.min(3, tc.height - 1));
+        const isoBot = maxMaskSurfaceBox(
+          specIso.tiles,
+          specIso.url,
+          tc.width,
+          tc.height,
           smx - 1,
           smx + 1,
-          Math.max(0, specIsoFrame.height - 3),
-          specIsoFrame.height - 1
+          Math.max(0, tc.height - 4),
+          tc.height - 1
         );
-        const isoLeft = maxAlphaBox(specIsoFrame, 0, Math.min(2, specIsoFrame.width - 1), smy - 1, smy + 1);
-        const isoRight = maxAlphaBox(
-          specIsoFrame,
-          Math.max(0, specIsoFrame.width - 3),
-          specIsoFrame.width - 1,
+        const isoLeft = maxMaskSurfaceBox(specIso.tiles, specIso.url, tc.width, tc.height, 0, Math.min(3, tc.width - 1), smy - 1, smy + 1);
+        const isoRight = maxMaskSurfaceBox(
+          specIso.tiles,
+          specIso.url,
+          tc.width,
+          tc.height,
+          Math.max(0, tc.width - 4),
+          tc.width - 1,
           smy - 1,
           smy + 1
         );
-        // At 1850px wide on MAX_SPEC_MAP_DIM=256, x=0 texel center is 3.61px inward (> 2.97*sigmaIn for rimWidth=2.02)
-        const isoLeftMin = tc.width <= 1200 ? 80 : 1;
         expect(isoTop, `${tc.name} spec(iso) top`).toBeGreaterThanOrEqual(80);
         expect(isoBot, `${tc.name} spec(iso) bottom`).toBeGreaterThanOrEqual(isoTop * 0.75);
         expect(isoTop, `${tc.name} spec(iso) top vs bot`).toBeGreaterThanOrEqual(isoBot * 0.75);
-        expect(isoLeft, `${tc.name} spec(iso) left`).toBeGreaterThanOrEqual(isoLeftMin);
+        expect(isoLeft, `${tc.name} spec(iso) left`).toBeGreaterThanOrEqual(80);
         expect(isoRight, `${tc.name} spec(iso) right`).toBeGreaterThanOrEqual(isoLeft * 0.75);
 
         const specDir145 = cache.getSpecularMask({
@@ -1600,11 +1791,27 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
           rimDirectionalBias: 1,
           shape: { kind: 'rect' },
         });
-        const f145 = byUrl.get(specDir145.url)!;
-        const fOpp = byUrl.get(specDirOpp.url)!;
-        const top145 = maxAlphaBox(f145, smx - 1, smx + 1, 0, Math.min(2, f145.height - 1));
-        const bot145 = maxAlphaBox(f145, smx - 1, smx + 1, Math.max(0, f145.height - 3), f145.height - 1);
-        const botOpp = maxAlphaBox(fOpp, smx - 1, smx + 1, Math.max(0, fOpp.height - 3), fOpp.height - 1);
+        const top145 = maxMaskSurfaceBox(specDir145.tiles, specDir145.url, tc.width, tc.height, smx - 1, smx + 1, 0, Math.min(3, tc.height - 1));
+        const bot145 = maxMaskSurfaceBox(
+          specDir145.tiles,
+          specDir145.url,
+          tc.width,
+          tc.height,
+          smx - 1,
+          smx + 1,
+          Math.max(0, tc.height - 4),
+          tc.height - 1
+        );
+        const botOpp = maxMaskSurfaceBox(
+          specDirOpp.tiles,
+          specDirOpp.url,
+          tc.width,
+          tc.height,
+          smx - 1,
+          smx + 1,
+          Math.max(0, tc.height - 4),
+          tc.height - 1
+        );
         expect(top145, `${tc.name} spec(145) top`).toBeGreaterThanOrEqual(80);
         expect(bot145, `${tc.name} spec(145) bottom non-zero`).toBeGreaterThan(0);
         expect(botOpp, `${tc.name} spec(-35) bottom matches top(145)`).toBeGreaterThanOrEqual(top145 * 0.75);
@@ -1622,13 +1829,30 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
           shape: { kind: 'rect' },
         });
         expect(gpu.shells.length, `${tc.name} gpu shells`).toBeGreaterThanOrEqual(1);
-        const pm1 = byUrl.get(gpu.shells[0].postMaskUrl)!;
-        const pmx = Math.floor(pm1.width / 2);
-        const pmy = Math.floor(pm1.height / 2);
-        const pmTop = maxAlphaBox(pm1, pmx - 1, pmx + 1, 0, Math.min(3, pm1.height - 1));
-        const pmBot = maxAlphaBox(pm1, pmx - 1, pmx + 1, Math.max(0, pm1.height - 4), pm1.height - 1);
-        const pmLeft = maxAlphaBox(pm1, 0, Math.min(3, pm1.width - 1), pmy - 1, pmy + 1);
-        const pmRight = maxAlphaBox(pm1, Math.max(0, pm1.width - 4), pm1.width - 1, pmy - 1, pmy + 1);
+        const pm1Tiles = gpu.shells[0].postMaskTiles;
+        const pm1Url = gpu.shells[0].postMaskUrl;
+        const pmTop = maxMaskSurfaceBox(pm1Tiles, pm1Url, tc.width, tc.height, smx - 1, smx + 1, 0, Math.min(4, tc.height - 1));
+        const pmBot = maxMaskSurfaceBox(
+          pm1Tiles,
+          pm1Url,
+          tc.width,
+          tc.height,
+          smx - 1,
+          smx + 1,
+          Math.max(0, tc.height - 5),
+          tc.height - 1
+        );
+        const pmLeft = maxMaskSurfaceBox(pm1Tiles, pm1Url, tc.width, tc.height, 0, Math.min(4, tc.width - 1), smy - 1, smy + 1);
+        const pmRight = maxMaskSurfaceBox(
+          pm1Tiles,
+          pm1Url,
+          tc.width,
+          tc.height,
+          Math.max(0, tc.width - 5),
+          tc.width - 1,
+          smy - 1,
+          smy + 1
+        );
         expect(pmTop, `${tc.name} gpm_1 top`).toBeGreaterThan(0);
         expect(pmBot, `${tc.name} gpm_1 bottom`).toBeGreaterThanOrEqual(pmTop * 0.75);
         expect(pmLeft, `${tc.name} gpm_1 left`).toBeGreaterThan(0);
@@ -2227,11 +2451,21 @@ function assertValidSvgFilterGraph(filterEl: Element, label: string): void {
 }
 
 function collectShellUrls(
-  shells: ReadonlyArray<{ postMaskUrl: string; taps: ReadonlyArray<{ url: string }> }>
+  shells: ReadonlyArray<{
+    postMaskUrl: string;
+    postMaskTiles?: ReadonlyArray<{ url: string }>;
+    taps: ReadonlyArray<{ url: string }>;
+  }>
 ): string[] {
   const urls: string[] = [];
   for (const shell of shells) {
-    urls.push(shell.postMaskUrl);
+    if (shell.postMaskTiles && shell.postMaskTiles.length > 0) {
+      for (const tile of shell.postMaskTiles) {
+        urls.push(tile.url);
+      }
+    } else {
+      urls.push(shell.postMaskUrl);
+    }
     for (const tap of shell.taps) {
       urls.push(tap.url);
     }
@@ -3125,12 +3359,49 @@ describe('Adversarial: Demo d91d455 Calibrated Optics, Frost-Lift LUT, Soft-Floo
           expect(Number(gbl!.getAttribute('width'))).toBe(ceilW);
           expect(Number(gbl!.getAttribute('height'))).toBe(ceilH);
 
-          const gpm = filter.querySelector(`feImage[result="gpm_${s}"]`);
-          expect(gpm, `${tc.name} gpm_${s}`).not.toBeNull();
-          expect(Number(gpm!.getAttribute('x'))).toBe(0);
-          expect(Number(gpm!.getAttribute('y'))).toBe(0);
-          expect(Number(gpm!.getAttribute('width'))).toBeCloseTo(tc.width, 2);
-          expect(Number(gpm!.getAttribute('height'))).toBeCloseTo(tc.height, 2);
+          const gpmSingle = filter.querySelector(`feImage[result="gpm_${s}"]`);
+          if (gpmSingle) {
+            expect(Number(gpmSingle.getAttribute('x'))).toBe(0);
+            expect(Number(gpmSingle.getAttribute('y'))).toBe(0);
+            expect(Number(gpmSingle.getAttribute('width'))).toBeCloseTo(tc.width, 2);
+            expect(Number(gpmSingle.getAttribute('height'))).toBeCloseTo(tc.height, 2);
+          } else {
+            const gpmMerge = filter.querySelector(`feComposite[result="gpm_${s}"]`);
+            expect(gpmMerge, `${tc.name} gpm_${s} arithmetic merge`).not.toBeNull();
+            expect(gpmMerge!.getAttribute('operator')).toBe('arithmetic');
+            expect(gpmMerge!.getAttribute('k1')).toBe('0');
+            expect(gpmMerge!.getAttribute('k2')).toBe('1');
+            expect(gpmMerge!.getAttribute('k3')).toBe('1');
+            expect(gpmMerge!.getAttribute('k4')).toBe('0');
+            const tileImgs = Array.from(filter.querySelectorAll(`feImage[result^="gpm_${s}_t"]`));
+            expect(tileImgs.length, `${tc.name} gpm_${s} tiles`).toBeGreaterThanOrEqual(2);
+            let minX = Infinity;
+            let minY = Infinity;
+            let maxX = -Infinity;
+            let maxY = -Infinity;
+            let area = 0;
+            for (const ti of tileImgs) {
+              const tx = Number(ti.getAttribute('x'));
+              const ty = Number(ti.getAttribute('y'));
+              const tw = Number(ti.getAttribute('width'));
+              const th = Number(ti.getAttribute('height'));
+              minX = Math.min(minX, tx);
+              minY = Math.min(minY, ty);
+              maxX = Math.max(maxX, tx + tw);
+              maxY = Math.max(maxY, ty + th);
+              area += tw * th;
+            }
+            expect(minX).toBeCloseTo(0, 2);
+            expect(minY).toBeCloseTo(0, 2);
+            expect(maxX).toBeCloseTo(tc.width, 2);
+            expect(maxY).toBeCloseTo(tc.height, 2);
+            if (tileImgs.length === 8) {
+              expect(area).toBeGreaterThan(0);
+              expect(area).toBeLessThan(tc.width * tc.height);
+            } else {
+              expect(area).toBeCloseTo(tc.width * tc.height, 0);
+            }
+          }
 
           const masked = filter.querySelector(`[result="g_s${s}_masked"]`);
           expect(masked, `${tc.name} g_s${s}_masked`).not.toBeNull();
@@ -3164,7 +3435,7 @@ describe('Adversarial: Demo d91d455 Calibrated Optics, Frost-Lift LUT, Soft-Floo
         }
       }
 
-      // Wide/tall per-axis clamping check: 960x80 -> [256, 80] and 80x960 -> [80, 256] on every shell
+      // Wide/tall 1:1 edge-tiled postMask check: 960x80 -> [capW,80]+[2,80]+[capW,80], 80x960 -> [80,capH]+[80,2]+[80,capH]
       const wideGpu = cache.getGpuRefractionMaps({
         width: 960,
         height: 80,
@@ -3178,8 +3449,20 @@ describe('Adversarial: Demo d91d455 Calibrated Optics, Frost-Lift LUT, Soft-Floo
       });
       expect(wideGpu.shells.length).toBeGreaterThanOrEqual(1);
       for (const shell of wideGpu.shells) {
-        const pf = byUrl.get(shell.postMaskUrl)!;
-        expect([pf.width, pf.height]).toEqual([256, 80]);
+        expect(shell.postMaskTiles).toBeDefined();
+        expect(shell.postMaskTiles!.length).toBe(3);
+        const [t0, t1, t2] = shell.postMaskTiles!;
+        const f0 = byUrl.get(t0.url)!;
+        const f1 = byUrl.get(t1.url)!;
+        const f2 = byUrl.get(t2.url)!;
+        expect(f0.height).toBe(80);
+        expect(f0.width).toBeLessThanOrEqual(256);
+        expect(f0.width).toBe(Math.round(t0.width));
+        expect([f1.width, f1.height]).toEqual([2, 80]);
+        expect(f2.height).toBe(80);
+        expect(f2.width).toBe(Math.round(t2.width));
+        expect(t0.x).toBe(0);
+        expect(t0.width + t1.width + t2.width).toBe(960);
       }
 
       const tallGpu = cache.getGpuRefractionMaps({
@@ -3195,8 +3478,20 @@ describe('Adversarial: Demo d91d455 Calibrated Optics, Frost-Lift LUT, Soft-Floo
       });
       expect(tallGpu.shells.length).toBeGreaterThanOrEqual(1);
       for (const shell of tallGpu.shells) {
-        const pf = byUrl.get(shell.postMaskUrl)!;
-        expect([pf.width, pf.height]).toEqual([80, 256]);
+        expect(shell.postMaskTiles).toBeDefined();
+        expect(shell.postMaskTiles!.length).toBe(3);
+        const [t0, t1, t2] = shell.postMaskTiles!;
+        const f0 = byUrl.get(t0.url)!;
+        const f1 = byUrl.get(t1.url)!;
+        const f2 = byUrl.get(t2.url)!;
+        expect(f0.width).toBe(80);
+        expect(f0.height).toBeLessThanOrEqual(256);
+        expect(f0.height).toBe(Math.round(t0.height));
+        expect([f1.width, f1.height]).toEqual([80, 2]);
+        expect(f2.width).toBe(80);
+        expect(f2.height).toBe(Math.round(t2.height));
+        expect(t0.y).toBe(0);
+        expect(t0.height + t1.height + t2.height).toBe(960);
       }
 
       expect(recorder.getImageDataCalls()).toBe(0);
@@ -3526,7 +3821,7 @@ describe('Adversarial: Demo d91d455 Calibrated Optics, Frost-Lift LUT, Soft-Floo
       expect(res.shells).toHaveLength(4);
       const urls = collectShellUrls(res.shells);
       expect(urls.length).toBeGreaterThanOrEqual(12);
-      expect(urls.length).toBeLessThanOrEqual(36);
+      expect(urls.length).toBeLessThanOrEqual(72);
       for (const u of urls) {
         expect(u.startsWith('blob:')).toBe(true);
       }
@@ -3626,10 +3921,12 @@ describe('Adversarial: Demo d91d455 Calibrated Optics, Frost-Lift LUT, Soft-Floo
       expect(tracker.active.size).toBe(engine.getCacheStats().activeObjectUrls);
 
       const filter = document.getElementById(diag.filterId)!;
-      const gpm4 = filter.querySelector('feImage[result="gpm_4"]');
-      expect(gpm4).not.toBeNull();
-      const gpm4Href = gpm4!.getAttribute('href') ?? gpm4!.getAttribute('xlink:href');
-      expect(gpm4Href?.startsWith('blob:')).toBe(true);
+      const gpm4Imgs = filter.querySelectorAll('feImage[result="gpm_4"], feImage[result^="gpm_4_t"]');
+      expect(gpm4Imgs.length).toBeGreaterThanOrEqual(1);
+      for (const img of Array.from(gpm4Imgs)) {
+        const href = img.getAttribute('href') ?? img.getAttribute('xlink:href');
+        expect(href?.startsWith('blob:')).toBe(true);
+      }
 
       engine.dispose();
       expect(engine.getCacheStats().activeObjectUrls).toBe(0);
@@ -3639,6 +3936,1783 @@ describe('Adversarial: Demo d91d455 Calibrated Optics, Frost-Lift LUT, Soft-Floo
       expect(recorder.getImageDataCalls()).toBe(0);
     } finally {
       tracker.restore();
+      recorder.restore();
+    }
+  });
+});
+
+describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edge Masks, Open-Outer-Edge Region A Optics & Cache Isolation', () => {
+  let restoreWebGL: (() => void) | null = null;
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1870, 1032);
+  });
+
+  afterEach(() => {
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    restoreWebGL?.();
+    restoreWebGL = null;
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  function sampleTilesAlpha(
+    byUrl: Map<string, RecordedCanvasFrame>,
+    tiles: readonly SdfMaskTileResult[] | undefined,
+    fallbackUrl: string,
+    surfaceW: number,
+    surfaceH: number,
+    sx: number,
+    sy: number
+  ): number {
+    const list: readonly SdfMaskTileResult[] =
+      tiles && tiles.length > 0
+        ? tiles
+        : [{ url: fallbackUrl, x: 0, y: 0, width: surfaceW, height: surfaceH }];
+    let total = 0;
+    for (const t of list) {
+      if (sx >= t.x && sx < t.x + t.width && sy >= t.y && sy < t.y + t.height) {
+        const frame = byUrl.get(t.url);
+        if (!frame || frame.width <= 0 || frame.height <= 0) continue;
+        const u = Math.max(0, Math.min(0.999999, (sx - t.x) / Math.max(1e-6, t.width)));
+        const v = Math.max(0, Math.min(0.999999, (sy - t.y) / Math.max(1e-6, t.height)));
+        const px = Math.min(frame.width - 1, Math.floor(u * frame.width));
+        const py = Math.min(frame.height - 1, Math.floor(v * frame.height));
+        total += frame.data[(py * frame.width + px) * 4 + 3] ?? 0;
+      }
+    }
+    return Math.min(255, total);
+  }
+
+  function sampleTapsMaxAlpha(
+    byUrl: Map<string, RecordedCanvasFrame>,
+    taps: ReadonlyArray<{ url: string; qx: number; qy: number; qw: number; qh: number }>,
+    sx: number,
+    sy: number
+  ): number {
+    let best = 0;
+    for (const tap of taps) {
+      if (sx >= tap.qx && sx < tap.qx + tap.qw && sy >= tap.qy && sy < tap.qy + tap.qh) {
+        const frame = byUrl.get(tap.url);
+        if (!frame || frame.width <= 0 || frame.height <= 0) continue;
+        const u = Math.max(0, Math.min(0.999999, (sx - tap.qx) / Math.max(1e-6, tap.qw)));
+        const v = Math.max(0, Math.min(0.999999, (sy - tap.qy) / Math.max(1e-6, tap.qh)));
+        const px = Math.min(frame.width - 1, Math.floor(u * frame.width));
+        const py = Math.min(frame.height - 1, Math.floor(v * frame.height));
+        const a = frame.data[(py * frame.width + px) * 4 + 3] ?? 0;
+        if (a > best) best = a;
+      }
+    }
+    return best;
+  }
+
+  function assertTilesPairwiseDisjoint(
+    tiles: ReadonlyArray<{ x: number; y: number; width: number; height: number }>,
+    label: string
+  ): void {
+    for (let i = 0; i < tiles.length; i += 1) {
+      const a = tiles[i];
+      expect(a.width, `${label} tile[${i}] width > 0`).toBeGreaterThan(0);
+      expect(a.height, `${label} tile[${i}] height > 0`).toBeGreaterThan(0);
+      for (let j = i + 1; j < tiles.length; j += 1) {
+        const b = tiles[j];
+        const overlapW = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+        const overlapH = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+        expect(
+          overlapW > 0.01 && overlapH > 0.01,
+          `${label} tiles[${i}] & [${j}] must be disjoint (overlap ${overlapW.toFixed(3)}x${overlapH.toFixed(3)})`
+        ).toBe(false);
+      }
+    }
+  }
+
+  function collectAllUniqueMaskUrls(
+    tiles: readonly SdfMaskTileResult[] | undefined,
+    fallbackUrl: string
+  ): string[] {
+    const out = new Set<string>();
+    if (fallbackUrl) out.add(fallbackUrl);
+    if (tiles) {
+      for (const t of tiles) {
+        if (t.url) out.add(t.url);
+      }
+    }
+    return Array.from(out);
+  }
+
+  it('1. binds analytical WebGL2 rect SDF (uShapeKind=3), uOpenEdges, and uCollimation without 512px normal uploads, falls back cleanly on >4 excludeRects, and preserves occlusion & 0 FPS sleep', () => {
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCaf = globalThis.cancelAnimationFrame;
+    let nextRafId = 1;
+    let simNow = 2000;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      rafCallbacks.delete(id);
+    }) as typeof cancelAnimationFrame;
+    const flushRaf = (maxSteps = 60, stepMs = 40): number => {
+      let ran = 0;
+      while (ran < maxSteps && rafCallbacks.size > 0) {
+        simNow += stepMs;
+        const batch = Array.from(rafCallbacks.entries());
+        rafCallbacks.clear();
+        for (const [, cb] of batch) cb(simNow);
+        ran += 1;
+      }
+      return ran;
+    };
+
+    const recorded: RecordedUniformCalls = {
+      collimationByShapeKind: [],
+      renderRoles: [],
+      scissorClearCount: 0,
+      draws: [],
+      shaderSources: [],
+      texUploads: [],
+    };
+    restoreWebGL = installMockWebGL2(recorded);
+
+    const engine = createSoftGlassEngine(document);
+    try {
+      // 1. Closed 960x80 Prompt Composer with 0, 1, and 4 excludeRects -> analytical uShapeKind=3, uCollimation=0.8, ZERO 512px normal upload
+      const composer = document.createElement('div');
+      composer.style.position = 'relative';
+      composer.style.zIndex = '10';
+      mockRect(composer, { top: 880, left: 455, width: 960, height: 80 });
+      document.body.appendChild(composer);
+
+      const hComposer = engine.attachSurface(composer, {
+        shape: { kind: 'rect' },
+        params: { cornerRadius: 20, squircleExponent: 2.0 },
+        viewportCulling: false,
+      });
+
+      const makeExcludes = (n: number) =>
+        Array.from({ length: n }, (_, i) => ({
+          x: 20 + i * 30,
+          y: 10,
+          width: 20,
+          height: 20,
+          radius: 4,
+        }));
+
+      for (const excludeCount of [0, 1, 4]) {
+        hComposer.setOptions({ excludeRects: makeExcludes(excludeCount) });
+        recorded.draws!.length = 0;
+        recorded.texUploads!.length = 0;
+        engine.setPointLightCursor(500, 900, true, true);
+
+        const rimDraws = recorded.draws!.filter(
+          (d) => d.renderRole === 0 && d.quadRect[0] === 455
+        );
+        expect(rimDraws.length, `composer exclude=${excludeCount} rim draw`).toBe(1);
+        expect(rimDraws[0].shapeKind, `composer exclude=${excludeCount} uShapeKind=3`).toBe(3);
+        expect(rimDraws[0].openEdges, `composer exclude=${excludeCount} uOpenEdges`).toEqual([
+          0, 0, 0, 0,
+        ]);
+        expect(rimDraws[0].collimation, `composer exclude=${excludeCount} uCollimation=0.8`).toBeCloseTo(
+          0.8,
+          5
+        );
+
+        // Must NEVER upload a 512px uNormalTex normal map (only 256x16 LUT or 1x1 placeholder allowed)
+        const normalUploads = recorded.texUploads!.filter(
+          (t) => t.width === 512 || (t.width > 1 && t.height > 1 && !(t.width === 256 && t.height === 16))
+        );
+        expect(
+          normalUploads,
+          `composer exclude=${excludeCount} must not upload 512px normal map`
+        ).toEqual([]);
+      }
+
+      // Fragment shader source verification
+      const fragSources = recorded.shaderSources!.filter((s) => s.includes('uOpenEdges'));
+      expect(fragSources.length, 'fragment shader must declare uOpenEdges').toBeGreaterThanOrEqual(1);
+      const fragSrc = fragSources[0];
+      expect(fragSrc).toMatch(/uniform\s+vec4\s+uOpenEdges\s*;/);
+      expect(fragSrc).toContain('evalOpenRectSdf');
+      expect(fragSrc).toMatch(/uShapeKind\s*==\s*1[\s\S]*evalHollowRectSdf[\s\S]*uShapeKind\s*==\s*2[\s\S]*evalLPanelSdf[\s\S]*else[\s\S]*evalOpenRectSdf\s*\([\s\S]*uOpenEdges/);
+      // Ensure l-panel SDF uses uOpenEdges
+      expect(fragSrc).toMatch(/SdfRes\s+evalLPanelSdf[\s\S]*uOpenEdges/);
+
+      // Explicit all-false openEdges still preserves uCollimation = 0.8 and uOpenEdges = [0,0,0,0]
+      hComposer.setOptions({
+        shape: { kind: 'rect', openEdges: { top: false, right: false, bottom: false, left: false } },
+        excludeRects: [],
+      });
+      recorded.draws!.length = 0;
+      engine.setPointLightCursor(510, 900, true, true);
+      const explicitClosedDraw = recorded.draws!.find(
+        (d) => d.renderRole === 0 && d.quadRect[0] === 455
+      )!;
+      expect(explicitClosedDraw.shapeKind).toBe(3);
+      expect(explicitClosedDraw.openEdges).toEqual([0, 0, 0, 0]);
+      expect(explicitClosedDraw.collimation).toBeCloseTo(0.8, 5);
+
+      // 2. Fallback to uShapeKind=0 (texture normal map) when > 4 excludeRects without throwing
+      recorded.draws!.length = 0;
+      recorded.texUploads!.length = 0;
+      hComposer.setOptions({
+        shape: { kind: 'rect' },
+        excludeRects: makeExcludes(5),
+      });
+      expect(() => engine.setPointLightCursor(520, 900, true, true)).not.toThrow();
+      const fallbackDraw = recorded.draws!.find(
+        (d) => d.renderRole === 0 && d.quadRect[0] === 455
+      )!;
+      expect(fallbackDraw.shapeKind, '>4 excludeRects must fall back to uShapeKind=0').toBe(0);
+      const fallbackNormalUploads = recorded.texUploads!.filter(
+        (t) => t.width === 512 && t.height === 80
+      );
+      expect(
+        fallbackNormalUploads.length,
+        `>4 excludeRects fallback should upload 512x80 uNormalTex (got ${JSON.stringify(recorded.texUploads)})`
+      ).toBeGreaterThanOrEqual(1);
+
+      // Restore composer to <=4 excludeRects
+      hComposer.setOptions({ excludeRects: [] });
+
+      // 3. Open-edge rects: collapsed topbar, sidebar-only, single-open-edge -> uShapeKind=3, exact uOpenEdges, uCollimation=0.0
+      const openRectEl = document.createElement('div');
+      openRectEl.style.position = 'fixed';
+      openRectEl.style.zIndex = '5';
+      mockRect(openRectEl, { top: 0, left: 0, width: 1870, height: 46 });
+      document.body.appendChild(openRectEl);
+
+      const hOpenRect = engine.attachSurface(openRectEl, {
+        shape: { kind: 'rect', openEdges: { top: true, right: true, left: true } },
+        params: { cornerRadius: 0, squircleExponent: 2.0 },
+        viewportCulling: false,
+      });
+
+      const openRectCases: Array<{
+        label: string;
+        rect: { top: number; left: number; width: number; height: number };
+        openEdges: SoftGlassOpenEdges;
+        expectedVec4: [number, number, number, number];
+      }> = [
+        {
+          label: 'collapsed-topbar',
+          rect: { top: 0, left: 0, width: 1870, height: 46 },
+          openEdges: { top: true, right: true, left: true },
+          expectedVec4: [1, 1, 0, 1],
+        },
+        {
+          label: 'sidebar-only',
+          rect: { top: 0, left: 0, width: 257, height: 1032 },
+          openEdges: { top: true, bottom: true, left: true },
+          expectedVec4: [1, 0, 1, 1],
+        },
+        {
+          label: 'partial-right-bottom',
+          rect: { top: 200, left: 300, width: 400, height: 120 },
+          openEdges: { right: true, bottom: true },
+          expectedVec4: [0, 1, 1, 0],
+        },
+      ];
+
+      for (const tc of openRectCases) {
+        mockRect(openRectEl, tc.rect);
+        hOpenRect.setOptions({ shape: { kind: 'rect', openEdges: tc.openEdges } });
+        hOpenRect.refresh();
+        recorded.draws!.length = 0;
+        recorded.texUploads!.length = 0;
+        engine.setPointLightCursor(tc.rect.left + 80, tc.rect.top + 20, true, true);
+
+        const draw = recorded.draws!.find(
+          (d) => d.renderRole === 0 && d.quadRect[0] === tc.rect.left && d.quadRect[2] === tc.rect.width
+        );
+        expect(draw, `${tc.label} rim draw`).toBeDefined();
+        expect(draw!.shapeKind, `${tc.label} uShapeKind=3`).toBe(3);
+        expect(draw!.openEdges, `${tc.label} uOpenEdges`).toEqual(tc.expectedVec4);
+        expect(draw!.collimation, `${tc.label} uCollimation=0`).toBe(0);
+
+        const normalUploads = recorded.texUploads!.filter(
+          (t) => t.width === 512 || (t.width > 1 && t.height > 1 && !(t.width === 256 && t.height === 16))
+        );
+        expect(normalUploads, `${tc.label} must not upload uNormalTex`).toEqual([]);
+      }
+      hOpenRect.dispose();
+      openRectEl.remove();
+
+      // 4. Open-edge l-panel (Region A all 4 outer edges open + partial) -> uShapeKind=2, uOpenEdges, uCollimation=0
+      const regionAEl = document.createElement('div');
+      regionAEl.style.position = 'fixed';
+      regionAEl.style.zIndex = '-1';
+      mockRect(regionAEl, { top: 0, left: 0, width: 1870, height: 1032 });
+      document.body.appendChild(regionAEl);
+
+      const hRegionA = engine.attachSurface(regionAEl, {
+        shape: {
+          kind: 'l-panel',
+          orientation: 'top-left',
+          armWidth: 257,
+          armHeight: 46,
+          innerCornerRadius: 12,
+          openEdges: { top: true, right: true, bottom: true, left: true },
+        },
+        params: { cornerRadius: 0, squircleExponent: 2.0 },
+        skipFilterSdfClip: true,
+        viewportCulling: false,
+      });
+
+      // Floating upper open-edge rect overlapping Region A to verify uRenderRole=2 SDF occlusion!
+      const floatingOverlay = document.createElement('div');
+      floatingOverlay.style.position = 'fixed';
+      floatingOverlay.style.zIndex = '20';
+      mockRect(floatingOverlay, { top: 0, left: 100, width: 320, height: 240 });
+      document.body.appendChild(floatingOverlay);
+      const hFloat = engine.attachSurface(floatingOverlay, {
+        shape: { kind: 'rect', openEdges: { top: true } },
+        params: { cornerRadius: 16, squircleExponent: 2.0 },
+        viewportCulling: false,
+      });
+
+      recorded.draws!.length = 0;
+      recorded.texUploads!.length = 0;
+      engine.setPointLightCursor(240, 60, true, true);
+
+      const regionADraw = recorded.draws!.find(
+        (d) => d.renderRole === 0 && d.quadRect[2] === 1870 && d.quadRect[3] === 1032
+      );
+      expect(regionADraw, 'Region A open-edge l-panel rim draw').toBeDefined();
+      expect(regionADraw!.shapeKind).toBe(2);
+      expect(regionADraw!.openEdges).toEqual([1, 1, 1, 1]);
+      expect(regionADraw!.collimation).toBe(0);
+
+      // uRenderRole === 2 SDF occlusion pass emitted for floatingOverlay over Region A with exact shapeKind=3 & uOpenEdges
+      const occlusionDraws = recorded.draws!.filter(
+        (d) => d.renderRole === 2 && d.quadRect[0] === 100 && d.quadRect[2] === 320
+      );
+      expect(occlusionDraws.length, 'open-edge floating surface must emit uRenderRole=2 occlusion').toBeGreaterThanOrEqual(1);
+      for (const occ of occlusionDraws) {
+        expect(occ.shapeKind).toBe(3);
+        expect(occ.openEdges).toEqual([1, 0, 0, 0]);
+      }
+
+      // Partial openEdges on l-panel -> exact vec4 binding
+      hRegionA.setOptions({
+        shape: {
+          kind: 'l-panel',
+          orientation: 'top-left',
+          armWidth: 257,
+          armHeight: 46,
+          innerCornerRadius: 12,
+          openEdges: { top: true, left: true },
+        },
+      });
+      recorded.draws!.length = 0;
+      engine.setPointLightCursor(240, 60, true, true);
+      const partialLDraw = recorded.draws!.find(
+        (d) => d.renderRole === 0 && d.quadRect[2] === 1870 && d.quadRect[3] === 1032
+      )!;
+      expect(partialLDraw.shapeKind).toBe(2);
+      expect(partialLDraw.openEdges).toEqual([1, 0, 0, 1]);
+      expect(partialLDraw.collimation).toBe(0);
+
+      // 5. 0 FPS idle sleep preserved with open-edge surfaces active
+      const pm = new Event('pointermove', { bubbles: true }) as PointerEvent;
+      Object.defineProperty(pm, 'clientX', { value: 260 });
+      Object.defineProperty(pm, 'clientY', { value: 90 });
+      document.dispatchEvent(pm);
+      expect(rafCallbacks.size).toBeGreaterThan(0);
+      const stepsToSettle = flushRaf(60, 40);
+      expect(stepsToSettle).toBeLessThan(60);
+      expect(rafCallbacks.size).toBe(0);
+      expect(engine.getPointLightStats().active).toBe(false);
+      expect(engine.getPointLightStats().fps).toBe(0);
+
+      document.documentElement.dispatchEvent(new Event('pointerleave', { bubbles: false }));
+      const stepsToLeave = flushRaf(60, 40);
+      expect(stepsToLeave).toBeLessThan(60);
+      expect(rafCallbacks.size).toBe(0);
+      expect(engine.getPointLightStats().active).toBe(false);
+      expect(engine.getPointLightStats().fps).toBe(0);
+
+      hFloat.dispose();
+      hRegionA.dispose();
+      hComposer.dispose();
+    } finally {
+      engine.dispose();
+      rafCallbacks.clear();
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCaf;
+    }
+  });
+
+  it('2. decomposes wide/tall rect masks into strictly disjoint 1:1 3-tile SVG chains with smooth bead-free circular corners, zero outside corner spike, and 100% blob-url revocation', () => {
+    const recorder = installCanvas2DRecorder('rect-3tile');
+    const { byUrl } = recorder;
+    const cache = new SdfMapCache(document, 'data-url', 128);
+    const engine = createSoftGlassEngine(document);
+
+    try {
+      const rectSurfaces = [
+        { name: 'composer-960x80', width: 960, height: 80, cornerRadius: 20, axis: 'horizontal' as const },
+        { name: 'bubble-766x40', width: 766, height: 40, cornerRadius: 20, axis: 'horizontal' as const },
+        { name: 'tall-rail-240x800', width: 240, height: 800, cornerRadius: 16, axis: 'vertical' as const },
+        { name: 'frac-bubble-318.38x40', width: 318.38, height: 40, cornerRadius: 20, axis: 'horizontal' as const },
+        { name: 'frac-composer-959.6x80.4', width: 959.6, height: 80.4, cornerRadius: 20, axis: 'horizontal' as const },
+        { name: 'console-340x800', width: 340, height: 800, cornerRadius: 16, axis: 'perimeter' as const },
+      ];
+
+      const surfaceTileViolations: string[] = [];
+
+      for (const tc of rectSurfaces) {
+        const el = document.createElement('div');
+        mockRect(el, { top: 20, left: 20, width: tc.width, height: tc.height });
+        document.body.appendChild(el);
+
+        const handle = engine.attachSurface(el, {
+          shape: { kind: 'rect' },
+          params: { cornerRadius: tc.cornerRadius, squircleExponent: 2.0 },
+          sizeQuantization: 4,
+          viewportCulling: false,
+          label: tc.name,
+        });
+        const diag = handle.getDiagnostics();
+        const filter = document.getElementById(diag.filterId)!;
+        expect(filter, `${tc.name} filter`).not.toBeNull();
+        assertValidSvgFilterGraph(filter, tc.name);
+
+        // Identify all mask layers present in the filter: b_rim_mask, b_spec_mask, and every gpm_1..K
+        const gpmResults = Array.from(filter.children)
+          .map((n) => n.getAttribute('result') ?? '')
+          .filter((r) => /^gpm_\d+$/.test(r));
+        expect(gpmResults.length, `${tc.name} has gpm_1..K`).toBeGreaterThanOrEqual(1);
+
+        const maskSpecs: Array<{ name: string; maxDim: number }> = [
+          { name: 'b_rim_mask', maxDim: 300 },
+          { name: 'b_spec_mask', maxDim: 256 },
+          ...gpmResults.map((name) => ({ name, maxDim: 256 })),
+        ];
+
+        for (const ms of maskSpecs) {
+          const tileImgs = Array.from(filter.querySelectorAll(`feImage[result^="${ms.name}_t"]`));
+          const singleImg = filter.querySelector(`feImage[result="${ms.name}"]`);
+          const mergeEl = filter.querySelector(`feComposite[result="${ms.name}"]`);
+
+          const expectedTiles = tc.axis === 'perimeter' ? 8 : 3;
+          if (tileImgs.length !== expectedTiles) {
+            const singleHref = singleImg?.getAttribute('href') ?? '';
+            const sf = byUrl.get(singleHref);
+            surfaceTileViolations.push(
+              `${tc.name} ${ms.name}: expected ${expectedTiles} tiles, got ${tileImgs.length} (single=${singleImg ? `${sf?.width}x${sf?.height}` : 'none'})`
+            );
+            continue;
+          }
+
+          expect(mergeEl, `${tc.name} ${ms.name} arithmetic merge`).not.toBeNull();
+          expect(mergeEl!.getAttribute('operator')).toBe('arithmetic');
+          expect(mergeEl!.getAttribute('k1')).toBe('0');
+          expect(mergeEl!.getAttribute('k2')).toBe('1');
+          expect(mergeEl!.getAttribute('k3')).toBe('1');
+          expect(mergeEl!.getAttribute('k4')).toBe('0');
+
+          // Also verify intermediate arithmetic composite for 3-tile chain
+          const intermediateMerges = Array.from(
+            filter.querySelectorAll(`feComposite[result^="${ms.name}_m"]`)
+          );
+          for (const im of intermediateMerges) {
+            expect(im.getAttribute('operator')).toBe('arithmetic');
+            expect(im.getAttribute('k1')).toBe('0');
+            expect(im.getAttribute('k2')).toBe('1');
+            expect(im.getAttribute('k3')).toBe('1');
+            expect(im.getAttribute('k4')).toBe('0');
+          }
+
+          const boxes = tileImgs.map((img) => ({
+            x: Number(img.getAttribute('x')),
+            y: Number(img.getAttribute('y')),
+            width: Number(img.getAttribute('width')),
+            height: Number(img.getAttribute('height')),
+            href: img.getAttribute('href') ?? img.getAttribute('xlink:href') ?? '',
+          }));
+          assertTilesPairwiseDisjoint(boxes, `${tc.name}:${ms.name}`);
+
+          const qW = diag.quantizedWidth;
+          const qH = diag.quantizedHeight;
+          const scaleX = tc.width / qW;
+          const scaleY = tc.height / qH;
+
+          const frames = boxes.map((b, idx) => {
+            const f = byUrl.get(b.href);
+            expect(f, `${tc.name} ${ms.name} tile[${idx}] frame`).toBeDefined();
+            expect(f!.width, `${tc.name} ${ms.name} tile[${idx}] w <= ${ms.maxDim}`).toBeLessThanOrEqual(
+              ms.maxDim
+            );
+            expect(f!.height, `${tc.name} ${ms.name} tile[${idx}] h <= ${ms.maxDim}`).toBeLessThanOrEqual(
+              ms.maxDim
+            );
+            return f!;
+          });
+
+          if (tc.axis === 'horizontal') {
+            // Exact contiguous horizontal partition [0, exactW] x [0, exactH] with <= 0.01px tolerance
+            expect(boxes[0].x).toBeCloseTo(0, 2);
+            expect(Math.abs(boxes[0].x + boxes[0].width - boxes[1].x)).toBeLessThanOrEqual(0.01);
+            expect(Math.abs(boxes[1].x + boxes[1].width - boxes[2].x)).toBeLessThanOrEqual(0.01);
+            expect(Math.abs(boxes[2].x + boxes[2].width - tc.width)).toBeLessThanOrEqual(0.01);
+            for (let i = 0; i < 3; i += 1) {
+              expect(boxes[i].y).toBeCloseTo(0, 2);
+              expect(Math.abs(boxes[i].height - tc.height)).toBeLessThanOrEqual(0.01);
+            }
+            // Caps are 1:1 in quantized space; center strip is 2 x qH
+            expect(frames[0].width).toBe(Math.round(boxes[0].width / scaleX));
+            expect(frames[0].height).toBe(qH);
+            expect([frames[1].width, frames[1].height]).toEqual([2, qH]);
+            expect(frames[2].width).toBe(Math.round(boxes[2].width / scaleX));
+            expect(frames[2].height).toBe(qH);
+          } else if (tc.axis === 'vertical') {
+            // Exact contiguous vertical partition [0, exactW] x [0, exactH] with <= 0.01px tolerance
+            expect(boxes[0].y).toBeCloseTo(0, 2);
+            expect(Math.abs(boxes[0].y + boxes[0].height - boxes[1].y)).toBeLessThanOrEqual(0.01);
+            expect(Math.abs(boxes[1].y + boxes[1].height - boxes[2].y)).toBeLessThanOrEqual(0.01);
+            expect(Math.abs(boxes[2].y + boxes[2].height - tc.height)).toBeLessThanOrEqual(0.01);
+            for (let i = 0; i < 3; i += 1) {
+              expect(boxes[i].x).toBeCloseTo(0, 2);
+              expect(Math.abs(boxes[i].width - tc.width)).toBeLessThanOrEqual(0.01);
+            }
+            // Caps are 1:1 in quantized space; center strip is qW x 2
+            expect(frames[0].width).toBe(qW);
+            expect(frames[0].height).toBe(Math.round(boxes[0].height / scaleY));
+            expect([frames[1].width, frames[1].height]).toEqual([qW, 2]);
+            expect(frames[2].width).toBe(qW);
+            expect(frames[2].height).toBe(Math.round(boxes[2].height / scaleY));
+          } else {
+            // 8-tile 1:1 perimeter ring (4 corner caps + 2 horiz 2xH strips + 2 vert Wx2 strips)
+            let minX = Infinity;
+            let minY = Infinity;
+            let maxX = -Infinity;
+            let maxY = -Infinity;
+            let cornerCaps = 0;
+            let horizStrips = 0;
+            let vertStrips = 0;
+            for (let i = 0; i < boxes.length; i += 1) {
+              const b = boxes[i];
+              const f = frames[i];
+              minX = Math.min(minX, b.x);
+              minY = Math.min(minY, b.y);
+              maxX = Math.max(maxX, b.x + b.width);
+              maxY = Math.max(maxY, b.y + b.height);
+              const qTileW = Math.round(b.width / scaleX);
+              const qTileH = Math.round(b.height / scaleY);
+              if (f.width === 2 && qTileW > 4) {
+                horizStrips += 1;
+                expect(f.height).toBe(qTileH);
+              } else if (f.height === 2 && qTileH > 4) {
+                vertStrips += 1;
+                expect(f.width).toBe(qTileW);
+              } else {
+                cornerCaps += 1;
+                expect(f.width).toBe(qTileW);
+                expect(f.height).toBe(qTileH);
+              }
+            }
+            expect(minX).toBeCloseTo(0, 2);
+            expect(minY).toBeCloseTo(0, 2);
+            expect(maxX).toBeCloseTo(tc.width, 2);
+            expect(maxY).toBeCloseTo(tc.height, 2);
+            expect(cornerCaps).toBe(4);
+            expect(horizStrips).toBe(2);
+            expect(vertStrips).toBe(2);
+          }
+        }
+      }
+
+      // Curved corner smoothness on 960x80 Prompt Composer (r=20, squircleExponent=2.0, dilateOuterEdge=false)
+      for (const bias of [0, SOFT_GLASS_BASE_OPTICS.rimDirectionalBias]) {
+        const rimRes = cache.getRimMask({
+          width: 960,
+          height: 80,
+          cornerRadius: 20,
+          squircleExponent: 2.0,
+          rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+          rimInnerHaloWidth: SOFT_GLASS_BASE_OPTICS.rimInnerHaloWidth,
+          rimDirectionalAngle: SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle,
+          rimDirectionalBias: bias,
+          dilateOuterEdge: false,
+          shape: { kind: 'rect' },
+        });
+        expect(rimRes.tiles).toBeDefined();
+        expect(rimRes.tiles!.length).toBe(3);
+        const leftTile = rimRes.tiles![0];
+        const leftCap = byUrl.get(leftTile.url)!;
+        expect(leftCap.width).toBe(Math.round(leftTile.width));
+        expect(leftCap.height).toBe(80);
+
+        // Sample along the 90-deg circular corner arc at peak rim depth ~1.03px inward (radius = 18.97)
+        const arcAlphas: number[] = [];
+        const samples = 19;
+        for (let i = 0; i <= samples; i += 1) {
+          const theta = Math.PI + (i / samples) * (Math.PI * 0.5);
+          const sx = 20 + 18.97 * Math.cos(theta);
+          const sy = 20 + 18.97 * Math.sin(theta);
+          const px = Math.max(0, Math.min(leftCap.width - 1, Math.floor(sx)));
+          const py = Math.max(0, Math.min(leftCap.height - 1, Math.floor(sy)));
+          // Sample 2x2 neighborhood max around the analytical 1.03px peak to account for pixel grid alignment
+          let peak = 0;
+          for (let dy = -1; dy <= 1; dy += 1) {
+            for (let dx = -1; dx <= 1; dx += 1) {
+              const nx = Math.max(0, Math.min(leftCap.width - 1, px + dx));
+              const ny = Math.max(0, Math.min(leftCap.height - 1, py + dy));
+              const distFromCenter = Math.hypot(nx + 0.5 - 20, ny + 0.5 - 20);
+              if (distFromCenter <= 20) {
+                peak = Math.max(peak, leftCap.data[(ny * leftCap.width + nx) * 4 + 3]);
+              }
+            }
+          }
+          arcAlphas.push(peak);
+          expect(peak, `composer bias=${bias} arc[${i}] non-zero smooth rim`).toBeGreaterThanOrEqual(
+            120
+          );
+        }
+
+        // Smoothness: isotropic bias=0 must have minimal bead oscillation along the 90-deg arc
+        if (bias === 0) {
+          const minArc = Math.min(...arcAlphas);
+          const maxArc = Math.max(...arcAlphas);
+          expect(maxArc - minArc, '1:1 isotropic circular corner arc must not bead').toBeLessThanOrEqual(
+            35
+          );
+        }
+
+        // Strict 0 alpha strictly outside the circular r=20 corner (zero vertical protrusion spike at (1,1) & outside arc)
+        for (let py = 0; py < 20; py += 1) {
+          for (let px = 0; px < 20; px += 1) {
+            const distOutside = Math.hypot(20 - (px + 0.5), 20 - (py + 0.5)) - 20;
+            const a = leftCap.data[(py * leftCap.width + px) * 4 + 3];
+            if (distOutside > 1.5) {
+              expect(
+                a,
+                `composer bias=${bias} strictly outside circular corner (${px},${py}, d=+${distOutside.toFixed(2)}) must be 0`
+              ).toBe(0);
+            } else if (distOutside > 0.5) {
+              // Sub-1.5px analytical Gaussian AA tail decays smoothly without vertical extrusion spikes
+              expect(
+                a,
+                `composer bias=${bias} near-outside AA tail (${px},${py}, d=+${distOutside.toFixed(2)}) must have zero spike`
+              ).toBeLessThanOrEqual(20);
+            }
+          }
+        }
+        // Explicitly assert (1, 1) outside arc is strictly 0
+        expect(leftCap.data[(1 * leftCap.width + 1) * 4 + 3]).toBe(0);
+      }
+
+      // Blob-URL mode: 100% of multi-tile Object URLs tracked & revoked across LRU eviction and dispose()
+      const tracker = installBlobUrlTracker();
+      const blobCache = new SdfMapCache(document, 'blob-url', 8);
+      const blobEngine = createSoftGlassEngine(document, { sdfMapMode: 'blob-url', maxCacheEntries: 8 });
+      try {
+        const createdEntryUrls: string[][] = [];
+        for (let i = 0; i < 12; i += 1) {
+          const w = 640 + i * 24;
+          const rim = blobCache.getRimMask({
+            width: w,
+            height: 80,
+            cornerRadius: 20,
+            squircleExponent: 2.0,
+            rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+            rimInnerHaloWidth: SOFT_GLASS_BASE_OPTICS.rimInnerHaloWidth,
+            rimDirectionalAngle: SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle,
+            rimDirectionalBias: SOFT_GLASS_BASE_OPTICS.rimDirectionalBias,
+            shape: { kind: 'rect' },
+          });
+          expect(rim.tiles).toHaveLength(3);
+          const urls = collectAllUniqueMaskUrls(rim.tiles, rim.url);
+          expect(urls.length).toBe(3);
+          for (const u of urls) expect(u.startsWith('blob:')).toBe(true);
+          createdEntryUrls.push(urls);
+        }
+
+        const surviving = blobCache.getStats().entries;
+        const evicted = 12 - surviving;
+        expect(evicted).toBeGreaterThan(0);
+        for (let i = 0; i < evicted; i += 1) {
+          for (const u of createdEntryUrls[i]) {
+            expect(tracker.active.has(u), `evicted multi-tile URL ${u} leaked`).toBe(false);
+          }
+        }
+        for (let i = evicted; i < 12; i += 1) {
+          for (const u of createdEntryUrls[i]) {
+            expect(tracker.active.has(u), `retained multi-tile URL ${u} prematurely revoked`).toBe(true);
+          }
+        }
+        expect(blobCache.getStats().activeObjectUrls).toBe(tracker.active.size);
+
+        // Also test multi-tile GPU refraction postMaskTiles + open-edge Region A in blob-url mode
+        const gpuBlob = blobCache.getGpuRefractionMaps({
+          width: 960,
+          height: 80,
+          guardPad: 24,
+          cornerRadius: 20,
+          squircleExponent: 2.0,
+          bevelWidth: SOFT_GLASS_BASE_OPTICS.bevelWidth,
+          effectiveScale: SOFT_GLASS_BASE_OPTICS.refractionStrength,
+          chromaticDispersion: SOFT_GLASS_BASE_OPTICS.chromaticDispersion,
+          shape: { kind: 'rect' },
+        });
+        for (const shell of gpuBlob.shells) {
+          expect(shell.postMaskTiles).toHaveLength(3);
+          for (const tile of shell.postMaskTiles!) {
+            expect(tile.url.startsWith('blob:')).toBe(true);
+            expect(tracker.active.has(tile.url)).toBe(true);
+          }
+        }
+        expect(blobCache.getStats().activeObjectUrls).toBe(tracker.active.size);
+
+        blobCache.dispose();
+        expect(blobCache.getStats().activeObjectUrls).toBe(0);
+        expect(tracker.active.size).toBe(0);
+
+        // End-to-end SoftGlassEngine with 960x80 Composer & open-edge Region A in blob-url mode
+        const cEl = document.createElement('div');
+        mockRect(cEl, { top: 880, left: 455, width: 960, height: 80 });
+        const rEl = document.createElement('div');
+        mockRect(rEl, { top: 0, left: 0, width: 1870, height: 1032 });
+        document.body.append(rEl, cEl);
+        blobEngine.attachSurface(cEl, {
+          shape: { kind: 'rect' },
+          params: { cornerRadius: 20, squircleExponent: 2.0 },
+          viewportCulling: false,
+        });
+        blobEngine.attachSurface(rEl, {
+          shape: {
+            kind: 'l-panel',
+            orientation: 'top-left',
+            armWidth: 257,
+            armHeight: 46,
+            innerCornerRadius: 12,
+            openEdges: { top: true, right: true, bottom: true, left: true },
+          },
+          params: { cornerRadius: 0, squircleExponent: 2.0 },
+          skipFilterSdfClip: true,
+          viewportCulling: false,
+        });
+        expect(blobEngine.getCacheStats().activeObjectUrls).toBeGreaterThan(0);
+        expect(tracker.active.size).toBe(blobEngine.getCacheStats().activeObjectUrls);
+
+        blobEngine.dispose();
+        expect(blobEngine.getCacheStats().activeObjectUrls).toBe(0);
+        expect(tracker.active.size).toBe(0);
+        expect(tracker.doubleRevokes).toEqual([]);
+        expect(tracker.unknownRevokes).toEqual([]);
+      } finally {
+        blobEngine.dispose();
+        blobCache.dispose();
+        tracker.restore();
+      }
+
+      expect(recorder.getImageDataCalls()).toBe(0);
+      expect(
+        surfaceTileViolations,
+        'every wide/tall rect surface (including 340x800 Console) must emit 3 disjoint 1:1 tiles'
+      ).toEqual([]);
+    } finally {
+      engine.dispose();
+      cache.dispose();
+      recorder.restore();
+    }
+  });
+
+  it('3. evaluates C1-continuous openEdges analytical SDF across all 4 l-panel orientations, collapsed topbar, and sidebar-only rect with deep negative outer window borders', () => {
+    // resolveOpenEdges contract
+    const closed: ResolvedOpenEdges = resolveOpenEdges({ kind: 'rect' });
+    expect(closed).toEqual({
+      top: false,
+      right: false,
+      bottom: false,
+      left: false,
+      any: false,
+      allOuter: false,
+    });
+    expect(resolveOpenEdges(undefined)).toEqual(closed);
+    expect(resolveOpenEdges({ kind: 'hollow-rect', inset: 20 })).toEqual(closed);
+    expect(
+      resolveOpenEdges({
+        kind: 'l-panel',
+        orientation: 'top-left',
+        armWidth: 257,
+        armHeight: 46,
+        openEdges: { top: true, right: true, bottom: true, left: true },
+      })
+    ).toEqual({
+      top: true,
+      right: true,
+      bottom: true,
+      left: true,
+      any: true,
+      allOuter: true,
+    });
+    expect(
+      resolveOpenEdges({ kind: 'rect', openEdges: { top: true, right: true, left: true } })
+    ).toEqual({
+      top: true,
+      right: true,
+      bottom: false,
+      left: true,
+      any: true,
+      allOuter: false,
+    });
+
+    const W = 1870;
+    const H = 1032;
+    const armW = 257;
+    const armH = 46;
+    const rIn = 12;
+    const bevel = SOFT_GLASS_BASE_OPTICS.bevelWidth; // 24
+
+    // All 4 l-panel orientations with all 4 outer edges open
+    const orientations: Array<{
+      orientation: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+      vWallX: number;
+      hWallY: number;
+      vNx: number;
+      hNy: number;
+      filletCx: number;
+      filletCy: number;
+      vJunc: [number, number];
+      hJunc: [number, number];
+      vSample: [number, number];
+      hSample: [number, number];
+      notchSample: [number, number];
+      outerBorders: Array<[string, number, number]>;
+    }> = [
+      {
+        orientation: 'top-left',
+        vWallX: armW,
+        hWallY: armH,
+        vNx: 1,
+        hNy: 1,
+        filletCx: armW + rIn,
+        filletCy: armH + rIn,
+        vJunc: [armW, armH + rIn],
+        hJunc: [armW + rIn, armH],
+        vSample: [armW - 1, 500],
+        hSample: [900, armH - 1],
+        notchSample: [800, 500],
+        outerBorders: [
+          ['left', 0.5, 500],
+          ['top', 900, 0.5],
+          ['bottom-arm', 100, H - 0.5],
+          ['right-arm', W - 0.5, 10],
+        ],
+      },
+      {
+        orientation: 'top-right',
+        vWallX: W - armW,
+        hWallY: armH,
+        vNx: -1,
+        hNy: 1,
+        filletCx: W - armW - rIn,
+        filletCy: armH + rIn,
+        vJunc: [W - armW, armH + rIn],
+        hJunc: [W - armW - rIn, armH],
+        vSample: [W - armW + 1, 500],
+        hSample: [900, armH - 1],
+        notchSample: [800, 500],
+        outerBorders: [
+          ['right', W - 0.5, 500],
+          ['top', 900, 0.5],
+          ['bottom-arm', W - 100, H - 0.5],
+          ['left-arm', 0.5, 10],
+        ],
+      },
+      {
+        orientation: 'bottom-left',
+        vWallX: armW,
+        hWallY: H - armH,
+        vNx: 1,
+        hNy: -1,
+        filletCx: armW + rIn,
+        filletCy: H - armH - rIn,
+        vJunc: [armW, H - armH - rIn],
+        hJunc: [armW + rIn, H - armH],
+        vSample: [armW - 1, 500],
+        hSample: [900, H - armH + 1],
+        notchSample: [800, 500],
+        outerBorders: [
+          ['left', 0.5, 500],
+          ['bottom', 900, H - 0.5],
+          ['top-arm', 100, 0.5],
+          ['right-arm', W - 0.5, H - 10],
+        ],
+      },
+      {
+        orientation: 'bottom-right',
+        vWallX: W - armW,
+        hWallY: H - armH,
+        vNx: -1,
+        hNy: -1,
+        filletCx: W - armW - rIn,
+        filletCy: H - armH - rIn,
+        vJunc: [W - armW, H - armH - rIn],
+        hJunc: [W - armW - rIn, H - armH],
+        vSample: [W - armW + 1, 500],
+        hSample: [900, H - armH + 1],
+        notchSample: [800, 500],
+        outerBorders: [
+          ['right', W - 0.5, 500],
+          ['bottom', 900, H - 0.5],
+          ['top-arm', W - 100, 0.5],
+          ['left-arm', 0.5, H - 10],
+        ],
+      },
+    ];
+
+    for (const oc of orientations) {
+      const shape: SoftGlassShape = {
+        kind: 'l-panel',
+        orientation: oc.orientation,
+        armWidth: armW,
+        armHeight: armH,
+        innerCornerRadius: rIn,
+        openEdges: { top: true, right: true, bottom: true, left: true },
+      };
+
+      // Inner vertical & horizontal wall edges: exact distance ≈ -1 and unit outward normal
+      const sv = evaluateShapeSdf(oc.vSample[0], oc.vSample[1], W, H, 0, 2.0, shape);
+      expect(sv.distance, `${oc.orientation} vWall dist`).toBeCloseTo(-1, 2);
+      expect(sv.nx, `${oc.orientation} vWall nx`).toBeCloseTo(oc.vNx, 3);
+      expect(sv.ny, `${oc.orientation} vWall ny`).toBeCloseTo(0, 3);
+
+      const sh = evaluateShapeSdf(oc.hSample[0], oc.hSample[1], W, H, 0, 2.0, shape);
+      expect(sh.distance, `${oc.orientation} hWall dist`).toBeCloseTo(-1, 2);
+      expect(sh.nx, `${oc.orientation} hWall nx`).toBeCloseTo(0, 3);
+      expect(sh.ny, `${oc.orientation} hWall ny`).toBeCloseTo(oc.hNy, 3);
+
+      // Concave fillet 45-deg midpoint 1px inside glass
+      const fMidX = oc.filletCx - oc.vNx * ((rIn + 1) * Math.SQRT1_2);
+      const fMidY = oc.filletCy - oc.hNy * ((rIn + 1) * Math.SQRT1_2);
+      const sf = evaluateShapeSdf(fMidX, fMidY, W, H, 0, 2.0, shape);
+      expect(sf.distance, `${oc.orientation} fillet dist`).toBeCloseTo(-1, 2);
+      expect(sf.nx, `${oc.orientation} fillet nx`).toBeCloseTo(oc.vNx * Math.SQRT1_2, 2);
+      expect(sf.ny, `${oc.orientation} fillet ny`).toBeCloseTo(oc.hNy * Math.SQRT1_2, 2);
+      expect(Math.hypot(sf.nx, sf.ny)).toBeCloseTo(1, 3);
+
+      // Inside notch -> positive SDF
+      const sn = evaluateShapeSdf(oc.notchSample[0], oc.notchSample[1], W, H, 0, 2.0, shape);
+      expect(sn.distance, `${oc.orientation} notch positive`).toBeGreaterThan(100);
+
+      // All 4 outer window borders -> deep negative SDF (<< -bevelWidth)
+      for (const [bName, bx, by] of oc.outerBorders) {
+        const sb = evaluateShapeSdf(bx, by, W, H, 0, 2.0, shape);
+        expect(sb.distance, `${oc.orientation} outer ${bName} << -bevel`).toBeLessThan(-bevel);
+      }
+
+      // C1 continuity across fillet-to-vertical-ray junction and fillet-to-horizontal-ray junction
+      for (const depthInward of [0, 1, 2, 10]) {
+        const eps = 0.05;
+        // Across vertical ray junction (oc.vJunc)
+        const vx = oc.vJunc[0] - oc.vNx * depthInward;
+        const vSideA = evaluateShapeSdf(vx, oc.vJunc[1] - eps, W, H, 0, 2.0, shape);
+        const vSideB = evaluateShapeSdf(vx, oc.vJunc[1] + eps, W, H, 0, 2.0, shape);
+        expect(
+          Math.abs(vSideA.distance - vSideB.distance),
+          `${oc.orientation} vJunc depth=${depthInward} C0 dist`
+        ).toBeLessThan(0.5);
+        expect(
+          vSideA.nx * vSideB.nx + vSideA.ny * vSideB.ny,
+          `${oc.orientation} vJunc depth=${depthInward} C1 normal dot`
+        ).toBeGreaterThan(0.99);
+        expect(Math.hypot(vSideA.nx, vSideA.ny)).toBeCloseTo(1, 3);
+        expect(Math.hypot(vSideB.nx, vSideB.ny)).toBeCloseTo(1, 3);
+
+        // Across horizontal ray junction (oc.hJunc)
+        const hy = oc.hJunc[1] - oc.hNy * depthInward;
+        const hSideA = evaluateShapeSdf(oc.hJunc[0] - eps, hy, W, H, 0, 2.0, shape);
+        const hSideB = evaluateShapeSdf(oc.hJunc[0] + eps, hy, W, H, 0, 2.0, shape);
+        expect(
+          Math.abs(hSideA.distance - hSideB.distance),
+          `${oc.orientation} hJunc depth=${depthInward} C0 dist`
+        ).toBeLessThan(0.5);
+        expect(
+          hSideA.nx * hSideB.nx + hSideA.ny * hSideB.ny,
+          `${oc.orientation} hJunc depth=${depthInward} C1 normal dot`
+        ).toBeGreaterThan(0.99);
+        expect(Math.hypot(hSideA.nx, hSideA.ny)).toBeCloseTo(1, 3);
+        expect(Math.hypot(hSideB.nx, hSideB.ny)).toBeCloseTo(1, 3);
+      }
+    }
+
+    // Collapsed topbar rect (1870x46, r=0, openEdges: { top, right, left })
+    const topbarShape: SoftGlassShape = {
+      kind: 'rect',
+      openEdges: { top: true, right: true, left: true },
+    };
+    const tbBottom = evaluateShapeSdf(900, 45, 1870, 46, 0, 2.0, topbarShape);
+    expect(tbBottom.distance).toBeCloseTo(-1, 2);
+    expect(tbBottom.nx).toBeCloseTo(0, 3);
+    expect(tbBottom.ny).toBeCloseTo(1, 3);
+    expect(evaluateShapeSdf(900, 0.5, 1870, 46, 0, 2.0, topbarShape).distance).toBeLessThan(-bevel);
+    expect(evaluateShapeSdf(0.5, 10, 1870, 46, 0, 2.0, topbarShape).distance).toBeLessThan(-bevel);
+    expect(evaluateShapeSdf(1869.5, 10, 1870, 46, 0, 2.0, topbarShape).distance).toBeLessThan(-bevel);
+    expect(evaluateShapeSdf(900, 50, 1870, 46, 0, 2.0, topbarShape).distance).toBeCloseTo(4, 2);
+
+    // Sidebar-only rect (257x1032, r=0, openEdges: { top, bottom, left })
+    const sidebarShape: SoftGlassShape = {
+      kind: 'rect',
+      openEdges: { top: true, bottom: true, left: true },
+    };
+    const sbRight = evaluateShapeSdf(256, 500, 257, 1032, 0, 2.0, sidebarShape);
+    expect(sbRight.distance).toBeCloseTo(-1, 2);
+    expect(sbRight.nx).toBeCloseTo(1, 3);
+    expect(sbRight.ny).toBeCloseTo(0, 3);
+    expect(evaluateShapeSdf(0.5, 500, 257, 1032, 0, 2.0, sidebarShape).distance).toBeLessThan(-bevel);
+    expect(evaluateShapeSdf(100, 0.5, 257, 1032, 0, 2.0, sidebarShape).distance).toBeLessThan(-bevel);
+    expect(evaluateShapeSdf(100, 1031.5, 257, 1032, 0, 2.0, sidebarShape).distance).toBeLessThan(-bevel);
+    expect(evaluateShapeSdf(265, 500, 257, 1032, 0, 2.0, sidebarShape).distance).toBeCloseTo(8, 2);
+  });
+
+  it('4. renders 1:1 3-tile inner-boundary masks and localized <=2px/texel taps on open-edge Region A with strict 0 outer-border alpha, zero visual jump on sidebar toggle, cache isolation, and degenerate safety', () => {
+    const recorder = installCanvas2DRecorder('region-a-open');
+    const { byUrl } = recorder;
+    const cache = new SdfMapCache(document, 'data-url', 128);
+    const engine = createSoftGlassEngine(document);
+
+    try {
+      const W = 1870;
+      const H = 1032;
+      const armW = 257;
+      const armH = 46;
+      const rIn = 12;
+
+      const openLShape: SoftGlassShape = {
+        kind: 'l-panel',
+        orientation: 'top-left',
+        armWidth: armW,
+        armHeight: armH,
+        innerCornerRadius: rIn,
+        openEdges: { top: true, right: true, bottom: true, left: true },
+      };
+      const closedLShape: SoftGlassShape = {
+        kind: 'l-panel',
+        orientation: 'top-left',
+        armWidth: armW,
+        armHeight: armH,
+        innerCornerRadius: rIn,
+      };
+      const collapsedTopbarShape: SoftGlassShape = {
+        kind: 'rect',
+        openEdges: { top: true, right: true, left: true },
+      };
+      const closedTopbarShape: SoftGlassShape = {
+        kind: 'rect',
+      };
+
+      // 1. Zero Visual Jump on Sidebar Toggle: open Region A L-panel === collapsed topbar rect
+      const minBarOpen = computeMinBarThickness(W, H, openLShape);
+      const minBarCollapsed = computeMinBarThickness(W, armH, collapsedTopbarShape);
+      const minBarClosed = computeMinBarThickness(W, H, closedLShape);
+      expect(minBarOpen).toBe(minBarCollapsed);
+      expect(minBarOpen).toBeGreaterThan(minBarClosed); // Unchoked single-sided thickness (92 vs 46)
+
+      const lensGeomOpen = computeEffectiveRimLensing(
+        W,
+        H,
+        SOFT_GLASS_BASE_OPTICS.rimInwardShift,
+        SOFT_GLASS_BASE_OPTICS.rimLensingBlur,
+        openLShape
+      );
+      const lensGeomCollapsed = computeEffectiveRimLensing(
+        W,
+        armH,
+        SOFT_GLASS_BASE_OPTICS.rimInwardShift,
+        SOFT_GLASS_BASE_OPTICS.rimLensingBlur,
+        collapsedTopbarShape
+      );
+      expect(lensGeomOpen).toEqual(lensGeomCollapsed);
+
+      const safeScaleOpen = computeMaxSafeRefractionScale(
+        W,
+        H,
+        SOFT_GLASS_BASE_OPTICS.refractionStrength,
+        SOFT_GLASS_BASE_OPTICS.chromaticDispersion,
+        openLShape
+      );
+      const safeScaleCollapsed = computeMaxSafeRefractionScale(
+        W,
+        armH,
+        SOFT_GLASS_BASE_OPTICS.refractionStrength,
+        SOFT_GLASS_BASE_OPTICS.chromaticDispersion,
+        collapsedTopbarShape
+      );
+      expect(safeScaleOpen).toBe(safeScaleCollapsed);
+
+      const bevelOpen = computeEffectiveBevelWidth(W, H, SOFT_GLASS_BASE_OPTICS.bevelWidth, openLShape);
+      const bevelCollapsed = computeEffectiveBevelWidth(
+        W,
+        armH,
+        SOFT_GLASS_BASE_OPTICS.bevelWidth,
+        collapsedTopbarShape
+      );
+      expect(bevelOpen).toBe(bevelCollapsed);
+      expect(bevelOpen).toBe(SOFT_GLASS_BASE_OPTICS.bevelWidth);
+
+      // 2. Render all 5 map families for open-edge Region A L-panel
+      const rimRes = cache.getRimMask({
+        width: W,
+        height: H,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+        rimInnerHaloWidth: SOFT_GLASS_BASE_OPTICS.rimInnerHaloWidth,
+        rimDirectionalAngle: SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle,
+        rimDirectionalBias: SOFT_GLASS_BASE_OPTICS.rimDirectionalBias,
+        shape: openLShape,
+      });
+      const specRes = cache.getSpecularMask({
+        width: W,
+        height: H,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+        rimDirectionalAngle: SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle,
+        rimDirectionalBias: SOFT_GLASS_BASE_OPTICS.rimDirectionalBias,
+        shape: openLShape,
+      });
+      const gpuOpen = cache.getGpuRefractionMaps({
+        width: W,
+        height: H,
+        guardPad: 24,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        bevelWidth: bevelOpen,
+        effectiveScale: safeScaleOpen,
+        chromaticDispersion: SOFT_GLASS_BASE_OPTICS.chromaticDispersion,
+        shape: openLShape,
+      });
+      const gpuCollapsed = cache.getGpuRefractionMaps({
+        width: W,
+        height: armH,
+        guardPad: 24,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        bevelWidth: bevelCollapsed,
+        effectiveScale: safeScaleCollapsed,
+        chromaticDispersion: SOFT_GLASS_BASE_OPTICS.chromaticDispersion,
+        shape: collapsedTopbarShape,
+      });
+      const lensOpen = cache.getRimLensingMaps({
+        width: W,
+        height: H,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        rimInwardShift: SOFT_GLASS_BASE_OPTICS.rimInwardShift,
+        rimLensingBlur: SOFT_GLASS_BASE_OPTICS.rimLensingBlur,
+        shape: openLShape,
+      });
+
+      // Exact GPU shell count & shiftPx match across sidebar toggle!
+      expect(gpuOpen.shells.length).toBeGreaterThanOrEqual(2);
+      expect(gpuOpen.shells.length).toBe(gpuCollapsed.shells.length);
+      for (let s = 0; s < gpuOpen.shells.length; s += 1) {
+        expect(gpuOpen.shells[s].shiftPx).toBe(gpuCollapsed.shells[s].shiftPx);
+      }
+
+      // Collect Region A inner-boundary defects without short-circuiting so every affected map/tap is reported
+      const regionADefects: string[] = [];
+
+      // 3. Assert 3 strictly disjoint 1:1 inner-boundary tiles (fillet + horizStrip + vertStrip) on rim, spec, gpm_1..K
+      const checkInnerBoundary3Tiles = (
+        label: string,
+        tiles: readonly SdfMaskTileResult[] | undefined,
+        maxDim: number
+      ) => {
+        const dump = (tiles ?? []).map((t) => {
+          const f = byUrl.get(t.url);
+          return { x: t.x, y: t.y, w: t.width, h: t.height, cw: f?.width, ch: f?.height };
+        });
+        if (!tiles || tiles.length !== 3) {
+          regionADefects.push(`${label}: expected 3 tiles, got ${tiles?.length ?? 0} ${JSON.stringify(dump)}`);
+          return;
+        }
+        assertTilesPairwiseDisjoint(tiles, `${label} ${JSON.stringify(dump)}`);
+
+        let filletCount = 0;
+        let horizCount = 0;
+        let vertCount = 0;
+        for (const t of tiles) {
+          const f = byUrl.get(t.url)!;
+          if (!f || f.width > maxDim || f.height > maxDim) {
+            regionADefects.push(`${label}: tile exceeds cap ${maxDim} ${JSON.stringify(dump)}`);
+          }
+          // Must NOT cover outer window borders far from inner edge
+          if (t.x < 10 && t.y + t.height > 100) {
+            regionADefects.push(`${label}: tiles far left outer edge ${JSON.stringify(dump)}`);
+          }
+          if (t.y < 10 && t.x + t.width > 400) {
+            regionADefects.push(`${label}: tiles far top outer edge ${JSON.stringify(dump)}`);
+          }
+          if (t.x < 200 && t.y + t.height > 1025) {
+            regionADefects.push(`${label}: tiles far sidebar bottom outer edge ${JSON.stringify(dump)}`);
+          }
+          if (t.x + t.width > 1860 && t.y < 10) {
+            regionADefects.push(`${label}: tiles far titlebar right outer edge ${JSON.stringify(dump)}`);
+          }
+
+          if (t.width > 500 && t.height < 120) {
+            horizCount += 1;
+            if (f.width !== 2 || f.height !== Math.round(t.height)) {
+              regionADefects.push(`${label}: horizStrip expected 2x${Math.round(t.height)}, got ${f.width}x${f.height}`);
+            }
+            if (t.y > armH || t.y + t.height < armH) {
+              regionADefects.push(`${label}: horizStrip y=[${t.y},${t.y + t.height}] misses titlebar bottom y=${armH}`);
+            }
+          } else if (t.height > 500 && t.width < 120) {
+            vertCount += 1;
+            if (f.height !== 2 || f.width !== Math.round(t.width)) {
+              regionADefects.push(`${label}: vertStrip expected ${Math.round(t.width)}x2, got ${f.width}x${f.height}`);
+            }
+            if (t.x > armW || t.x + t.width < armW) {
+              regionADefects.push(`${label}: vertStrip x=[${t.x},${t.x + t.width}] misses sidebar right x=${armW}`);
+            }
+          } else {
+            filletCount += 1;
+            if (f.width !== Math.round(t.width) || f.height !== Math.round(t.height)) {
+              regionADefects.push(
+                `${label}: non-1:1 tile (${t.x},${t.y},${t.width}x${t.height}) canvas=${f.width}x${f.height} ${JSON.stringify(dump)}`
+              );
+            }
+            if (t.y > armH + rIn || t.y + t.height < armH) {
+              regionADefects.push(`${label}: fillet y=[${t.y},${t.y + t.height}] misses top-left fillet around y=${armH}..${armH + rIn}`);
+            }
+          }
+        }
+        if (filletCount !== 1 || horizCount !== 1 || vertCount !== 1) {
+          regionADefects.push(
+            `${label}: expected [fillet=1,horiz=1,vert=1], got [${filletCount},${horizCount},${vertCount}] ${JSON.stringify(dump)}`
+          );
+        }
+      };
+
+      checkInnerBoundary3Tiles('region-a b_rim_mask', rimRes.tiles, 300);
+      checkInnerBoundary3Tiles('region-a b_spec_mask', specRes.tiles, 256);
+      for (let s = 0; s < gpuOpen.shells.length; s += 1) {
+        checkInnerBoundary3Tiles(`region-a gpm_${s + 1}`, gpuOpen.shells[s].postMaskTiles, 256);
+      }
+
+      // 4. Strict 0 alpha on ALL 4 outer window borders across ALL 5 map families
+      const outerBorderSamples: Array<[string, number, number]> = [
+        ['left-top', 0.5, 10],
+        ['left-mid', 0.5, 500],
+        ['left-bot', 0.5, 1031.5],
+        ['top-left', 100, 0.5],
+        ['top-mid', 900, 0.5],
+        ['top-right', 1869.5, 0.5],
+        ['sidebar-bot-left', 50, 1031.5],
+        ['sidebar-bot-mid', 150, 1031.5],
+        ['titlebar-right-top', 1869.5, 5],
+        ['notch-right', 1869.5, 500],
+      ];
+
+      for (const [ptName, sx, sy] of outerBorderSamples) {
+        const ra = sampleTilesAlpha(byUrl, rimRes.tiles, rimRes.url, W, H, sx, sy);
+        if (ra !== 0) regionADefects.push(`b_rim_mask outer ${ptName}: alpha=${ra}`);
+        const sa = sampleTilesAlpha(byUrl, specRes.tiles, specRes.url, W, H, sx, sy);
+        if (sa !== 0) regionADefects.push(`b_spec_mask outer ${ptName}: alpha=${sa}`);
+        for (let s = 0; s < gpuOpen.shells.length; s += 1) {
+          const ga = sampleTilesAlpha(
+            byUrl,
+            gpuOpen.shells[s].postMaskTiles,
+            gpuOpen.shells[s].postMaskUrl,
+            W,
+            H,
+            sx,
+            sy
+          );
+          if (ga !== 0) regionADefects.push(`gpm_${s + 1} outer ${ptName}: alpha=${ga}`);
+          const ta = sampleTapsMaxAlpha(byUrl, gpuOpen.shells[s].taps, sx, sy);
+          if (ta !== 0) regionADefects.push(`gm_s${s + 1} outer ${ptName}: alpha=${ta}`);
+        }
+        const la = sampleTapsMaxAlpha(byUrl, lensOpen.taps, sx, sy);
+        if (la !== 0) regionADefects.push(`bm_rl_* outer ${ptName}: alpha=${la}`);
+      }
+
+      // 5. Strong 1:1 peak alpha on sidebar right edge, titlebar bottom edge, and concave fillet + zero Region B leak
+      // Under frozen Demo d91d455 (rimDirectionalAngle=145°, rimDirectionalBias=1.0, rimWidth=2.02, rimInnerHaloWidth=3.0),
+      // exact 1:1 pixel-center peaks are: sidebar right (+X, neg dot) = 112 at depth=1.5 / 109 at depth=0.5 (vs 49 pre-fix),
+      // titlebar bottom (+Y, neg dot) = 155 at depth=1.5 / 151 at depth=0.5.
+      const sbRimD05 = sampleTilesAlpha(byUrl, rimRes.tiles, rimRes.url, W, H, 256.5, 500.5);
+      const sbRimD15 = sampleTilesAlpha(byUrl, rimRes.tiles, rimRes.url, W, H, 255.5, 500.5);
+      const sbGpm1 = sampleTilesAlpha(
+        byUrl,
+        gpuOpen.shells[0].postMaskTiles,
+        gpuOpen.shells[0].postMaskUrl,
+        W,
+        H,
+        256,
+        500
+      );
+      const sbGpm2 = sampleTilesAlpha(
+        byUrl,
+        gpuOpen.shells[1].postMaskTiles,
+        gpuOpen.shells[1].postMaskUrl,
+        W,
+        H,
+        256,
+        500
+      );
+      if (sbRimD05 < 105) regionADefects.push(`sidebar right edge (256.5,500.5) b_rim_mask=${sbRimD05} < 105`);
+      if (sbRimD15 < 110) regionADefects.push(`sidebar right edge (255.5,500.5) b_rim_mask=${sbRimD15} < 110`);
+      if (sbGpm1 !== 255) regionADefects.push(`sidebar right edge (256,500) gpm_1=${sbGpm1} !== 255`);
+      if (sbGpm2 < 200) regionADefects.push(`sidebar right edge (256,500) gpm_2=${sbGpm2} < 200`);
+
+      const tbRimD05 = sampleTilesAlpha(byUrl, rimRes.tiles, rimRes.url, W, H, 900.5, 45.5);
+      const tbRimD15 = sampleTilesAlpha(byUrl, rimRes.tiles, rimRes.url, W, H, 900.5, 44.5);
+      const tbGpm1 = sampleTilesAlpha(
+        byUrl,
+        gpuOpen.shells[0].postMaskTiles,
+        gpuOpen.shells[0].postMaskUrl,
+        W,
+        H,
+        900,
+        45
+      );
+      const tbGpm2 = sampleTilesAlpha(
+        byUrl,
+        gpuOpen.shells[1].postMaskTiles,
+        gpuOpen.shells[1].postMaskUrl,
+        W,
+        H,
+        900,
+        45
+      );
+      if (tbRimD05 < 148) regionADefects.push(`titlebar bottom edge (900.5,45.5) b_rim_mask=${tbRimD05} < 148`);
+      if (tbRimD15 < 152) regionADefects.push(`titlebar bottom edge (900.5,44.5) b_rim_mask=${tbRimD15} < 152`);
+      if (tbGpm1 !== 255) regionADefects.push(`titlebar bottom edge (900,45) gpm_1=${tbGpm1} !== 255`);
+      if (tbGpm2 < 200) regionADefects.push(`titlebar bottom edge (900,45) gpm_2=${tbGpm2} < 200`);
+
+      // Concave inner fillet arc (1px inward from rIn=12 arc centered at (269, 58))
+      for (let i = 1; i < 8; i += 1) {
+        const theta = Math.PI + (i / 8) * (Math.PI * 0.5);
+        const fx = armW + rIn + (rIn + 1) * Math.cos(theta);
+        const fy = armH + rIn + (rIn + 1) * Math.sin(theta);
+        const fr = sampleTilesAlpha(byUrl, rimRes.tiles, rimRes.url, W, H, fx, fy);
+        const fg = sampleTilesAlpha(
+          byUrl,
+          gpuOpen.shells[0].postMaskTiles,
+          gpuOpen.shells[0].postMaskUrl,
+          W,
+          H,
+          fx,
+          fy
+        );
+        if (fr < 80) regionADefects.push(`fillet arc[${i}] (${fx.toFixed(1)},${fy.toFixed(1)}) b_rim_mask=${fr} < 80`);
+        if (fg < 200) regionADefects.push(`fillet arc[${i}] (${fx.toFixed(1)},${fy.toFixed(1)}) gpm_1=${fg} < 200`);
+      }
+
+      // Zero postMask leak into Region B notch (x > 265 && y > 55)
+      for (const [nx, ny] of [
+        [266, 56],
+        [269, 58],
+        [280, 70],
+        [400, 120],
+        [900, 500],
+        [1800, 950],
+      ]) {
+        for (let s = 0; s < gpuOpen.shells.length; s += 1) {
+          const na = sampleTilesAlpha(
+            byUrl,
+            gpuOpen.shells[s].postMaskTiles,
+            gpuOpen.shells[s].postMaskUrl,
+            W,
+            H,
+            nx,
+            ny
+          );
+          if (na !== 0) regionADefects.push(`gpm_${s + 1} notch (${nx},${ny}) leaked alpha=${na}`);
+        }
+      }
+
+      // 6. Localized high-res taps on BOTH getGpuRefractionMaps & getRimLensingMaps (<= 2.0 px/texel, NOT full viewport, undiluted guardPad across depth=0)
+      const checkLocalizedInnerTaps = (
+        label: string,
+        taps: ReadonlyArray<{ octant: number; dx: number; dy: number; url: string; qx: number; qy: number; qw: number; qh: number }>,
+        guardPad: number
+      ) => {
+        const tapDump = taps.map((t) => {
+          const f = byUrl.get(t.url);
+          return {
+            oct: t.octant,
+            dx: Number(t.dx.toFixed(1)),
+            dy: Number(t.dy.toFixed(1)),
+            qx: t.qx,
+            qy: t.qy,
+            qw: t.qw,
+            qh: t.qh,
+            cw: f?.width,
+            ch: f?.height,
+          };
+        });
+        if (taps.length !== 3) {
+          regionADefects.push(`${label}: expected exactly 3 localized inner taps, got ${taps.length} ${JSON.stringify(tapDump)}`);
+        }
+        let sawVertWall = false;
+        let sawFillet = false;
+        let sawHorizWall = false;
+        for (const tap of taps) {
+          const f = byUrl.get(tap.url)!;
+          if (!f) {
+            regionADefects.push(`${label} oct${tap.octant}: missing frame`);
+            continue;
+          }
+          if (tap.qw * tap.qh >= W * H * 0.35) {
+            regionADefects.push(`${label} oct${tap.octant}: spans viewport ${JSON.stringify(tapDump)}`);
+          }
+          const isHorizOffset = Math.abs(tap.dx) > 0.5 && Math.abs(tap.dy) < 0.5;
+          const isVertOffset = Math.abs(tap.dy) > 0.5 && Math.abs(tap.dx) < 0.5;
+          const isDiagOffset = Math.abs(tap.dx) > 0.5 && Math.abs(tap.dy) > 0.5;
+
+          if (isHorizOffset) {
+            sawVertWall = true;
+            // Sidebar right edge (+X outward wall): <= 2.0 px/texel across X and extends past x=257 into Region B
+            if (tap.qw / f.width > 2.0) {
+              regionADefects.push(`${label} vertWall oct${tap.octant} density ${(tap.qw / f.width).toFixed(2)} > 2.0: ${JSON.stringify(tapDump)}`);
+            }
+            if (tap.qx + tap.qw <= armW + Math.min(4, guardPad * 0.25)) {
+              regionADefects.push(`${label} vertWall oct${tap.octant} lacks guardPad beyond x=${armW}: ${JSON.stringify(tapDump)}`);
+            }
+            if (sampleTapsMaxAlpha(byUrl, [tap], armW + 2, 500) <= 0) {
+              regionADefects.push(`${label} vertWall oct${tap.octant} zero guardPad overlap at (${armW + 2},500): ${JSON.stringify(tapDump)}`);
+            }
+          } else if (isDiagOffset) {
+            sawFillet = true;
+            if (tap.qw / f.width > 2.0 || tap.qh / f.height > 2.0) {
+              regionADefects.push(`${label} fillet oct${tap.octant} density > 2.0: ${JSON.stringify(tapDump)}`);
+            }
+          } else if (isVertOffset) {
+            sawHorizWall = true;
+            // Titlebar bottom edge (+Y outward wall): <= 2.0 px/texel across Y and extends past y=46 into Region B
+            if (tap.qh / f.height > 2.0) {
+              regionADefects.push(`${label} horizWall oct${tap.octant} density ${(tap.qh / f.height).toFixed(2)} > 2.0: ${JSON.stringify(tapDump)}`);
+            }
+            if (tap.qy + tap.qh <= armH + Math.min(4, guardPad * 0.25)) {
+              regionADefects.push(`${label} horizWall oct${tap.octant} lacks guardPad beyond y=${armH}: ${JSON.stringify(tapDump)}`);
+            }
+            if (sampleTapsMaxAlpha(byUrl, [tap], 900, armH + 2) <= 0) {
+              regionADefects.push(`${label} horizWall oct${tap.octant} zero guardPad overlap at (900,${armH + 2}): ${JSON.stringify(tapDump)}`);
+            }
+          } else {
+            regionADefects.push(`${label} unexpected tap vector oct${tap.octant}: ${JSON.stringify(tapDump)}`);
+          }
+        }
+        if (!sawVertWall || !sawFillet || !sawHorizWall) {
+          regionADefects.push(
+            `${label}: expected [vertWall, fillet, horizWall], got [${sawVertWall},${sawFillet},${sawHorizWall}] ${JSON.stringify(tapDump)}`
+          );
+        }
+      };
+
+      for (let s = 0; s < gpuOpen.shells.length; s += 1) {
+        checkLocalizedInnerTaps(`gpuOpen s${s + 1}`, gpuOpen.shells[s].taps, gpuOpen.guardPad);
+      }
+      checkLocalizedInnerTaps('lensOpen', lensOpen.taps, lensOpen.guardPad);
+
+      // Also attach open-edge Region A L-panel on SoftGlassEngine and verify valid SVG graph with zero duplicate result IDs
+      const regionAFilterEl = document.createElement('div');
+      mockRect(regionAFilterEl, { top: 0, left: 0, width: W, height: H });
+      document.body.appendChild(regionAFilterEl);
+      const hRegionAFilter = engine.attachSurface(regionAFilterEl, {
+        shape: openLShape,
+        params: { cornerRadius: 0, squircleExponent: 2.0 },
+        skipFilterSdfClip: true,
+        viewportCulling: false,
+      });
+      const regionAFilterDom = document.getElementById(hRegionAFilter.getDiagnostics().filterId)!;
+      expect(regionAFilterDom).not.toBeNull();
+      assertValidSvgFilterGraph(regionAFilterDom, 'region-a-open-filter');
+      const seenResultIds = new Set<string>();
+      for (const prim of Array.from(regionAFilterDom.children)) {
+        const resId = prim.getAttribute('result');
+        if (resId) {
+          if (seenResultIds.has(resId)) {
+            regionADefects.push(`region-a <filter> duplicate result="${resId}"`);
+          }
+          seenResultIds.add(resId);
+        }
+      }
+      hRegionAFilter.dispose();
+      regionAFilterEl.remove();
+
+      // Verify inner-boundary 3-tile placement across the other 3 l-panel orientations as well
+      for (const [ori, sx, sy] of [
+        ['top-right', W - armW + 1, 500],
+        ['bottom-left', armW - 1, 500],
+        ['bottom-right', W - armW + 1, 500],
+      ] as const) {
+        const oShape: SoftGlassShape = {
+          kind: 'l-panel',
+          orientation: ori,
+          armWidth: armW,
+          armHeight: armH,
+          innerCornerRadius: rIn,
+          openEdges: { top: true, right: true, bottom: true, left: true },
+        };
+        const oRim = cache.getRimMask({
+          width: W,
+          height: H,
+          cornerRadius: 0,
+          squircleExponent: 2.0,
+          rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+          rimInnerHaloWidth: SOFT_GLASS_BASE_OPTICS.rimInnerHaloWidth,
+          rimDirectionalAngle: SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle,
+          rimDirectionalBias: 0,
+          shape: oShape,
+        });
+        const aVert = sampleTilesAlpha(byUrl, oRim.tiles, oRim.url, W, H, sx, sy);
+        const hY = ori.startsWith('top') ? armH - 1 : H - armH + 1;
+        const aHoriz = sampleTilesAlpha(byUrl, oRim.tiles, oRim.url, W, H, 900, hY);
+        if (aVert < 100 || aHoriz < 100) {
+          const d = (oRim.tiles ?? []).map((t) => ({ x: t.x, y: t.y, w: t.width, h: t.height }));
+          regionADefects.push(
+            `l-panel ${ori}: vert(${sx},${sy})=${aVert}, horiz(900,${hY})=${aHoriz} tiles=${JSON.stringify(d)}`
+          );
+        }
+      }
+
+      // Collapsed topbar emits ONLY 1 vertical (+Y bottom edge) tap and strict 0 on top/left/right outer edges
+      for (const shell of gpuCollapsed.shells) {
+        expect(shell.taps).toHaveLength(1);
+        expect(Math.abs(shell.taps[0].dx)).toBeLessThan(0.5);
+        expect(Math.abs(shell.taps[0].dy)).toBeCloseTo(shell.shiftPx, 1);
+      }
+
+      // 7. Cache & filter-pool isolation between closed vs open-edge shapes of identical dimensions
+      expect(serializeShapeKey(closedTopbarShape)).not.toBe(serializeShapeKey(collapsedTopbarShape));
+      expect(serializeShapeKey(closedLShape)).not.toBe(serializeShapeKey(openLShape));
+
+      const rimClosedTop = cache.getRimMask({
+        width: W,
+        height: armH,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+        rimInnerHaloWidth: SOFT_GLASS_BASE_OPTICS.rimInnerHaloWidth,
+        rimDirectionalAngle: SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle,
+        rimDirectionalBias: SOFT_GLASS_BASE_OPTICS.rimDirectionalBias,
+        shape: closedTopbarShape,
+      });
+      const rimOpenTop = cache.getRimMask({
+        width: W,
+        height: armH,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        rimWidth: SOFT_GLASS_BASE_OPTICS.rimWidth,
+        rimInnerHaloWidth: SOFT_GLASS_BASE_OPTICS.rimInnerHaloWidth,
+        rimDirectionalAngle: SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle,
+        rimDirectionalBias: SOFT_GLASS_BASE_OPTICS.rimDirectionalBias,
+        shape: collapsedTopbarShape,
+      });
+      expect(rimOpenTop.cacheHit).toBe(false);
+      expect(rimOpenTop.url).not.toBe(rimClosedTop.url);
+      // Closed topbar has strong top edge; open topbar has strictly 0 top edge!
+      expect(sampleTilesAlpha(byUrl, rimClosedTop.tiles, rimClosedTop.url, W, armH, 900, 1)).toBeGreaterThanOrEqual(
+        100
+      );
+      expect(sampleTilesAlpha(byUrl, rimOpenTop.tiles, rimOpenTop.url, W, armH, 900, 1)).toBe(0);
+
+      // Filter-pool isolation on SoftGlassEngine for identical dimensions (closed vs open)
+      const closedEl = document.createElement('div');
+      const openEl = document.createElement('div');
+      mockRect(closedEl, { top: 0, left: 0, width: W, height: armH });
+      mockRect(openEl, { top: 60, left: 0, width: W, height: armH });
+      document.body.append(closedEl, openEl);
+      const hClosed = engine.attachSurface(closedEl, {
+        shape: closedTopbarShape,
+        params: { cornerRadius: 0, squircleExponent: 2.0 },
+        viewportCulling: false,
+      });
+      const hOpen = engine.attachSurface(openEl, {
+        shape: collapsedTopbarShape,
+        params: { cornerRadius: 0, squircleExponent: 2.0 },
+        viewportCulling: false,
+      });
+      expect(hClosed.getDiagnostics().filterId).not.toBe(hOpen.getDiagnostics().filterId);
+
+      // PointLight normal buffer LRU isolation between closed vs open-edge of identical dims
+      const nbClosed = getPointLightNormalBuffer({
+        width: W,
+        height: armH,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        bevelWidth: SOFT_GLASS_BASE_OPTICS.bevelWidth,
+        shape: closedTopbarShape,
+      });
+      const nbOpen = getPointLightNormalBuffer({
+        width: W,
+        height: armH,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        bevelWidth: SOFT_GLASS_BASE_OPTICS.bevelWidth,
+        shape: collapsedTopbarShape,
+      });
+      expect(nbOpen).not.toBe(nbClosed);
+      const midTopIdx = (0 * nbClosed.width + Math.floor(nbClosed.width / 2)) * 4;
+      expect(nbClosed.data[midTopIdx + 2], 'closed top bevel > 0').toBeGreaterThan(0);
+      expect(nbOpen.data[midTopIdx + 2], 'open top bevel === 0').toBe(0);
+
+      // 8. All 37 SOFT_GLASS_BASE_OPTICS params untouched & frozen
+      expect(Object.keys(SOFT_GLASS_BASE_OPTICS)).toHaveLength(37);
+      expect(Object.isFrozen(SOFT_GLASS_BASE_OPTICS)).toBe(true);
+      expect(SOFT_GLASS_BASE_OPTICS.rimDirectionalAngle).toBe(145);
+      expect(SOFT_GLASS_BASE_OPTICS.rimDirectionalBias).toBe(1);
+      expect(SOFT_GLASS_BASE_OPTICS.bevelWidth).toBe(24);
+      expect(SOFT_GLASS_BASE_OPTICS.rimWidth).toBe(2.02);
+
+      // 9. Malformed / degenerate openEdges inputs degrade safely with 0 throws & 0 getImageData calls
+      const degenerateShapes: Array<{ name: string; w: number; h: number; shape: SoftGlassShape }> = [
+        {
+          name: 'rect-all-4-open',
+          w: 400,
+          h: 200,
+          shape: { kind: 'rect', openEdges: { top: true, right: true, bottom: true, left: true } },
+        },
+        {
+          name: 'rect-nan-dims-open',
+          w: Number.NaN,
+          h: -50,
+          shape: { kind: 'rect', openEdges: { top: true, right: true, left: true } },
+        },
+        {
+          name: 'lpanel-zero-arms-open',
+          w: 800,
+          h: 600,
+          shape: {
+            kind: 'l-panel',
+            orientation: 'top-left',
+            armWidth: 0,
+            armHeight: 0,
+            innerCornerRadius: 12,
+            openEdges: { top: true, right: true, bottom: true, left: true },
+          },
+        },
+        {
+          name: 'lpanel-nan-arms-open',
+          w: 800,
+          h: 600,
+          shape: {
+            kind: 'l-panel',
+            orientation: 'bottom-right',
+            armWidth: Number.NaN,
+            armHeight: -20,
+            innerCornerRadius: Number.POSITIVE_INFINITY,
+            openEdges: { top: true, right: true, bottom: true, left: true },
+          },
+        },
+      ];
+
+      for (const deg of degenerateShapes) {
+        const sdf = evaluateShapeSdf(10, 10, deg.w, deg.h, 0, 2.0, deg.shape);
+        expect(Number.isFinite(sdf.distance), `${deg.name} sdf.distance finite`).toBe(true);
+        expect(Number.isFinite(sdf.nx) && Number.isFinite(sdf.ny), `${deg.name} normal finite`).toBe(
+          true
+        );
+        expect(Number.isFinite(computeMinBarThickness(deg.w, deg.h, deg.shape))).toBe(true);
+        expect(
+          Number.isFinite(
+            computeMaxSafeRefractionScale(
+              deg.w,
+              deg.h,
+              SOFT_GLASS_BASE_OPTICS.refractionStrength,
+              SOFT_GLASS_BASE_OPTICS.chromaticDispersion,
+              deg.shape
+            )
+          )
+        ).toBe(true);
+        expect(() =>
+          cache.getRimMask({
+            width: deg.w,
+            height: deg.h,
+            cornerRadius: 0,
+            squircleExponent: 2.0,
+            rimWidth: 2.02,
+            rimInnerHaloWidth: 3.0,
+            rimDirectionalAngle: 145,
+            rimDirectionalBias: 1,
+            shape: deg.shape,
+          })
+        ).not.toThrow();
+        expect(() =>
+          cache.getGpuRefractionMaps({
+            width: deg.w,
+            height: deg.h,
+            guardPad: 24,
+            cornerRadius: 0,
+            squircleExponent: 2.0,
+            bevelWidth: 24,
+            effectiveScale: 100,
+            chromaticDispersion: 4.5,
+            shape: deg.shape,
+          })
+        ).not.toThrow();
+        expect(() =>
+          cache.getRimLensingMaps({
+            width: deg.w,
+            height: deg.h,
+            cornerRadius: 0,
+            squircleExponent: 2.0,
+            rimInwardShift: 125,
+            rimLensingBlur: 32,
+            shape: deg.shape,
+          })
+        ).not.toThrow();
+
+        const el = document.createElement('div');
+        mockRect(el, { top: 0, left: 0, width: deg.w, height: deg.h });
+        document.body.appendChild(el);
+        expect(() => {
+          const h = engine.attachSurface(el, {
+            shape: deg.shape,
+            params: { cornerRadius: 0, squircleExponent: 2.0 },
+            skipFilterSdfClip: true,
+            viewportCulling: false,
+          });
+          const f = document.getElementById(h.getDiagnostics().filterId);
+          if (f) assertValidSvgFilterGraph(f, deg.name);
+        }).not.toThrow();
+      }
+
+      // All-4-open rect must yield 0 alpha along all 4 edges
+      const allOpenRim = cache.getRimMask({
+        width: 400,
+        height: 200,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        rimWidth: 2.02,
+        rimInnerHaloWidth: 3.0,
+        rimDirectionalAngle: 145,
+        rimDirectionalBias: 1,
+        shape: { kind: 'rect', openEdges: { top: true, right: true, bottom: true, left: true } },
+      });
+      for (const [ex, ey] of [
+        [200, 1],
+        [200, 199],
+        [1, 100],
+        [399, 100],
+      ]) {
+        expect(sampleTilesAlpha(byUrl, allOpenRim.tiles, allOpenRim.url, 400, 200, ex, ey)).toBe(0);
+      }
+
+      expect(recorder.getImageDataCalls()).toBe(0);
+      expect(
+        regionADefects,
+        'Region A open-edge L-panel must have zero inner-boundary tile/pixel/tap defects'
+      ).toEqual([]);
+    } finally {
+      engine.dispose();
+      cache.dispose();
       recorder.restore();
     }
   });

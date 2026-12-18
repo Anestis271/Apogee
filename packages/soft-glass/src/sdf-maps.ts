@@ -106,12 +106,35 @@ export interface GpuOctantTapResult {
   qh: number;
 }
 
+export interface ResolvedOpenEdges {
+  top: boolean;
+  right: boolean;
+  bottom: boolean;
+  left: boolean;
+  any: boolean;
+  allOuter: boolean;
+}
+
+export interface SdfMaskTileResult {
+  url: string;
+  /** Tile origin X in quantized (qW x qH) logical space */
+  x: number;
+  /** Tile origin Y in quantized (qW x qH) logical space */
+  y: number;
+  /** Tile width in quantized (qW x qH) logical space */
+  width: number;
+  /** Tile height in quantized (qW x qH) logical space */
+  height: number;
+}
+
 export interface GpuRefractionShellResult {
   shiftPx: number;
   /** Tight-cropped alpha-direct octant tap PNGs (RGB=255, weight in Alpha) in ascending octant order 0..7 */
   taps: GpuOctantTapResult[];
   /** Alpha-direct post-blur bevel isolation mask for this shell over (0, 0, width, height) */
   postMaskUrl: string;
+  /** Optional disjoint 1:1 edge tiles (combined additively via arithmetic k2=1,k3=1) when decomposed. */
+  postMaskTiles?: SdfMaskTileResult[];
 }
 
 export interface GpuRefractionLookupResult {
@@ -178,6 +201,8 @@ export interface PointLightNormalBuffer {
 
 export interface SdfCacheLookupResult {
   url: string;
+  /** Optional disjoint 1:1 edge tiles (combined additively via arithmetic k2=1,k3=1) when decomposed. */
+  tiles?: SdfMaskTileResult[];
   cacheHit: boolean;
 }
 
@@ -257,9 +282,32 @@ function computeCornerInset(cornerSpan: number, squircleExponent: number): numbe
   return cornerSpan * (1 - Math.pow(2, -1 / n));
 }
 
+export function resolveOpenEdges(shape?: SoftGlassShape): ResolvedOpenEdges {
+  const oe =
+    shape && (shape.kind === 'rect' || shape.kind === 'l-panel')
+      ? shape.openEdges
+      : undefined;
+  const top = Boolean(oe?.top);
+  const right = Boolean(oe?.right);
+  const bottom = Boolean(oe?.bottom);
+  const left = Boolean(oe?.left);
+  return {
+    top,
+    right,
+    bottom,
+    left,
+    any: top || right || bottom || left,
+    allOuter: top && right && bottom && left,
+  };
+}
+
 export function serializeShapeKey(shape?: SoftGlassShape): string {
+  const oe = resolveOpenEdges(shape);
+  const oeSuffix = oe.any
+    ? `:oe${oe.top ? 1 : 0}${oe.right ? 1 : 0}${oe.bottom ? 1 : 0}${oe.left ? 1 : 0}`
+    : '';
   if (!shape || shape.kind === 'rect') {
-    return 'rect';
+    return `rect${oeSuffix}`;
   }
   if (shape.kind === 'hollow-rect') {
     const ins =
@@ -276,7 +324,7 @@ export function serializeShapeKey(shape?: SoftGlassShape): string {
     shape.innerCornerRadius !== undefined
       ? roundKey(shape.innerCornerRadius, 1)
       : 'auto';
-  return `l:${shape.orientation}:aw${roundKey(shape.armWidth, 2)}:ah${roundKey(shape.armHeight, 2)}:ir${ir}`;
+  return `l:${shape.orientation}:aw${roundKey(shape.armWidth, 2)}:ah${roundKey(shape.armHeight, 2)}:ir${ir}${oeSuffix}`;
 }
 
 export function serializeExcludeRectsKey(
@@ -447,8 +495,15 @@ export function computeMinBarThickness(
 ): number {
   const width = sanitizeDim(rawWidth);
   const height = sanitizeDim(rawHeight);
+  const oe = resolveOpenEdges(shape);
   let minBar = Math.min(width, height);
-  if (shape && shape.kind === 'hollow-rect') {
+  if (!shape || shape.kind === 'rect') {
+    if (oe.any) {
+      const effW = oe.left && oe.right ? width * 4 : oe.left || oe.right ? width * 2 : width;
+      const effH = oe.top && oe.bottom ? height * 4 : oe.top || oe.bottom ? height * 2 : height;
+      minBar = Math.min(effW, effH);
+    }
+  } else if (shape.kind === 'hollow-rect') {
     const g = resolveHollowGeometry(
       width,
       height,
@@ -457,7 +512,7 @@ export function computeMinBarThickness(
       shape.innerCornerRadius
     );
     minBar = Math.min(g.top, g.right, g.bottom, g.left, width, height);
-  } else if (shape && shape.kind === 'l-panel') {
+  } else if (shape.kind === 'l-panel') {
     const g = resolveLPanelGeometry(
       width,
       height,
@@ -468,7 +523,13 @@ export function computeMinBarThickness(
       shape.armHeight,
       shape.innerCornerRadius
     );
-    minBar = Math.min(g.armW, g.armH, width, height);
+    const openBackX = g.flipX ? oe.right : oe.left;
+    const openBackY = g.flipY ? oe.top : oe.bottom;
+    const effArmW = openBackX ? g.armW * 2 : g.armW;
+    const effArmH = openBackY ? g.armH * 2 : g.armH;
+    const effW = oe.left && oe.right ? width * 4 : width;
+    const effH = oe.top && oe.bottom ? height * 4 : height;
+    minBar = Math.min(effArmW, effArmH, effW, effH);
   }
   return Math.max(1, minBar);
 }
@@ -484,21 +545,24 @@ export function computeEffectiveRimLensing(
   const height = sanitizeDim(rawHeight);
   const safeShift = sanitizeNonNeg(rimInwardShift);
   const safeBlur = sanitizeNonNeg(rimLensingBlur, 2);
-  const isSimpleRect = !shape || shape.kind === 'rect';
+  const oe = resolveOpenEdges(shape);
+  const isClosedRect = (!shape || shape.kind === 'rect') && !oe.any;
   const minDim = Math.max(1, Math.min(width, height));
   const minBar = computeMinBarThickness(width, height, shape);
-  const effectiveShift = Math.min(
-    safeShift,
-    isSimpleRect ? 0.34 * minDim : Math.min(0.34 * minDim, 0.52 * minBar)
-  );
+  const effectiveShift = isClosedRect
+    ? Math.min(safeShift, 0.34 * minDim)
+    : oe.any
+      ? Math.min(safeShift, 0.52 * minBar)
+      : Math.min(safeShift, Math.min(0.34 * minDim, 0.52 * minBar));
   const effectiveLensBlur = Math.min(
     Math.max(2, safeBlur),
     Math.max(4, 0.45 * minBar)
   );
-  const wedgeInwardLimit = Math.min(
-    76,
-    isSimpleRect ? 0.46 * minDim : Math.min(0.46 * minDim, 0.42 * minBar)
-  );
+  const wedgeInwardLimit = isClosedRect
+    ? Math.min(76, 0.46 * minDim)
+    : oe.any
+      ? Math.min(76, 0.42 * minBar)
+      : Math.min(76, Math.min(0.46 * minDim, 0.42 * minBar));
   const padRimLens = Math.ceil(effectiveLensBlur * 1.8 + 4);
   return {
     effectiveShift,
@@ -550,7 +614,8 @@ export function computeMaxSafeRefractionScale(
     return 0;
   }
 
-  if (!shape || shape.kind === 'rect') {
+  const oe = resolveOpenEdges(shape);
+  if ((!shape || shape.kind === 'rect') && !oe.any) {
     const minBar = Math.min(width, height);
     return Math.min(raw, Math.max(0, minBar * 0.92));
   }
@@ -565,7 +630,7 @@ export function computeMaxSafeRefractionScale(
 /**
  * Per-pixel anti-hole-bleed ray clamp for non-convex CSG shapes (`hollow-rect`, `l-panel`):
  * ensures both the refracted sample point and its midpoint remain strictly inside solid
- * frosted glass (`distance <= -1.8`) and `[2, width-2] x [2, height-2]` so inner bevel
+ * frosted glass (`distance <= -1.8`) and closed outer bounds so inner bevel
  * rays never cross into the unblurred central hole or open L-notch.
  */
 function clampRefractionWeightToGlass(
@@ -585,6 +650,7 @@ function clampRefractionWeightToGlass(
     return rawWeight;
   }
 
+  const oe = resolveOpenEdges(shape);
   const minX = 2;
   const maxX = Math.max(minX, width - 2);
   const minY = 2;
@@ -594,7 +660,12 @@ function clampRefractionWeightToGlass(
     const shift = w * maxTestShiftPx;
     const sx = x - nx * shift;
     const sy = y - ny * shift;
-    if (sx < minX || sx > maxX || sy < minY || sy > maxY) {
+    if (
+      (!oe.left && sx < minX) ||
+      (!oe.right && sx > maxX) ||
+      (!oe.top && sy < minY) ||
+      (!oe.bottom && sy > maxY)
+    ) {
       return false;
     }
     const endSdf = evaluateShapeSdf(
@@ -813,11 +884,92 @@ function blendInteriorIntersectionSdf(
   return b.distance >= a.distance ? b : a;
 }
 
+function evaluateOpenRectSdf(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  cornerSpan: number,
+  squircleExponent: number,
+  oe: ResolvedOpenEdges
+): SdfEvalResult {
+  if (!oe.any) {
+    return evaluateSquircleSdf(x, y, width, height, cornerSpan, squircleExponent);
+  }
+  const OPEN_DIST = -1e6;
+  const dLeft = oe.left ? OPEN_DIST : -x;
+  const dRight = oe.right ? OPEN_DIST : x - width;
+  const dTop = oe.top ? OPEN_DIST : -y;
+  const dBottom = oe.bottom ? OPEN_DIST : y - height;
+
+  const dx = dRight >= dLeft ? dRight : dLeft;
+  const sx = dRight >= dLeft ? 1 : -1;
+  const dy = dBottom >= dTop ? dBottom : dTop;
+  const sy = dBottom >= dTop ? 1 : -1;
+
+  if (cornerSpan <= 0.25) {
+    if (dx > 0 && dy > 0) {
+      const len = Math.hypot(dx, dy);
+      return {
+        distance: len,
+        nx: sx * (dx / len),
+        ny: sy * (dy / len),
+      };
+    }
+    if (dx > dy) {
+      return { distance: dx, nx: sx, ny: 0 };
+    }
+    return { distance: dy, nx: 0, ny: sy };
+  }
+
+  const qx = dx + cornerSpan;
+  const qy = dy + cornerSpan;
+  if (qx > 0 && qy > 0) {
+    const n = clamp(squircleExponent, 2, 8);
+    if (n <= 2.001) {
+      const len = Math.hypot(qx, qy);
+      const invLen = len > 1e-6 ? 1 / len : 0;
+      return {
+        distance: len - cornerSpan,
+        nx: sx * qx * invLen,
+        ny: sy * qy * invLen,
+      };
+    }
+    const qMax = Math.max(qx, qy);
+    if (qMax <= 1e-6) {
+      return {
+        distance: -cornerSpan,
+        nx: sx * Math.SQRT1_2,
+        ny: sy * Math.SQRT1_2,
+      };
+    }
+    const u = qx / qMax;
+    const v = qy / qMax;
+    const sum = Math.pow(u, n) + Math.pow(v, n);
+    const lp = qMax * Math.pow(sum, 1 / n);
+    const gx = Math.pow(qx / lp, n - 1);
+    const gy = Math.pow(qy / lp, n - 1);
+    const gradLen = Math.hypot(gx, gy);
+    const invGrad = gradLen > 1e-6 ? 1 / gradLen : 1;
+    return {
+      distance: (lp - cornerSpan) * invGrad,
+      nx: sx * gx * invGrad,
+      ny: sy * gy * invGrad,
+    };
+  }
+
+  if (dx > dy) {
+    return { distance: dx, nx: sx, ny: 0 };
+  }
+  return { distance: dy, nx: 0, ny: sy };
+}
+
 /**
  * Evaluates exact CSG Euclidean-normalized SDF and outward unit normal for:
- * - `rect`: continuous G2 squircle (bit-identical to `evaluateSquircleSdf`)
+ * - `rect`: continuous G2 squircle (with optional `openEdges` half-space suppression)
  * - `hollow-rect` ("回"): outer squircle minus inner squircle hole (4 x 270-deg reflex corners)
  * - `l-panel`: vertical + horizontal arms with G2 270-deg concave inner reflex superellipse fillet
+ *   (with optional `openEdges` so window-flush outer edges carry zero bevel/rim/light optics)
  */
 export function evaluateShapeSdf(
   x: number,
@@ -828,6 +980,7 @@ export function evaluateShapeSdf(
   squircleExponent: number,
   shape?: SoftGlassShape
 ): SdfEvalResult {
+  const oe = resolveOpenEdges(shape);
   if (!shape || shape.kind === 'rect') {
     const span = computeSquircleCornerSpan(
       width,
@@ -835,7 +988,7 @@ export function evaluateShapeSdf(
       cornerRadius,
       squircleExponent
     );
-    return evaluateSquircleSdf(x, y, width, height, span, squircleExponent);
+    return evaluateOpenRectSdf(x, y, width, height, span, squircleExponent, oe);
   }
 
   if (shape.kind === 'hollow-rect') {
@@ -898,10 +1051,89 @@ export function evaluateShapeSdf(
   const cu = g.armW + rIn;
   const cv = g.notchH - rIn;
 
+  const evalFilletDomain = (): SdfEvalResult => {
+    const du = Math.max(0, cu - u);
+    const dv = Math.max(0, v - cv);
+    if (n <= 2.001) {
+      const len = Math.hypot(du, dv);
+      if (len <= 1e-6) {
+        return {
+          distance: rIn,
+          nx: Math.SQRT1_2,
+          ny: -Math.SQRT1_2,
+        };
+      }
+      return {
+        distance: rIn - len,
+        nx: du / len,
+        ny: -dv / len,
+      };
+    }
+    const sum = Math.pow(du, n) + Math.pow(dv, n);
+    const lp = Math.pow(sum, 1 / n);
+    if (lp <= 1e-6) {
+      return {
+        distance: rIn,
+        nx: Math.SQRT1_2,
+        ny: -Math.SQRT1_2,
+      };
+    }
+    const gx = Math.pow(du / lp, n - 1);
+    const gy = -Math.pow(dv / lp, n - 1);
+    const gradLen = Math.hypot(gx, gy);
+    const invGrad = gradLen > 1e-6 ? 1 / gradLen : 1;
+    return {
+      distance: (rIn - lp) * invGrad,
+      nx: gx * invGrad,
+      ny: gy * invGrad,
+    };
+  };
+
   let canonical: SdfEvalResult;
 
-  if (rIn > 0.25 && u <= cu && v >= cv) {
-    // Concave 270-deg inner reflex fillet domain:
+  if (oe.any) {
+    // Exact C1-continuous interior L-notch + concave fillet SDF (canonical bottom-left:
+    // vertical inner wall u = armW with normal (+1, 0), horizontal inner wall v = notchH with normal (0, -1))
+    let dInner: SdfEvalResult;
+    if (rIn > 0.25 && u <= cu && v >= cv) {
+      dInner = evalFilletDomain();
+    } else if (u > cu && v >= cv) {
+      dInner = { distance: g.notchH - v, nx: 0, ny: -1 };
+    } else if (u <= cu && v < cv) {
+      dInner = { distance: u - g.armW, nx: 1, ny: 0 };
+    } else {
+      const duWall = u - g.armW;
+      const dvWall = g.notchH - v;
+      dInner =
+        duWall <= dvWall
+          ? { distance: duWall, nx: 1, ny: 0 }
+          : { distance: dvWall, nx: 0, ny: -1 };
+    }
+
+    if (oe.allOuter) {
+      canonical = dInner;
+    } else {
+      const cOe: ResolvedOpenEdges = {
+        top: g.flipY ? oe.bottom : oe.top,
+        right: g.flipX ? oe.left : oe.right,
+        bottom: g.flipY ? oe.top : oe.bottom,
+        left: g.flipX ? oe.right : oe.left,
+        any: true,
+        allOuter: false,
+      };
+      const dOuter = evaluateOpenRectSdf(
+        u,
+        v,
+        width,
+        height,
+        g.armCornerSpan,
+        n,
+        cOe
+      );
+      canonical = blendInteriorIntersectionSdf(dOuter, dInner);
+    }
+  } else if (rIn > 0.25 && u <= cu && v >= cv) {
+    // Concave 270-deg inner reflex fillet domain (closed L-panel):
     // Bounded on left/bottom by outer L corner (0, H) and on top-right by concave superellipse arc
     const dOuterLB = evaluateSquircleSdf(
       u,
@@ -911,49 +1143,7 @@ export function evaluateShapeSdf(
       g.armCornerSpan,
       n
     );
-
-    const du = Math.max(0, cu - u);
-    const dv = Math.max(0, v - cv);
-    let dFillet: SdfEvalResult;
-
-    if (n <= 2.001) {
-      const len = Math.hypot(du, dv);
-      if (len <= 1e-6) {
-        dFillet = {
-          distance: rIn,
-          nx: Math.SQRT1_2,
-          ny: -Math.SQRT1_2,
-        };
-      } else {
-        dFillet = {
-          distance: rIn - len,
-          nx: du / len,
-          ny: -dv / len,
-        };
-      }
-    } else {
-      const sum = Math.pow(du, n) + Math.pow(dv, n);
-      const lp = Math.pow(sum, 1 / n);
-      if (lp <= 1e-6) {
-        dFillet = {
-          distance: rIn,
-          nx: Math.SQRT1_2,
-          ny: -Math.SQRT1_2,
-        };
-      } else {
-        const gx = Math.pow(du / lp, n - 1);
-        const gy = -Math.pow(dv / lp, n - 1);
-        const gradLen = Math.hypot(gx, gy);
-        const invGrad = gradLen > 1e-6 ? 1 / gradLen : 1;
-        dFillet = {
-          distance: (rIn - lp) * invGrad,
-          nx: gx * invGrad,
-          ny: gy * invGrad,
-        };
-      }
-    }
-
-    canonical = blendInteriorIntersectionSdf(dOuterLB, dFillet);
+    canonical = blendInteriorIntersectionSdf(dOuterLB, evalFilletDomain());
   } else {
     // Union of left vertical arm [0..armW, 0..H] and bottom horizontal arm [0..W, notchH..H]
     const dVert = evaluateSquircleSdf(u, v, g.armW, height, g.armCornerSpan, n);
@@ -1387,7 +1577,8 @@ function renderDisplacementCanvas(
     return canvas;
   }
 
-  const isSimpleRect = !params.shape || params.shape.kind === 'rect';
+  const oe = resolveOpenEdges(params.shape);
+  const isSimpleRect = (!params.shape || params.shape.kind === 'rect') && !oe.any;
   const cornerSpan = computeSquircleCornerSpan(
     params.width,
     params.height,
@@ -1630,7 +1821,8 @@ function buildCroppedOctantTapCanvases(
   doc: Document,
   mapW: number,
   mapH: number,
-  guardPad: number,
+  originX: number,
+  originY: number,
   invScaleX: number,
   invScaleY: number,
   shellPx: number,
@@ -1688,11 +1880,589 @@ function buildCroppedOctantTapCanvases(
       canvas,
       dx: -OCTANT_COS[k] * shellPx,
       dy: -OCTANT_SIN[k] * shellPx,
-      qx: -guardPad + cPx0 * invScaleX,
-      qy: -guardPad + cPy0 * invScaleY,
+      qx: originX + cPx0 * invScaleX,
+      qy: originY + cPy0 * invScaleY,
       qw: subW * invScaleX,
       qh: subH * invScaleY,
     });
+  }
+
+  return taps;
+}
+
+interface BuiltMaskTile {
+  canvas: HTMLCanvasElement;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface PlannedMaskTile {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  mapW: number;
+  mapH: number;
+}
+
+function planDisjointMaskTiles(
+  width: number,
+  height: number,
+  cornerSpan: number,
+  activeDepth: number,
+  outPad: number,
+  maxDim: number,
+  shape: SoftGlassShape | undefined,
+  squircleExponent: number
+): PlannedMaskTile[] {
+  const oe = resolveOpenEdges(shape);
+
+  // 1. Open-outer-edge L-panel (e.g. Region A): 3 strictly disjoint 1:1 tiles along the interior boundary
+  if (shape && shape.kind === 'l-panel' && oe.allOuter) {
+    const g = resolveLPanelGeometry(
+      width,
+      height,
+      0,
+      squircleExponent,
+      shape.orientation,
+      shape.armWidth,
+      shape.armHeight,
+      shape.innerCornerRadius
+    );
+    const armX = g.flipX ? width - g.armW : g.armW;
+    // Canonical l-panel is 'bottom-left' (horizontal arm at bottom y=height-armH..height).
+    // flipY=true ('top-left' / 'top-right') places horizontal arm at top y=0..armH (inner edge at y=armH).
+    const armY = g.flipY ? g.armH : height - g.armH;
+    const rIn = g.innerFilletSpan;
+    const inSpan = Math.ceil(Math.max(2, activeDepth) + 2);
+    const oPad = Math.ceil(Math.max(1, outPad) + 1);
+
+    const filletX0 = g.flipX
+      ? Math.max(0, Math.floor(armX - Math.max(rIn, oPad)))
+      : Math.max(0, Math.floor(armX - inSpan));
+    const filletX1 = g.flipX
+      ? Math.min(width, Math.ceil(armX + inSpan))
+      : Math.min(width, Math.ceil(armX + Math.max(rIn, oPad)));
+    const vertX0 = g.flipX
+      ? Math.max(0, Math.floor(armX - oPad))
+      : filletX0;
+    const vertX1 = g.flipX
+      ? filletX1
+      : Math.min(width, Math.ceil(armX + oPad));
+
+    const filletY0 = g.flipY
+      ? Math.max(0, Math.floor(armY - inSpan))
+      : Math.max(0, Math.floor(armY - Math.max(rIn, oPad)));
+    const filletY1 = g.flipY
+      ? Math.min(height, Math.ceil(armY + Math.max(rIn, oPad)))
+      : Math.min(height, Math.ceil(armY + inSpan));
+    const horizY0 = g.flipY
+      ? filletY0
+      : Math.max(0, Math.floor(armY - oPad));
+    const horizY1 = g.flipY
+      ? Math.min(height, Math.ceil(armY + oPad))
+      : filletY1;
+
+    const tiles: PlannedMaskTile[] = [];
+    const fw = filletX1 - filletX0;
+    const fh = filletY1 - filletY0;
+    if (fw >= 0.5 && fh >= 0.5) {
+      const dims = clampPerAxisMapDims(fw, fh, maxDim);
+      tiles.push({ x: filletX0, y: filletY0, width: fw, height: fh, mapW: dims.mapW, mapH: dims.mapH });
+    }
+
+    const hx0 = g.flipX ? 0 : filletX1;
+    const hx1 = g.flipX ? filletX0 : width;
+    const hw = hx1 - hx0;
+    const hh = horizY1 - horizY0;
+    if (hw >= 0.5 && hh >= 0.5) {
+      tiles.push({
+        x: hx0,
+        y: horizY0,
+        width: hw,
+        height: hh,
+        mapW: 2,
+        mapH: Math.max(2, Math.min(maxDim, Math.ceil(hh))),
+      });
+    }
+
+    const vy0 = g.flipY ? filletY1 : 0;
+    const vy1 = g.flipY ? height : filletY0;
+    const vw = vertX1 - vertX0;
+    const vh = vy1 - vy0;
+    if (vw >= 0.5 && vh >= 0.5) {
+      tiles.push({
+        x: vertX0,
+        y: vy0,
+        width: vw,
+        height: vh,
+        mapW: Math.max(2, Math.min(maxDim, Math.ceil(vw))),
+        mapH: 2,
+      });
+    }
+
+    if (tiles.length > 0) {
+      return tiles;
+    }
+  }
+
+  // 2. Rect: 1:1 constant-axis strip when open on both ends, 3-tile cap+strip+cap when wide/tall,
+  //    or 8-tile 1:1 perimeter ring when both axes exceed maxDim (e.g. 340x800 Console / Overview)
+  if (!shape || shape.kind === 'rect') {
+    if (oe.left && oe.right && height <= maxDim) {
+      return [
+        {
+          x: 0,
+          y: 0,
+          width,
+          height,
+          mapW: 2,
+          mapH: Math.max(2, Math.min(maxDim, Math.ceil(height))),
+        },
+      ];
+    }
+    if (oe.top && oe.bottom && width <= maxDim) {
+      return [
+        {
+          x: 0,
+          y: 0,
+          width,
+          height,
+          mapW: Math.max(2, Math.min(maxDim, Math.ceil(width))),
+          mapH: 2,
+        },
+      ];
+    }
+
+    const capSpan = Math.max(4, Math.ceil(cornerSpan + Math.max(2, activeDepth) + 2));
+    if (width > maxDim && height <= maxDim) {
+      const leftCapW = oe.left ? 0 : Math.min(maxDim, Math.floor(width * 0.5), capSpan);
+      const rightCapW = oe.right ? 0 : Math.min(maxDim, Math.floor(width * 0.5), capSpan);
+      const midW = width - leftCapW - rightCapW;
+      if (midW >= 2) {
+        const mapH = Math.max(2, Math.min(maxDim, Math.ceil(height)));
+        const tiles: PlannedMaskTile[] = [];
+        if (leftCapW >= 2) {
+          tiles.push({ x: 0, y: 0, width: leftCapW, height, mapW: leftCapW, mapH });
+        }
+        tiles.push({ x: leftCapW, y: 0, width: midW, height, mapW: 2, mapH });
+        if (rightCapW >= 2) {
+          tiles.push({
+            x: width - rightCapW,
+            y: 0,
+            width: rightCapW,
+            height,
+            mapW: rightCapW,
+            mapH,
+          });
+        }
+        return tiles;
+      }
+    }
+
+    if (height > maxDim && width <= maxDim) {
+      const topCapH = oe.top ? 0 : Math.min(maxDim, Math.floor(height * 0.5), capSpan);
+      const botCapH = oe.bottom ? 0 : Math.min(maxDim, Math.floor(height * 0.5), capSpan);
+      const midH = height - topCapH - botCapH;
+      if (midH >= 2) {
+        const mapW = Math.max(2, Math.min(maxDim, Math.ceil(width)));
+        const tiles: PlannedMaskTile[] = [];
+        if (topCapH >= 2) {
+          tiles.push({ x: 0, y: 0, width, height: topCapH, mapW, mapH: topCapH });
+        }
+        tiles.push({ x: 0, y: topCapH, width, height: midH, mapW, mapH: 2 });
+        if (botCapH >= 2) {
+          tiles.push({
+            x: 0,
+            y: height - botCapH,
+            width,
+            height: botCapH,
+            mapW,
+            mapH: botCapH,
+          });
+        }
+        return tiles;
+      }
+    }
+
+    if (width > maxDim && height > maxDim) {
+      const leftCapW = oe.left ? 0 : Math.min(maxDim, Math.floor(width * 0.5), capSpan);
+      const rightCapW = oe.right ? 0 : Math.min(maxDim, Math.floor(width * 0.5), capSpan);
+      const topCapH = oe.top ? 0 : Math.min(maxDim, Math.floor(height * 0.5), capSpan);
+      const botCapH = oe.bottom ? 0 : Math.min(maxDim, Math.floor(height * 0.5), capSpan);
+      const midW = width - leftCapW - rightCapW;
+      const midH = height - topCapH - botCapH;
+      const bandDepth = Math.max(4, Math.min(maxDim, Math.ceil(Math.max(2, activeDepth) + 2)));
+      if (midW >= 2 && midH >= 2) {
+        const tiles: PlannedMaskTile[] = [];
+        // Top row: strictly disjoint [0, leftCapW), [leftCapW, width - rightCapW), [width - rightCapW, width)
+        if (leftCapW >= 2 && topCapH >= 2) {
+          tiles.push({ x: 0, y: 0, width: leftCapW, height: topCapH, mapW: leftCapW, mapH: topCapH });
+        }
+        if (topCapH >= 2) {
+          const stripH = Math.min(topCapH, bandDepth);
+          tiles.push({ x: leftCapW, y: 0, width: midW, height: stripH, mapW: 2, mapH: stripH });
+        }
+        if (rightCapW >= 2 && topCapH >= 2) {
+          tiles.push({
+            x: width - rightCapW,
+            y: 0,
+            width: rightCapW,
+            height: topCapH,
+            mapW: rightCapW,
+            mapH: topCapH,
+          });
+        }
+        // Middle row: vertical side strips strictly inside [topCapH, height - botCapH)
+        if (leftCapW >= 2) {
+          const stripW = Math.min(leftCapW, bandDepth);
+          tiles.push({ x: 0, y: topCapH, width: stripW, height: midH, mapW: stripW, mapH: 2 });
+        }
+        if (rightCapW >= 2) {
+          const stripW = Math.min(rightCapW, bandDepth);
+          tiles.push({
+            x: width - stripW,
+            y: topCapH,
+            width: stripW,
+            height: midH,
+            mapW: stripW,
+            mapH: 2,
+          });
+        }
+        // Bottom row: strictly disjoint along [height - botCapH, height)
+        if (leftCapW >= 2 && botCapH >= 2) {
+          tiles.push({
+            x: 0,
+            y: height - botCapH,
+            width: leftCapW,
+            height: botCapH,
+            mapW: leftCapW,
+            mapH: botCapH,
+          });
+        }
+        if (botCapH >= 2) {
+          const stripH = Math.min(botCapH, bandDepth);
+          tiles.push({
+            x: leftCapW,
+            y: height - stripH,
+            width: midW,
+            height: stripH,
+            mapW: 2,
+            mapH: stripH,
+          });
+        }
+        if (rightCapW >= 2 && botCapH >= 2) {
+          tiles.push({
+            x: width - rightCapW,
+            y: height - botCapH,
+            width: rightCapW,
+            height: botCapH,
+            mapW: rightCapW,
+            mapH: botCapH,
+          });
+        }
+        if (tiles.length > 0) {
+          return tiles;
+        }
+      }
+    }
+  }
+
+  // 3. Default single full-box bitmap (small rects, closed l-panel, hollow-rect)
+  const { mapW, mapH } = clampPerAxisMapDims(width, height, maxDim);
+  return [{ x: 0, y: 0, width, height, mapW, mapH }];
+}
+
+function resolveSingleClosedRectEdge(
+  shape: SoftGlassShape | undefined
+): 'top' | 'right' | 'bottom' | 'left' | null {
+  if (shape && shape.kind !== 'rect') {
+    return null;
+  }
+  const oe = resolveOpenEdges(shape);
+  if (!oe.any) {
+    return null;
+  }
+  const closed: Array<'top' | 'right' | 'bottom' | 'left'> = [];
+  if (!oe.top) closed.push('top');
+  if (!oe.right) closed.push('right');
+  if (!oe.bottom) closed.push('bottom');
+  if (!oe.left) closed.push('left');
+  return closed.length === 1 ? closed[0] : null;
+}
+
+function buildStraightEdgeStripTap(
+  doc: Document,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+  horizontalStrip: boolean,
+  nx: number,
+  ny: number,
+  edgeCoord: number,
+  inwardLim: number,
+  innerFadeSpan: number,
+  guardPad: number,
+  outerFadeSpan: number,
+  shiftPx: number,
+  maxDim: number
+): BuiltOctantTapCanvas | null {
+  if (boxW < 0.5 || boxH < 0.5 || shiftPx <= 0.05) {
+    return null;
+  }
+  const crossSpan = horizontalStrip ? boxH : boxW;
+  const crossSteps = Math.max(4, Math.min(maxDim, Math.ceil(crossSpan) + 2));
+  const mapW = horizontalStrip ? 2 : crossSteps;
+  const mapH = horizontalStrip ? crossSteps : 2;
+  const invCross = crossSpan / Math.max(1, crossSteps - 2);
+  const alphas = new Uint8Array(mapW * mapH);
+  let anyNonZero = false;
+
+  for (let i = 1; i < crossSteps - 1; i++) {
+    const coord = (horizontalStrip ? boxY : boxX) + (i - 0.5) * invCross;
+    const signedDist = (coord - edgeCoord) * (horizontalStrip ? ny : nx);
+    const depth = -signedDist;
+    if (depth >= inwardLim || depth <= -guardPad) {
+      continue;
+    }
+    const wInner = clamp((inwardLim - depth) / innerFadeSpan, 0, 1);
+    const wOuter = clamp((depth + guardPad) / outerFadeSpan, 0, 1);
+    const a = clamp(Math.round(wInner * wOuter * 255), 0, 255);
+    if (a > 0) {
+      anyNonZero = true;
+      if (horizontalStrip) {
+        alphas[i * 2] = a;
+        alphas[i * 2 + 1] = a;
+      } else {
+        alphas[i] = a;
+        alphas[mapW + i] = a;
+      }
+    }
+  }
+
+  if (!anyNonZero) {
+    return null;
+  }
+
+  const ang = Math.atan2(-ny, -nx);
+  const octant = (Math.round((((ang * (4 / Math.PI)) % 8) + 8) % 8) & 7);
+  const padCoord = invCross;
+  return {
+    octant,
+    canvas: fillAlphaDirectCanvas(doc, mapW, mapH, alphas),
+    dx: nx * shiftPx,
+    dy: ny * shiftPx,
+    qx: horizontalStrip ? boxX : boxX - padCoord,
+    qy: horizontalStrip ? boxY - padCoord : boxY,
+    qw: horizontalStrip ? boxW : boxW + padCoord * 2,
+    qh: horizontalStrip ? boxH + padCoord * 2 : boxH,
+  };
+}
+
+function buildLocalizedOpenEdgeTaps(
+  doc: Document,
+  width: number,
+  height: number,
+  cornerRadius: number,
+  squircleExponent: number,
+  shape: SoftGlassShape | undefined,
+  guardPad: number,
+  inwardLim: number,
+  innerFadeSpan: number,
+  outerFadeSpan: number,
+  shiftPx: number,
+  maxDim: number
+): BuiltOctantTapCanvas[] | null {
+  const singleEdge = resolveSingleClosedRectEdge(shape);
+  if (singleEdge) {
+    let tap: BuiltOctantTapCanvas | null = null;
+    if (singleEdge === 'bottom') {
+      const y0 = Math.max(-guardPad, height - inwardLim);
+      const y1 = height + guardPad;
+      tap = buildStraightEdgeStripTap(
+        doc, -guardPad, y0, width + guardPad * 2, y1 - y0,
+        true, 0, 1, height, inwardLim, innerFadeSpan, guardPad, outerFadeSpan, shiftPx, maxDim
+      );
+    } else if (singleEdge === 'top') {
+      const y0 = -guardPad;
+      const y1 = Math.min(height + guardPad, inwardLim);
+      tap = buildStraightEdgeStripTap(
+        doc, -guardPad, y0, width + guardPad * 2, y1 - y0,
+        true, 0, -1, 0, inwardLim, innerFadeSpan, guardPad, outerFadeSpan, shiftPx, maxDim
+      );
+    } else if (singleEdge === 'right') {
+      const x0 = Math.max(-guardPad, width - inwardLim);
+      const x1 = width + guardPad;
+      tap = buildStraightEdgeStripTap(
+        doc, x0, -guardPad, x1 - x0, height + guardPad * 2,
+        false, 1, 0, width, inwardLim, innerFadeSpan, guardPad, outerFadeSpan, shiftPx, maxDim
+      );
+    } else {
+      const x0 = -guardPad;
+      const x1 = Math.min(width + guardPad, inwardLim);
+      tap = buildStraightEdgeStripTap(
+        doc, x0, -guardPad, x1 - x0, height + guardPad * 2,
+        false, -1, 0, 0, inwardLim, innerFadeSpan, guardPad, outerFadeSpan, shiftPx, maxDim
+      );
+    }
+    return tap ? [tap] : [];
+  }
+
+  const oe = resolveOpenEdges(shape);
+  if (!shape || shape.kind !== 'l-panel' || !oe.allOuter) {
+    return null;
+  }
+
+  const g = resolveLPanelGeometry(
+    width,
+    height,
+    cornerRadius,
+    squircleExponent,
+    shape.orientation,
+    shape.armWidth,
+    shape.armHeight,
+    shape.innerCornerRadius
+  );
+  const armX = g.flipX ? width - g.armW : g.armW;
+  // Canonical l-panel is 'bottom-left' (horizontal arm at bottom, inner edge y = height - armH, normal -Y).
+  // flipY=true ('top-left' / 'top-right') places horizontal arm at top (inner edge y = armH, normal +Y).
+  const armY = g.flipY ? g.armH : height - g.armH;
+  const rIn = g.innerFilletSpan;
+  const dirX = g.flipX ? -1 : 1;
+  const dirY = g.flipY ? 1 : -1;
+
+  // Fillet square spans [armX - inwardLim, armX + rIn] x [armY - inwardLim, armY + rIn] (reflected per orientation),
+  // meeting the straight horizontal strip at x = armX + dirX * rIn and the straight vertical strip at y = armY + dirY * rIn.
+  const fx0 = g.flipX
+    ? Math.max(-guardPad, Math.floor(armX - rIn))
+    : Math.max(-guardPad, Math.floor(armX - inwardLim));
+  const fx1 = g.flipX
+    ? Math.min(width + guardPad, Math.ceil(armX + inwardLim))
+    : Math.min(width + guardPad, Math.ceil(armX + rIn));
+  const fy0 = g.flipY
+    ? Math.max(-guardPad, Math.floor(armY - inwardLim))
+    : Math.max(-guardPad, Math.floor(armY - rIn));
+  const fy1 = g.flipY
+    ? Math.min(height + guardPad, Math.ceil(armY + rIn))
+    : Math.min(height + guardPad, Math.ceil(armY + inwardLim));
+
+  const taps: BuiltOctantTapCanvas[] = [];
+
+  // 1. Localized 1:1 diagonal concave fillet tap (single diagonal octant pointing into notch: 5/7/3/1)
+  const fw = fx1 - fx0;
+  const fh = fy1 - fy0;
+  if (fw >= 1 && fh >= 1 && shiftPx > 0.05) {
+    const { mapW, mapH } = clampPerAxisMapDims(fw, fh, maxDim);
+    const invScaleX = fw / mapW;
+    const invScaleY = fh / mapH;
+    const alphas = new Uint8Array(mapW * mapH);
+    let anyNonZero = false;
+    for (let py = 0; py < mapH; py++) {
+      const y = fy0 + (py + 0.5) * invScaleY;
+      const rowIdx = py * mapW;
+      for (let px = 0; px < mapW; px++) {
+        const x = fx0 + (px + 0.5) * invScaleX;
+        const sdf = evaluateShapeSdf(
+          x,
+          y,
+          width,
+          height,
+          cornerRadius,
+          squircleExponent,
+          shape
+        );
+        const depth = -sdf.distance;
+        if (depth >= inwardLim || depth <= -guardPad) {
+          continue;
+        }
+        const wInner = clamp((inwardLim - depth) / innerFadeSpan, 0, 1);
+        const wOuter = clamp((depth + guardPad) / outerFadeSpan, 0, 1);
+        const a = clamp(Math.round(wInner * wOuter * 255), 0, 255);
+        if (a > 0) {
+          alphas[rowIdx + px] = a;
+          anyNonZero = true;
+        }
+      }
+    }
+    if (anyNonZero) {
+      const nxDiag = dirX * Math.SQRT1_2;
+      const nyDiag = dirY * Math.SQRT1_2;
+      const ang = Math.atan2(-nyDiag, -nxDiag);
+      const octant = Math.round((((ang * (4 / Math.PI)) % 8) + 8) % 8) & 7;
+      taps.push({
+        octant,
+        canvas: fillAlphaDirectCanvas(doc, mapW, mapH, alphas),
+        dx: nxDiag * shiftPx,
+        dy: nyDiag * shiftPx,
+        qx: fx0,
+        qy: fy0,
+        qw: fw,
+        qh: fh,
+      });
+    }
+  }
+
+  // 2. Horizontal inner edge straight strip (strictly beyond fillet X, with full guardPad across depth=0)
+  const hx0 = g.flipX ? -guardPad : fx1;
+  const hx1 = g.flipX ? fx0 : width + guardPad;
+  const hy0 = g.flipY
+    ? Math.max(-guardPad, armY - inwardLim)
+    : Math.max(-guardPad, armY - guardPad);
+  const hy1 = g.flipY
+    ? Math.min(height + guardPad, armY + guardPad)
+    : Math.min(height + guardPad, armY + inwardLim);
+  const hTap = buildStraightEdgeStripTap(
+    doc,
+    hx0,
+    hy0,
+    hx1 - hx0,
+    hy1 - hy0,
+    true,
+    0,
+    dirY,
+    armY,
+    inwardLim,
+    innerFadeSpan,
+    guardPad,
+    outerFadeSpan,
+    shiftPx,
+    maxDim
+  );
+  if (hTap) {
+    taps.push(hTap);
+  }
+
+  // 3. Vertical inner edge straight strip (strictly beyond fillet Y, with full guardPad across depth=0)
+  const vx0 = g.flipX
+    ? Math.max(-guardPad, armX - guardPad)
+    : Math.max(-guardPad, armX - inwardLim);
+  const vx1 = g.flipX
+    ? Math.min(width + guardPad, armX + inwardLim)
+    : Math.min(width + guardPad, armX + guardPad);
+  const vy0 = g.flipY ? fy1 : -guardPad;
+  const vy1 = g.flipY ? height + guardPad : fy0;
+  const vTap = buildStraightEdgeStripTap(
+    doc,
+    vx0,
+    vy0,
+    vx1 - vx0,
+    vy1 - vy0,
+    false,
+    dirX,
+    0,
+    armX,
+    inwardLim,
+    innerFadeSpan,
+    guardPad,
+    outerFadeSpan,
+    shiftPx,
+    maxDim
+  );
+  if (vTap) {
+    taps.push(vTap);
   }
 
   return taps;
@@ -1727,7 +2497,7 @@ function fillAlphaDirectCanvas(
 interface BuiltGpuRefractionShell {
   shiftPx: number;
   taps: BuiltOctantTapCanvas[];
-  postMaskCanvas: HTMLCanvasElement;
+  postMaskTiles: BuiltMaskTile[];
 }
 
 /**
@@ -1762,7 +2532,8 @@ function renderGpuRefractionCanvases(
     effectiveScale: sanitizeNonNeg(rawParams.effectiveScale),
     chromaticDispersion: sanitizeNonNeg(rawParams.chromaticDispersion),
   };
-  const isSimpleRect = !params.shape || params.shape.kind === 'rect';
+  const oe = resolveOpenEdges(params.shape);
+  const isSimpleRect = (!params.shape || params.shape.kind === 'rect') && !oe.any;
   const guardPad = Math.max(0, Math.round(params.guardPad));
   const paddedWidth = params.width + guardPad * 2;
   const paddedHeight = params.height + guardPad * 2;
@@ -1814,7 +2585,11 @@ function renderGpuRefractionCanvases(
   const minBar = computeMinBarThickness(params.width, params.height, params.shape);
   const maxSafeWedge = Math.min(
     76,
-    isSimpleRect ? 0.46 * minDim : Math.min(0.46 * minDim, 0.44 * minBar)
+    isSimpleRect
+      ? 0.46 * minDim
+      : oe.any
+        ? 0.44 * minBar
+        : Math.min(0.46 * minDim, 0.44 * minBar)
   );
   const blurMargin = Math.min(44, Math.max(14, guardPad - 4));
 
@@ -1839,40 +2614,6 @@ function renderGpuRefractionCanvases(
     }
   }
 
-  const { mapW, mapH } = clampPerAxisMapDims(
-    paddedWidth,
-    paddedHeight,
-    MAX_GPU_REFRACT_DIM
-  );
-  const texelCount = mapW * mapH;
-  const invScaleX = paddedWidth / mapW;
-  const invScaleY = paddedHeight / mapH;
-
-  // Split !isSimpleRect octants into 2 disjoint half-planes (16 buckets) so opposite outer vs
-  // inner hole/arm walls get tight separate strip bboxes instead of bridging across the hole!
-  const splitHalfPlanes = !isSimpleRect;
-  const bucketCount = splitHalfPlanes ? 16 : 8;
-  const halfMapW = mapW * 0.5;
-  const halfMapH = mapH * 0.5;
-
-  const octAlphasPerShell: Uint8Array[][] = [];
-  const minPxPerShell: Int32Array[] = [];
-  const maxPxPerShell: Int32Array[] = [];
-  const minPyPerShell: Int32Array[] = [];
-  const maxPyPerShell: Int32Array[] = [];
-
-  for (let s = 0; s < shellCount; s++) {
-    const octAlphas: Uint8Array[] = [];
-    for (let slot = 0; slot < bucketCount; slot++) {
-      octAlphas.push(new Uint8Array(texelCount));
-    }
-    octAlphasPerShell.push(octAlphas);
-    minPxPerShell.push(new Int32Array(bucketCount).fill(mapW));
-    maxPxPerShell.push(new Int32Array(bucketCount).fill(-1));
-    minPyPerShell.push(new Int32Array(bucketCount).fill(mapH));
-    maxPyPerShell.push(new Int32Array(bucketCount).fill(-1));
-  }
-
   const cornerSpan = computeSquircleCornerSpan(
     params.width,
     params.height,
@@ -1880,166 +2621,233 @@ function renderGpuRefractionCanvases(
     params.squircleExponent
   );
   const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
-  const activeSpan = guardPad + maxPreWedge + cornerInset + 3;
-  const activeMarginX = Math.ceil(activeSpan / invScaleX);
-  const activeMarginY = Math.ceil(activeSpan / invScaleY);
-  const skipMinX = activeMarginX;
-  const skipMaxX = mapW - activeMarginX;
-  const skipMinY = activeMarginY;
-  const skipMaxY = mapH - activeMarginY;
-  const canSkipInterior =
-    isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
-
   const outerFadeSpan = Math.min(8, Math.max(2, guardPad * 0.15));
-  const invOctStep = 4 / Math.PI;
-
-  for (let py = 0; py < mapH; py++) {
-    const y = -guardPad + (py + 0.5) * invScaleY;
-    const rowInSkipBand = canSkipInterior && py >= skipMinY && py < skipMaxY;
-    const rowIdx = py * mapW;
-
-    for (let px = 0; px < mapW; px++) {
-      if (rowInSkipBand && px === skipMinX) {
-        px = skipMaxX - 1;
-        continue;
-      }
-
-      const x = -guardPad + (px + 0.5) * invScaleX;
-      const outerSdf = evaluateSquircleSdf(
-        x,
-        y,
-        params.width,
-        params.height,
-        cornerSpan,
-        params.squircleExponent
-      );
-      const sdf = isSimpleRect
-        ? outerSdf
-        : evaluateShapeSdf(
-            x,
-            y,
-            params.width,
-            params.height,
-            params.cornerRadius,
-            params.squircleExponent,
-            params.shape
-          );
-
-      const depth = -sdf.distance;
-      if (depth >= maxPreWedge || depth <= -guardPad) {
-        continue;
-      }
-
-      // For hollow-rect / l-panel, do NOT shift inside internal holes/notches
-      const isInternalCutout =
-        !isSimpleRect && outerSdf.distance < -2.0 && depth < -1.5;
-      if (isInternalCutout) {
-        continue;
-      }
-
-      const nLen = Math.hypot(sdf.nx, sdf.ny);
-      if (nLen < 1e-5) {
-        continue;
-      }
-
-      const wOuter = clamp((depth + guardPad) / outerFadeSpan, 0, 1);
-      if (wOuter <= 0.002) {
-        continue;
-      }
-
-      const ang = Math.atan2(-sdf.ny, -sdf.nx);
-      const oct = (((ang * invOctStep) % 8) + 8) % 8;
-      const octFloor = Math.floor(oct);
-      const k0 = octFloor & 7;
-      const k1 = (k0 + 1) & 7;
-      const f = oct - octFloor;
-      const ti = rowIdx + px;
-
-      const checkX =
-        !isSimpleRect && depth < 0
-          ? clamp(x - sdf.nx * sdf.distance, 2, params.width - 2)
-          : x;
-      const checkY =
-        !isSimpleRect && depth < 0
-          ? clamp(y - sdf.ny * sdf.distance, 2, params.height - 2)
-          : y;
-      const holeEdgeFade =
-        !isSimpleRect && depth < -1.0 && outerSdf.distance <= 0
-          ? clamp((depth + 3.0) * 0.5, 0, 1)
-          : 1;
-
-      for (let s = 0; s < shellCount; s++) {
-        const inwardLim = preInwardLimits[s];
-        if (depth >= inwardLim) {
-          continue;
-        }
-        const wInner = clamp((inwardLim - depth) / innerFadeSpans[s], 0, 1);
-        let w = wInner * wOuter * holeEdgeFade;
-        if (!isSimpleRect && params.shape && w > 0.002) {
-          w = clampRefractionWeightToGlass(
-            checkX,
-            checkY,
-            sdf.nx,
-            sdf.ny,
-            w,
-            candidateShifts[s] + 1.5,
-            params.width,
-            params.height,
-            params.cornerRadius,
-            params.squircleExponent,
-            params.shape
-          );
-        }
-        if (w <= 0.002) {
-          continue;
-        }
-
-        writeSequentialOctantPair(
-          octAlphasPerShell[s],
-          minPxPerShell[s],
-          maxPxPerShell[s],
-          minPyPerShell[s],
-          maxPyPerShell[s],
-          px,
-          py,
-          halfMapW,
-          halfMapH,
-          splitHalfPlanes,
-          ti,
-          k0,
-          k1,
-          f,
-          w
-        );
-      }
-    }
-  }
 
   const activeShellCandidates: Array<{
     shiftPx: number;
     taps: BuiltOctantTapCanvas[];
   }> = [];
-  for (let s = 0; s < shellCount; s++) {
-    const taps = buildCroppedOctantTapCanvases(
-      doc,
-      mapW,
-      mapH,
-      guardPad,
-      invScaleX,
-      invScaleY,
-      candidateShifts[s],
-      splitHalfPlanes,
-      octAlphasPerShell[s],
-      minPxPerShell[s],
-      maxPxPerShell[s],
-      minPyPerShell[s],
-      maxPyPerShell[s]
+
+  // Fast localized 1:1 tap builder for open-outer L-panel (Region A) and single-closed-edge rect (collapsed topbar)
+  const useLocalizedOpenTaps =
+    (params.shape?.kind === 'l-panel' && oe.allOuter) ||
+    resolveSingleClosedRectEdge(params.shape) !== null;
+
+  if (useLocalizedOpenTaps) {
+    for (let s = 0; s < shellCount; s++) {
+      const locTaps = buildLocalizedOpenEdgeTaps(
+        doc,
+        params.width,
+        params.height,
+        params.cornerRadius,
+        params.squircleExponent,
+        params.shape,
+        guardPad,
+        preInwardLimits[s],
+        innerFadeSpans[s],
+        outerFadeSpan,
+        candidateShifts[s],
+        MAX_GPU_REFRACT_DIM
+      );
+      if (locTaps && locTaps.length > 0) {
+        activeShellCandidates.push({
+          shiftPx: candidateShifts[s],
+          taps: locTaps,
+        });
+      }
+    }
+  } else {
+    const { mapW, mapH } = clampPerAxisMapDims(
+      paddedWidth,
+      paddedHeight,
+      MAX_GPU_REFRACT_DIM
     );
-    if (taps.length > 0) {
-      activeShellCandidates.push({
-        shiftPx: candidateShifts[s],
-        taps,
-      });
+    const texelCount = mapW * mapH;
+    const invScaleX = paddedWidth / mapW;
+    const invScaleY = paddedHeight / mapH;
+
+    // Split !isSimpleRect octants into 2 disjoint half-planes (16 buckets) so opposite outer vs
+    // inner hole/arm walls get tight separate strip bboxes instead of bridging across the hole!
+    const splitHalfPlanes = !isSimpleRect;
+    const bucketCount = splitHalfPlanes ? 16 : 8;
+    const halfMapW = mapW * 0.5;
+    const halfMapH = mapH * 0.5;
+
+    const octAlphasPerShell: Uint8Array[][] = [];
+    const minPxPerShell: Int32Array[] = [];
+    const maxPxPerShell: Int32Array[] = [];
+    const minPyPerShell: Int32Array[] = [];
+    const maxPyPerShell: Int32Array[] = [];
+
+    for (let s = 0; s < shellCount; s++) {
+      const octAlphas: Uint8Array[] = [];
+      for (let slot = 0; slot < bucketCount; slot++) {
+        octAlphas.push(new Uint8Array(texelCount));
+      }
+      octAlphasPerShell.push(octAlphas);
+      minPxPerShell.push(new Int32Array(bucketCount).fill(mapW));
+      maxPxPerShell.push(new Int32Array(bucketCount).fill(-1));
+      minPyPerShell.push(new Int32Array(bucketCount).fill(mapH));
+      maxPyPerShell.push(new Int32Array(bucketCount).fill(-1));
+    }
+
+    const activeSpan = guardPad + maxPreWedge + cornerInset + 3;
+    const activeMarginX = Math.ceil(activeSpan / invScaleX);
+    const activeMarginY = Math.ceil(activeSpan / invScaleY);
+    const skipMinX = activeMarginX;
+    const skipMaxX = mapW - activeMarginX;
+    const skipMinY = activeMarginY;
+    const skipMaxY = mapH - activeMarginY;
+    const canSkipInterior =
+      isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
+
+    const invOctStep = 4 / Math.PI;
+
+    for (let py = 0; py < mapH; py++) {
+      const y = -guardPad + (py + 0.5) * invScaleY;
+      const rowInSkipBand = canSkipInterior && py >= skipMinY && py < skipMaxY;
+      const rowIdx = py * mapW;
+
+      for (let px = 0; px < mapW; px++) {
+        if (rowInSkipBand && px === skipMinX) {
+          px = skipMaxX - 1;
+          continue;
+        }
+
+        const x = -guardPad + (px + 0.5) * invScaleX;
+        const outerSdf = evaluateSquircleSdf(
+          x,
+          y,
+          params.width,
+          params.height,
+          cornerSpan,
+          params.squircleExponent
+        );
+        const sdf = isSimpleRect
+          ? outerSdf
+          : evaluateShapeSdf(
+              x,
+              y,
+              params.width,
+              params.height,
+              params.cornerRadius,
+              params.squircleExponent,
+              params.shape
+            );
+
+        const depth = -sdf.distance;
+        if (depth >= maxPreWedge || depth <= -guardPad) {
+          continue;
+        }
+
+        // For hollow-rect / closed l-panel, do NOT shift inside internal holes/notches
+        const isInternalCutout =
+          !isSimpleRect && outerSdf.distance < -2.0 && depth < -1.5;
+        if (isInternalCutout) {
+          continue;
+        }
+
+        const nLen = Math.hypot(sdf.nx, sdf.ny);
+        if (nLen < 1e-5) {
+          continue;
+        }
+
+        const wOuter = clamp((depth + guardPad) / outerFadeSpan, 0, 1);
+        if (wOuter <= 0.002) {
+          continue;
+        }
+
+        const ang = Math.atan2(-sdf.ny, -sdf.nx);
+        const oct = (((ang * invOctStep) % 8) + 8) % 8;
+        const octFloor = Math.floor(oct);
+        const k0 = octFloor & 7;
+        const k1 = (k0 + 1) & 7;
+        const f = oct - octFloor;
+        const ti = rowIdx + px;
+
+        const checkX =
+          !isSimpleRect && depth < 0
+            ? clamp(x - sdf.nx * sdf.distance, 2, params.width - 2)
+            : x;
+        const checkY =
+          !isSimpleRect && depth < 0
+            ? clamp(y - sdf.ny * sdf.distance, 2, params.height - 2)
+            : y;
+        const holeEdgeFade =
+          !isSimpleRect && depth < -1.0 && outerSdf.distance <= 0
+            ? clamp((depth + 3.0) * 0.5, 0, 1)
+            : 1;
+
+        for (let s = 0; s < shellCount; s++) {
+          const inwardLim = preInwardLimits[s];
+          if (depth >= inwardLim) {
+            continue;
+          }
+          const wInner = clamp((inwardLim - depth) / innerFadeSpans[s], 0, 1);
+          let w = wInner * wOuter * holeEdgeFade;
+          if (!isSimpleRect && params.shape && w > 0.002) {
+            w = clampRefractionWeightToGlass(
+              checkX,
+              checkY,
+              sdf.nx,
+              sdf.ny,
+              w,
+              candidateShifts[s] + 1.5,
+              params.width,
+              params.height,
+              params.cornerRadius,
+              params.squircleExponent,
+              params.shape
+            );
+          }
+          if (w <= 0.002) {
+            continue;
+          }
+
+          writeSequentialOctantPair(
+            octAlphasPerShell[s],
+            minPxPerShell[s],
+            maxPxPerShell[s],
+            minPyPerShell[s],
+            maxPyPerShell[s],
+            px,
+            py,
+            halfMapW,
+            halfMapH,
+            splitHalfPlanes,
+            ti,
+            k0,
+            k1,
+            f,
+            w
+          );
+        }
+      }
+    }
+
+    for (let s = 0; s < shellCount; s++) {
+      const taps = buildCroppedOctantTapCanvases(
+        doc,
+        mapW,
+        mapH,
+        -guardPad,
+        -guardPad,
+        invScaleX,
+        invScaleY,
+        candidateShifts[s],
+        splitHalfPlanes,
+        octAlphasPerShell[s],
+        minPxPerShell[s],
+        maxPxPerShell[s],
+        minPyPerShell[s],
+        maxPyPerShell[s]
+      );
+      if (taps.length > 0) {
+        activeShellCandidates.push({
+          shiftPx: candidateShifts[s],
+          taps,
+        });
+      }
     }
   }
 
@@ -2052,118 +2860,155 @@ function renderGpuRefractionCanvases(
     };
   }
 
-  // Post-blur bevel isolation masks over [0, 0, width, height] capped per-axis at MAX_POST_MASK_DIM (256)
+  // Post-blur bevel isolation masks over [0, 0, width, height] using exact 1:1 disjoint edge tiles
+  // when wide/tall or open-outer L-panel (all tiles <= MAX_POST_MASK_DIM = 256)
   const activeCount = activeShellCandidates.length;
-  const { mapW: maskW, mapH: maskH } = clampPerAxisMapDims(
+  const plannedTiles = planDisjointMaskTiles(
     params.width,
     params.height,
-    MAX_POST_MASK_DIM
+    cornerSpan,
+    bevel,
+    2,
+    MAX_POST_MASK_DIM,
+    params.shape,
+    params.squircleExponent
   );
-  const postMaskAlphas: Uint8Array[] = [];
-  const postMaskAny: boolean[] = [];
   const prevShifts: number[] = [];
   const invShiftSpans: number[] = [];
+  const shellTiles: BuiltMaskTile[][] = [];
+  const postMaskAny: boolean[] = [];
 
   for (let s = 0; s < activeCount; s++) {
-    postMaskAlphas.push(new Uint8Array(maskW * maskH));
-    postMaskAny.push(false);
     const prevS = s === 0 ? 0 : activeShellCandidates[s - 1].shiftPx;
     prevShifts.push(prevS);
     invShiftSpans.push(
       1 / Math.max(0.1, activeShellCandidates[s].shiftPx - prevS)
     );
+    shellTiles.push([]);
+    postMaskAny.push(false);
   }
 
-  const invMaskX = params.width / maskW;
-  const invMaskY = params.height / maskH;
-  const maskActiveSpan = bevel + cornerInset + 3;
-  const maskActiveMarginX = Math.ceil(maskActiveSpan / invMaskX);
-  const maskActiveMarginY = Math.ceil(maskActiveSpan / invMaskY);
-  const sMinX = maskActiveMarginX;
-  const sMaxX = maskW - maskActiveMarginX;
-  const sMinY = maskActiveMarginY;
-  const sMaxY = maskH - maskActiveMarginY;
-  const canSkipMask = isSimpleRect && sMaxX > sMinX && sMaxY > sMinY;
+  const singleFullBox =
+    plannedTiles.length === 1 &&
+    plannedTiles[0].x === 0 &&
+    plannedTiles[0].y === 0 &&
+    plannedTiles[0].width === params.width &&
+    plannedTiles[0].height === params.height;
 
-  for (let py = 0; py < maskH; py++) {
-    const y = (py + 0.5) * invMaskY;
-    const rowSkip = canSkipMask && py >= sMinY && py < sMaxY;
-    const rowIdx = py * maskW;
-    for (let px = 0; px < maskW; px++) {
-      if (rowSkip && px === sMinX) {
-        px = sMaxX - 1;
-        continue;
-      }
-      const x = (px + 0.5) * invMaskX;
-      const sdf = isSimpleRect
-        ? evaluateSquircleSdf(
-            x,
-            y,
-            params.width,
-            params.height,
-            cornerSpan,
-            params.squircleExponent
-          )
-        : evaluateShapeSdf(
-            x,
-            y,
-            params.width,
-            params.height,
-            params.cornerRadius,
-            params.squircleExponent,
-            params.shape
-          );
-      const depth = -sdf.distance;
-      if (depth >= bevel || (!isSimpleRect && depth < -1.2)) {
-        continue;
-      }
-      const u0 = depth <= 0 ? 0 : depth / bevel;
-      const uEff0 = u0 <= 0.135 ? 0 : (u0 - 0.135) / 0.865;
-      const wTotal = Math.exp(-5.3 * uEff0) * (1 - uEff0 * uEff0);
-      const desiredShift = wTotal * maxShift;
-      const edgeFade = !isSimpleRect && depth < 0 ? clamp(depth + 1.1, 0, 1) : 1;
+  for (let tIdx = 0; tIdx < plannedTiles.length; tIdx++) {
+    const tile = plannedTiles[tIdx];
+    const tileAlphas: Uint8Array[] = [];
+    const tileHasData: boolean[] = [];
+    for (let s = 0; s < activeCount; s++) {
+      tileAlphas.push(new Uint8Array(tile.mapW * tile.mapH));
+      tileHasData.push(false);
+    }
 
-      for (let s = 0; s < activeCount; s++) {
-        const rawPm =
-          clamp((desiredShift - prevShifts[s]) * invShiftSpans[s], 0, 1) *
-          edgeFade;
-        if (rawPm <= 0.002) {
+    const invMaskX = tile.width / tile.mapW;
+    const invMaskY = tile.height / tile.mapH;
+    const maskActiveSpan = bevel + cornerInset + 3;
+    const maskActiveMarginX = Math.ceil(maskActiveSpan / invMaskX);
+    const maskActiveMarginY = Math.ceil(maskActiveSpan / invMaskY);
+    const sMinX = maskActiveMarginX;
+    const sMaxX = tile.mapW - maskActiveMarginX;
+    const sMinY = maskActiveMarginY;
+    const sMaxY = tile.mapH - maskActiveMarginY;
+    const canSkipMask =
+      singleFullBox && isSimpleRect && sMaxX > sMinX && sMaxY > sMinY;
+
+    for (let py = 0; py < tile.mapH; py++) {
+      const y = tile.y + (py + 0.5) * invMaskY;
+      const rowSkip = canSkipMask && py >= sMinY && py < sMaxY;
+      const rowIdx = py * tile.mapW;
+      for (let px = 0; px < tile.mapW; px++) {
+        if (rowSkip && px === sMinX) {
+          px = sMaxX - 1;
           continue;
         }
-        let pm = rawPm;
-        if (!isSimpleRect && params.shape) {
-          pm = clampRefractionWeightToGlass(
-            x,
-            y,
-            sdf.nx,
-            sdf.ny,
-            pm,
-            activeShellCandidates[s].shiftPx + 1.5,
-            params.width,
-            params.height,
-            params.cornerRadius,
-            params.squircleExponent,
-            params.shape
-          );
+        const x = tile.x + (px + 0.5) * invMaskX;
+        const sdf = isSimpleRect
+          ? evaluateSquircleSdf(
+              x,
+              y,
+              params.width,
+              params.height,
+              cornerSpan,
+              params.squircleExponent
+            )
+          : evaluateShapeSdf(
+              x,
+              y,
+              params.width,
+              params.height,
+              params.cornerRadius,
+              params.squircleExponent,
+              params.shape
+            );
+        const depth = -sdf.distance;
+        if (depth >= bevel || (!isSimpleRect && depth < -1.2)) {
+          continue;
         }
-        const byteVal = clamp(Math.round(pm * 255), 0, 255);
-        if (byteVal > 0) {
-          postMaskAlphas[s][rowIdx + px] = byteVal;
-          postMaskAny[s] = true;
+        const u0 = depth <= 0 ? 0 : depth / bevel;
+        const uEff0 = u0 <= 0.135 ? 0 : (u0 - 0.135) / 0.865;
+        const wTotal = Math.exp(-5.3 * uEff0) * (1 - uEff0 * uEff0);
+        const desiredShift = wTotal * maxShift;
+        const edgeFade = !isSimpleRect && depth < 0 ? clamp(depth + 1.1, 0, 1) : 1;
+
+        for (let s = 0; s < activeCount; s++) {
+          const rawPm =
+            clamp((desiredShift - prevShifts[s]) * invShiftSpans[s], 0, 1) *
+            edgeFade;
+          if (rawPm <= 0.002) {
+            continue;
+          }
+          let pm = rawPm;
+          if (!isSimpleRect && params.shape && !useLocalizedOpenTaps) {
+            pm = clampRefractionWeightToGlass(
+              x,
+              y,
+              sdf.nx,
+              sdf.ny,
+              pm,
+              activeShellCandidates[s].shiftPx + 1.5,
+              params.width,
+              params.height,
+              params.cornerRadius,
+              params.squircleExponent,
+              params.shape
+            );
+          }
+          const byteVal = clamp(Math.round(pm * 255), 0, 255);
+          if (byteVal > 0) {
+            tileAlphas[s][rowIdx + px] = byteVal;
+            tileHasData[s] = true;
+            postMaskAny[s] = true;
+          }
         }
+      }
+    }
+
+    for (let s = 0; s < activeCount; s++) {
+      if (tileHasData[s] || singleFullBox) {
+        shellTiles[s].push({
+          canvas: fillAlphaDirectCanvas(doc, tile.mapW, tile.mapH, tileAlphas[s]),
+          x: tile.x,
+          y: tile.y,
+          width: tile.width,
+          height: tile.height,
+        });
       }
     }
   }
 
   const builtShells: BuiltGpuRefractionShell[] = [];
   for (let s = 0; s < activeCount; s++) {
-    if (!postMaskAny[s]) {
+    if (!postMaskAny[s] || shellTiles[s].length === 0) {
       continue;
     }
     builtShells.push({
       shiftPx: activeShellCandidates[s].shiftPx,
       taps: activeShellCandidates[s].taps,
-      postMaskCanvas: fillAlphaDirectCanvas(doc, maskW, maskH, postMaskAlphas[s]),
+      postMaskTiles: shellTiles[s],
     });
   }
 
@@ -2200,7 +3045,8 @@ function renderRimLensingCanvases(
     rimInwardShift: sanitizeNonNeg(rawParams.rimInwardShift),
     rimLensingBlur: sanitizeNonNeg(rawParams.rimLensingBlur, 2),
   };
-  const isSimpleRect = !params.shape || params.shape.kind === 'rect';
+  const oe = resolveOpenEdges(params.shape);
+  const isSimpleRect = (!params.shape || params.shape.kind === 'rect') && !oe.any;
   const geom = computeEffectiveRimLensing(
     params.width,
     params.height,
@@ -2215,6 +3061,37 @@ function renderRimLensingCanvases(
   if (geom.effectiveShift <= 0.5 || geom.wedgeInwardLimit <= 0.5) {
     return {
       taps: [],
+      paddedWidth,
+      paddedHeight,
+      guardPad,
+      effectiveShift: geom.effectiveShift,
+      effectiveLensBlur: geom.effectiveLensBlur,
+    };
+  }
+
+  const innerFadeSpan = Math.min(
+    12,
+    Math.max(2, geom.wedgeInwardLimit * 0.35)
+  );
+  const outerFadeSpan = Math.min(8, Math.max(2, guardPad * 0.15));
+
+  const localizedTaps = buildLocalizedOpenEdgeTaps(
+    doc,
+    params.width,
+    params.height,
+    params.cornerRadius,
+    params.squircleExponent,
+    params.shape,
+    guardPad,
+    geom.wedgeInwardLimit,
+    innerFadeSpan,
+    outerFadeSpan,
+    geom.effectiveShift,
+    MAX_RIM_LENS_DIM
+  );
+  if (localizedTaps !== null) {
+    return {
+      taps: localizedTaps,
       paddedWidth,
       paddedHeight,
       guardPad,
@@ -2264,11 +3141,6 @@ function renderRimLensingCanvases(
   const canSkipInterior =
     isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
 
-  const innerFadeSpan = Math.min(
-    12,
-    Math.max(2, geom.wedgeInwardLimit * 0.35)
-  );
-  const outerFadeSpan = Math.min(8, Math.max(2, guardPad * 0.15));
   const invOctStep = 4 / Math.PI;
 
   for (let py = 0; py < mapH; py++) {
@@ -2386,7 +3258,8 @@ function renderRimLensingCanvases(
     doc,
     mapW,
     mapH,
-    guardPad,
+    -guardPad,
+    -guardPad,
     invScaleX,
     invScaleY,
     geom.effectiveShift,
@@ -2421,42 +3294,32 @@ function computeLightSourceVector(angleDeg: number): { lx: number; ly: number } 
 }
 
 /**
- * Generates the SDF Rim Mask PNG (white RGB, optical rim intensity in Alpha) for
- * `rect`, `hollow-rect` (lighting both outer frame and inner 270-deg hole rim, 0 inside hole),
- * and `l-panel` (smoothly lighting the 270-deg concave reflex fillet).
+ * Generates disjoint 1:1 SDF Rim Mask PNG tiles (white RGB, optical rim intensity in Alpha)
+ * for `rect`, `hollow-rect`, and `l-panel` (including open-outer-edge Region A).
  */
-function renderRimMaskCanvas(doc: Document, rawParams: RimMapParams): HTMLCanvasElement {
+function renderRimMaskTiles(doc: Document, rawParams: RimMapParams): BuiltMaskTile[] {
   const params: RimMapParams = {
     ...rawParams,
     width: sanitizeDim(rawParams.width),
     height: sanitizeDim(rawParams.height),
     cornerRadius: sanitizeNonNeg(rawParams.cornerRadius),
   };
-  const { mapW, mapH } = clampPerAxisMapDims(
-    params.width,
-    params.height,
-    MAX_RIM_MAP_DIM
-  );
-
-  const canvas = createOffscreenCanvas(doc, mapW, mapH);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    return canvas;
-  }
-
-  const img = ctx.createImageData(mapW, mapH);
-  const data = img.data;
 
   const rimW = Math.max(0, params.rimWidth);
   const haloW = Math.max(0, params.rimInnerHaloWidth);
   const maxDepth = rimW + haloW * 2.6 + 2.0;
 
   if (rimW <= 0.02 && haloW <= 0.05) {
-    ctx.putImageData(img, 0, 0);
-    return canvas;
+    const emptyCanvas = createOffscreenCanvas(doc, 2, 2);
+    const ctx = emptyCanvas.getContext('2d');
+    if (ctx) {
+      ctx.putImageData(ctx.createImageData(2, 2), 0, 0);
+    }
+    return [{ canvas: emptyCanvas, x: 0, y: 0, width: params.width, height: params.height }];
   }
 
-  const isSimpleRect = !params.shape || params.shape.kind === 'rect';
+  const oe = resolveOpenEdges(params.shape);
+  const isSimpleRect = (!params.shape || params.shape.kind === 'rect') && !oe.any;
   const cornerSpan = computeSquircleCornerSpan(
     params.width,
     params.height,
@@ -2465,175 +3328,201 @@ function renderRimMaskCanvas(doc: Document, rawParams: RimMapParams): HTMLCanvas
   );
   const { lx, ly } = computeLightSourceVector(params.rimDirectionalAngle);
   const bias = clamp(params.rimDirectionalBias, 0, 1);
-
-  const invScaleX = params.width / mapW;
-  const invScaleY = params.height / mapH;
   const dilateOuter = params.dilateOuterEdge !== false;
-  const dilateMargin = Math.max(3.5, 2.5 * Math.max(invScaleX, invScaleY));
   const haloDecay = Math.max(0.5, haloW * 0.44);
   const haloCutoff = rimW + haloW * 2.6;
-
   const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
-  const activeSpan =
-    Math.max(maxDepth, dilateOuter ? dilateMargin : 1.5) + cornerInset + 3;
-  const activeMarginX = Math.ceil(activeSpan / invScaleX);
-  const activeMarginY = Math.ceil(activeSpan / invScaleY);
-  const skipMinX = activeMarginX;
-  const skipMaxX = mapW - activeMarginX;
-  const skipMinY = activeMarginY;
-  const skipMaxY = mapH - activeMarginY;
-  const canSkipInterior =
-    isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
 
-  for (let py = 0; py < mapH; py++) {
-    const y = (py + 0.5) * invScaleY;
-    const rowInSkipBand = canSkipInterior && py >= skipMinY && py < skipMaxY;
-    const rowOffset = py * mapW * 4;
+  const plannedTiles = planDisjointMaskTiles(
+    params.width,
+    params.height,
+    cornerSpan,
+    maxDepth,
+    dilateOuter ? 4 : 2,
+    MAX_RIM_MAP_DIM,
+    params.shape,
+    params.squircleExponent
+  );
+  const singleFullBox =
+    plannedTiles.length === 1 &&
+    plannedTiles[0].x === 0 &&
+    plannedTiles[0].y === 0 &&
+    plannedTiles[0].width === params.width &&
+    plannedTiles[0].height === params.height;
 
-    for (let px = 0; px < mapW; px++) {
-      if (rowInSkipBand && px === skipMinX) {
-        px = skipMaxX - 1;
-        continue;
-      }
+  const built: BuiltMaskTile[] = [];
 
-      const x = (px + 0.5) * invScaleX;
-      const sdf = isSimpleRect
-        ? evaluateSquircleSdf(
-            x,
-            y,
-            params.width,
-            params.height,
-            cornerSpan,
-            params.squircleExponent
-          )
-        : evaluateShapeSdf(
-            x,
-            y,
-            params.width,
-            params.height,
-            params.cornerRadius,
-            params.squircleExponent,
-            params.shape
-          );
+  for (let tIdx = 0; tIdx < plannedTiles.length; tIdx++) {
+    const tile = plannedTiles[tIdx];
+    const canvas = createOffscreenCanvas(doc, tile.mapW, tile.mapH);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      built.push({ canvas, x: tile.x, y: tile.y, width: tile.width, height: tile.height });
+      continue;
+    }
 
-      const depth = -sdf.distance;
-      const minDepth = dilateOuter ? -dilateMargin : -1.35;
-      if (depth < minDepth || depth > maxDepth) {
-        continue;
-      }
+    const img = ctx.createImageData(tile.mapW, tile.mapH);
+    const data = img.data;
+    const invScaleX = tile.width / tile.mapW;
+    const invScaleY = tile.height / tile.mapH;
+    const effEdgeInvScale =
+      tile.mapW === 2 && tile.width > 4
+        ? invScaleY
+        : tile.mapH === 2 && tile.height > 4
+          ? invScaleX
+          : Math.max(invScaleX, invScaleY);
+    const dilateMargin = Math.max(3.5, 2.5 * effEdgeInvScale);
 
-      const outerFade = dilateOuter
-        ? clamp(depth + dilateMargin, 0, 1)
-        : clamp(depth + 1.3, 0, 1);
-      if (outerFade <= 0.001) {
-        continue;
-      }
+    const activeSpan =
+      Math.max(maxDepth, dilateOuter ? dilateMargin : 1.5) + cornerInset + 3;
+    const activeMarginX = Math.ceil(activeSpan / invScaleX);
+    const activeMarginY = Math.ceil(activeSpan / invScaleY);
+    const skipMinX = activeMarginX;
+    const skipMaxX = tile.mapW - activeMarginX;
+    const skipMinY = activeMarginY;
+    const skipMaxY = tile.mapH - activeMarginY;
+    const canSkipInterior =
+      singleFullBox && isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
 
-      const peakD = rimW > 0.02 ? Math.min(1.12, Math.max(0.85, rimW * 0.51)) : 0.6;
-      let crispEdge = 0;
-      if (rimW > 0.02) {
-        if (dilateOuter && depth <= peakD) {
-          const t = clamp(depth / Math.max(0.4, peakD), 0, 1);
-          const s = t * t * (3 - 2 * t);
-          crispEdge = 0.62 + 0.33 * s;
-        } else {
-          const sigmaOut = Math.max(0.45, peakD * 0.63);
-          const sigmaIn = Math.max(0.42, rimW * 0.41);
-          const delta = depth - peakD;
-          const sigma = delta < 0 ? sigmaOut : sigmaIn;
-          const ratio = delta / sigma;
-          crispEdge = Math.exp(-0.5 * ratio * ratio) * 0.95;
+    for (let py = 0; py < tile.mapH; py++) {
+      const y = tile.y + (py + 0.5) * invScaleY;
+      const rowInSkipBand = canSkipInterior && py >= skipMinY && py < skipMaxY;
+      const rowOffset = py * tile.mapW * 4;
+
+      for (let px = 0; px < tile.mapW; px++) {
+        if (rowInSkipBand && px === skipMinX) {
+          px = skipMaxX - 1;
+          continue;
         }
-      }
 
-      let innerHalo = 0;
-      if (haloW > 0.05 && depth < haloCutoff) {
-        const haloRamp = dilateOuter
-          ? 0.5 + 0.5 * clamp(depth / Math.max(0.5, peakD), 0, 1)
-          : clamp((depth + 0.2) / Math.max(0.6, peakD), 0, 1);
-        const haloOffset = Math.max(0, depth - peakD);
-        const expFalloff = Math.exp(-haloOffset / haloDecay);
-        const windowU = clamp(
-          (dilateOuter ? Math.max(0, depth) : depth) / Math.max(1, haloCutoff),
+        const x = tile.x + (px + 0.5) * invScaleX;
+        const sdf = isSimpleRect
+          ? evaluateSquircleSdf(
+              x,
+              y,
+              params.width,
+              params.height,
+              cornerSpan,
+              params.squircleExponent
+            )
+          : evaluateShapeSdf(
+              x,
+              y,
+              params.width,
+              params.height,
+              params.cornerRadius,
+              params.squircleExponent,
+              params.shape
+            );
+
+        const depth = -sdf.distance;
+        const minDepth = dilateOuter ? -dilateMargin : -1.35;
+        if (depth < minDepth || depth > maxDepth) {
+          continue;
+        }
+
+        const outerFade = dilateOuter
+          ? clamp(depth + dilateMargin, 0, 1)
+          : clamp(depth + 1.3, 0, 1);
+        if (outerFade <= 0.001) {
+          continue;
+        }
+
+        const peakD = rimW > 0.02 ? Math.min(1.12, Math.max(0.85, rimW * 0.51)) : 0.6;
+        let crispEdge = 0;
+        if (rimW > 0.02) {
+          if (dilateOuter && depth <= peakD) {
+            const t = clamp(depth / Math.max(0.4, peakD), 0, 1);
+            const s = t * t * (3 - 2 * t);
+            crispEdge = 0.62 + 0.33 * s;
+          } else {
+            const sigmaOut = Math.max(0.45, peakD * 0.63);
+            const sigmaIn = Math.max(0.42, rimW * 0.41);
+            const delta = depth - peakD;
+            const sigma = delta < 0 ? sigmaOut : sigmaIn;
+            const ratio = delta / sigma;
+            crispEdge = Math.exp(-0.5 * ratio * ratio) * 0.95;
+          }
+        }
+
+        let innerHalo = 0;
+        if (haloW > 0.05 && depth < haloCutoff) {
+          const haloRamp = dilateOuter
+            ? 0.5 + 0.5 * clamp(depth / Math.max(0.5, peakD), 0, 1)
+            : clamp((depth + 0.2) / Math.max(0.6, peakD), 0, 1);
+          const haloOffset = Math.max(0, depth - peakD);
+          const expFalloff = Math.exp(-haloOffset / haloDecay);
+          const windowU = clamp(
+            (dilateOuter ? Math.max(0, depth) : depth) / Math.max(1, haloCutoff),
+            0,
+            1
+          );
+          const smoothWindow = 1 - windowU * windowU;
+          innerHalo = haloRamp * expFalloff * smoothWindow * 0.22;
+        }
+
+        const radialAlpha = clamp(
+          crispEdge + innerHalo - crispEdge * innerHalo * 0.45,
           0,
           1
         );
-        const smoothWindow = 1 - windowU * windowU;
-        innerHalo = haloRamp * expFalloff * smoothWindow * 0.22;
+        if (radialAlpha <= 0.001) {
+          continue;
+        }
+
+        const dot = sdf.nx * lx + sdf.ny * ly;
+        const pos = dot > 0 ? dot : 0;
+        const neg = dot < 0 ? -dot : 0;
+        const directionalProfile = clamp(
+          0.25 + 0.75 * (Math.pow(pos, 1.75) + 0.78 * Math.pow(neg, 1.65)),
+          0,
+          1
+        );
+        const dirWeight = 1 - bias + bias * directionalProfile;
+
+        const finalAlpha = clamp(outerFade * radialAlpha * dirWeight, 0, 1);
+        const aByte = Math.round(finalAlpha * 255);
+        if (aByte === 0) {
+          continue;
+        }
+
+        const idx = rowOffset + px * 4;
+        data[idx] = 255;
+        data[idx + 1] = 255;
+        data[idx + 2] = 255;
+        data[idx + 3] = aByte;
       }
-
-      const radialAlpha = clamp(
-        crispEdge + innerHalo - crispEdge * innerHalo * 0.45,
-        0,
-        1
-      );
-      if (radialAlpha <= 0.001) {
-        continue;
-      }
-
-      const dot = sdf.nx * lx + sdf.ny * ly;
-      const pos = dot > 0 ? dot : 0;
-      const neg = dot < 0 ? -dot : 0;
-      const directionalProfile = clamp(
-        0.25 + 0.75 * (Math.pow(pos, 1.75) + 0.78 * Math.pow(neg, 1.65)),
-        0,
-        1
-      );
-      const dirWeight = 1 - bias + bias * directionalProfile;
-
-      const finalAlpha = clamp(outerFade * radialAlpha * dirWeight, 0, 1);
-      const aByte = Math.round(finalAlpha * 255);
-      if (aByte === 0) {
-        continue;
-      }
-
-      const idx = rowOffset + px * 4;
-      data[idx] = 255;
-      data[idx + 1] = 255;
-      data[idx + 2] = 255;
-      data[idx + 3] = aByte;
     }
+
+    ctx.putImageData(img, 0, 0);
+    built.push({ canvas, x: tile.x, y: tile.y, width: tile.width, height: tile.height });
   }
 
-  ctx.putImageData(img, 0, 0);
-  return canvas;
+  return built;
 }
 
 /**
- * Generates the razor-thin directional specular sheen mask PNG concentrated on the
+ * Generates disjoint 1:1 directional specular sheen mask PNG tiles concentrated on the
  * outermost chamfer along the primary light axis across all supported shapes.
  */
-function renderSpecularMaskCanvas(
+function renderSpecularMaskTiles(
   doc: Document,
   rawParams: SpecularMapParams
-): HTMLCanvasElement {
+): BuiltMaskTile[] {
   const params: SpecularMapParams = {
     ...rawParams,
     width: sanitizeDim(rawParams.width),
     height: sanitizeDim(rawParams.height),
     cornerRadius: sanitizeNonNeg(rawParams.cornerRadius),
   };
-  const { mapW, mapH } = clampPerAxisMapDims(
-    params.width,
-    params.height,
-    MAX_SPEC_MAP_DIM
-  );
-
-  const canvas = createOffscreenCanvas(doc, mapW, mapH);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    return canvas;
-  }
-
-  const img = ctx.createImageData(mapW, mapH);
-  const data = img.data;
 
   const specPeak = Math.min(1.16, Math.max(0.85, params.rimWidth * 0.51));
   const sigmaOut = 0.55;
   const sigmaIn = Math.max(0.42, params.rimWidth * 0.43);
   const maxDepth = specPeak + sigmaIn * 3.6 + 1.5;
 
-  const isSimpleRect = !params.shape || params.shape.kind === 'rect';
+  const oe = resolveOpenEdges(params.shape);
+  const isSimpleRect = (!params.shape || params.shape.kind === 'rect') && !oe.any;
   const cornerSpan = computeSquircleCornerSpan(
     params.width,
     params.height,
@@ -2642,105 +3531,144 @@ function renderSpecularMaskCanvas(
   );
   const { lx, ly } = computeLightSourceVector(params.rimDirectionalAngle);
   const bias = clamp(params.rimDirectionalBias, 0, 1);
-
-  const invScaleX = params.width / mapW;
-  const invScaleY = params.height / mapH;
   const dilateOuter = params.dilateOuterEdge !== false;
-  const dilateMargin = Math.max(3.5, 2.5 * Math.max(invScaleX, invScaleY));
-
   const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
-  const activeSpan =
-    Math.max(maxDepth, dilateOuter ? dilateMargin : 1.0) + cornerInset + 3;
-  const activeMarginX = Math.ceil(activeSpan / invScaleX);
-  const activeMarginY = Math.ceil(activeSpan / invScaleY);
-  const skipMinX = activeMarginX;
-  const skipMaxX = mapW - activeMarginX;
-  const skipMinY = activeMarginY;
-  const skipMaxY = mapH - activeMarginY;
-  const canSkipInterior =
-    isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
 
-  for (let py = 0; py < mapH; py++) {
-    const y = (py + 0.5) * invScaleY;
-    const rowInSkipBand = canSkipInterior && py >= skipMinY && py < skipMaxY;
-    const rowOffset = py * mapW * 4;
+  const plannedTiles = planDisjointMaskTiles(
+    params.width,
+    params.height,
+    cornerSpan,
+    maxDepth,
+    dilateOuter ? 4 : 1,
+    MAX_SPEC_MAP_DIM,
+    params.shape,
+    params.squircleExponent
+  );
+  const singleFullBox =
+    plannedTiles.length === 1 &&
+    plannedTiles[0].x === 0 &&
+    plannedTiles[0].y === 0 &&
+    plannedTiles[0].width === params.width &&
+    plannedTiles[0].height === params.height;
 
-    for (let px = 0; px < mapW; px++) {
-      if (rowInSkipBand && px === skipMinX) {
-        px = skipMaxX - 1;
-        continue;
-      }
+  const built: BuiltMaskTile[] = [];
 
-      const x = (px + 0.5) * invScaleX;
-      const sdf = isSimpleRect
-        ? evaluateSquircleSdf(
-            x,
-            y,
-            params.width,
-            params.height,
-            cornerSpan,
-            params.squircleExponent
-          )
-        : evaluateShapeSdf(
-            x,
-            y,
-            params.width,
-            params.height,
-            params.cornerRadius,
-            params.squircleExponent,
-            params.shape
-          );
-
-      const depth = -sdf.distance;
-      const minDepth = dilateOuter ? -dilateMargin : -0.8;
-      if (depth < minDepth || depth > maxDepth) {
-        continue;
-      }
-
-      const outerFade = dilateOuter
-        ? clamp(depth + dilateMargin, 0, 1)
-        : clamp(depth + 0.75, 0, 1);
-      if (outerFade <= 0.001) {
-        continue;
-      }
-
-      let radial = 1;
-      if (dilateOuter && depth <= specPeak) {
-        const t = clamp(depth / Math.max(0.4, specPeak), 0, 1);
-        const s = t * t * (3 - 2 * t);
-        radial = 0.46 + 0.54 * s;
-      } else {
-        const delta = depth - specPeak;
-        const sigma = delta < 0 ? sigmaOut : sigmaIn;
-        const ratio = delta / sigma;
-        radial = Math.exp(-0.5 * ratio * ratio);
-      }
-
-      const dot = sdf.nx * lx + sdf.ny * ly;
-      const pos = dot > 0 ? dot : 0;
-      const neg = dot < 0 ? -dot : 0;
-      const sharpDir = clamp(
-        Math.pow(pos, 1.7) + 0.12 * Math.pow(neg, 2.0),
-        0,
-        1
-      );
-      const dirWeight = (1 - bias) * 0.55 + bias * sharpDir;
-
-      const aByte = Math.round(clamp(outerFade * radial * dirWeight, 0, 1) * 255);
-      if (aByte === 0) {
-        continue;
-      }
-
-      const idx = rowOffset + px * 4;
-      data[idx] = 255;
-      data[idx + 1] = 255;
-      data[idx + 2] = 255;
-      data[idx + 3] = aByte;
+  for (let tIdx = 0; tIdx < plannedTiles.length; tIdx++) {
+    const tile = plannedTiles[tIdx];
+    const canvas = createOffscreenCanvas(doc, tile.mapW, tile.mapH);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      built.push({ canvas, x: tile.x, y: tile.y, width: tile.width, height: tile.height });
+      continue;
     }
+
+    const img = ctx.createImageData(tile.mapW, tile.mapH);
+    const data = img.data;
+    const invScaleX = tile.width / tile.mapW;
+    const invScaleY = tile.height / tile.mapH;
+    const effEdgeInvScale =
+      tile.mapW === 2 && tile.width > 4
+        ? invScaleY
+        : tile.mapH === 2 && tile.height > 4
+          ? invScaleX
+          : Math.max(invScaleX, invScaleY);
+    const dilateMargin = Math.max(3.5, 2.5 * effEdgeInvScale);
+
+    const activeSpan =
+      Math.max(maxDepth, dilateOuter ? dilateMargin : 1.0) + cornerInset + 3;
+    const activeMarginX = Math.ceil(activeSpan / invScaleX);
+    const activeMarginY = Math.ceil(activeSpan / invScaleY);
+    const skipMinX = activeMarginX;
+    const skipMaxX = tile.mapW - activeMarginX;
+    const skipMinY = activeMarginY;
+    const skipMaxY = tile.mapH - activeMarginY;
+    const canSkipInterior =
+      singleFullBox && isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
+
+    for (let py = 0; py < tile.mapH; py++) {
+      const y = tile.y + (py + 0.5) * invScaleY;
+      const rowInSkipBand = canSkipInterior && py >= skipMinY && py < skipMaxY;
+      const rowOffset = py * tile.mapW * 4;
+
+      for (let px = 0; px < tile.mapW; px++) {
+        if (rowInSkipBand && px === skipMinX) {
+          px = skipMaxX - 1;
+          continue;
+        }
+
+        const x = tile.x + (px + 0.5) * invScaleX;
+        const sdf = isSimpleRect
+          ? evaluateSquircleSdf(
+              x,
+              y,
+              params.width,
+              params.height,
+              cornerSpan,
+              params.squircleExponent
+            )
+          : evaluateShapeSdf(
+              x,
+              y,
+              params.width,
+              params.height,
+              params.cornerRadius,
+              params.squircleExponent,
+              params.shape
+            );
+
+        const depth = -sdf.distance;
+        const minDepth = dilateOuter ? -dilateMargin : -0.8;
+        if (depth < minDepth || depth > maxDepth) {
+          continue;
+        }
+
+        const outerFade = dilateOuter
+          ? clamp(depth + dilateMargin, 0, 1)
+          : clamp(depth + 0.75, 0, 1);
+        if (outerFade <= 0.001) {
+          continue;
+        }
+
+        let radial = 1;
+        if (dilateOuter && depth <= specPeak) {
+          const t = clamp(depth / Math.max(0.4, specPeak), 0, 1);
+          const s = t * t * (3 - 2 * t);
+          radial = 0.46 + 0.54 * s;
+        } else {
+          const delta = depth - specPeak;
+          const sigma = delta < 0 ? sigmaOut : sigmaIn;
+          const ratio = delta / sigma;
+          radial = Math.exp(-0.5 * ratio * ratio);
+        }
+
+        const dot = sdf.nx * lx + sdf.ny * ly;
+        const pos = dot > 0 ? dot : 0;
+        const neg = dot < 0 ? -dot : 0;
+        const sharpDir = clamp(
+          Math.pow(pos, 1.7) + 0.12 * Math.pow(neg, 2.0),
+          0,
+          1
+        );
+        const dirWeight = (1 - bias) * 0.55 + bias * sharpDir;
+
+        const aByte = Math.round(clamp(outerFade * radial * dirWeight, 0, 1) * 255);
+        if (aByte === 0) {
+          continue;
+        }
+
+        const idx = rowOffset + px * 4;
+        data[idx] = 255;
+        data[idx + 1] = 255;
+        data[idx + 2] = 255;
+        data[idx + 3] = aByte;
+      }
+    }
+
+    ctx.putImageData(img, 0, 0);
+    built.push({ canvas, x: tile.x, y: tile.y, width: tile.width, height: tile.height });
   }
 
-  ctx.putImageData(img, 0, 0);
-  return canvas;
+  return built;
 }
 
 /**
@@ -2911,7 +3839,8 @@ export function getPointLightNormalBuffer(
   );
   const invSpan = 1 / (2 * sdfRangePx);
 
-  const isSimpleRect = !params.shape || params.shape.kind === 'rect';
+  const oe = resolveOpenEdges(params.shape);
+  const isSimpleRect = (!params.shape || params.shape.kind === 'rect') && !oe.any;
   const cornerSpan = computeSquircleCornerSpan(
     params.width,
     params.height,
@@ -3157,10 +4086,26 @@ interface CachedOctantTap {
   qh: number;
 }
 
+interface CachedMaskTile {
+  entry: CacheEntry;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface CachedTiledMaskEntry {
+  tiles: CachedMaskTile[];
+  fullWidth: number;
+  fullHeight: number;
+}
+
 interface CachedGpuRefractionShell {
   shiftPx: number;
   taps: CachedOctantTap[];
-  postMask: CacheEntry;
+  postMaskTiles: CachedMaskTile[];
+  fullWidth: number;
+  fullHeight: number;
 }
 
 interface GpuRefractionCacheEntry {
@@ -3194,6 +4139,7 @@ export class SdfMapCache {
   private readonly mode: SdfMapEncodingMode;
   private readonly maxEntries: number;
   private readonly map = new Map<string, CacheEntry>();
+  private readonly tiledMap = new Map<string, CachedTiledMaskEntry>();
   private readonly gpuRefractMap = new Map<string, GpuRefractionCacheEntry>();
   private readonly rimLensMap = new Map<string, RimLensingCacheEntry>();
   private readonly clipSdfMap = new Map<string, ClipSdfCacheEntry>();
@@ -3245,10 +4191,36 @@ export class SdfMapCache {
       qh: t.qh,
     });
 
+    const toTileResult = (t: CachedMaskTile): SdfMaskTileResult => ({
+      url: t.entry.url,
+      x: t.x,
+      y: t.y,
+      width: t.width,
+      height: t.height,
+    });
+
+    const isSubOrMultiTile = (
+      tiles: ReadonlyArray<CachedMaskTile>,
+      fullW: number,
+      fullH: number
+    ): boolean => {
+      if (tiles.length !== 1) return true;
+      const t = tiles[0];
+      return (
+        Math.abs(t.x) > 1e-3 ||
+        Math.abs(t.y) > 1e-3 ||
+        Math.abs(t.width - fullW) > 1e-3 ||
+        Math.abs(t.height - fullH) > 1e-3
+      );
+    };
+
     const toShellResult = (s: CachedGpuRefractionShell): GpuRefractionShellResult => ({
       shiftPx: s.shiftPx,
       taps: s.taps.map(toTapResult),
-      postMaskUrl: s.postMask.url,
+      postMaskUrl: s.postMaskTiles[0]?.entry.url ?? '',
+      postMaskTiles: isSubOrMultiTile(s.postMaskTiles, s.fullWidth, s.fullHeight)
+        ? s.postMaskTiles.map(toTileResult)
+        : undefined,
     });
 
     const existing = this.gpuRefractMap.get(key);
@@ -3282,12 +4254,23 @@ export class SdfMapCache {
       qw: t.qw,
       qh: t.qh,
     });
+    const encTile = (t: BuiltMaskTile): CachedMaskTile => ({
+      entry: encCanvas(t.canvas),
+      x: t.x,
+      y: t.y,
+      width: t.width,
+      height: t.height,
+    });
+    const safeFullW = sanitizeDim(params.width);
+    const safeFullH = sanitizeDim(params.height);
 
     const entry: GpuRefractionCacheEntry = {
       shells: built.shells.map((s) => ({
         shiftPx: s.shiftPx,
         taps: s.taps.map(encTap),
-        postMask: encCanvas(s.postMaskCanvas),
+        postMaskTiles: s.postMaskTiles.map(encTile),
+        fullWidth: safeFullW,
+        fullHeight: safeFullH,
       })),
       paddedWidth: built.paddedWidth,
       paddedHeight: built.paddedHeight,
@@ -3414,7 +4397,12 @@ export class SdfMapCache {
       `:db${roundKey(params.rimDirectionalBias, 2)}` +
       `:dl${dilateFlag}` +
       `:${serializeShapeKey(params.shape)}`;
-    return this.getOrCreate(key, () => renderRimMaskCanvas(this.doc, params));
+    return this.getOrCreateTiled(
+      key,
+      sanitizeDim(params.width),
+      sanitizeDim(params.height),
+      () => renderRimMaskTiles(this.doc, params)
+    );
   }
 
   getSpecularMask(params: SpecularMapParams): SdfCacheLookupResult {
@@ -3428,7 +4416,12 @@ export class SdfMapCache {
       `:db${roundKey(params.rimDirectionalBias, 2)}` +
       `:dl${dilateFlag}` +
       `:${serializeShapeKey(params.shape)}`;
-    return this.getOrCreate(key, () => renderSpecularMaskCanvas(this.doc, params));
+    return this.getOrCreateTiled(
+      key,
+      sanitizeDim(params.width),
+      sanitizeDim(params.height),
+      () => renderSpecularMaskTiles(this.doc, params)
+    );
   }
 
   getClipSdfMap(params: ClipSdfMapParams): ClipSdfLookupResult {
@@ -3488,6 +4481,7 @@ export class SdfMapCache {
     return {
       entries:
         this.map.size +
+        this.tiledMap.size +
         this.gpuRefractMap.size +
         this.rimLensMap.size +
         this.clipSdfMap.size,
@@ -3503,6 +4497,10 @@ export class SdfMapCache {
       }
     }
     this.map.clear();
+    for (const tiled of this.tiledMap.values()) {
+      this.revokeTiledEntryUrls(tiled);
+    }
+    this.tiledMap.clear();
     for (const tuple of this.gpuRefractMap.values()) {
       this.revokeGpuTupleUrls(tuple);
     }
@@ -3518,6 +4516,17 @@ export class SdfMapCache {
     }
     this.clipSdfMap.clear();
     this.activeObjectUrls = 0;
+  }
+
+  private revokeTiledEntryUrls(entry: CachedTiledMaskEntry): void {
+    const urlApi = this.doc.defaultView?.URL ?? URL;
+    for (let i = 0; i < entry.tiles.length; i++) {
+      const item = entry.tiles[i].entry;
+      if (item.isObjectUrl) {
+        urlApi.revokeObjectURL(item.url);
+        this.activeObjectUrls = Math.max(0, this.activeObjectUrls - 1);
+      }
+    }
   }
 
   private revokeRimLensUrls(tuple: RimLensingCacheEntry): void {
@@ -3544,8 +4553,81 @@ export class SdfMapCache {
       for (let i = 0; i < shell.taps.length; i++) {
         revokeItem(shell.taps[i].entry);
       }
-      revokeItem(shell.postMask);
+      for (let i = 0; i < shell.postMaskTiles.length; i++) {
+        revokeItem(shell.postMaskTiles[i].entry);
+      }
     }
+  }
+
+  private getOrCreateTiled(
+    key: string,
+    fullWidth: number,
+    fullHeight: number,
+    renderFn: () => BuiltMaskTile[]
+  ): SdfCacheLookupResult {
+    const toLookup = (
+      entry: CachedTiledMaskEntry,
+      cacheHit: boolean
+    ): SdfCacheLookupResult => {
+      const singleFull =
+        entry.tiles.length === 1 &&
+        Math.abs(entry.tiles[0].x) <= 1e-3 &&
+        Math.abs(entry.tiles[0].y) <= 1e-3 &&
+        Math.abs(entry.tiles[0].width - entry.fullWidth) <= 1e-3 &&
+        Math.abs(entry.tiles[0].height - entry.fullHeight) <= 1e-3;
+      return {
+        url: entry.tiles[0]?.entry.url ?? '',
+        tiles: singleFull
+          ? undefined
+          : entry.tiles.map((t) => ({
+              url: t.entry.url,
+              x: t.x,
+              y: t.y,
+              width: t.width,
+              height: t.height,
+            })),
+        cacheHit,
+      };
+    };
+
+    const existing = this.tiledMap.get(key);
+    if (existing) {
+      this.tiledMap.delete(key);
+      this.tiledMap.set(key, existing);
+      return toLookup(existing, true);
+    }
+
+    const built = renderFn();
+    const tiles: CachedMaskTile[] = [];
+    for (let i = 0; i < built.length; i++) {
+      const t = built[i];
+      const encoded = encodeCanvasSync(t.canvas, this.mode, this.doc);
+      if (encoded.isObjectUrl) {
+        this.activeObjectUrls += 1;
+      }
+      tiles.push({
+        entry: encoded,
+        x: t.x,
+        y: t.y,
+        width: t.width,
+        height: t.height,
+      });
+    }
+    const created: CachedTiledMaskEntry = { tiles, fullWidth, fullHeight };
+    this.tiledMap.set(key, created);
+
+    if (this.tiledMap.size > this.maxEntries) {
+      const oldestKey = this.tiledMap.keys().next().value;
+      if (oldestKey !== undefined) {
+        const evicted = this.tiledMap.get(oldestKey);
+        this.tiledMap.delete(oldestKey);
+        if (evicted) {
+          this.revokeTiledEntryUrls(evicted);
+        }
+      }
+    }
+
+    return toLookup(created, false);
   }
 
   private getOrCreate(

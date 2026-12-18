@@ -19,6 +19,7 @@ import {
   getPointLightNormalBuffer,
   resolveHollowGeometry,
   resolveLPanelGeometry,
+  resolveOpenEdges,
   serializeExcludeRectsKey,
   serializeShapeKey,
 } from './sdf-maps';
@@ -149,6 +150,7 @@ interface UniformLocations {
   uShapeParams0: WebGLUniformLocation | null;
   uShapeParams1: WebGLUniformLocation | null;
   uShapeFlip: WebGLUniformLocation | null;
+  uOpenEdges: WebGLUniformLocation | null;
   uExcludeCount: WebGLUniformLocation | null;
   uExcludeRects: WebGLUniformLocation | null;
   uExcludeRadii: WebGLUniformLocation | null;
@@ -204,9 +206,10 @@ void main() {
  * - 2 (normal canvas occlusion): upper-card SDF occlusion pass suppressing lower-card highlights.
  *
  * uShapeKind:
- * - 0: Valve-SDF RGBA8 texture (`rect` and fallback shapes)
+ * - 0: Valve-SDF RGBA8 texture fallback (shapes with > 4 excludeRects)
  * - 1: Analytical `hollow-rect` evaluated directly at native CSS pixel coordinates
- * - 2: Analytical `l-panel` evaluated directly at native CSS pixel coordinates
+ * - 2: Analytical `l-panel` evaluated directly at native CSS pixel coordinates (with optional uOpenEdges)
+ * - 3: Analytical `rect` / squircle evaluated directly at native CSS pixel coordinates (zero corner spike, optional uOpenEdges)
  */
 const FRAGMENT_SHADER_SRC = `#version 300 es
 precision highp float;
@@ -238,6 +241,7 @@ uniform int uShapeKind;
 uniform vec4 uShapeParams0;
 uniform vec4 uShapeParams1;
 uniform vec2 uShapeFlip;
+uniform vec4 uOpenEdges;
 uniform int uExcludeCount;
 uniform vec4 uExcludeRects[4];
 uniform float uExcludeRadii[4];
@@ -304,6 +308,60 @@ SdfRes evalSquircleSdf(vec2 p, vec2 size, float cornerSpan, float nExp) {
   return SdfRes(q.y - cornerSpan, vec2(0.0, s.y));
 }
 
+SdfRes evalOpenRectSdf(vec2 p, vec2 size, float cornerSpan, float nExp, vec4 openEdges) {
+  if (openEdges.x + openEdges.y + openEdges.z + openEdges.w < 0.5) {
+    return evalSquircleSdf(p, size, cornerSpan, nExp);
+  }
+  float OPEN_DIST = -1e6;
+  float dLeft = openEdges.w > 0.5 ? OPEN_DIST : -p.x;
+  float dRight = openEdges.y > 0.5 ? OPEN_DIST : (p.x - size.x);
+  float dTop = openEdges.x > 0.5 ? OPEN_DIST : -p.y;
+  float dBottom = openEdges.z > 0.5 ? OPEN_DIST : (p.y - size.y);
+
+  float dx = dRight >= dLeft ? dRight : dLeft;
+  float sx = dRight >= dLeft ? 1.0 : -1.0;
+  float dy = dBottom >= dTop ? dBottom : dTop;
+  float sy = dBottom >= dTop ? 1.0 : -1.0;
+
+  if (cornerSpan <= 0.25) {
+    if (dx > 0.0 && dy > 0.0) {
+      float len = length(vec2(dx, dy));
+      return SdfRes(len, vec2(sx * dx, sy * dy) / max(1e-6, len));
+    }
+    if (dx > dy) {
+      return SdfRes(dx, vec2(sx, 0.0));
+    }
+    return SdfRes(dy, vec2(0.0, sy));
+  }
+
+  float qx = dx + cornerSpan;
+  float qy = dy + cornerSpan;
+  if (qx > 0.0 && qy > 0.0) {
+    float n = clamp(nExp, 2.0, 8.0);
+    if (n <= 2.001) {
+      float len = length(vec2(qx, qy));
+      float invLen = len > 1e-6 ? 1.0 / len : 0.0;
+      return SdfRes(len - cornerSpan, vec2(sx * qx, sy * qy) * invLen);
+    }
+    float qMax = max(qx, qy);
+    if (qMax <= 1e-6) {
+      return SdfRes(-cornerSpan, vec2(sx, sy) * 0.70710678);
+    }
+    vec2 qn = vec2(qx, qy) / qMax;
+    float sum = safePow(qn.x, n) + safePow(qn.y, n);
+    float lp = qMax * pow(max(1e-12, sum), 1.0 / n);
+    vec2 g = vec2(safePow(qx / lp, n - 1.0), safePow(qy / lp, n - 1.0));
+    float gradLen = length(g);
+    float invGrad = gradLen > 1e-6 ? 1.0 / gradLen : 1.0;
+    return SdfRes((lp - cornerSpan) * invGrad, vec2(sx, sy) * g * invGrad);
+  }
+
+  if (dx > dy) {
+    return SdfRes(dx, vec2(sx, 0.0));
+  }
+  return SdfRes(dy, vec2(0.0, sy));
+}
+
 SdfRes blendInteriorIntersection(SdfRes a, SdfRes b) {
   float dist = max(a.dist, b.dist);
   if (a.dist < -1.0 && b.dist < -1.0 && abs(a.dist - b.dist) < 2.5) {
@@ -348,7 +406,58 @@ SdfRes evalLPanelSdf(vec2 p, vec2 size) {
   float cv = notchH - rIn;
 
   SdfRes canonical;
-  if (rIn > 0.25 && u <= cu && v >= cv) {
+  bool anyOpen = (uOpenEdges.x + uOpenEdges.y + uOpenEdges.z + uOpenEdges.w) > 0.5;
+  bool allOpen = (uOpenEdges.x > 0.5 && uOpenEdges.y > 0.5 && uOpenEdges.z > 0.5 && uOpenEdges.w > 0.5);
+
+  if (anyOpen) {
+    SdfRes dInner;
+    if (rIn > 0.25 && u <= cu && v >= cv) {
+      float du = max(0.0, cu - u);
+      float dv = max(0.0, v - cv);
+      if (n <= 2.001) {
+        float len = length(vec2(du, dv));
+        if (len <= 1e-6) {
+          dInner = SdfRes(rIn, vec2(0.70710678, -0.70710678));
+        } else {
+          dInner = SdfRes(rIn - len, vec2(du / len, -dv / len));
+        }
+      } else {
+        float dMax = max(du, dv);
+        if (dMax <= 1e-6) {
+          dInner = SdfRes(rIn, vec2(0.70710678, -0.70710678));
+        } else {
+          float sum = safePow(du / dMax, n) + safePow(dv / dMax, n);
+          float lp = dMax * pow(max(1e-12, sum), 1.0 / n);
+          float gx = safePow(du / lp, n - 1.0);
+          float gy = -safePow(dv / lp, n - 1.0);
+          float gradLen = length(vec2(gx, gy));
+          float invGrad = gradLen > 1e-6 ? 1.0 / gradLen : 1.0;
+          dInner = SdfRes((rIn - lp) * invGrad, vec2(gx * invGrad, gy * invGrad));
+        }
+      }
+    } else if (u > cu && v >= cv) {
+      dInner = SdfRes(notchH - v, vec2(0.0, -1.0));
+    } else if (u <= cu && v < cv) {
+      dInner = SdfRes(u - armW, vec2(1.0, 0.0));
+    } else {
+      float duWall = u - armW;
+      float dvWall = notchH - v;
+      dInner = duWall <= dvWall ? SdfRes(duWall, vec2(1.0, 0.0)) : SdfRes(dvWall, vec2(0.0, -1.0));
+    }
+
+    if (allOpen) {
+      canonical = dInner;
+    } else {
+      vec4 cOe = vec4(
+        uShapeFlip.y > 0.5 ? uOpenEdges.z : uOpenEdges.x,
+        uShapeFlip.x > 0.5 ? uOpenEdges.w : uOpenEdges.y,
+        uShapeFlip.y > 0.5 ? uOpenEdges.x : uOpenEdges.z,
+        uShapeFlip.x > 0.5 ? uOpenEdges.y : uOpenEdges.w
+      );
+      SdfRes dOuter = evalOpenRectSdf(vec2(u, v), size, armCornerSpan, n, cOe);
+      canonical = blendInteriorIntersection(dOuter, dInner);
+    }
+  } else if (rIn > 0.25 && u <= cu && v >= cv) {
     SdfRes dOuterLB = evalSquircleSdf(
       vec2(u, v + size.y),
       size * 2.0,
@@ -420,8 +529,16 @@ void main() {
     SdfRes res;
     if (uShapeKind == 1) {
       res = evalHollowRectSdf(localPos, localSize);
-    } else {
+    } else if (uShapeKind == 2) {
       res = evalLPanelSdf(localPos, localSize);
+    } else {
+      res = evalOpenRectSdf(
+        localPos,
+        localSize,
+        uShapeParams1.x,
+        uShapeParams1.z,
+        uOpenEdges
+      );
     }
 
     float glassDepth = -res.dist;
@@ -2030,6 +2147,7 @@ export class GlassPointLightEngine {
       uShapeParams0: gl.getUniformLocation(prog, 'uShapeParams0'),
       uShapeParams1: gl.getUniformLocation(prog, 'uShapeParams1'),
       uShapeFlip: gl.getUniformLocation(prog, 'uShapeFlip'),
+      uOpenEdges: gl.getUniformLocation(prog, 'uOpenEdges'),
       uExcludeCount: gl.getUniformLocation(prog, 'uExcludeCount'),
       uExcludeRects:
         gl.getUniformLocation(prog, 'uExcludeRects[0]') ??
@@ -2653,15 +2771,10 @@ export class GlassPointLightEngine {
   ): boolean {
     const desc = managed.descriptor;
     const shape = desc.shape;
-    if (!shape || shape.kind === 'rect') {
-      gl.uniform1i(uniforms.uShapeKind, 0);
-      gl.uniform1i(uniforms.uExcludeCount, 0);
-      return false;
-    }
-
     const excludeList = desc.excludeRects ?? [];
     if (excludeList.length > MAX_ANALYTICAL_EXCLUDE_RECTS) {
       gl.uniform1i(uniforms.uShapeKind, 0);
+      gl.uniform4f(uniforms.uOpenEdges, 0, 0, 0, 0);
       gl.uniform1i(uniforms.uExcludeCount, 0);
       return false;
     }
@@ -2670,8 +2783,22 @@ export class GlassPointLightEngine {
     const h = Math.max(1, managed.rectHeight);
     const nExp = clamp(desc.squircleExponent, 2, 8);
     const effBevel = computeEffectiveBevelWidth(w, h, desc.bevelWidth, shape);
+    const oe = resolveOpenEdges(shape);
+    gl.uniform4f(
+      uniforms.uOpenEdges,
+      oe.top ? 1 : 0,
+      oe.right ? 1 : 0,
+      oe.bottom ? 1 : 0,
+      oe.left ? 1 : 0
+    );
 
-    if (shape.kind === 'hollow-rect') {
+    if (!shape || shape.kind === 'rect') {
+      const cornerSpan = computeSquircleCornerSpan(w, h, desc.cornerRadius, nExp);
+      gl.uniform1i(uniforms.uShapeKind, 3);
+      gl.uniform4f(uniforms.uShapeParams0, 0, 0, 0, 0);
+      gl.uniform4f(uniforms.uShapeParams1, cornerSpan, 0, nExp, effBevel);
+      gl.uniform2f(uniforms.uShapeFlip, 0, 0);
+    } else if (shape.kind === 'hollow-rect') {
       const g = resolveHollowGeometry(
         w,
         h,
@@ -2794,6 +2921,7 @@ export class GlassPointLightEngine {
       const managed = candidates[i];
       const shapeKind = managed.descriptor.shape?.kind ?? 'rect';
       const isNonConvex = shapeKind === 'l-panel' || shapeKind === 'hollow-rect';
+      const hasOpenEdges = resolveOpenEdges(managed.descriptor.shape).any;
 
       const scX = Math.max(0, Math.floor(managed.clipLeft * dpr));
       const scRight = Math.min(this.fbWidth, Math.ceil(managed.clipRight * dpr));
@@ -2824,9 +2952,12 @@ export class GlassPointLightEngine {
         gl.uniform1f(uniforms.uZeroLevel, managed.zeroLevel);
       }
 
-      // Non-convex frames (`l-panel`, `hollow-rect`) use localized collimation = 0 so local
-      // cursor rays illuminate inner walls and 270-deg reflex fillets crisply without bbox-center dimming.
-      gl.uniform1f(uniforms.uCollimation, isNonConvex ? 0.0 : this.config.collimation);
+      // Non-convex frames (`l-panel`, `hollow-rect`) and open-edge window bars use localized
+      // collimation = 0 so local cursor rays illuminate inner walls and 270-deg reflex fillets crisply.
+      gl.uniform1f(
+        uniforms.uCollimation,
+        isNonConvex || hasOpenEdges ? 0.0 : this.config.collimation
+      );
       gl.uniform1f(uniforms.uIntensity, baseIntensity * managed.effectiveOpacity);
 
       const scY = this.fbHeight - scBotCss;

@@ -184,10 +184,11 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
    - 承载 6 类 Stage 源之一：`StaticImage`、`VideoLoop`（`<video>` 硬件解码）、`WallpaperEngine`（烘焙/实时，M2）、净室**原生引导页光效**、或净室**字符海波纹**（`OffscreenCanvas` Worker），严格服从 `PerfGovernor` `0 FPS` 硬停帧。
 2. **Plane 1 — Region A L 形柔光玻璃（`#apogee-region-a-glass`）`[Implemented]`**：
    - 覆盖**顶部标题栏 + 左侧导航栏**的单一全窗 L 形柔光玻璃表面（`shape: 'l-panel'`、`orientation: 'top-left'`、`innerCornerRadius: 12`、`cornerRadius: 0`、`skipFilterSdfClip: true`，直接使用锐利 CSS `clip-path: path(...)` 替代低分 Valve-SDF 裁切贴图）。
+   - **窗口外缘开放裁切（`openEdges`）与 `1:1` 内界高精光学**：在 L 形面板上启用 `openEdges: { top: true, right: true, bottom: true, left: true }`（收起侧边栏退化为顶部栏 `rect` 时启用 `{ top: true, right: true, left: true }`，无标题栏纯侧边栏时启用 `{ top: true, bottom: true, left: true }`），使贴合窗口外框的四条边表现为被视口裁切的平面，**彻底抑制**外缘玻璃倒角折射、边缘光带、镜面高光与 WebGL2 点光源边缘光；仅在 Region A ↔ Region B 内部交界（侧边栏右缘、12px 270° 内倒角、标题栏底缘）通过严格不相交的 `1:1` 三瓦片 SVG 掩膜（`fillet + horizStrip + vertStrip`，以 `feComposite[operator="arithmetic"][k2="1"][k3="1"]` 无缝拼接）、局部 `1–2 px/texel` 内缘折射/透镜采样与单侧开放边 `minBar` 解锁（令 L 面板与收起后的顶部栏光学参数完全一致、开关侧栏无跳变）呈现全强度边缘背景响应。
    - 严格锚定在 **Region B（中央对话画布）之下**，确保对话滚动与流式输出永不触发 Region A 玻璃失效重绘。
    - **Region B 贴边几何**：通过 `--card-gap: 0px` 使 Region B 紧贴窗口右侧与底部，并干净移除其原生 `0.5px` `--card-edge` 发丝边框（`--card-edge: transparent` / 抑制 `[data-main-content-body]::after` 边框），仅在 Region A 与 Region B 交界处留下唯一锐利的 `12px` 270° 内倒角；同步透底化 Region A 内不透明宿主结构色块（`bg-sidebar`、`shell-canvas` 顶角簇、行悬停渐变遮罩），令 Plane 0 背景自然穿透 Region A 玻璃。
 3. **Plane 2 — 原生 Antigravity DOM 柔光玻璃表面与 Shadow DOM 控制台 `[Implemented]`**：
-   - 100% 保留原生几何尺寸、圆角与布局节奏，并严格守住**零嵌套柔光玻璃不变量**（结构约束 + 运行时祖先守卫）：
+   - 100% 保留原生几何尺寸、圆角与布局节奏，并严格守住**零嵌套柔光玻璃不变量**（结构约束 + 运行时祖先守卫）。对于单轴超出单图上限的宽/高圆角矩形表面（如 Prompt 输入框、长用户消息气泡），`b_rim_mask`、`b_spec_mask` 与 `gpm_1..K` 自动分解为 3 块严格不相交的 `1:1` 边缘瓦片（`cap + 2×H / W×2 midStrip + cap`），而双轴均超限的大型面板（如 Console 抽屉、Overview 面板）进一步采用 8 瓦片 `1:1` 环形边框分解（4 块 `1:1` 圆角盖帽 + 4 条直边带，省略零值内芯），均以 `feComposite[operator="arithmetic"][k2="1"][k3="1"]` 无缝合并，确保圆角弧段恒定 `1:1` 像素精度、杜绝降采样锯齿颗粒：
      - **扁平化单层 Prompt 输入框**：将 Antigravity 原生双层输入框扁平化为匹配外层轮廓的单一 `.surface-composer-card` 柔光玻璃表面；隐藏原生 `holiday-frost-overlay`；偏移适配 `holiday-snow-overlay` 贴合扁平化上缘；在新建对话（无上下文）视图下，设备/项目选择条以独立紧凑左对齐的柔光玻璃胶囊悬浮于积雪层与输入框上方，且**不做任何 DOM 重挂（零 DOM Reparenting）**以确保 React 协调安全。
      - **用户消息气泡**：采用经验证的合成器锁定 SVG 柔光玻璃，配合滚动祖先 `isolation: auto` 解锁 backdrop-root、共享 `IntersectionObserver` 视口剔除（`rootMargin: '260px 0px'`）、精确边界 `<filter>` 尺寸与 `4px` 量化 `SdfMapCache` PNG 复用（`sizeQuantization: 4`）以及 `rAF` 合并的 `ResizeObserver` 更新；助手回复保持平铺在 Region B 上。
      - **Overview 面板**：强制执行 `single` vs `cards` 互斥 —— 仅允许外层面板或内部卡片之一启用柔光玻璃，绝不双层嵌套。
@@ -198,7 +199,7 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
 4. **Plane 3 — 顶层 WebGL2 `GlassPointLightEngine` `[Implemented]`**：
    - 挂载于 `document.body` 最高层级的解耦双 WebGL2 画布覆层（含 Canvas2D 回退，`dodgeZIndex: 2147483009`、`overlayZIndex: 2147483010`），位于宿主 `z-[6000]` Base UI 弹出层与 Apogee Console（`z-index: 2147483001`）之上。
    - 默认运行锁定物理参数的 **`prism-sectoral`** 预设，仅响应用户配置 `masterIntensity`（`0.0..=3.0`，默认 `1.08`）与 `lightPalette`（5 套精选预设或 `< 1 ms` 重建 256×16 扇区 LUT 的 `AutoStage` 6 色标 OKLCH 配色）。
-   - **`l-panel` 解析 GLSL SDF 与局部准直修正**：对非凸 `l-panel` / `hollow-rect` 表面直接在 WebGL2 片元着色器中计算精确解析 SDF 与外法线（4K 分辨率下零 512px 法线贴图锯齿），并将全局质心准直置零（`collimation = 0`），使局部光标光线锐利照亮侧边栏内缘、标题栏底缘及 270° 内倒角。
+   - **全形态解析 GLSL SDF（`rect` / `l-panel` / `hollow-rect`）与 `uOpenEdges`**：所有 `rect`（`uShapeKind == 3`，`<= 4` 个排除矩形）、`hollow-rect`（`uShapeKind == 1`）与 `l-panel`（`uShapeKind == 2`）表面均直接在 WebGL2 片元着色器中逐像素解析计算精确 SDF 与外法线并支持 `uOpenEdges` —— 彻底消除圆角矩形 512px 法线贴图 `GL_CLAMP_TO_EDGE` 导致的角部垂直毛刺以及 4K 下 L 形面板的贴图锯齿，同时抑制贴窗开放外缘的边缘高光，并对非凸或开放边表面将全局质心准直置零（`collimation = 0`）以保持局部指针光线锐利响应。
    - **ShadowRoot 与层叠上下文 SDF 遮挡**：跨 `ShadowRoot` 宿主（`root.host`）遍历完整祖先层叠上下文链，实现重叠浮层柔光玻璃的精确深度排序与 SDF 遮挡（`uRenderRole == 2`），并支持通过 `setOccluderRects()` 令可见不透明宿主模态框遮挡底层玻璃边缘高光。
    - **`0 FPS` 静止休眠**：指数阻尼（`damping: 18`）在光标趋稳、移出窗口或 `PerfGovernor` 挂起时自动取消 `requestAnimationFrame`（`0 FPS`）。
 
