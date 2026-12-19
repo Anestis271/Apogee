@@ -183,6 +183,7 @@ const PORTAL_CHILD_POPUP_SEL = `[role="menu"],[data-popover-popup],[role="dialog
 const POPUP_MUTATION_ATTRS = new Set([
   'data-starting-style',
   'data-ending-style',
+  'data-instant',
   'data-open',
   'data-closed',
   'data-state',
@@ -608,7 +609,12 @@ export class HostAdapter {
             cur.getAttribute('data-starting-style') !== 'false') ||
             (cur.hasAttribute('data-ending-style') &&
               cur.getAttribute('data-ending-style') !== 'false') ||
-            cur.hasAttribute('data-apogee-popup-fade-host')));
+            cur.hasAttribute('data-apogee-popup-fade-host') ||
+            (cur.getAttribute('role') === 'presentation' &&
+              cur.hasAttribute('data-open') &&
+              cur.getAttribute('data-open') !== 'false' &&
+              (!cur.hasAttribute('data-closed') || cur.getAttribute('data-closed') === 'false') &&
+              cur.getAttribute('data-state') !== 'closed')));
       if (!isElementVisible(cur, st, allowZeroOpacity)) return false;
       cur = cur.parentElement;
     }
@@ -921,8 +927,9 @@ export class HostAdapter {
         }
       }
 
-      // 1. Measure left sidebar arm width (0 when settled closed; tracks live width during active 500ms slide;
-      //    includes 1px sash to meet .agy-sheet seamlessly).
+      // 1. Measure left sidebar arm width (0 when settled closed; tracks live integer px width down to 2px
+      //    during active 500ms slide; includes 1px sash to meet .agy-sheet seamlessly; stops strictly above
+      //    1px so values never collide with resolveLPanelGeometry's (0, 1] fractional-width shorthand).
       let sidebarWidth = 0;
       if (isSidebarExplicitlyClosed) {
         if (
@@ -1411,7 +1418,17 @@ export class HostAdapter {
     const isEndingAttachedPopup = (el: HTMLElement): boolean =>
       hasTruthyAttr(el, 'data-ending-style') && isAlreadyGlassPopup(el);
 
+    // Base UI can mount a rapidly re-opened submenu/popover with BOTH `data-open` and
+    // `data-ending-style` (no `data-closed`) as its initial frame before removing `data-ending-style`
+    // to animate in; treat this as actively opening, never as closed.
+    const isReopeningWithEndingStyle = (el: HTMLElement): boolean =>
+      hasTruthyAttr(el, 'data-open') &&
+      !hasTruthyAttr(el, 'data-closed') &&
+      hasTruthyAttr(el, 'data-ending-style') &&
+      el.getAttribute('data-state') !== 'closed';
+
     const isClosedPopup = (el: HTMLElement): boolean => {
+      if (isReopeningWithEndingStyle(el)) return false;
       // Keep an already-attached popup mounted while its exit fade-out (`data-ending-style`) plays
       // so it fades out smoothly with Soft Glass rather than flashing back to opaque native fill.
       if (isEndingAttachedPopup(el)) return false;
@@ -1424,19 +1441,29 @@ export class HostAdapter {
       return false;
     };
 
+    const isOpenPresentationPositioner = (parent: HTMLElement | null): boolean =>
+      parent !== null &&
+      parent.getAttribute('role') === 'presentation' &&
+      hasTruthyAttr(parent, 'data-open') &&
+      !hasTruthyAttr(parent, 'data-closed') &&
+      parent.getAttribute('data-state') !== 'closed';
+
     const isActivelyAnimatingPopup = (el: HTMLElement): boolean =>
       !el.hidden &&
       !isClosedPopup(el) &&
       (el.hasAttribute('data-open') ||
         hasTruthyAttr(el, 'data-starting-style') ||
         isAlreadyGlassPopup(el) ||
-        el.getAttribute('data-state') === 'open');
+        el.getAttribute('data-state') === 'open' ||
+        (el.getAttribute('data-open') !== 'false' &&
+          isOpenPresentationPositioner(el.parentElement)));
 
     const isOverviewAlreadyAttached = (host: HTMLElement): boolean =>
       isAlreadyGlassPopup(host) ||
       host.querySelector('[data-apogee-glass-host="leaf-plate"]') !== null;
 
     const isOverviewClosed = (host: HTMLElement): boolean => {
+      if (isReopeningWithEndingStyle(host)) return false;
       if (hasTruthyAttr(host, 'data-ending-style') && isOverviewAlreadyAttached(host)) {
         return false;
       }
@@ -1449,7 +1476,9 @@ export class HostAdapter {
     const isOverviewHostAnimating = (host: HTMLElement): boolean =>
       !host.hidden &&
       !isOverviewClosed(host) &&
-      (hasTruthyAttr(host, 'data-starting-style') || isOverviewAlreadyAttached(host));
+      (hasTruthyAttr(host, 'data-open') ||
+        hasTruthyAttr(host, 'data-starting-style') ||
+        isOverviewAlreadyAttached(host));
 
     try {
       // 1. Flattened Prompt Composer card & standalone New Conversation Device/Project pill
@@ -1583,8 +1612,47 @@ export class HostAdapter {
     const hasTruthyAttr = (el: Element, attr: string): boolean =>
       el.hasAttribute(attr) && el.getAttribute(attr) !== 'false';
 
+    const isReopeningWithEndingStyle = (el: Element): boolean =>
+      hasTruthyAttr(el, 'data-open') &&
+      !hasTruthyAttr(el, 'data-closed') &&
+      hasTruthyAttr(el, 'data-ending-style') &&
+      el.getAttribute('data-state') !== 'closed';
+
+    const isOpenPresentationPositioner = (parent: HTMLElement | null): boolean =>
+      parent !== null &&
+      parent.getAttribute('role') === 'presentation' &&
+      hasTruthyAttr(parent, 'data-open') &&
+      !hasTruthyAttr(parent, 'data-closed') &&
+      parent.getAttribute('data-state') !== 'closed';
+
+    // Floating UI / Base UI `<Positioner role="presentation">` mounts newly opened popups &
+    // rapidly switched submenus with inline `opacity: 0` until coordinates resolve — sometimes
+    // omitting `data-starting-style` on the inner popup. Hold `'starting'` until positioner
+    // reveals so every submenu switch plays its full spring enter animation instead of snapping.
+    const isFloatingUiPrePosition = (el: Element): boolean => {
+      if (
+        el.getAttribute('data-open') === 'false' ||
+        hasTruthyAttr(el, 'data-closed') ||
+        el.getAttribute('data-state') === 'closed'
+      ) {
+        return false;
+      }
+      const parent = el.parentElement;
+      if (!isOpenPresentationPositioner(parent)) return false;
+      const rawOp = parent!.style.opacity?.trim() ?? '';
+      if (!rawOp) return false;
+      const op = Number.parseFloat(rawOp);
+      return Number.isFinite(op) && op <= 0.005;
+    };
+
     const resolvePhase = (el: HTMLElement): PopupFadeRawPhase => {
-      if (hasTruthyAttr(el, 'data-starting-style')) return 'starting';
+      if (
+        hasTruthyAttr(el, 'data-starting-style') ||
+        isReopeningWithEndingStyle(el) ||
+        isFloatingUiPrePosition(el)
+      ) {
+        return 'starting';
+      }
       if (hasTruthyAttr(el, 'data-ending-style')) return 'ending';
       return 'steady';
     };
@@ -1643,6 +1711,7 @@ export class HostAdapter {
       hasTruthyAttr(el, 'data-ending-style') && isAlreadyGlassPopup(el);
 
     const isClosedWithoutEnding = (el: HTMLElement): boolean => {
+      if (isReopeningWithEndingStyle(el)) return false;
       if (isEndingAttachedPopup(el)) return false;
       if (hasTruthyAttr(el, 'data-closed') || hasTruthyAttr(el, 'data-ending-style')) return true;
       if (el.getAttribute('data-state') === 'closed') return true;
@@ -1658,6 +1727,7 @@ export class HostAdapter {
       host.querySelector('[data-apogee-glass-host="leaf-plate"]') !== null;
 
     const isOverviewClosed = (host: HTMLElement): boolean => {
+      if (isReopeningWithEndingStyle(host)) return false;
       if (hasTruthyAttr(host, 'data-ending-style') && isOverviewAlreadyAttached(host)) {
         return false;
       }
@@ -1674,7 +1744,9 @@ export class HostAdapter {
         if (host.closest(OWNED) || isOverviewClosed(host)) continue;
         const anim =
           !host.hidden &&
-          (hasTruthyAttr(host, 'data-starting-style') || isOverviewAlreadyAttached(host));
+          (hasTruthyAttr(host, 'data-open') ||
+            hasTruthyAttr(host, 'data-starting-style') ||
+            isOverviewAlreadyAttached(host));
         if (!this.isVisibleInTree(host, 5, anim, anim)) continue;
         if (hasLayout) {
           const rect = safeRect(host);
@@ -1697,7 +1769,9 @@ export class HostAdapter {
           (popup.hasAttribute('data-open') ||
             hasTruthyAttr(popup, 'data-starting-style') ||
             isAlreadyGlassPopup(popup) ||
-            popup.getAttribute('data-state') === 'open');
+            popup.getAttribute('data-state') === 'open' ||
+            (popup.getAttribute('data-open') !== 'false' &&
+              isOpenPresentationPositioner(popup.parentElement)));
         if (!this.isVisibleInTree(popup, 5, anim, anim)) continue;
         if (hasLayout) {
           const rect = safeRect(popup);
@@ -1762,7 +1836,10 @@ export class HostAdapter {
               rec.target.matches(POPUP_ANY_SEL) ||
               rec.target.closest(POPUP_ANY_SEL) !== null ||
               rec.target.querySelector(POPUP_ANY_SEL) !== null ||
-              rec.target.hasAttribute('data-apogee-popup-fade-host')
+              rec.target.hasAttribute('data-apogee-popup-fade-host') ||
+              rec.target.querySelector('[data-apogee-popup-fade-host]') !== null ||
+              (rec.target.closest(PORTAL_ROOT_SEL) !== null &&
+                rec.target.querySelector(DETACHED_POPUP_SEL) !== null)
             ) {
               return true;
             }

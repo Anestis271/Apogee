@@ -13,6 +13,7 @@ import {
   SmoothHeightController,
   SvgGlassFilterEngine,
   attachSmoothHeight,
+  buildShapeClipPathData,
   clearSoftGlassModuleCaches,
   computeEffectiveBevelWidth,
   computeEffectiveRimLensing,
@@ -31,6 +32,7 @@ import {
   parseSoftGlassParams,
   quantizeDimension,
   releaseSharedSoftGlassEngine,
+  resolveLPanelGeometry,
   resolveOpenEdges,
   resolveParametricLayoutMode,
   resolveParametricRect,
@@ -9153,6 +9155,8 @@ interface UnderlayDrawRecord {
   scissor: [number, number, number, number] | null;
   scissorEnabled: boolean;
   shapeKind: number;
+  shapeParams0: [number, number, number, number];
+  shapeParams1: [number, number, number, number];
   collimation: number;
   openEdges: [number, number, number, number];
   intensity: number;
@@ -9253,6 +9257,8 @@ function installUnderlayGraphicsMock(options?: {
       let currentLightRadius = Number.NaN;
       let currentQuadRect: [number, number, number, number] = [0, 0, 0, 0];
       let currentOpenEdges: [number, number, number, number] = [0, 0, 0, 0];
+      let currentShapeParams0: [number, number, number, number] = [0, 0, 0, 0];
+      let currentShapeParams1: [number, number, number, number] = [0, 0, 0, 0];
       let currentLightPos: [number, number] | null = null;
       let currentViewportUniform: [number, number] | null = null;
       let currentGlViewport: [number, number, number, number] | null = null;
@@ -9433,6 +9439,8 @@ function installUnderlayGraphicsMock(options?: {
           const name = loc ? uniformNames.get(loc) : undefined;
           if (name === 'uQuadRect') currentQuadRect = [x, y, z, w];
           if (name === 'uOpenEdges') currentOpenEdges = [x, y, z, w];
+          if (name === 'uShapeParams0') currentShapeParams0 = [x, y, z, w];
+          if (name === 'uShapeParams1') currentShapeParams1 = [x, y, z, w];
         }),
         uniform4fv: vi.fn((_loc: WebGLUniformLocation | null, vals: ArrayLike<number>) => {
           for (let i = 0; i < vals.length; i += 1) checkFinite(vals[i]);
@@ -9454,6 +9462,8 @@ function installUnderlayGraphicsMock(options?: {
             scissor: currentScissor ? [...currentScissor] : null,
             scissorEnabled,
             shapeKind: currentShapeKind,
+            shapeParams0: [...currentShapeParams0],
+            shapeParams1: [...currentShapeParams1],
             collimation: currentCollimation,
             openEdges: [...currentOpenEdges],
             intensity: currentIntensity,
@@ -17469,5 +17479,1240 @@ describe('Adversarial: W3C CSS Containing-Block Overflow Clipping, Per-Axis Over
       contentsTransform.remove();
       laterSiblingLowZ.remove();
     }
+  });
+});
+
+describe('Adversarial: Shadow DOM Point-Light Transition/Animation/Scroll Tracking & local-underlay Opacity/Scale Fidelity', () => {
+  let gfx: UnderlayGraphicsRecorder | null = null;
+  let raf: ManualRafHarness | null = null;
+  const origDprDesc = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+
+  const VP_W = 1440;
+  const VP_H = 1000;
+
+  const setDpr = (dpr: number): void => {
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: dpr });
+  };
+
+  const restoreDpr = (): void => {
+    if (origDprDesc) {
+      Object.defineProperty(window, 'devicePixelRatio', origDprDesc);
+    } else {
+      delete (window as unknown as Record<string, unknown>).devicePixelRatio;
+    }
+  };
+
+  const mockLayoutAndVisualRect = (
+    el: HTMLElement,
+    layout: { width: number; height: number },
+    rect: { top: number; left: number; width: number; height: number }
+  ): void => {
+    Object.defineProperty(el, 'offsetWidth', { configurable: true, get: () => layout.width });
+    Object.defineProperty(el, 'offsetHeight', { configurable: true, get: () => layout.height });
+    Object.defineProperty(el, 'clientWidth', { configurable: true, get: () => layout.width });
+    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => layout.height });
+    mockRect(el, rect);
+  };
+
+  const makeRectDesc = (
+    el: HTMLElement,
+    width: number,
+    height: number,
+    layer: SoftGlassPointLightLayer
+  ) => ({
+    element: el,
+    enabled: true,
+    pointLightLayer: layer,
+    culledByViewport: false,
+    localWidth: width,
+    localHeight: height,
+    quantizedWidth: width,
+    quantizedHeight: height,
+    cornerRadius: 12,
+    squircleExponent: 2.0,
+    bevelWidth: 24,
+    shape: { kind: 'rect' as const },
+  });
+
+  const trackEventListeners = (target: EventTarget) => {
+    const origAdd = target.addEventListener.bind(target);
+    const origRemove = target.removeEventListener.bind(target);
+    const active = new Map<string, Set<EventListenerOrEventListenerObject>>();
+
+    const getCapture = (options?: boolean | AddEventListenerOptions | EventListenerOptions): boolean =>
+      typeof options === 'boolean' ? options : Boolean(options?.capture);
+    const keyFor = (type: string, capture: boolean) => `${type}|${capture ? 'capture' : 'bubble'}`;
+
+    const removeEntry = (k: string, listener: EventListenerOrEventListenerObject) => {
+      const set = active.get(k);
+      if (set) {
+        set.delete(listener);
+        if (set.size === 0) active.delete(k);
+      }
+    };
+
+    target.addEventListener = ((
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | AddEventListenerOptions
+    ) => {
+      if (listener) {
+        const k = keyFor(type, getCapture(options));
+        const signal = typeof options === 'object' ? options?.signal : undefined;
+        if (!signal?.aborted) {
+          let set = active.get(k);
+          if (!set) {
+            set = new Set();
+            active.set(k, set);
+          }
+          set.add(listener);
+          if (signal) {
+            signal.addEventListener('abort', () => removeEntry(k, listener), { once: true });
+          }
+        }
+      }
+      return origAdd(type, listener, options);
+    }) as typeof target.addEventListener;
+
+    target.removeEventListener = ((
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | EventListenerOptions
+    ) => {
+      if (listener) {
+        removeEntry(keyFor(type, getCapture(options)), listener);
+      }
+      return origRemove(type, listener, options);
+    }) as typeof target.removeEventListener;
+
+    return {
+      activeCount: (): number => {
+        let total = 0;
+        for (const s of active.values()) total += s.size;
+        return total;
+      },
+      activeKeys: (): string[] => Array.from(active.keys()).sort(),
+      restore: (): void => {
+        target.addEventListener = origAdd;
+        target.removeEventListener = origRemove;
+      },
+    };
+  };
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(VP_W, VP_H);
+    setDpr(1);
+    raf = installSoftGlassManualRaf();
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true });
+  });
+
+  afterEach(() => {
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    gfx?.restore();
+    gfx = null;
+    raf?.restore();
+    raf = null;
+    restoreDpr();
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it.each(['local-underlay', 'overlay'] as const)(
+    '1. tracks non-composed ShadowRoot transitionrun/transitionend/transitioncancel, animationstart/animationend/animationcancel, and scroll events (including opacity:0 Frame 0) and settles cleanly to 0 FPS (%s)',
+    (layer) => {
+      const srHost = document.createElement('div');
+      const sr = srHost.attachShadow({ mode: 'open' });
+
+      const scrollWrap = document.createElement('div');
+      scrollWrap.style.overflow = 'auto';
+      mockRect(scrollWrap, { top: 0, left: 0, width: 1440, height: 1000 });
+
+      const panelHost = document.createElement('div');
+      panelHost.style.position = 'relative';
+      const plate = document.createElement('div');
+      plate.setAttribute('data-apogee-glass-plate', '1');
+      plate.style.position = 'absolute';
+      plate.style.opacity = '0'; // Frame 0 starts completely invisible!
+      mockLayoutAndVisualRect(
+        panelHost,
+        { width: 320, height: 200 },
+        { top: 100, left: 400, width: 320, height: 200 }
+      );
+      mockLayoutAndVisualRect(
+        plate,
+        { width: 320, height: 200 },
+        { top: 100, left: 400, width: 320, height: 200 }
+      );
+      panelHost.appendChild(plate);
+      scrollWrap.appendChild(panelHost);
+      sr.appendChild(scrollWrap);
+      document.body.appendChild(srHost);
+
+      // Verify non-composed events genuinely do NOT cross the ShadowRoot boundary to document
+      let docSawNonComposed = 0;
+      const docTrap = () => {
+        docSawNonComposed += 1;
+      };
+      for (const evType of ['transitionrun', 'transitionend', 'transitioncancel', 'animationstart', 'animationend', 'animationcancel', 'scroll']) {
+        document.addEventListener(evType, docTrap, true);
+      }
+
+      const srTracker = trackEventListeners(sr);
+      const pl = new GlassPointLightEngine(document, { enabled: true, intensity: 1.0, radius: 500 });
+      try {
+        pl.syncSurface(makeRectDesc(plate, 320, 200, layer));
+        expect(srTracker.activeCount(), 'ShadowRoot listeners attached on syncSurface').toBeGreaterThan(0);
+
+        // Frame 0 at opacity:0 -> suppressed & idle (0 FPS)
+        gfx!.draws.length = 0;
+        pl.setCursor(560, 200, true, true);
+        expect(pl.getStats().visibleLitSurfaces, 'Frame 0 opacity:0 suppressed').toBe(0);
+        expect(gfx!.draws).toHaveLength(0);
+        expect(pl.getStats().active).toBe(false);
+        expect(raf!.pendingCount()).toBe(0);
+
+        // --- A. CSS transitionrun (composed: false) inside ShadowRoot wakes tracking from opacity:0 ---
+        plate.dispatchEvent(new Event('transitionrun', { bubbles: true, composed: false }));
+        expect(docSawNonComposed, 'non-composed transitionrun never reached document').toBe(0);
+        expect(raf!.pendingCount(), 'transitionrun inside ShadowRoot must schedule rAF tracking').toBeGreaterThan(0);
+
+        // Tick 1: opacity rises 0 -> 0.5 and geometry slides top 100 -> 120
+        plate.style.opacity = '0.5';
+        mockLayoutAndVisualRect(panelHost, { width: 320, height: 200 }, { top: 120, left: 400, width: 320, height: 200 });
+        mockLayoutAndVisualRect(plate, { width: 320, height: 200 }, { top: 120, left: 400, width: 320, height: 200 });
+        gfx!.draws.length = 0;
+        raf!.flushOne();
+
+        expect(pl.getStats().visibleLitSurfaces, 'rAF tick 1 activates visibility from opacity:0').toBe(1);
+        const tick1Draw = gfx!.draws.at(-1)!;
+        expect(tick1Draw, 'tick 1 rendered draw').toBeDefined();
+        expect(tick1Draw.intensity).toBeCloseTo(0.5, 3);
+        if (layer === 'local-underlay') {
+          expect(tick1Draw.lightPos).toEqual([560 - 400 + 6, 200 - 120 + 6]);
+        } else {
+          expect(tick1Draw.quadRect).toEqual([400, 120, 320, 200]);
+        }
+
+        // Tick 2: opacity reaches 1.0 and geometry settles at top 140
+        plate.style.opacity = '1';
+        mockLayoutAndVisualRect(panelHost, { width: 320, height: 200 }, { top: 140, left: 400, width: 320, height: 200 });
+        mockLayoutAndVisualRect(plate, { width: 320, height: 200 }, { top: 140, left: 400, width: 320, height: 200 });
+        gfx!.draws.length = 0;
+        raf!.flushOne();
+
+        const tick2Draw = gfx!.draws.at(-1)!;
+        expect(tick2Draw.intensity).toBeCloseTo(1.0, 3);
+        if (layer === 'local-underlay') {
+          expect(tick2Draw.lightPos).toEqual([560 - 400 + 6, 200 - 140 + 6]);
+        } else {
+          expect(tick2Draw.quadRect).toEqual([400, 140, 320, 200]);
+        }
+
+        // Settle via non-composed transitionend -> returns cleanly to 0 FPS
+        plate.dispatchEvent(new Event('transitionend', { bubbles: true, composed: false }));
+        raf!.flushAll(20, 16);
+        expect(pl.getStats().active, 'transitionend settles to 0 FPS').toBe(false);
+        expect(raf!.pendingCount(), '0 pending rAF after transitionend settle').toBe(0);
+
+        // --- B. transitioncancel inside ShadowRoot also settles cleanly to 0 FPS ---
+        plate.dispatchEvent(new Event('transitionrun', { bubbles: true, composed: false }));
+        expect(raf!.pendingCount()).toBeGreaterThan(0);
+        mockLayoutAndVisualRect(plate, { width: 320, height: 200 }, { top: 150, left: 400, width: 320, height: 200 });
+        raf!.flushOne();
+        plate.dispatchEvent(new Event('transitioncancel', { bubbles: true, composed: false }));
+        raf!.flushAll(20, 16);
+        expect(pl.getStats().active, 'transitioncancel settles to 0 FPS').toBe(false);
+        expect(raf!.pendingCount()).toBe(0);
+
+        // --- C. CSS animationstart -> animationend & animationcancel inside ShadowRoot (from opacity:0) ---
+        plate.style.opacity = '0';
+        pl.notifyPositionChanged(plate);
+        expect(pl.getStats().visibleLitSurfaces).toBe(0);
+        raf!.flushAll(20, 16);
+        expect(raf!.pendingCount()).toBe(0);
+
+        panelHost.dispatchEvent(new Event('animationstart', { bubbles: true, composed: false }));
+        expect(raf!.pendingCount(), 'animationstart schedules rAF tracking').toBeGreaterThan(0);
+        plate.style.opacity = '0.75';
+        mockLayoutAndVisualRect(plate, { width: 320, height: 200 }, { top: 175, left: 410, width: 320, height: 200 });
+        gfx!.draws.length = 0;
+        raf!.flushOne();
+
+        expect(pl.getStats().visibleLitSurfaces).toBe(1);
+        const animDraw = gfx!.draws.at(-1)!;
+        expect(animDraw.intensity).toBeCloseTo(0.75, 3);
+        if (layer === 'local-underlay') {
+          expect(animDraw.lightPos).toEqual([560 - 410 + 6, 200 - 175 + 6]);
+        } else {
+          expect(animDraw.quadRect).toEqual([410, 175, 320, 200]);
+        }
+
+        panelHost.dispatchEvent(new Event('animationend', { bubbles: true, composed: false }));
+        raf!.flushAll(20, 16);
+        expect(pl.getStats().active, 'animationend settles to 0 FPS').toBe(false);
+        expect(raf!.pendingCount()).toBe(0);
+
+        panelHost.dispatchEvent(new Event('animationstart', { bubbles: true, composed: false }));
+        expect(raf!.pendingCount()).toBeGreaterThan(0);
+        panelHost.dispatchEvent(new Event('animationcancel', { bubbles: true, composed: false }));
+        raf!.flushAll(20, 16);
+        expect(pl.getStats().active, 'animationcancel settles to 0 FPS').toBe(false);
+        expect(raf!.pendingCount()).toBe(0);
+
+        // --- D. Non-bubbling, non-composed scroll inside ShadowRoot updates live scrolled geometry ---
+        mockLayoutAndVisualRect(plate, { width: 320, height: 200 }, { top: 230, left: 420, width: 320, height: 200 });
+        gfx!.draws.length = 0;
+        scrollWrap.dispatchEvent(new Event('scroll', { bubbles: false, composed: false }));
+        raf!.flushAll(20, 16);
+
+        expect(gfx!.draws.length, 'ShadowRoot scroll triggered geometry refresh draw').toBeGreaterThan(0);
+        const scrollDraw = gfx!.draws.at(-1)!;
+        if (layer === 'local-underlay') {
+          expect(scrollDraw.lightPos).toEqual([560 - 420 + 6, 200 - 230 + 6]);
+        } else {
+          expect(scrollDraw.quadRect).toEqual([420, 230, 320, 200]);
+        }
+        expect(pl.getStats().active, 'scroll tracking returns to 0 FPS when settled').toBe(false);
+        expect(docSawNonComposed, 'none of the non-composed ShadowRoot events leaked to document').toBe(0);
+
+        // Detach surface -> ZERO leaked listeners on ShadowRoot!
+        pl.detachSurface(plate);
+        expect(srTracker.activeCount(), 'detachSurface removes all ShadowRoot listeners').toBe(0);
+      } finally {
+        pl.dispose();
+        srTracker.restore();
+        for (const evType of ['transitionrun', 'transitionend', 'transitioncancel', 'animationstart', 'animationend', 'animationcancel', 'scroll']) {
+          document.removeEventListener(evType, docTrap, true);
+        }
+      }
+      expect(srTracker.activeCount(), 'dispose leaves 0 ShadowRoot listeners').toBe(0);
+    }
+  );
+
+  it('2. ref-counts shared ShadowRoot listeners across multiple surfaces, isolates distinct ShadowRoots, cleans up when surfaces move across Light DOM <-> ShadowRootA <-> ShadowRootB, and leaks 0 listeners on detach/dispose', () => {
+    const hostA = document.createElement('div');
+    const srA = hostA.attachShadow({ mode: 'open' });
+    const wrapA = document.createElement('div');
+    const srA1 = document.createElement('div');
+    const srA2 = document.createElement('div');
+    mockLayoutAndVisualRect(srA1, { width: 200, height: 120 }, { top: 80, left: 100, width: 200, height: 120 });
+    mockLayoutAndVisualRect(srA2, { width: 200, height: 120 }, { top: 240, left: 100, width: 200, height: 120 });
+    wrapA.append(srA1, srA2);
+    srA.appendChild(wrapA);
+
+    const hostB = document.createElement('div');
+    const srB = hostB.attachShadow({ mode: 'open' });
+    const wrapB = document.createElement('div');
+    const srB1 = document.createElement('div');
+    mockLayoutAndVisualRect(srB1, { width: 200, height: 120 }, { top: 80, left: 420, width: 200, height: 120 });
+    wrapB.appendChild(srB1);
+    srB.appendChild(wrapB);
+
+    const lightHost = document.createElement('div');
+    const mover = document.createElement('div');
+    mockLayoutAndVisualRect(mover, { width: 180, height: 100 }, { top: 420, left: 260, width: 180, height: 100 });
+    lightHost.appendChild(mover);
+
+    document.body.append(hostA, hostB, lightHost);
+
+    const trackA = trackEventListeners(srA);
+    const trackB = trackEventListeners(srB);
+
+    const pl = new GlassPointLightEngine(document, { enabled: true, intensity: 1.0, radius: 600 });
+    try {
+      // Attach two surfaces sharing srA -> listener count must NOT double
+      pl.syncSurface(makeRectDesc(srA1, 200, 120, 'local-underlay'));
+      const countAfterFirstInA = trackA.activeCount();
+      expect(countAfterFirstInA).toBeGreaterThan(0);
+
+      pl.syncSurface(makeRectDesc(srA2, 200, 120, 'local-underlay'));
+      expect(trackA.activeCount(), 'shared ShadowRoot listeners must be ref-counted, not duplicated').toBe(
+        countAfterFirstInA
+      );
+
+      // Attach surface in distinct srB -> independent listener set
+      pl.syncSurface(makeRectDesc(srB1, 200, 120, 'local-underlay'));
+      const countInB = trackB.activeCount();
+      expect(countInB).toBeGreaterThan(0);
+
+      // Attach mover in Light DOM -> neither ShadowRoot changes
+      pl.syncSurface(makeRectDesc(mover, 180, 100, 'local-underlay'));
+      expect(trackA.activeCount()).toBe(countAfterFirstInA);
+      expect(trackB.activeCount()).toBe(countInB);
+
+      pl.setCursor(260, 260, true, true);
+      raf!.flushAll(20, 16);
+
+      // Detach srA1 while srA2 remains -> srA listeners MUST stay active!
+      pl.detachSurface(srA1);
+      expect(trackA.activeCount(), 'srA keeps listeners while srA2 still attached').toBe(countAfterFirstInA);
+
+      mockLayoutAndVisualRect(srA2, { width: 200, height: 120 }, { top: 265, left: 115, width: 200, height: 120 });
+      gfx!.draws.length = 0;
+      srA2.dispatchEvent(new Event('transitionrun', { bubbles: true, composed: false }));
+      raf!.flushOne();
+      expect(
+        gfx!.draws.some(
+          (d) =>
+            d.renderRole === 3 &&
+            d.quadRect[2] === 200 &&
+            d.lightPos !== null &&
+            Math.abs(d.lightPos[0] - (260 - 115 + 6)) < 0.5 &&
+            Math.abs(d.lightPos[1] - (260 - 265 + 6)) < 0.5
+        ),
+        'remaining srA2 still tracks transitions inside srA after srA1 detaches'
+      ).toBe(true);
+      srA2.dispatchEvent(new Event('transitionend', { bubbles: true, composed: false }));
+      raf!.flushAll(20, 16);
+
+      // Detach last surface in srA (srA2) -> srA has 0 listeners while srB remains active!
+      pl.detachSurface(srA2);
+      expect(trackA.activeCount(), 'last surface detached from srA -> 0 listeners').toBe(0);
+      expect(trackB.activeCount(), 'srB unaffected by srA detach').toBe(countInB);
+
+      // Reparent mover: Light DOM -> srA -> srB -> Light DOM
+      wrapA.appendChild(mover);
+      pl.syncSurface(makeRectDesc(mover, 180, 100, 'local-underlay'));
+      expect(trackA.activeCount(), 'mover entering srA attaches srA listeners').toBe(countAfterFirstInA);
+
+      mockLayoutAndVisualRect(mover, { width: 180, height: 100 }, { top: 300, left: 200, width: 180, height: 100 });
+      gfx!.draws.length = 0;
+      wrapA.dispatchEvent(new Event('scroll', { bubbles: false, composed: false }));
+      raf!.flushAll(20, 16);
+      expect(
+        gfx!.draws.some((d) => d.renderRole === 3 && d.quadRect[2] === 180 && d.lightPos?.[1] === 260 - 300 + 6),
+        'mover tracks scroll after reparenting into srA'
+      ).toBe(true);
+
+      // Detach srB1 so mover becomes sole surface when moved into srB
+      pl.detachSurface(srB1);
+      expect(trackB.activeCount(), 'srB1 detached -> srB has 0 listeners').toBe(0);
+
+      // Move mover from srA -> srB: srA MUST drop to 0 listeners, srB MUST acquire listeners!
+      wrapB.appendChild(mover);
+      pl.syncSurface(makeRectDesc(mover, 180, 100, 'local-underlay'));
+      expect(trackA.activeCount(), 'mover leaving srA removes srA listeners').toBe(0);
+      expect(trackB.activeCount(), 'mover entering srB attaches srB listeners').toBe(countInB);
+
+      mockLayoutAndVisualRect(mover, { width: 180, height: 100 }, { top: 310, left: 210, width: 180, height: 100 });
+      gfx!.draws.length = 0;
+      mover.dispatchEvent(new Event('transitionrun', { bubbles: true, composed: false }));
+      raf!.flushOne();
+      expect(
+        gfx!.draws.some((d) => d.renderRole === 3 && d.quadRect[2] === 180 && d.lightPos?.[0] === 260 - 210 + 6),
+        'mover tracks transitionrun after reparenting into srB'
+      ).toBe(true);
+      mover.dispatchEvent(new Event('transitionend', { bubbles: true, composed: false }));
+      raf!.flushAll(20, 16);
+
+      // Move mover from srB back to Light DOM -> srB MUST drop to 0 listeners!
+      lightHost.appendChild(mover);
+      pl.syncSurface(makeRectDesc(mover, 180, 100, 'local-underlay'));
+      expect(trackB.activeCount(), 'mover leaving srB back to Light DOM removes srB listeners').toBe(0);
+
+      // Re-attach srB1, then REMOVE srB1 from DOM *before* calling detachSurface(srB1) (exact React/Solid unmount order!)
+      // srB1.getRootNode() is now srB1 itself (NOT srB) — engine MUST still remember srB and leak 0 listeners!
+      pl.syncSurface(makeRectDesc(srB1, 200, 120, 'local-underlay'));
+      expect(trackB.activeCount()).toBe(countInB);
+      srB1.remove();
+      expect(srB1.getRootNode()).toBe(srB1);
+      pl.detachSurface(srB1);
+      expect(
+        trackB.activeCount(),
+        'detachSurface after DOM removal (getRootNode() !== srB) MUST still remove all srB listeners'
+      ).toBe(0);
+
+      // Re-attach into srB, remove hostB from document, then dispose() -> still 0 listeners on srB!
+      wrapB.appendChild(srB1);
+      pl.syncSurface(makeRectDesc(srB1, 200, 120, 'local-underlay'));
+      expect(trackB.activeCount()).toBe(countInB);
+      hostB.remove();
+      pl.dispose();
+      expect(trackA.activeCount(), 'dispose leaves 0 listeners on srA').toBe(0);
+      expect(trackB.activeCount(), 'dispose leaves 0 listeners on srB even after shadow host detached').toBe(0);
+    } finally {
+      pl.dispose();
+      trackA.restore();
+      trackB.restore();
+    }
+  });
+
+  it('3. local-underlay compensates .sg-point-light-local CSS opacity (linear p, never p^2) while keeping standalone plate opacity, ancestor opacity, and opacity:0 suppression exact', () => {
+    const styleEl = document.createElement('style');
+    styleEl.textContent = `
+      [data-test-fade-host][data-test-fade-p="0.5"] > * { opacity: 0.5; }
+      [data-test-fade-host][data-test-fade-p="0.25"] > * { opacity: 0.25; }
+      [data-test-fade-host][data-test-fade-p="0.8"] > * { opacity: 0.8; }
+      [data-test-fade-host][data-test-fade-p="0.05"] > * { opacity: 0.05; }
+      [data-test-fade-host][data-test-fade-p="0"] > * { opacity: 0; }
+    `;
+    document.head.appendChild(styleEl);
+
+    const ancestor = document.createElement('div');
+    const host = document.createElement('div');
+    host.setAttribute('data-test-fade-host', '1');
+    host.style.position = 'relative';
+    const plate = document.createElement('div');
+    plate.setAttribute('data-apogee-glass-plate', '1');
+    plate.style.position = 'absolute';
+    mockLayoutAndVisualRect(host, { width: 280, height: 180 }, { top: 150, left: 300, width: 280, height: 180 });
+    mockLayoutAndVisualRect(plate, { width: 280, height: 180 }, { top: 150, left: 300, width: 280, height: 180 });
+    host.appendChild(plate);
+    ancestor.appendChild(host);
+    document.body.appendChild(ancestor);
+
+    const BASE_INTENSITY = 1.08;
+    const pl = new GlassPointLightEngine(document, { enabled: true, intensity: BASE_INTENSITY, radius: 500 });
+    try {
+      pl.syncSurface(makeRectDesc(plate, 280, 180, 'local-underlay'));
+
+      // Baseline: plate=1, canvas=1, ancestor=1 -> uIntensity === BASE_INTENSITY
+      gfx!.draws.length = 0;
+      pl.setCursor(440, 240, true, true);
+      expect(pl.getStats().visibleLitSurfaces).toBe(1);
+      expect(gfx!.draws.at(-1)!.intensity).toBeCloseTo(BASE_INTENSITY, 4);
+
+      const localCanvas = host.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+      expect(localCanvas).not.toBeNull();
+
+      // A. Co-fading via Backdrop-Root-free direct-child CSS rule: BOTH plate & .sg-point-light-local get CSS opacity p
+      //    Composited on-screen intensity = uIntensity * canvasCssOpacity MUST equal BASE_INTENSITY * p (linear p, NOT p^2!)
+      for (const p of [0.8, 0.5, 0.25, 0.05]) {
+        host.setAttribute('data-test-fade-p', String(p));
+        expect(Number.parseFloat(window.getComputedStyle(plate).opacity)).toBeCloseTo(p, 5);
+        expect(Number.parseFloat(window.getComputedStyle(localCanvas).opacity)).toBeCloseTo(p, 5);
+
+        gfx!.draws.length = 0;
+        pl.notifyPositionChanged(plate);
+        expect(pl.getStats().visibleLitSurfaces, `co-fade p=${p} lit`).toBe(1);
+        const draw = gfx!.draws.at(-1)!;
+        expect(draw.hasNaNUniform, `co-fade p=${p} finite uniforms`).toBe(false);
+        expect(draw.intensity * p, `co-fade p=${p}: composited intensity must be linear p, not p^2`).toBeCloseTo(
+          BASE_INTENSITY * p,
+          4
+        );
+        expect(draw.intensity, `co-fade p=${p}: shader uIntensity compensates canvas CSS opacity`).toBeCloseTo(
+          BASE_INTENSITY,
+          4
+        );
+      }
+
+      // Co-fade to opacity: 0 via CSS rule -> completely suppressed (0 draws, no NaN division by zero!)
+      host.setAttribute('data-test-fade-p', '0');
+      gfx!.draws.length = 0;
+      pl.notifyPositionChanged(plate);
+      expect(pl.getStats().visibleLitSurfaces, 'co-fade p=0 suppressed').toBe(0);
+      expect(gfx!.draws).toHaveLength(0);
+      host.removeAttribute('data-test-fade-p');
+
+      // B. Ancestor opacity < 1 COMBINED with co-fade p < 1 -> canvas CSS opacity p compensated, ancestor opacity preserved
+      ancestor.style.opacity = '0.6';
+      host.setAttribute('data-test-fade-p', '0.5');
+      gfx!.draws.length = 0;
+      pl.notifyPositionChanged(plate);
+      expect(pl.getStats().visibleLitSurfaces).toBe(1);
+      expect(gfx!.draws.at(-1)!.intensity, 'ancestor=0.6 + co-fade=0.5 compensates canvas 0.5 -> 0.6 * BASE').toBeCloseTo(
+        BASE_INTENSITY * 0.6,
+        4
+      );
+      host.removeAttribute('data-test-fade-p');
+      ancestor.style.opacity = '1';
+
+      // C. Standalone plate opacity < 1 (canvas CSS opacity remains 1) -> exact linear scaling BASE * plateOpacity
+      plate.style.opacity = '0.4';
+      const rawCanvasOp = window.getComputedStyle(localCanvas).opacity;
+      expect(rawCanvasOp === '' ? 1 : Number.parseFloat(rawCanvasOp)).toBeCloseTo(1, 5);
+      gfx!.draws.length = 0;
+      pl.notifyPositionChanged(plate);
+      expect(pl.getStats().visibleLitSurfaces).toBe(1);
+      expect(gfx!.draws.at(-1)!.intensity, 'standalone plate=0.4, canvas=1 -> 0.4 * BASE').toBeCloseTo(
+        BASE_INTENSITY * 0.4,
+        4
+      );
+      plate.style.opacity = '1';
+
+      // C2. Asymmetric partial opacity: plate=0.4, canvas=0.8 -> shader compensates canvas 0.8 so composited = 0.4 * BASE
+      plate.style.opacity = '0.4';
+      localCanvas.style.opacity = '0.8';
+      gfx!.draws.length = 0;
+      pl.notifyPositionChanged(plate);
+      expect(pl.getStats().visibleLitSurfaces).toBe(1);
+      expect(gfx!.draws.at(-1)!.intensity * 0.8, 'plate=0.4, canvas=0.8 -> composited linear 0.4 * BASE').toBeCloseTo(
+        BASE_INTENSITY * 0.4,
+        4
+      );
+      plate.style.opacity = '1';
+      localCanvas.style.opacity = '';
+
+      // D. Ancestor opacity < 1 alone (plate=1, canvas=1) -> exact BASE * ancestorOpacity
+      ancestor.style.opacity = '0.35';
+      gfx!.draws.length = 0;
+      pl.notifyPositionChanged(plate);
+      expect(pl.getStats().visibleLitSurfaces).toBe(1);
+      expect(gfx!.draws.at(-1)!.intensity, 'ancestor=0.35, plate=1, canvas=1 -> 0.35 * BASE').toBeCloseTo(
+        BASE_INTENSITY * 0.35,
+        4
+      );
+      ancestor.style.opacity = '1';
+
+      // E. Standalone plate opacity:0 & ancestor opacity:0 suppression + canvas opacity:0 guard (no NaN!)
+      plate.style.opacity = '0';
+      gfx!.draws.length = 0;
+      pl.notifyPositionChanged(plate);
+      expect(pl.getStats().visibleLitSurfaces, 'plate opacity:0 suppressed').toBe(0);
+      expect(gfx!.draws).toHaveLength(0);
+      plate.style.opacity = '1';
+
+      ancestor.style.opacity = '0';
+      gfx!.draws.length = 0;
+      pl.notifyPositionChanged(plate);
+      expect(pl.getStats().visibleLitSurfaces, 'ancestor opacity:0 suppressed').toBe(0);
+      expect(gfx!.draws).toHaveLength(0);
+      ancestor.style.opacity = '1';
+
+      // Adversarial: canvas forced to opacity:0 while plate is opacity:1 -> MUST NEVER produce NaN/Infinity!
+      localCanvas.style.opacity = '0';
+      gfx!.draws.length = 0;
+      pl.notifyPositionChanged(plate);
+      for (const d of gfx!.draws) {
+        expect(d.hasNaNUniform, 'canvas opacity:0 must never divide by zero -> NaN').toBe(false);
+        expect(Number.isFinite(d.intensity)).toBe(true);
+      }
+      localCanvas.style.opacity = '';
+    } finally {
+      pl.dispose();
+      styleEl.remove();
+    }
+  });
+
+  it('4. local-underlay under host CSS scale(...) keeps canvas at untransformed layout dimensions (no double-scaling) and maps viewport cursor into local untransformed surface space', () => {
+    const cases: ReadonlyArray<{
+      label: string;
+      layoutW: number;
+      layoutH: number;
+      scaleX: number;
+      scaleY: number;
+      rectLeft: number;
+      rectTop: number;
+      cursorX: number;
+      cursorY: number;
+      dpr: number;
+    }> = [
+      {
+        label: 'popup enter scale(0.975) @1x',
+        layoutW: 320,
+        layoutH: 240,
+        scaleX: 0.975,
+        scaleY: 0.975,
+        rectLeft: 404,
+        rectTop: 203,
+        cursorX: 560,
+        cursorY: 320,
+        dpr: 1,
+      },
+      {
+        label: 'aggressive shrink scale(0.5) @1x',
+        layoutW: 320,
+        layoutH: 240,
+        scaleX: 0.5,
+        scaleY: 0.5,
+        rectLeft: 400,
+        rectTop: 200,
+        cursorX: 520, // 75% across visual 160px width -> local x = 240
+        cursorY: 230, // 25% down visual 120px height -> local y = 60
+        dpr: 1,
+      },
+      {
+        label: 'non-uniform scale(0.8, 0.5) @1.5x HiDPI',
+        layoutW: 300,
+        layoutH: 200,
+        scaleX: 0.8,
+        scaleY: 0.5,
+        rectLeft: 350,
+        rectTop: 250,
+        cursorX: 470, // 50% of visual 240px -> local x = 150
+        cursorY: 325, // 75% of visual 100px -> local y = 150
+        dpr: 1.5,
+      },
+      {
+        label: 'upscale scale(1.25) @1x',
+        layoutW: 240,
+        layoutH: 160,
+        scaleX: 1.25,
+        scaleY: 1.25,
+        rectLeft: 300,
+        rectTop: 180,
+        cursorX: 600, // visual right edge (300 + 300) -> local x = 240
+        cursorY: 380, // visual bottom edge (180 + 200) -> local y = 160
+        dpr: 1,
+      },
+    ];
+
+    for (const c of cases) {
+      setDpr(c.dpr);
+      const host = document.createElement('div');
+      host.style.position = 'relative';
+      host.style.transform = `scale(${c.scaleX}, ${c.scaleY})`;
+
+      const plate = document.createElement('div');
+      plate.setAttribute('data-apogee-glass-plate', '1');
+      plate.style.position = 'absolute';
+
+      const visualW = c.layoutW * c.scaleX;
+      const visualH = c.layoutH * c.scaleY;
+      mockLayoutAndVisualRect(
+        host,
+        { width: c.layoutW, height: c.layoutH },
+        { top: c.rectTop, left: c.rectLeft, width: visualW, height: visualH }
+      );
+      mockLayoutAndVisualRect(
+        plate,
+        { width: c.layoutW, height: c.layoutH },
+        { top: c.rectTop, left: c.rectLeft, width: visualW, height: visualH }
+      );
+      host.appendChild(plate);
+      document.body.appendChild(host);
+
+      const pl = new GlassPointLightEngine(document, { enabled: true, intensity: 1.08, radius: 600 });
+      try {
+        pl.syncSurface(makeRectDesc(plate, c.layoutW, c.layoutH, 'local-underlay'));
+
+        gfx!.draws.length = 0;
+        pl.setCursor(c.cursorX, c.cursorY, true, true);
+        expect(pl.getStats().visibleLitSurfaces, `${c.label}: lit`).toBe(1);
+
+        const localCanvas = host.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+        expect(localCanvas, `${c.label}: local canvas mounted`).not.toBeNull();
+        expect(localCanvas.style.display, `${c.label}: visible`).not.toBe('none');
+
+        // Canvas MUST remain sized to untransformed layout dimensions (+ 12px halo), NOT visual scaled rect!
+        const expBackingW = Math.ceil((c.layoutW + 12) * c.dpr);
+        const expBackingH = Math.ceil((c.layoutH + 12) * c.dpr);
+        expect(localCanvas.width, `${c.label}: backing width uses untransformed layoutW`).toBe(expBackingW);
+        expect(localCanvas.height, `${c.label}: backing height uses untransformed layoutH`).toBe(expBackingH);
+        expect(Number.parseFloat(localCanvas.style.width), `${c.label}: CSS width uses untransformed layoutW`).toBeCloseTo(
+          expBackingW / c.dpr,
+          3
+        );
+        expect(Number.parseFloat(localCanvas.style.height), `${c.label}: CSS height uses untransformed layoutH`).toBeCloseTo(
+          expBackingH / c.dpr,
+          3
+        );
+
+        const draw = gfx!.draws.filter((d) => d.renderRole === 3).at(-1)!;
+        expect(draw, `${c.label}: WebGL2 local-underlay draw`).toBeDefined();
+        expect(draw.hasNaNUniform, `${c.label}: finite uniforms`).toBe(false);
+        expect(draw.quadRect, `${c.label}: uQuadRect stays in untransformed layout space`).toEqual([
+          6,
+          6,
+          c.layoutW,
+          c.layoutH,
+        ]);
+
+        const expectedLocalX = (c.cursorX - c.rectLeft) / c.scaleX + 6;
+        const expectedLocalY = (c.cursorY - c.rectTop) / c.scaleY + 6;
+        expect(draw.lightPos![0], `${c.label}: uLightPos.x mapped into local untransformed space`).toBeCloseTo(
+          expectedLocalX,
+          2
+        );
+        expect(draw.lightPos![1], `${c.label}: uLightPos.y mapped into local untransformed space`).toBeCloseTo(
+          expectedLocalY,
+          2
+        );
+      } finally {
+        pl.dispose();
+        host.remove();
+      }
+    }
+
+    // End-to-end check through SvgGlassFilterEngine.attachSurface() with host scale(0.5)
+    setDpr(1);
+    const svgHost = document.createElement('div');
+    svgHost.style.position = 'relative';
+    svgHost.style.transform = 'scale(0.5)';
+    const svgPlate = document.createElement('div');
+    svgPlate.setAttribute('data-apogee-glass-plate', '1');
+    svgPlate.style.position = 'absolute';
+    mockLayoutAndVisualRect(svgHost, { width: 320, height: 200 }, { top: 200, left: 400, width: 160, height: 100 });
+    mockLayoutAndVisualRect(svgPlate, { width: 320, height: 200 }, { top: 200, left: 400, width: 160, height: 100 });
+    svgHost.appendChild(svgPlate);
+    document.body.appendChild(svgHost);
+
+    const svgEngine = new SvgGlassFilterEngine(document, { pointLight: 'prism-sectoral' });
+    try {
+      svgEngine.attachSurface(svgPlate, {
+        preset: 'ide-popover',
+        pointLightLayer: 'local-underlay',
+        viewportCulling: false,
+      });
+      gfx!.draws.length = 0;
+      svgEngine.setPointLightCursor(480, 250, true, true); // exact visual center of [400..560] x [200..300]
+
+      const localCanvas = svgHost.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+      expect(localCanvas).not.toBeNull();
+      expect(localCanvas.style.width).toBe('332px');
+      expect(localCanvas.style.height).toBe('212px');
+
+      const draw = gfx!.draws.filter((d) => d.renderRole === 3).at(-1)!;
+      expect(draw.quadRect).toEqual([6, 6, 320, 200]);
+      expect(draw.lightPos![0]).toBeCloseTo(160 + 6, 2);
+      expect(draw.lightPos![1]).toBeCloseTo(100 + 6, 2);
+
+      // Dynamic post-mount scale transition: scale(1) -> scale(0.5) MUST NOT shrink .sg-point-light-local canvas!
+      svgHost.style.transform = 'scale(1)';
+      mockLayoutAndVisualRect(svgHost, { width: 320, height: 200 }, { top: 200, left: 400, width: 320, height: 200 });
+      mockLayoutAndVisualRect(svgPlate, { width: 320, height: 200 }, { top: 200, left: 400, width: 320, height: 200 });
+      svgEngine.notifySurfacePositionChanged(svgPlate);
+      expect(localCanvas.style.width).toBe('332px');
+      expect(localCanvas.style.height).toBe('212px');
+
+      svgHost.style.transform = 'scale(0.5)';
+      mockLayoutAndVisualRect(svgHost, { width: 320, height: 200 }, { top: 250, left: 480, width: 160, height: 100 });
+      mockLayoutAndVisualRect(svgPlate, { width: 320, height: 200 }, { top: 250, left: 480, width: 160, height: 100 });
+      svgEngine.notifySurfacePositionChanged(svgPlate);
+      gfx!.draws.length = 0;
+      svgEngine.setPointLightCursor(600, 325, true, true); // 75% across [480..640], 75% down [250..350]
+      expect(localCanvas.style.width, 'canvas stays 332px after dynamic scale(0.5)').toBe('332px');
+      expect(localCanvas.style.height, 'canvas stays 212px after dynamic scale(0.5)').toBe('212px');
+      const scaledDraw = gfx!.draws.filter((d) => d.renderRole === 3).at(-1)!;
+      expect(scaledDraw.quadRect).toEqual([6, 6, 320, 200]);
+      expect(scaledDraw.lightPos![0]).toBeCloseTo(240 + 6, 2);
+      expect(scaledDraw.lightPos![1]).toBeCloseTo(150 + 6, 2);
+    } finally {
+      svgEngine.dispose();
+      svgHost.remove();
+    }
+  });
+
+  it('5. combined Console-like ShadowRoot enter animation: co-fading opacity (0 -> 0.4 -> 1) + CSS scale (0.975 -> 1) + non-composed transitionrun/end with zero NaN, zero double-scaling, linear opacity, and zero listener leaks', () => {
+    const srHost = document.createElement('div');
+    const sr = srHost.attachShadow({ mode: 'open' });
+    const srStyle = document.createElement('style');
+    srStyle.textContent = `
+      [data-rail-fade="0"] > * { opacity: 0; }
+      [data-rail-fade="0.4"] > * { opacity: 0.4; }
+      [data-rail-fade="1"] > * { opacity: 1; }
+    `;
+    sr.appendChild(srStyle);
+
+    const rail = document.createElement('aside');
+    rail.style.position = 'relative';
+    rail.style.transform = 'scale(0.975)';
+    rail.setAttribute('data-rail-fade', '0');
+
+    const plate = document.createElement('div');
+    plate.setAttribute('data-apogee-glass-plate', '1');
+    plate.style.position = 'absolute';
+
+    const setScalePose = (scale: number, left: number, top: number) => {
+      rail.style.transform = `scale(${scale})`;
+      const vw = 360 * scale;
+      const vh = 600 * scale;
+      mockLayoutAndVisualRect(rail, { width: 360, height: 600 }, { top, left, width: vw, height: vh });
+      mockLayoutAndVisualRect(plate, { width: 360, height: 600 }, { top, left, width: vw, height: vh });
+    };
+    setScalePose(0.975, 1004.5, 107.5);
+    rail.appendChild(plate);
+    sr.appendChild(rail);
+    document.body.appendChild(srHost);
+
+    const srTracker = trackEventListeners(sr);
+    const BASE = 1.08;
+    const engine = new SvgGlassFilterEngine(document, {
+      pointLight: { ...DEFAULT_POINT_LIGHT_CONFIG, intensity: BASE },
+    });
+    try {
+      const handle = engine.attachSurface(plate, {
+        preset: 'ide-dark-card',
+        pointLightLayer: 'local-underlay',
+        viewportCulling: false,
+      });
+      expect(srTracker.activeCount()).toBeGreaterThan(0);
+
+      // Frame 0: opacity 0, idle at 0 FPS
+      gfx!.draws.length = 0;
+      engine.setPointLightCursor(1180, 400, true, true);
+      expect(engine.getPointLightStats().visibleLitSurfaces).toBe(0);
+      expect(engine.getPointLightStats().active).toBe(false);
+
+      // Non-composed transitionrun inside ShadowRoot starts enter animation
+      rail.dispatchEvent(new Event('transitionrun', { bubbles: true, composed: false }));
+      expect(raf!.pendingCount()).toBeGreaterThan(0);
+
+      // Mid-flight: scale(0.985), co-fade opacity 0.4
+      rail.setAttribute('data-rail-fade', '0.4');
+      setScalePose(0.985, 1002.7, 104.5);
+      gfx!.draws.length = 0;
+      raf!.flushOne();
+
+      const localCanvas = rail.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+      expect(localCanvas).not.toBeNull();
+      expect(localCanvas.style.width).toBe('372px'); // untransformed 360 + 12
+      expect(localCanvas.style.height).toBe('612px'); // untransformed 600 + 12
+
+      const midDraw = gfx!.draws.filter((d) => d.renderRole === 3).at(-1)!;
+      expect(midDraw).toBeDefined();
+      expect(midDraw.hasNaNUniform).toBe(false);
+      expect(midDraw.quadRect).toEqual([6, 6, 360, 600]);
+      // Linear opacity: uIntensity compensates canvas CSS opacity 0.4 -> uIntensity === BASE
+      expect(midDraw.intensity).toBeCloseTo(BASE, 3);
+      expect(midDraw.lightPos![0]).toBeCloseTo((1180 - 1002.7) / 0.985 + 6, 2);
+      expect(midDraw.lightPos![1]).toBeCloseTo((400 - 104.5) / 0.985 + 6, 2);
+
+      // Degenerate zero-width scale(0) pose mid-flight must NEVER emit NaN/Infinity
+      setScalePose(0, 1180, 400);
+      gfx!.draws.length = 0;
+      raf!.flushOne();
+      for (const d of gfx!.draws) {
+        expect(d.hasNaNUniform).toBe(false);
+      }
+
+      // Settled pose: scale(1), opacity 1 + transitionend
+      rail.setAttribute('data-rail-fade', '1');
+      setScalePose(1, 1000, 100);
+      gfx!.draws.length = 0;
+      raf!.flushOne();
+      const endDraw = gfx!.draws.filter((d) => d.renderRole === 3).at(-1)!;
+      expect(endDraw.quadRect).toEqual([6, 6, 360, 600]);
+      expect(endDraw.intensity).toBeCloseTo(BASE, 3);
+      expect(endDraw.lightPos![0]).toBeCloseTo(180 + 6, 2);
+      expect(endDraw.lightPos![1]).toBeCloseTo(300 + 6, 2);
+
+      rail.dispatchEvent(new Event('transitionend', { bubbles: true, composed: false }));
+      raf!.flushAll(20, 16);
+      expect(engine.getPointLightStats().active).toBe(false);
+
+      handle.dispose();
+      expect(srTracker.activeCount(), 'handle.dispose() removes all ShadowRoot listeners').toBe(0);
+      expect(sr.querySelectorAll('svg[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(rail.querySelectorAll('.sg-point-light-local')).toHaveLength(0);
+    } finally {
+      engine.dispose();
+      srTracker.restore();
+      srHost.remove();
+    }
+    expect(srTracker.activeCount()).toBe(0);
+  });
+});
+
+describe('Adversarial: Open-Edge L-Panel Sub-12px Continuous Collapse & Zero-Encode Parametric Invariance', () => {
+  let gfx: UnderlayGraphicsRecorder | null = null;
+  let raf: ManualRafHarness | null = null;
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1440, 900);
+    raf = installSoftGlassManualRaf();
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true });
+  });
+
+  afterEach(() => {
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    gfx?.restore();
+    gfx = null;
+    raf?.restore();
+    raf = null;
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  /** Extracts all explicit (x, y) coordinate pairs from M/L commands in an SVG path string. */
+  const parsePathVertices = (pathStr: string): Array<[number, number]> => {
+    const match = pathStr.match(/path\(\s*['"]([^'"]+)['"]\s*\)/);
+    const d = match ? match[1] : pathStr;
+    const verts: Array<[number, number]> = [];
+    const cmdRe = /[ML]\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g;
+    let m: RegExpExecArray | null;
+    while ((m = cmdRe.exec(d)) !== null) {
+      verts.push([Number.parseFloat(m[1]), Number.parseFloat(m[2])]);
+    }
+    return verts;
+  };
+
+  it('1. resolveLPanelGeometry() collapses armW/armH continuously below 12px down to 1px ONLY when the arm outer edge is open (all 4 orientations), retains 12px floor when closed or wrong edges open, and preserves (0,1] fractional ratios', () => {
+    const W = 1000;
+    const H = 800;
+    const orientations: ReadonlyArray<{
+      orientation: SoftGlassLPanelOrientation;
+      vertEdge: keyof SoftGlassOpenEdges;
+      horizEdge: keyof SoftGlassOpenEdges;
+      nonArmEdges: SoftGlassOpenEdges;
+    }> = [
+      { orientation: 'top-left', vertEdge: 'left', horizEdge: 'top', nonArmEdges: { right: true, bottom: true } },
+      { orientation: 'top-right', vertEdge: 'right', horizEdge: 'top', nonArmEdges: { left: true, bottom: true } },
+      { orientation: 'bottom-left', vertEdge: 'left', horizEdge: 'bottom', nonArmEdges: { right: true, top: true } },
+      { orientation: 'bottom-right', vertEdge: 'right', horizEdge: 'bottom', nonArmEdges: { left: true, top: true } },
+    ];
+
+    const sub12Pixels = [11.5, 10, 8, 6, 4, 2, 1.5, 1.01];
+
+    for (const cfg of orientations) {
+      const openAll: SoftGlassOpenEdges = { top: true, right: true, bottom: true, left: true };
+      const openVertOnly: SoftGlassOpenEdges = { [cfg.vertEdge]: true };
+      const openHorizOnly: SoftGlassOpenEdges = { [cfg.horizEdge]: true };
+
+      // 1a. Sub-12px continuous collapse when arm outer edge is open (no stall at 12px!)
+      for (const armPx of sub12Pixels) {
+        const gVert = resolveLPanelGeometry(W, H, 0, 2, cfg.orientation, armPx, 46, 12, openVertOnly);
+        expect(gVert.armW, `${cfg.orientation} open ${cfg.vertEdge}: armW=${armPx}`).toBeCloseTo(armPx, 5);
+        expect(gVert.notchW, `${cfg.orientation} open ${cfg.vertEdge}: notchW`).toBeCloseTo(W - armPx, 5);
+
+        const gHoriz = resolveLPanelGeometry(W, H, 0, 2, cfg.orientation, 200, armPx, 12, openHorizOnly);
+        expect(gHoriz.armH, `${cfg.orientation} open ${cfg.horizEdge}: armH=${armPx}`).toBeCloseTo(armPx, 5);
+        expect(gHoriz.notchH, `${cfg.orientation} open ${cfg.horizEdge}: notchH`).toBeCloseTo(H - armPx, 5);
+
+        const gBoth = resolveLPanelGeometry(W, H, 0, 2, cfg.orientation, armPx, armPx, 12, openAll);
+        expect(gBoth.armW, `${cfg.orientation} openAll armW=${armPx}`).toBeCloseTo(armPx, 5);
+        expect(gBoth.armH, `${cfg.orientation} openAll armH=${armPx}`).toBeCloseTo(armPx, 5);
+      }
+
+      // 1b. Exact 1px floor via proportional ratios (0.001 * 1000 = 1px; sub-1px 0.0002 * 1000 = 0.2px -> clamped to 1px)
+      const gOnePx = resolveLPanelGeometry(W, H, 0, 2, cfg.orientation, 0.001, 1 / H, 12, openAll);
+      expect(gOnePx.armW, `${cfg.orientation}: collapses down to exact 1px`).toBeCloseTo(1, 5);
+      expect(gOnePx.armH, `${cfg.orientation}: armH collapses down to exact 1px`).toBeCloseTo(1, 5);
+
+      const gSubOnePx = resolveLPanelGeometry(W, H, 0, 2, cfg.orientation, 0.0002, 0.0002, 12, openAll);
+      expect(gSubOnePx.armW, `${cfg.orientation}: sub-1px clamps cleanly to 1px`).toBe(1);
+      expect(gSubOnePx.armH, `${cfg.orientation}: sub-1px armH clamps cleanly to 1px`).toBe(1);
+
+      // 1c. Single-arm open edge only unlocks THAT arm; the closed perpendicular arm keeps its 12px structural floor!
+      const gMixedVert = resolveLPanelGeometry(W, H, 0, 2, cfg.orientation, 4, 4, 12, openVertOnly);
+      expect(gMixedVert.armW, `${cfg.orientation} only ${cfg.vertEdge} open: armW=4`).toBe(4);
+      expect(gMixedVert.armH, `${cfg.orientation} ${cfg.horizEdge} closed: armH stays >= 12`).toBe(12);
+
+      const gMixedHoriz = resolveLPanelGeometry(W, H, 0, 2, cfg.orientation, 4, 4, 12, openHorizOnly);
+      expect(gMixedHoriz.armW, `${cfg.orientation} ${cfg.vertEdge} closed: armW stays >= 12`).toBe(12);
+      expect(gMixedHoriz.armH, `${cfg.orientation} only ${cfg.horizEdge} open: armH=4`).toBe(4);
+
+      // 1d. Closed L-panel (undefined / {} / opposite non-arm edges open) MUST strictly retain the 12px floor!
+      for (const closedEdges of [undefined, {}, cfg.nonArmEdges]) {
+        const gClosed = resolveLPanelGeometry(W, H, 0, 2, cfg.orientation, 4, 4, 12, closedEdges);
+        expect(gClosed.armW, `${cfg.orientation} closed armW floor=12`).toBe(12);
+        expect(gClosed.armH, `${cfg.orientation} closed armH floor=12`).toBe(12);
+
+        const gClosedRatio = resolveLPanelGeometry(W, H, 0, 2, cfg.orientation, 0.004, 0.004, 12, closedEdges);
+        expect(gClosedRatio.armW, `${cfg.orientation} closed sub-12px ratio floor=12`).toBe(12);
+        expect(gClosedRatio.armH, `${cfg.orientation} closed sub-12px ratio armH floor=12`).toBe(12);
+      }
+
+      // 1e. Fractional ratios in (0, 1] continue to resolve as proportions of width / height (open AND closed!)
+      for (const oe of [undefined, openAll]) {
+        const gRatio = resolveLPanelGeometry(W, H, 0, 2, cfg.orientation, 0.25, 0.15, 12, oe);
+        expect(gRatio.armW, `${cfg.orientation} ratio 0.25 -> 250px`).toBeCloseTo(250, 5);
+        expect(gRatio.armH, `${cfg.orientation} ratio 0.15 -> 120px`).toBeCloseTo(120, 5);
+      }
+      // Sub-12px proportional ratio (0.006 * 1000 = 6px) resolves proportionally when open!
+      const gSmallRatioOpen = resolveLPanelGeometry(W, H, 0, 2, cfg.orientation, 0.006, 0.005, 12, openAll);
+      expect(gSmallRatioOpen.armW, `${cfg.orientation} open ratio 0.006 -> 6px`).toBeCloseTo(6, 5);
+      expect(gSmallRatioOpen.armH, `${cfg.orientation} open ratio 0.005 -> 4px`).toBeCloseTo(4, 5);
+    }
+  });
+
+  it('2. open-outer Region A l-panel sweep (256 -> 46 -> 32 -> 12 -> 8 -> 4 -> 2 -> 256): computeMinBarThickness invariant === collapsed topbar, 0 new PNG encodes, identical filterId, continuous clip-path & SDF, and exact WebGL2 uShapeParams0.x === armWidth', () => {
+    const W = 1440;
+    const H = 900;
+    const ARM_H = 46;
+    const INNER_R = 12;
+    const openAll: SoftGlassOpenEdges = { top: true, right: true, bottom: true, left: true };
+    const collapsedTopbarShape: SoftGlassShape = {
+      kind: 'rect',
+      openEdges: { top: true, right: true, left: true },
+    };
+    const expectedMinBar = computeMinBarThickness(W, ARM_H, collapsedTopbarShape);
+
+    const makeRegionAShape = (armWidth: number): SoftGlassShape => ({
+      kind: 'l-panel',
+      orientation: 'top-left',
+      armWidth,
+      armHeight: ARM_H,
+      innerCornerRadius: INNER_R,
+      openEdges: openAll,
+    });
+
+    const sweep = [256, 46, 32, 12, 8, 4, 2] as const;
+
+    // 2a. Analytical geometry invariants: computeMinBarThickness, evaluateShapeSdf, and buildShapeClipPathData
+    for (const armW of sweep) {
+      const shape = makeRegionAShape(armW);
+      expect(
+        computeMinBarThickness(W, H, shape),
+        `armWidth=${armW}: computeMinBarThickness must stay invariant === collapsed topbar`
+      ).toBe(expectedMinBar);
+
+      // Analytical SDF zero-crossing at inner vertical wall x = armW (y = 500, far below fillet)
+      const insideSdf = evaluateShapeSdf(armW * 0.5, 500, W, H, 0, 2, shape);
+      const wallSdf = evaluateShapeSdf(armW, 500, W, H, 0, 2, shape);
+      const outsideSdf = evaluateShapeSdf(armW + 4, 500, W, H, 0, 2, shape);
+      expect(insideSdf.distance, `armW=${armW}: midpoint inside vertical arm has distance < 0`).toBeCloseTo(
+        -armW * 0.5,
+        2
+      );
+      expect(Math.abs(wallSdf.distance), `armW=${armW}: x=armW sits on inner wall boundary`).toBeLessThan(0.05);
+      expect(wallSdf.nx, `armW=${armW}: outward normal points +X into notch`).toBeCloseTo(1, 2);
+      expect(Math.abs(wallSdf.ny), `armW=${armW}: outward normal Y is 0 on vertical wall`).toBeLessThan(0.05);
+      expect(
+        outsideSdf.distance,
+        `armW=${armW}: x=armW+4 lies in open notch (distance > 0, never trapped inside 12px wall)`
+      ).toBeCloseTo(4, 2);
+
+      // Direct clip-path string moves inner vertical wall bottom endpoint (x, H) to exact x === armW
+      const directPath = buildShapeClipPathData(W, H, 0, 2, shape);
+      const bottomWallVerts = parsePathVertices(directPath).filter(
+        ([x, y]) => Math.abs(y - H) < 0.05 && x > 0.05
+      );
+      expect(bottomWallVerts.length, `armW=${armW}: has inner vertical wall bottom vertex`).toBeGreaterThanOrEqual(1);
+      expect(bottomWallVerts[0][0], `armW=${armW}: buildShapeClipPathData inner wall X === armW`).toBeCloseTo(
+        armW,
+        2
+      );
+    }
+
+    // 2b. Live SvgGlassFilterEngine + GlassPointLightEngine parametric sweep (down & back up)
+    const regionAEl = document.createElement('div');
+    regionAEl.id = 'apogee-region-a-glass';
+    regionAEl.style.position = 'fixed';
+    regionAEl.style.zIndex = '-1';
+    mockRect(regionAEl, { top: 0, left: 0, width: W, height: H });
+    document.body.appendChild(regionAEl);
+
+    const engine = new SvgGlassFilterEngine(document, { pointLight: 'prism-sectoral' });
+    try {
+      const handle = engine.attachSurface(regionAEl, {
+        shape: makeRegionAShape(256),
+        params: { cornerRadius: 0 },
+        skipFilterSdfClip: true,
+        pointLightLayer: 'root-underlay',
+        viewportCulling: false,
+      });
+
+      const initialDiag = handle.getDiagnostics();
+      expect(initialDiag.parametricActive, 'Region A l-panel-open uses parametric filter').toBe(true);
+      const initialFilterId = initialDiag.filterId;
+      const initialFilterEl = document.getElementById(initialFilterId);
+      expect(initialFilterEl).not.toBeNull();
+
+      // Place cursor near left-inner wall so Region A receives WebGL2 sdLPanel draws across entire sweep
+      engine.setPointLightCursor(30, 300, true, true);
+      const encodesAfterMount = gfx!.getEncodeCount();
+
+      const fullSweep = [256, 46, 32, 12, 8, 4, 2, 4, 8, 12, 32, 46, 256] as const;
+      for (const armW of fullSweep) {
+        gfx!.draws.length = 0;
+        handle.updateGeometry({ shape: makeRegionAShape(armW) });
+        raf!.flushAll(10, 16);
+
+        // 0 new PNG encodes & identical <filter> ID + DOM element!
+        expect(gfx!.getEncodeCount(), `armW=${armW}: 0 new PNG encodes during parametric sweep`).toBe(
+          encodesAfterMount
+        );
+        const diag = handle.getDiagnostics();
+        expect(diag.parametricActive, `armW=${armW}: remains parametricActive`).toBe(true);
+        expect(diag.filterId, `armW=${armW}: preserves identical <filter> ID`).toBe(initialFilterId);
+        expect(document.getElementById(initialFilterId), `armW=${armW}: same <filter> DOM node`).toBe(initialFilterEl);
+
+        // CSS clip-path inner vertical wall moves continuously to armW (8px, 4px, 2px — never stuck at 12px!)
+        const clipPath = regionAEl.style.clipPath;
+        expect(clipPath, `armW=${armW}: CSS clip-path applied`).toMatch(/^path\(/);
+        const bottomWallVerts = parsePathVertices(clipPath).filter(
+          ([x, y]) => Math.abs(y - H) < 0.05 && x > 0.05
+        );
+        expect(bottomWallVerts.length, `armW=${armW}: CSS clip-path bottom inner wall vertex`).toBeGreaterThanOrEqual(1);
+        expect(bottomWallVerts[0][0], `armW=${armW}: CSS clip-path inner wall X === ${armW}`).toBeCloseTo(armW, 2);
+
+        // Force a fresh immediate cursor frame to capture exact WebGL2 sdLPanel uShapeParams0 binding
+        gfx!.draws.length = 0;
+        engine.setPointLightCursor(24, 300, true, true);
+        const lPanelDraw = gfx!.draws.filter((d) => d.shapeKind === 2).at(-1);
+        expect(lPanelDraw, `armW=${armW}: WebGL2 sdLPanel (uShapeKind=2) draw emitted`).toBeDefined();
+        expect(lPanelDraw!.hasNaNUniform, `armW=${armW}: zero NaN uniforms`).toBe(false);
+        expect(lPanelDraw!.shapeParams0[0], `armW=${armW}: uShapeParams0.x === ${armW}`).toBeCloseTo(armW, 3);
+        expect(lPanelDraw!.shapeParams0[1], `armW=${armW}: uShapeParams0.y === ${ARM_H}`).toBeCloseTo(ARM_H, 3);
+      }
+
+      handle.dispose();
+    } finally {
+      engine.dispose();
+      regionAEl.remove();
+    }
+
+    // 2c. Direct initial mount at sub-12px armWidth=2 sweeping UP to 256 and back to 2 (0 new PNG encodes, identical filterId)
+    const upEl = document.createElement('div');
+    upEl.style.position = 'fixed';
+    mockRect(upEl, { top: 0, left: 0, width: W, height: H });
+    document.body.appendChild(upEl);
+    const upEngine = new SvgGlassFilterEngine(document, { pointLight: 'prism-sectoral' });
+    try {
+      const hUp = upEngine.attachSurface(upEl, {
+        shape: makeRegionAShape(2),
+        params: { cornerRadius: 0 },
+        skipFilterSdfClip: true,
+        pointLightLayer: 'root-underlay',
+        viewportCulling: false,
+      });
+      const id0 = hUp.getDiagnostics().filterId;
+      expect(hUp.getDiagnostics().parametricActive).toBe(true);
+      upEngine.setPointLightCursor(20, 300, true, true);
+      const encodes0 = gfx!.getEncodeCount();
+
+      for (const armW of [2, 4, 8, 12, 32, 46, 256, 2] as const) {
+        hUp.updateGeometry({ shape: makeRegionAShape(armW) });
+        raf!.flushAll(10, 16);
+        expect(gfx!.getEncodeCount(), `cold-start armW=${armW}: 0 new PNG encodes`).toBe(encodes0);
+        expect(hUp.getDiagnostics().filterId, `cold-start armW=${armW}: identical filterId`).toBe(id0);
+        const verts = parsePathVertices(upEl.style.clipPath).filter(([x, y]) => Math.abs(y - H) < 0.05 && x > 0.05);
+        expect(verts[0][0], `cold-start armW=${armW}: clip-path inner wall X`).toBeCloseTo(armW, 2);
+
+        gfx!.draws.length = 0;
+        upEngine.setPointLightCursor(20, 300, true, true);
+        const draw = gfx!.draws.filter((d) => d.shapeKind === 2).at(-1)!;
+        expect(draw.shapeParams0[0], `cold-start armW=${armW}: uShapeParams0.x`).toBeCloseTo(armW, 3);
+      }
+      hUp.dispose();
+    } finally {
+      upEngine.dispose();
+      upEl.remove();
+    }
+
+    // 2d. Analytical SDF sub-12px verification across ALL 4 orientations (armW=4, armH=46, openEdges=all)
+    for (const orientation of ['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const) {
+      const shape: SoftGlassShape = {
+        kind: 'l-panel',
+        orientation,
+        armWidth: 4,
+        armHeight: 46,
+        innerCornerRadius: 12,
+        openEdges: openAll,
+      };
+      const isRight = orientation.endsWith('right');
+      const isBottom = orientation.startsWith('bottom');
+      const testY = isBottom ? 300 : 500;
+      const wallX = isRight ? W - 4 : 4;
+      const insideX = isRight ? W - 2 : 2;
+      const notchX = isRight ? W - 8 : 8; // would be falsely inside if clamped to 12px!
+
+      expect(evaluateShapeSdf(insideX, testY, W, H, 0, 2, shape).distance, `${orientation} inside 4px arm`).toBeCloseTo(
+        -2,
+        2
+      );
+      expect(Math.abs(evaluateShapeSdf(wallX, testY, W, H, 0, 2, shape).distance), `${orientation} on 4px wall`).toBeLessThan(
+        0.05
+      );
+      expect(
+        evaluateShapeSdf(notchX, testY, W, H, 0, 2, shape).distance,
+        `${orientation} 8px from outer edge is outside 4px arm (not stuck at 12px)`
+      ).toBeCloseTo(4, 2);
+    }
+    expect(gfx!.getImageDataCalls).toBe(0);
   });
 });

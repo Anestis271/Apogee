@@ -3067,3 +3067,855 @@ describe('Decoupled Split Resize Targets (HostAdapter)', () => {
     expect(new Set(union)).toEqual(expectedUnion);
   });
 });
+
+describe('Adversarial: Base UI Rapid Submenu Re-Open, Genuine Closing Retention & data-instant Detection (HostAdapter)', () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+    setViewportSize(1911, 1002);
+    mockRect(document.body, { top: 0, left: 0, width: 1911, height: 1002 });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  function makeSyntheticAttrRecord(target: Node, attributeName: string): MutationRecord {
+    return {
+      type: 'attributes',
+      target,
+      attributeName,
+      attributeNamespace: null,
+      oldValue: null,
+      nextSibling: null,
+      previousSibling: null,
+      addedNodes: [] as unknown as NodeList,
+      removedNodes: [] as unknown as NodeList,
+    };
+  }
+
+  it('1. rapid re-open (data-open="" + data-ending-style="", no data-closed) across Menu, DOM-child Submenu, Popover, Overview single/cards, and portal wrapper (both brand-new at opacity:0 and already-attached) receives Soft Glass and reports phase="starting", then transitions to phase="steady" when data-ending-style is removed', () => {
+    const portal = document.createElement('div');
+    portal.setAttribute('data-base-ui-portal', '');
+
+    // 1a. Brand-new (never attached) Menu + DOM-child Submenu + Popover with data-open="" + data-ending-style="" + opacity:0
+    const newMenu = document.createElement('div');
+    newMenu.setAttribute('role', 'menu');
+    newMenu.setAttribute('data-open', '');
+    newMenu.setAttribute('data-ending-style', '');
+    newMenu.style.opacity = '0';
+    mockRect(newMenu, { top: 200, left: 100, width: 260, height: 200 });
+
+    const newSubmenu = document.createElement('div');
+    newSubmenu.setAttribute('role', 'menu');
+    newSubmenu.setAttribute('data-open', '');
+    newSubmenu.setAttribute('data-ending-style', '');
+    newSubmenu.style.opacity = '0';
+    mockRect(newSubmenu, { top: 220, left: 364, width: 180, height: 120 });
+    newMenu.appendChild(newSubmenu);
+
+    const newPopover = document.createElement('div');
+    newPopover.setAttribute('data-popover-popup', '');
+    newPopover.setAttribute('data-open', '');
+    newPopover.setAttribute('data-ending-style', '');
+    newPopover.style.opacity = '0';
+    mockRect(newPopover, { top: 440, left: 100, width: 280, height: 160 });
+
+    // 1b. Already-attached Menu + DOM-child Submenu rapidly re-opening mid-exit (data-open="" + data-ending-style="")
+    const attachedMenu = document.createElement('div');
+    attachedMenu.setAttribute('role', 'menu');
+    attachedMenu.setAttribute('data-open', '');
+    attachedMenu.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    attachedMenu.setAttribute('data-apogee-popup-fade-host', 'self');
+    mockRect(attachedMenu, { top: 200, left: 600, width: 260, height: 200 });
+
+    const reopenedSubmenu = document.createElement('div');
+    reopenedSubmenu.setAttribute('role', 'menu');
+    reopenedSubmenu.setAttribute('data-open', '');
+    reopenedSubmenu.setAttribute('data-ending-style', '');
+    reopenedSubmenu.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    reopenedSubmenu.setAttribute('data-apogee-popup-fade-host', 'self');
+    reopenedSubmenu.style.opacity = '0';
+    mockRect(reopenedSubmenu, { top: 220, left: 864, width: 180, height: 120 });
+    attachedMenu.appendChild(reopenedSubmenu);
+
+    // 1c. Portal wrapper carrying data-open="" + data-ending-style="" around menu
+    const reopenWrap = document.createElement('div');
+    reopenWrap.setAttribute('data-open', '');
+    reopenWrap.setAttribute('data-ending-style', '');
+    reopenWrap.style.opacity = '0';
+    mockRect(reopenWrap, { top: 440, left: 600, width: 240, height: 160 });
+    const wrappedPopover = document.createElement('div');
+    wrappedPopover.setAttribute('data-popover-popup', '');
+    wrappedPopover.setAttribute('data-open', '');
+    mockRect(wrappedPopover, { top: 440, left: 600, width: 240, height: 160 });
+    reopenWrap.appendChild(wrappedPopover);
+
+    portal.append(newMenu, newPopover, attachedMenu, reopenWrap);
+
+    // 1d. Brand-new Overview single + cards carrying data-open="" + data-ending-style="" + opacity:0
+    const overviewSingle = document.createElement('div');
+    overviewSingle.setAttribute('data-testid', 'overview-panel-host-sibling');
+    overviewSingle.setAttribute('data-open', '');
+    overviewSingle.setAttribute('data-ending-style', '');
+    overviewSingle.style.opacity = '0';
+    mockRect(overviewSingle, { top: 58, left: 1520, width: 320, height: 340 });
+    const overviewSinglePanel = document.createElement('div');
+    overviewSinglePanel.setAttribute('data-testid', 'overview-panel');
+    overviewSinglePanel.setAttribute('data-layout', 'single');
+    overviewSingle.appendChild(overviewSinglePanel);
+
+    const overviewCardsHost = document.createElement('div');
+    overviewCardsHost.setAttribute('data-testid', 'overview-panel-host-sibling');
+    overviewCardsHost.setAttribute('data-open', '');
+    overviewCardsHost.setAttribute('data-ending-style', '');
+    overviewCardsHost.style.opacity = '0';
+    mockRect(overviewCardsHost, { top: 440, left: 1520, width: 320, height: 320 });
+    const overviewCardsPanel = document.createElement('div');
+    overviewCardsPanel.setAttribute('data-testid', 'overview-panel');
+    overviewCardsPanel.setAttribute('data-layout', 'cards');
+    const overviewCard = document.createElement('div');
+    overviewCard.setAttribute('data-testid', 'overview-panel-overview-card');
+    mockRect(overviewCard, { top: 452, left: 1530, width: 300, height: 120 });
+    overviewCardsPanel.appendChild(overviewCard);
+    overviewCardsHost.appendChild(overviewCardsPanel);
+
+    document.body.append(portal, overviewSingle, overviewCardsHost);
+
+    const adapter = new HostAdapter(document);
+    const targets = adapter.collectSoftGlassTargets();
+    const targetByEl = new Map(targets.map((t) => [t.element, t]));
+    const fadeHosts = adapter.collectPopupFadeHosts();
+    const fadeByEl = new Map(fadeHosts.map((d) => [d.element, d]));
+
+    // Every rapid-reopen target MUST receive Soft Glass immediately (zero false closed exclusion, zero cards nesting!)
+    expect(targetByEl.get(newMenu), 'newMenu re-open gets glass').toMatchObject({ role: 'menu', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(newSubmenu), 'newSubmenu re-open gets glass').toMatchObject({ role: 'menu', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(newPopover), 'newPopover re-open gets glass').toMatchObject({ role: 'popover', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(attachedMenu), 'attachedMenu stays glass').toMatchObject({ role: 'menu', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(reopenedSubmenu), 'reopenedSubmenu stays glass').toMatchObject({ role: 'menu', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(wrappedPopover), 'wrappedPopover re-open gets glass').toMatchObject({ role: 'popover', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(overviewSingle), 'overviewSingle re-open gets glass').toMatchObject({ role: 'overview', mountMode: 'leaf-plate' });
+    expect(targetByEl.has(overviewCardsHost), 'overviewCardsHost stays non-nested').toBe(false);
+    expect(targetByEl.get(overviewCard), 'overviewCard re-open gets glass').toMatchObject({ role: 'overview', mountMode: 'leaf-plate' });
+
+    // Every rapid-reopen fade host MUST report phase="starting" (NEVER "ending"!), while steady parentMenu stays "steady"
+    expect(fadeByEl.get(newMenu)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'starting' });
+    expect(fadeByEl.get(newSubmenu)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'starting' });
+    expect(fadeByEl.get(newPopover)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'starting' });
+    expect(fadeByEl.get(attachedMenu)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'steady' });
+    expect(fadeByEl.get(reopenedSubmenu)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'starting' });
+    expect(fadeByEl.get(reopenWrap)).toMatchObject({ timing: 'overlay', mode: 'ancestor', phase: 'starting' });
+    expect(fadeByEl.get(overviewSingle)).toMatchObject({ timing: 'overview', mode: 'self', phase: 'starting' });
+    expect(fadeByEl.get(overviewCardsHost)).toMatchObject({ timing: 'overview', mode: 'ancestor', phase: 'starting' });
+
+    // Next frame: theme-optics stamps fade-host on portal animation wrapper, then Base UI removes data-ending-style while keeping data-open=""
+    reopenWrap.setAttribute('data-apogee-popup-fade-host', 'ancestor');
+    const reopenEls: ReadonlyArray<[string, HTMLElement]> = [
+      ['newMenu', newMenu],
+      ['newSubmenu', newSubmenu],
+      ['newPopover', newPopover],
+      ['reopenedSubmenu', reopenedSubmenu],
+      ['reopenWrap', reopenWrap],
+      ['overviewSingle', overviewSingle],
+      ['overviewCardsHost', overviewCardsHost],
+    ];
+    for (const [, el] of reopenEls) {
+      el.removeAttribute('data-ending-style');
+      el.style.opacity = '1';
+    }
+    const nextFadeByEl = new Map(adapter.collectPopupFadeHosts().map((d) => [d.element, d]));
+    for (const [label, el] of reopenEls) {
+      expect(nextFadeByEl.get(el)?.phase, `${label}: removing data-ending-style transitions to steady`).toBe('steady');
+    }
+
+    // Counter-case: data-open="" + data-ending-style="false" is NOT ending-style -> reports "steady", NOT "starting"
+    newMenu.setAttribute('data-ending-style', 'false');
+    const falseEndByEl = new Map(adapter.collectPopupFadeHosts().map((d) => [d.element, d]));
+    expect(falseEndByEl.get(newMenu)?.phase).toBe('steady');
+  });
+
+  it('2. genuine closing popups (data-closed="" + data-ending-style="", no data-open) report phase="ending" when already attached and are strictly ignored when never attached (plus data-open="false" / conflicting data-closed counter-cases)', () => {
+    const portal = document.createElement('div');
+    portal.setAttribute('data-base-ui-portal', '');
+
+    // --- A. Already-attached closing popups -> MUST remain in both collectors with phase="ending" ---
+    const attachedClosingMenu = document.createElement('div');
+    attachedClosingMenu.setAttribute('role', 'menu');
+    attachedClosingMenu.setAttribute('data-closed', '');
+    attachedClosingMenu.setAttribute('data-ending-style', '');
+    attachedClosingMenu.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    attachedClosingMenu.setAttribute('data-apogee-popup-fade-host', 'self');
+    attachedClosingMenu.style.opacity = '0';
+    mockRect(attachedClosingMenu, { top: 100, left: 100, width: 240, height: 180 });
+
+    const attachedClosingPopover = document.createElement('div');
+    attachedClosingPopover.setAttribute('data-popover-popup', '');
+    attachedClosingPopover.setAttribute('data-closed', '');
+    attachedClosingPopover.setAttribute('data-ending-style', '');
+    attachedClosingPopover.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    attachedClosingPopover.setAttribute('data-apogee-popup-fade-host', 'self');
+    attachedClosingPopover.style.opacity = '0';
+    mockRect(attachedClosingPopover, { top: 320, left: 100, width: 240, height: 160 });
+
+    const attachedClosingOverview = document.createElement('div');
+    attachedClosingOverview.setAttribute('data-testid', 'overview-panel-host-sibling');
+    attachedClosingOverview.setAttribute('data-closed', '');
+    attachedClosingOverview.setAttribute('data-ending-style', '');
+    attachedClosingOverview.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    attachedClosingOverview.setAttribute('data-apogee-popup-fade-host', 'self');
+    attachedClosingOverview.style.opacity = '0';
+    mockRect(attachedClosingOverview, { top: 58, left: 1500, width: 320, height: 300 });
+    const attachedClosingOverviewPanel = document.createElement('div');
+    attachedClosingOverviewPanel.setAttribute('data-testid', 'overview-panel');
+    attachedClosingOverviewPanel.setAttribute('data-layout', 'single');
+    attachedClosingOverview.appendChild(attachedClosingOverviewPanel);
+
+    const attachedClosingCardsHost = document.createElement('div');
+    attachedClosingCardsHost.setAttribute('data-testid', 'overview-panel-host-sibling');
+    attachedClosingCardsHost.setAttribute('data-closed', '');
+    attachedClosingCardsHost.setAttribute('data-ending-style', '');
+    attachedClosingCardsHost.setAttribute('data-apogee-popup-fade-host', 'ancestor');
+    attachedClosingCardsHost.style.opacity = '0';
+    mockRect(attachedClosingCardsHost, { top: 400, left: 1500, width: 320, height: 260 });
+    const attachedClosingCardsPanel = document.createElement('div');
+    attachedClosingCardsPanel.setAttribute('data-testid', 'overview-panel');
+    attachedClosingCardsPanel.setAttribute('data-layout', 'cards');
+    const attachedClosingCard = document.createElement('div');
+    attachedClosingCard.setAttribute('data-testid', 'overview-panel-overview-card');
+    attachedClosingCard.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    mockRect(attachedClosingCard, { top: 412, left: 1510, width: 300, height: 120 });
+    attachedClosingCardsPanel.appendChild(attachedClosingCard);
+    attachedClosingCardsHost.appendChild(attachedClosingCardsPanel);
+
+    // data-open="false" + data-closed="" + data-ending-style="" on attached menu -> genuine closing ("ending", NOT "starting"!)
+    const attachedFalseOpenMenu = document.createElement('div');
+    attachedFalseOpenMenu.setAttribute('role', 'menu');
+    attachedFalseOpenMenu.setAttribute('data-open', 'false');
+    attachedFalseOpenMenu.setAttribute('data-closed', '');
+    attachedFalseOpenMenu.setAttribute('data-ending-style', '');
+    attachedFalseOpenMenu.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    attachedFalseOpenMenu.setAttribute('data-apogee-popup-fade-host', 'self');
+    mockRect(attachedFalseOpenMenu, { top: 520, left: 100, width: 220, height: 140 });
+
+    // --- B. Never-attached closing popups (both opacity:1 and opacity:0) -> MUST be strictly ignored! ---
+    const freshClosingMenu = document.createElement('div');
+    freshClosingMenu.setAttribute('role', 'menu');
+    freshClosingMenu.setAttribute('data-closed', '');
+    freshClosingMenu.setAttribute('data-ending-style', '');
+    mockRect(freshClosingMenu, { top: 100, left: 400, width: 240, height: 180 });
+
+    const freshClosingPopover = document.createElement('div');
+    freshClosingPopover.setAttribute('data-popover-popup', '');
+    freshClosingPopover.setAttribute('data-closed', '');
+    freshClosingPopover.setAttribute('data-ending-style', '');
+    freshClosingPopover.style.opacity = '0';
+    mockRect(freshClosingPopover, { top: 320, left: 400, width: 240, height: 160 });
+
+    const freshClosingOverview = document.createElement('div');
+    freshClosingOverview.setAttribute('data-testid', 'overview-panel-host-sibling');
+    freshClosingOverview.setAttribute('data-closed', '');
+    freshClosingOverview.setAttribute('data-ending-style', '');
+    mockRect(freshClosingOverview, { top: 58, left: 1120, width: 320, height: 300 });
+    const freshClosingOverviewPanel = document.createElement('div');
+    freshClosingOverviewPanel.setAttribute('data-testid', 'overview-panel');
+    freshClosingOverviewPanel.setAttribute('data-layout', 'single');
+    freshClosingOverview.appendChild(freshClosingOverviewPanel);
+
+    const freshFalseOpenMenu = document.createElement('div');
+    freshFalseOpenMenu.setAttribute('role', 'menu');
+    freshFalseOpenMenu.setAttribute('data-open', 'false');
+    freshFalseOpenMenu.setAttribute('data-closed', '');
+    freshFalseOpenMenu.setAttribute('data-ending-style', '');
+    mockRect(freshFalseOpenMenu, { top: 520, left: 400, width: 220, height: 140 });
+
+    // Conflicting data-open="" + data-closed="" + data-ending-style="" on never-attached menu -> data-closed disqualifies!
+    const freshConflictMenu = document.createElement('div');
+    freshConflictMenu.setAttribute('role', 'menu');
+    freshConflictMenu.setAttribute('data-open', '');
+    freshConflictMenu.setAttribute('data-closed', '');
+    freshConflictMenu.setAttribute('data-ending-style', '');
+    mockRect(freshConflictMenu, { top: 700, left: 400, width: 220, height: 140 });
+
+    portal.append(
+      attachedClosingMenu,
+      attachedClosingPopover,
+      attachedFalseOpenMenu,
+      freshClosingMenu,
+      freshClosingPopover,
+      freshFalseOpenMenu,
+      freshConflictMenu
+    );
+    document.body.append(portal, attachedClosingOverview, attachedClosingCardsHost, freshClosingOverview);
+
+    const adapter = new HostAdapter(document);
+    const glassEls = new Set(adapter.collectSoftGlassTargets().map((t) => t.element));
+    const fadeByEl = new Map(adapter.collectPopupFadeHosts().map((d) => [d.element, d]));
+
+    // Attached closing popups retained with phase="ending"
+    expect(glassEls.has(attachedClosingMenu)).toBe(true);
+    expect(glassEls.has(attachedClosingPopover)).toBe(true);
+    expect(glassEls.has(attachedClosingOverview)).toBe(true);
+    expect(glassEls.has(attachedClosingCard)).toBe(true);
+    expect(glassEls.has(attachedFalseOpenMenu)).toBe(true);
+
+    expect(fadeByEl.get(attachedClosingMenu)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'ending' });
+    expect(fadeByEl.get(attachedClosingPopover)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'ending' });
+    expect(fadeByEl.get(attachedClosingOverview)).toMatchObject({ timing: 'overview', mode: 'self', phase: 'ending' });
+    expect(fadeByEl.get(attachedClosingCardsHost)).toMatchObject({ timing: 'overview', mode: 'ancestor', phase: 'ending' });
+    expect(fadeByEl.get(attachedFalseOpenMenu)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'ending' });
+
+    // Never-attached closing popups strictly ignored by BOTH collectors!
+    for (const [label, el] of [
+      ['freshClosingMenu', freshClosingMenu],
+      ['freshClosingPopover', freshClosingPopover],
+      ['freshClosingOverview', freshClosingOverview],
+      ['freshFalseOpenMenu', freshFalseOpenMenu],
+      ['freshConflictMenu', freshConflictMenu],
+    ] as const) {
+      expect(glassEls.has(el), `collectSoftGlassTargets must ignore ${label}`).toBe(false);
+      expect(fadeByEl.has(el), `collectPopupFadeHosts must ignore ${label}`).toBe(false);
+    }
+  });
+
+  it('3. detects data-instant (excluding data-instant="false") in collectPopupFadeHosts() and classifies data-instant mutations in hasPopupMutation() with 0 reflows', () => {
+    const portal = document.createElement('div');
+    portal.setAttribute('data-base-ui-portal', '');
+
+    const instantEmpty = document.createElement('div');
+    instantEmpty.setAttribute('role', 'menu');
+    instantEmpty.setAttribute('data-open', '');
+    instantEmpty.setAttribute('data-instant', '');
+    mockRect(instantEmpty, { top: 100, left: 100, width: 220, height: 140 });
+
+    const instantClick = document.createElement('div');
+    instantClick.setAttribute('data-popover-popup', '');
+    instantClick.setAttribute('data-open', '');
+    instantClick.setAttribute('data-ending-style', '');
+    instantClick.setAttribute('data-instant', 'click');
+    mockRect(instantClick, { top: 280, left: 100, width: 220, height: 140 });
+
+    const instantFalse = document.createElement('div');
+    instantFalse.setAttribute('role', 'menu');
+    instantFalse.setAttribute('data-open', '');
+    instantFalse.setAttribute('data-instant', 'false');
+    mockRect(instantFalse, { top: 460, left: 100, width: 220, height: 140 });
+
+    const tooltip = document.createElement('div');
+    tooltip.setAttribute('role', 'tooltip');
+    const unrelated = document.createElement('div');
+    const ownedMenu = document.createElement('div');
+    ownedMenu.setAttribute('data-apogee-owned', '1');
+    ownedMenu.setAttribute('role', 'menu');
+
+    const overviewHost = document.createElement('div');
+    overviewHost.setAttribute('data-testid', 'overview-panel-host-sibling');
+    const overviewPanel = document.createElement('div');
+    overviewPanel.setAttribute('data-testid', 'overview-panel');
+    overviewPanel.setAttribute('data-layout', 'single');
+    overviewHost.appendChild(overviewPanel);
+    mockRect(overviewHost, { top: 58, left: 1500, width: 320, height: 300 });
+
+    const fadeWrapper = document.createElement('div');
+    fadeWrapper.setAttribute('data-apogee-popup-fade-host', 'ancestor');
+
+    portal.append(instantEmpty, instantClick, instantFalse, tooltip);
+    document.body.append(portal, overviewHost, fadeWrapper, unrelated, ownedMenu);
+
+    const adapter = new HostAdapter(document);
+    const fadeByEl = new Map(adapter.collectPopupFadeHosts().map((d) => [d.element, d]));
+    expect(fadeByEl.get(instantEmpty)?.instant).toBe(true);
+    expect(fadeByEl.get(instantClick)).toMatchObject({ instant: true, phase: 'starting' });
+    expect(fadeByEl.get(instantFalse)?.instant).toBe(false);
+
+    // hasPopupMutation() zero-reflow check for data-instant mutations
+    const gbcrSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
+    const gcsSpy = vi.spyOn(window, 'getComputedStyle');
+
+    expect(adapter.hasPopupMutation([makeSyntheticAttrRecord(instantEmpty, 'data-instant')])).toBe(true);
+    expect(adapter.hasPopupMutation([makeSyntheticAttrRecord(instantClick, 'data-instant')])).toBe(true);
+    expect(adapter.hasPopupMutation([makeSyntheticAttrRecord(overviewHost, 'data-instant')])).toBe(true);
+    expect(adapter.hasPopupMutation([makeSyntheticAttrRecord(overviewPanel, 'data-instant')])).toBe(true);
+    expect(adapter.hasPopupMutation([makeSyntheticAttrRecord(fadeWrapper, 'data-instant')])).toBe(true);
+
+    expect(adapter.hasPopupMutation([makeSyntheticAttrRecord(unrelated, 'data-instant')])).toBe(false);
+    expect(adapter.hasPopupMutation([makeSyntheticAttrRecord(tooltip, 'data-instant')])).toBe(false);
+    expect(adapter.hasPopupMutation([makeSyntheticAttrRecord(ownedMenu, 'data-instant')])).toBe(false);
+
+    expect(gbcrSpy).not.toHaveBeenCalled();
+    expect(gcsSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('Adversarial: Floating UI / Base UI <Positioner role="presentation"> Pre-Position Frame Handling (HostAdapter)', () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+    setViewportSize(1911, 1002);
+    mockRect(document.body, { top: 0, left: 0, width: 1911, height: 1002 });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  function makeSyntheticAttrRecord(target: Node, attributeName: string): MutationRecord {
+    return {
+      type: 'attributes',
+      target,
+      attributeName,
+      attributeNamespace: null,
+      oldValue: null,
+      nextSibling: null,
+      previousSibling: null,
+      addedNodes: [] as unknown as NodeList,
+      removedNodes: [] as unknown as NodeList,
+    };
+  }
+
+  function createPrePositionWrapper(options?: {
+    role?: string | null;
+    dataOpen?: string | null;
+    dataClosed?: string | null;
+    dataState?: string | null;
+    opacity?: string | null;
+    transform?: string;
+  }): HTMLDivElement {
+    const pos = document.createElement('div');
+    const role = options && 'role' in options ? options.role : 'presentation';
+    if (role !== null && role !== undefined) {
+      pos.setAttribute('role', role);
+    }
+    const dataOpen = options && 'dataOpen' in options ? options.dataOpen : '';
+    if (dataOpen !== null && dataOpen !== undefined) {
+      pos.setAttribute('data-open', dataOpen);
+    }
+    if (options?.dataClosed !== undefined && options.dataClosed !== null) {
+      pos.setAttribute('data-closed', options.dataClosed);
+    }
+    if (options?.dataState !== undefined && options.dataState !== null) {
+      pos.setAttribute('data-state', options.dataState);
+    }
+    const opacity = options && 'opacity' in options ? options.opacity : '0';
+    const transform = options?.transform ?? 'translate(0px, 0px)';
+    const parts = [
+      'position: fixed',
+      'left: 0px',
+      'top: 0px',
+      ...(opacity !== null && opacity !== undefined ? [`opacity: ${opacity}`] : []),
+      `transform: ${transform}`,
+    ];
+    pos.setAttribute('style', `${parts.join('; ')};`);
+    return pos;
+  }
+
+  it('1a. accepts [role="menu"], DOM-child [role="menu"][data-nested], and [data-popover-popup] (with data-open="") inside pre-position <div role="presentation" data-open="" style="...opacity: 0..."> (NO starting/ending attrs), reports phase="starting" for inline opacity <= 0.005, and transitions to "steady" when opacity is removed or > 0.005', () => {
+    const basePortal = document.createElement('div');
+    basePortal.setAttribute('data-base-ui-portal', '');
+
+    // Top-level [role="menu"] in Base UI pre-position frame (inline opacity: 0, no starting/ending attrs)
+    const menuPos = createPrePositionWrapper({ opacity: '0' });
+    mockRect(menuPos, { top: 0, left: 0, width: 260, height: 220 });
+    const topMenu = document.createElement('div');
+    topMenu.setAttribute('role', 'menu');
+    topMenu.setAttribute('data-open', '');
+    topMenu.setAttribute('data-side', 'bottom');
+    mockRect(topMenu, { top: 0, left: 0, width: 260, height: 220 });
+    menuPos.appendChild(topMenu);
+
+    // Steady parent [role="menu"] containing DOM-child [role="menu"][data-nested] inside its own pre-position wrapper
+    const parentPos = createPrePositionWrapper({
+      opacity: null,
+      transform: 'translate(302px, 25px)',
+    });
+    mockRect(parentPos, { top: 25, left: 302, width: 280, height: 240 });
+    const parentMenu = document.createElement('div');
+    parentMenu.setAttribute('role', 'menu');
+    parentMenu.setAttribute('data-open', '');
+    mockRect(parentMenu, { top: 25, left: 302, width: 280, height: 240 });
+
+    const nestedPos = createPrePositionWrapper({ opacity: '0' });
+    mockRect(nestedPos, { top: 0, left: 0, width: 180, height: 140 });
+    const nestedSubmenu = document.createElement('div');
+    nestedSubmenu.setAttribute('role', 'menu');
+    nestedSubmenu.setAttribute('data-nested', '');
+    nestedSubmenu.setAttribute('data-open', '');
+    nestedSubmenu.setAttribute('data-side', 'right');
+    mockRect(nestedSubmenu, { top: 0, left: 0, width: 180, height: 140 });
+    nestedPos.appendChild(nestedSubmenu);
+    parentMenu.appendChild(nestedPos);
+    parentPos.appendChild(parentMenu);
+
+    // [data-popover-popup] with data-open="" in Floating UI pre-position frame
+    const floatingPortal = document.createElement('div');
+    floatingPortal.setAttribute('data-floating-ui-portal', '');
+
+    const popoverPos = createPrePositionWrapper({ opacity: '0' });
+    mockRect(popoverPos, { top: 0, left: 0, width: 240, height: 160 });
+    const popover = document.createElement('div');
+    popover.setAttribute('data-popover-popup', '');
+    popover.setAttribute('data-open', '');
+    popover.setAttribute('data-side', 'top');
+    mockRect(popover, { top: 0, left: 0, width: 240, height: 160 });
+    popoverPos.appendChild(popover);
+
+    // Boundary check: exact threshold inline opacity = 0.005 -> MUST still be accepted with phase="starting"
+    const boundaryPos = createPrePositionWrapper({ opacity: '0.005' });
+    mockRect(boundaryPos, { top: 0, left: 0, width: 200, height: 120 });
+    const boundaryMenu = document.createElement('div');
+    boundaryMenu.setAttribute('role', 'menu');
+    boundaryMenu.setAttribute('data-open', '');
+    mockRect(boundaryMenu, { top: 0, left: 0, width: 200, height: 120 });
+    boundaryPos.appendChild(boundaryMenu);
+
+    // Above-threshold inline opacity = 0.006 -> accepted, MUST report phase="steady" (NOT "starting")
+    const abovePos = createPrePositionWrapper({ opacity: '0.006', transform: 'translate(120px, 80px)' });
+    mockRect(abovePos, { top: 80, left: 120, width: 200, height: 120 });
+    const aboveMenu = document.createElement('div');
+    aboveMenu.setAttribute('role', 'menu');
+    aboveMenu.setAttribute('data-open', '');
+    mockRect(aboveMenu, { top: 80, left: 120, width: 200, height: 120 });
+    abovePos.appendChild(aboveMenu);
+
+    basePortal.append(menuPos, parentPos, boundaryPos, abovePos);
+    floatingPortal.append(popoverPos);
+    document.body.append(basePortal, floatingPortal);
+
+    const adapter = new HostAdapter(document);
+    const targets = adapter.collectSoftGlassTargets();
+    const targetByEl = new Map(targets.map((t) => [t.element, t]));
+    const fadeHosts = adapter.collectPopupFadeHosts();
+    const fadeByEl = new Map(fadeHosts.map((d) => [d.element, d]));
+
+    // Soft Glass targets accepted on inner popups (NEVER on the role="presentation" positioner!)
+    expect(targetByEl.get(topMenu), 'topMenu accepted').toMatchObject({ role: 'menu', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(parentMenu), 'parentMenu accepted').toMatchObject({ role: 'menu', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(nestedSubmenu), 'nestedSubmenu accepted').toMatchObject({ role: 'menu', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(popover), 'popover accepted').toMatchObject({ role: 'popover', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(boundaryMenu), 'opacity=0.005 boundaryMenu accepted').toMatchObject({ role: 'menu', mountMode: 'leaf-plate' });
+    expect(targetByEl.get(aboveMenu), 'opacity=0.006 aboveMenu accepted').toMatchObject({ role: 'menu', mountMode: 'leaf-plate' });
+
+    for (const [label, pos] of [
+      ['menuPos', menuPos],
+      ['nestedPos', nestedPos],
+      ['popoverPos', popoverPos],
+      ['boundaryPos', boundaryPos],
+    ] as const) {
+      expect(targetByEl.has(pos), `${label} positioner must NOT become glass target`).toBe(false);
+      expect(fadeByEl.has(pos), `${label} positioner must NOT become fade host`).toBe(false);
+    }
+
+    // Popup fade hosts report phase="starting" while inline opacity <= 0.005, and "steady" above 0.005
+    expect(fadeByEl.get(topMenu)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'starting', instant: false });
+    expect(fadeByEl.get(parentMenu)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'steady', instant: false });
+    expect(fadeByEl.get(nestedSubmenu)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'starting', instant: false });
+    expect(fadeByEl.get(popover)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'starting', instant: false });
+    expect(fadeByEl.get(boundaryMenu)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'starting', instant: false });
+    expect(fadeByEl.get(aboveMenu)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'steady', instant: false });
+
+    // Frame 1: positioners remove opacity: 0 and apply final translate(...) -> all transition to phase="steady"
+    menuPos.setAttribute('style', 'position: fixed; left: 0px; top: 0px; transform: translate(302px, 25px);');
+    nestedPos.style.removeProperty('opacity');
+    nestedPos.style.transform = 'translate(586px, 45px)';
+    popoverPos.setAttribute('style', 'position: fixed; left: 0px; top: 0px; transform: translate(420px, 180px);');
+    boundaryPos.style.opacity = '1';
+
+    const nextFadeByEl = new Map(adapter.collectPopupFadeHosts().map((d) => [d.element, d]));
+    expect(nextFadeByEl.get(topMenu)?.phase).toBe('steady');
+    expect(nextFadeByEl.get(nestedSubmenu)?.phase).toBe('steady');
+    expect(nextFadeByEl.get(popover)?.phase).toBe('steady');
+    expect(nextFadeByEl.get(boundaryMenu)?.phase).toBe('steady');
+  });
+
+  it('1b. accepts inner [role="menu"], DOM-child [role="menu"][data-nested], and [data-popover-popup] WITHOUT data-open on the inner popup when only the <div role="presentation" data-open="" style="...opacity: 0..."> positioner carries data-open=""', () => {
+    const portal = document.createElement('div');
+    portal.setAttribute('data-base-ui-portal', '');
+
+    const menuPos = createPrePositionWrapper({ opacity: '0' });
+    mockRect(menuPos, { top: 0, left: 0, width: 240, height: 180 });
+    const menu = document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    mockRect(menu, { top: 0, left: 0, width: 240, height: 180 });
+    menuPos.appendChild(menu);
+
+    const nestedPos = createPrePositionWrapper({ opacity: '0' });
+    mockRect(nestedPos, { top: 0, left: 0, width: 180, height: 120 });
+    const nested = document.createElement('div');
+    nested.setAttribute('role', 'menu');
+    nested.setAttribute('data-nested', '');
+    mockRect(nested, { top: 0, left: 0, width: 180, height: 120 });
+    nestedPos.appendChild(nested);
+    menu.appendChild(nestedPos);
+
+    const popoverPos = createPrePositionWrapper({ opacity: '0' });
+    mockRect(popoverPos, { top: 0, left: 0, width: 240, height: 160 });
+    const popover = document.createElement('div');
+    popover.setAttribute('data-popover-popup', '');
+    mockRect(popover, { top: 0, left: 0, width: 240, height: 160 });
+    popoverPos.appendChild(popover);
+
+    portal.append(menuPos, popoverPos);
+    document.body.appendChild(portal);
+
+    const adapter = new HostAdapter(document);
+    const targetByEl = new Map(adapter.collectSoftGlassTargets().map((t) => [t.element, t]));
+    const fadeByEl = new Map(adapter.collectPopupFadeHosts().map((d) => [d.element, d]));
+
+    const missing: string[] = [];
+    for (const [label, el, role] of [
+      ['menu', menu, 'menu'],
+      ['nested', nested, 'menu'],
+      ['popover', popover, 'popover'],
+    ] as const) {
+      const target = targetByEl.get(el);
+      if (!target || target.role !== role || target.mountMode !== 'leaf-plate') {
+        missing.push(`collectSoftGlassTargets(${label})=${JSON.stringify(target ?? null)}`);
+      }
+      const fade = fadeByEl.get(el);
+      if (!fade || fade.phase !== 'starting') {
+        missing.push(`collectPopupFadeHosts(${label})=${JSON.stringify(fade ?? null)}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it('2. hasPopupMutation() classifies style mutations on <div role="presentation"> positioners wrapping menus/submenus/popovers as popup mutations with 0 reflows, while rejecting non-popup/owned presentation divs', () => {
+    const portal = document.createElement('div');
+    portal.setAttribute('data-base-ui-portal', '');
+
+    const menuPos = createPrePositionWrapper({ opacity: '0' });
+    const topMenu = document.createElement('div');
+    topMenu.setAttribute('role', 'menu');
+    topMenu.setAttribute('data-open', '');
+    menuPos.appendChild(topMenu);
+
+    const nestedPos = createPrePositionWrapper({ opacity: '0' });
+    const nestedSubmenu = document.createElement('div');
+    nestedSubmenu.setAttribute('role', 'menu');
+    nestedSubmenu.setAttribute('data-nested', '');
+    nestedSubmenu.setAttribute('data-open', '');
+    nestedPos.appendChild(nestedSubmenu);
+    topMenu.appendChild(nestedPos);
+
+    const popoverPos = createPrePositionWrapper({ opacity: null, transform: 'translate(302px, 25px)' });
+    const popover = document.createElement('div');
+    popover.setAttribute('data-popover-popup', '');
+    popover.setAttribute('data-open', '');
+    popoverPos.appendChild(popover);
+
+    // Already-tracked (stamped) starting popup inside pre-position wrapper after removing opacity: 0
+    const trackedPos = createPrePositionWrapper({ opacity: null, transform: 'translate(302px, 25px)' });
+    const trackedMenu = document.createElement('div');
+    trackedMenu.setAttribute('role', 'menu');
+    trackedMenu.setAttribute('data-open', '');
+    trackedMenu.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    trackedMenu.setAttribute('data-apogee-popup-fade-host', 'self');
+    trackedMenu.setAttribute('data-apogee-popup-phase', 'starting');
+    trackedPos.appendChild(trackedMenu);
+
+    // Negative controls: presentation wrapper with NO popup child, tooltip-only presentation wrapper, plain div, owned wrapper
+    const emptyPres = createPrePositionWrapper({ opacity: '0' });
+    const plainSpan = document.createElement('span');
+    emptyPres.appendChild(plainSpan);
+
+    const tooltipPres = createPrePositionWrapper({ opacity: '0' });
+    const tooltip = document.createElement('div');
+    tooltip.setAttribute('role', 'tooltip');
+    tooltipPres.appendChild(tooltip);
+
+    const unrelatedDiv = document.createElement('div');
+    unrelatedDiv.style.transform = 'translate(10px, 20px)';
+
+    const ownedPres = createPrePositionWrapper({ opacity: '0' });
+    ownedPres.setAttribute('data-apogee-owned', '1');
+    const ownedMenu = document.createElement('div');
+    ownedMenu.setAttribute('role', 'menu');
+    ownedPres.appendChild(ownedMenu);
+
+    portal.append(menuPos, popoverPos, trackedPos, emptyPres, tooltipPres);
+    document.body.append(portal, unrelatedDiv, ownedPres);
+
+    const adapter = new HostAdapter(document);
+    const gbcrSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
+    const gcsSpy = vi.spyOn(window, 'getComputedStyle');
+
+    const results: string[] = [];
+    const check = (label: string, target: HTMLElement, expected: boolean) => {
+      const actual = adapter.hasPopupMutation([makeSyntheticAttrRecord(target, 'style')]);
+      if (actual !== expected) {
+        results.push(`${label}: expected ${expected}, got ${actual}`);
+      }
+    };
+
+    // Positive: style mutations on pre-position AND newly-positioned role="presentation" wrappers
+    check('menuPos(opacity:0, unstamped)', menuPos, true);
+    check('nestedPos(opacity:0, unstamped)', nestedPos, true);
+    check('popoverPos(positioned, unstamped)', popoverPos, true);
+    check('trackedPos(positioned, stamped starting)', trackedPos, true);
+
+    // After removing opacity: 0 and setting final coordinates on menuPos
+    menuPos.setAttribute('style', 'position: fixed; left: 0px; top: 0px; transform: translate(302px, 25px);');
+    check('menuPos(opacity removed, unstamped)', menuPos, true);
+
+    // Negative: non-popup / tooltip-only / unrelated / owned style mutations MUST return false
+    check('emptyPres', emptyPres, false);
+    check('tooltipPres', tooltipPres, false);
+    check('unrelatedDiv', unrelatedDiv, false);
+    check('ownedPres', ownedPres, false);
+
+    // Zero-reflow guarantee
+    expect(gbcrSpy).not.toHaveBeenCalled();
+    expect(gcsSpy).not.toHaveBeenCalled();
+    expect(results).toEqual([]);
+  });
+
+  it('3a. adversarial counter-cases: strictly rejects closed/un-open <div role="presentation" style="opacity: 0"> (missing data-open, data-open="false", data-closed="", data-state="closed") in BOTH collectors', () => {
+    const portal = document.createElement('div');
+    portal.setAttribute('data-base-ui-portal', '');
+
+    const rejectedPopups: Array<{ label: string; el: HTMLElement }> = [];
+
+    const addRejectedCase = (
+      label: string,
+      wrapperOpts: Parameters<typeof createPrePositionWrapper>[0],
+      kind: 'menu' | 'nested-menu' | 'popover',
+      innerHasDataOpen = false
+    ) => {
+      const wrap = createPrePositionWrapper(wrapperOpts);
+      mockRect(wrap, { top: 0, left: 0, width: 240, height: 160 });
+
+      const popup = document.createElement('div');
+      if (kind === 'popover') {
+        popup.setAttribute('data-popover-popup', '');
+      } else {
+        popup.setAttribute('role', 'menu');
+        if (kind === 'nested-menu') {
+          popup.setAttribute('data-nested', '');
+        }
+      }
+      if (innerHasDataOpen) {
+        popup.setAttribute('data-open', '');
+      }
+      mockRect(popup, { top: 0, left: 0, width: 240, height: 160 });
+      wrap.appendChild(popup);
+      portal.appendChild(wrap);
+      rejectedPopups.push({ label, el: popup });
+    };
+
+    // Counter-case A: <div role="presentation" style="opacity: 0"> missing data-open
+    addRejectedCase('presentation-missing-data-open:menu', { role: 'presentation', dataOpen: null, opacity: '0' }, 'menu', false);
+    addRejectedCase('presentation-missing-data-open:menu-inner-open', { role: 'presentation', dataOpen: null, opacity: '0' }, 'menu', true);
+    addRejectedCase('presentation-missing-data-open:popover', { role: 'presentation', dataOpen: null, opacity: '0' }, 'popover', false);
+
+    // Counter-case B: <div role="presentation" data-open="false" style="opacity: 0">
+    addRejectedCase('presentation-data-open-false:menu', { role: 'presentation', dataOpen: 'false', opacity: '0' }, 'menu', false);
+    addRejectedCase('presentation-data-open-false:nested', { role: 'presentation', dataOpen: 'false', opacity: '0' }, 'nested-menu', true);
+    addRejectedCase('presentation-data-open-false:popover', { role: 'presentation', dataOpen: 'false', opacity: '0' }, 'popover', true);
+
+    // Counter-case C: <div role="presentation" data-closed="" style="opacity: 0"> (with and without conflicting data-open)
+    addRejectedCase('presentation-data-closed:menu', { role: 'presentation', dataOpen: null, dataClosed: '', opacity: '0' }, 'menu', false);
+    addRejectedCase('presentation-open-and-closed:menu', { role: 'presentation', dataOpen: '', dataClosed: '', opacity: '0' }, 'menu', true);
+    addRejectedCase('presentation-open-and-closed:popover', { role: 'presentation', dataOpen: '', dataClosed: '', opacity: '0' }, 'popover', true);
+
+    // Counter-case D: <div role="presentation" data-open="" data-state="closed" style="opacity: 0">
+    addRejectedCase('presentation-data-state-closed:menu', { role: 'presentation', dataOpen: '', dataState: 'closed', opacity: '0' }, 'menu', true);
+    addRejectedCase('presentation-data-state-closed:popover', { role: 'presentation', dataOpen: '', dataState: 'closed', opacity: '0' }, 'popover', false);
+
+    // Counter-case E: Pre-position wrapper where inner popup itself is closed (data-closed="" or data-state="closed")
+    const innerClosedPos = createPrePositionWrapper({ opacity: '0' });
+    mockRect(innerClosedPos, { top: 0, left: 0, width: 220, height: 140 });
+    const innerClosedMenu = document.createElement('div');
+    innerClosedMenu.setAttribute('role', 'menu');
+    innerClosedMenu.setAttribute('data-closed', '');
+    mockRect(innerClosedMenu, { top: 0, left: 0, width: 220, height: 140 });
+    innerClosedPos.appendChild(innerClosedMenu);
+    portal.appendChild(innerClosedPos);
+    rejectedPopups.push({ label: 'inner-popup-data-closed', el: innerClosedMenu });
+
+    document.body.appendChild(portal);
+
+    const adapter = new HostAdapter(document);
+    const glassEls = new Set(adapter.collectSoftGlassTargets().map((t) => t.element));
+    const fadeByEl = new Map(adapter.collectPopupFadeHosts().map((d) => [d.element, d]));
+
+    const failures: string[] = [];
+    for (const { label, el } of rejectedPopups) {
+      if (glassEls.has(el)) failures.push(`collectSoftGlassTargets falsely accepted ${label}`);
+      if (fadeByEl.has(el)) failures.push(`collectPopupFadeHosts falsely accepted ${label}`);
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it('3b. adversarial counter-cases: strictly rejects non-presentation plain <div style="opacity: 0"> & owned wrappers, and detects data-instant="" inside pre-position wrappers', () => {
+    const portal = document.createElement('div');
+    portal.setAttribute('data-base-ui-portal', '');
+
+    const rejectedPopups: Array<{ label: string; el: HTMLElement }> = [];
+    const addRejectedCase = (
+      label: string,
+      wrapperOpts: Parameters<typeof createPrePositionWrapper>[0],
+      kind: 'menu' | 'nested-menu' | 'popover',
+      innerHasDataOpen = false
+    ) => {
+      const wrap = createPrePositionWrapper(wrapperOpts);
+      mockRect(wrap, { top: 0, left: 0, width: 240, height: 160 });
+      const popup = document.createElement('div');
+      if (kind === 'popover') {
+        popup.setAttribute('data-popover-popup', '');
+      } else {
+        popup.setAttribute('role', 'menu');
+        if (kind === 'nested-menu') popup.setAttribute('data-nested', '');
+      }
+      if (innerHasDataOpen) popup.setAttribute('data-open', '');
+      mockRect(popup, { top: 0, left: 0, width: 240, height: 160 });
+      wrap.appendChild(popup);
+      portal.appendChild(wrap);
+      rejectedPopups.push({ label, el: popup });
+    };
+
+    // Non-presentation plain <div style="opacity: 0"> (with and without data-open, plus wrong role="group")
+    addRejectedCase('plain-div-no-role:menu', { role: null, dataOpen: null, opacity: '0' }, 'menu', false);
+    addRejectedCase('plain-div-no-role-with-open:menu', { role: null, dataOpen: '', opacity: '0' }, 'menu', true);
+    addRejectedCase('plain-div-no-role-with-open:popover', { role: null, dataOpen: '', opacity: '0' }, 'popover', true);
+    addRejectedCase('wrong-role-group-with-open:nested', { role: 'group', dataOpen: '', opacity: '0' }, 'nested-menu', true);
+
+    // Owned presentation wrapper
+    const ownedPos = createPrePositionWrapper({ opacity: '0' });
+    ownedPos.setAttribute('data-apogee-owned', '1');
+    mockRect(ownedPos, { top: 0, left: 0, width: 220, height: 140 });
+    const ownedMenu = document.createElement('div');
+    ownedMenu.setAttribute('role', 'menu');
+    ownedMenu.setAttribute('data-open', '');
+    mockRect(ownedMenu, { top: 0, left: 0, width: 220, height: 140 });
+    ownedPos.appendChild(ownedMenu);
+    portal.appendChild(ownedPos);
+    rejectedPopups.push({ label: 'owned-presentation-wrapper', el: ownedMenu });
+
+    // Instant popup inside valid pre-position wrapper -> glass accepted, instant: true detected
+    const instantPos = createPrePositionWrapper({ opacity: '0' });
+    mockRect(instantPos, { top: 0, left: 0, width: 220, height: 140 });
+    const instantMenu = document.createElement('div');
+    instantMenu.setAttribute('role', 'menu');
+    instantMenu.setAttribute('data-open', '');
+    instantMenu.setAttribute('data-instant', '');
+    mockRect(instantMenu, { top: 0, left: 0, width: 220, height: 140 });
+    instantPos.appendChild(instantMenu);
+    portal.appendChild(instantPos);
+
+    document.body.appendChild(portal);
+
+    const adapter = new HostAdapter(document);
+    const glassEls = new Set(adapter.collectSoftGlassTargets().map((t) => t.element));
+    const fadeByEl = new Map(adapter.collectPopupFadeHosts().map((d) => [d.element, d]));
+
+    const failures: string[] = [];
+    for (const { label, el } of rejectedPopups) {
+      if (glassEls.has(el)) failures.push(`collectSoftGlassTargets falsely accepted ${label}`);
+      if (fadeByEl.has(el)) failures.push(`collectPopupFadeHosts falsely accepted ${label}`);
+    }
+    expect(failures).toEqual([]);
+
+    expect(glassEls.has(instantMenu), 'instantMenu inside pre-positioner still receives glass').toBe(true);
+    expect(fadeByEl.get(instantMenu)?.instant, 'instantMenu reports instant=true').toBe(true);
+  });
+});

@@ -604,7 +604,8 @@ function computeParametricStructuralKey(
       options.shape.orientation,
       options.shape.armWidth,
       options.shape.armHeight,
-      options.shape.innerCornerRadius
+      options.shape.innerCornerRadius,
+      options.shape.openEdges
     );
     geomSig = `lp:${options.shape.orientation}:if${fmt(Math.min(256, g.innerFilletSpan), 2)}`;
   } else if (mode === 'rect-single-edge') {
@@ -657,7 +658,8 @@ function resolveArmCoords(
     shape.orientation,
     shape.armWidth,
     shape.armHeight,
-    shape.innerCornerRadius
+    shape.innerCornerRadius,
+    shape.openEdges
   );
   return {
     armX: g.flipX ? width - g.armW : g.armW,

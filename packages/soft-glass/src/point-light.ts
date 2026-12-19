@@ -133,6 +133,8 @@ interface ManagedLightSurface {
   rectTop: number;
   rectWidth: number;
   rectHeight: number;
+  layoutWidth: number;
+  layoutHeight: number;
   clipLeft: number;
   clipTop: number;
   clipRight: number;
@@ -141,7 +143,9 @@ interface ManagedLightSurface {
   ancClipTop: number;
   ancClipRight: number;
   ancClipBottom: number;
+  ancestorOpacity: number;
   effectiveOpacity: number;
+  shadowRoot: ShadowRoot | null;
   localCanvas: HTMLCanvasElement | null;
   localCtx2d: CanvasRenderingContext2D | null;
   localCleared: boolean;
@@ -1602,6 +1606,8 @@ export class GlassPointLightEngine {
   private transitionTrackUntilTs = 0;
   private transitionTrackRemainingMs = 0;
   private listenersAttached = false;
+  private readonly shadowRootListenerCounts = new Map<ShadowRoot, number>();
+  private readonly attachedShadowRoots = new Set<ShadowRoot>();
   private suspended = false;
   private disposed = false;
 
@@ -1967,6 +1973,8 @@ export class GlassPointLightEngine {
         rectTop: 0,
         rectWidth: 0,
         rectHeight: 0,
+        layoutWidth: 0,
+        layoutHeight: 0,
         clipLeft: 0,
         clipTop: 0,
         clipRight: 0,
@@ -1975,13 +1983,16 @@ export class GlassPointLightEngine {
         ancClipTop: 0,
         ancClipRight: 0,
         ancClipBottom: 0,
+        ancestorOpacity: 1,
         effectiveOpacity: 1,
+        shadowRoot: null,
         localCanvas: null,
         localCtx2d: null,
         localCleared: true,
         localVisible: false,
       };
       this.surfaces.set(descriptor.element, managed);
+      this.syncSurfaceShadowRoot(managed);
       this.orderDirty = true;
       if (descriptor.culledByViewport) {
         return;
@@ -1995,6 +2006,7 @@ export class GlassPointLightEngine {
         this.deleteSurfaceTextureFromLayer(this.localGlLayer, descriptor.element);
       }
       managed.descriptor = { ...descriptor };
+      this.syncSurfaceShadowRoot(managed);
       if (
         prevLayer === 'root-underlay' &&
         nextLayer !== 'root-underlay' &&
@@ -2118,6 +2130,7 @@ export class GlassPointLightEngine {
     if (!managed) {
       return;
     }
+    this.releaseSurfaceShadowRoot(managed);
     this.disposeLocalCanvas(managed);
     this.deleteSurfaceTextureFromLayer(this.rimLayer, el);
     this.deleteSurfaceTextureFromLayer(this.dodgeLayer, el);
@@ -2249,10 +2262,13 @@ export class GlassPointLightEngine {
     this.removeListeners();
 
     for (const managed of this.surfaces.values()) {
+      this.releaseSurfaceShadowRoot(managed);
       this.disposeLocalCanvas(managed);
       managed.clipAncestors = [];
       managed.stackingPath = [];
     }
+    this.shadowRootListenerCounts.clear();
+    this.attachedShadowRoots.clear();
     this.surfaces.clear();
     this.orderedSurfaces = [];
     this.occluderRects = [];
@@ -2384,8 +2400,98 @@ export class GlassPointLightEngine {
     }
   }
 
+  private resolveElementShadowRoot(el: HTMLElement): ShadowRoot | null {
+    if (typeof el.getRootNode !== 'function') {
+      return null;
+    }
+    const root = el.getRootNode();
+    if (root && root !== this.doc && 'host' in root && typeof root.addEventListener === 'function') {
+      return root as ShadowRoot;
+    }
+    return null;
+  }
+
+  private attachShadowRootListeners(sr: ShadowRoot): void {
+    if (this.attachedShadowRoots.has(sr) || this.disposed) {
+      return;
+    }
+    // CSS TransitionEvent / AnimationEvent / scroll are non-composed (event.composed === false)
+    // and never cross a ShadowRoot boundary onto document; bind capture listeners per active ShadowRoot.
+    sr.addEventListener('scroll', this.onDocumentScroll, { capture: true, passive: true });
+    sr.addEventListener('transitionrun', this.onTransitionRun, { capture: true, passive: true });
+    sr.addEventListener('transitionend', this.onTransitionFinish, { capture: true, passive: true });
+    sr.addEventListener('transitioncancel', this.onTransitionFinish, { capture: true, passive: true });
+    sr.addEventListener('animationstart', this.onAnimationStart, { capture: true, passive: true });
+    sr.addEventListener('animationend', this.onAnimationFinish, { capture: true, passive: true });
+    sr.addEventListener('animationcancel', this.onAnimationFinish, { capture: true, passive: true });
+    this.attachedShadowRoots.add(sr);
+  }
+
+  private detachShadowRootListeners(sr: ShadowRoot): void {
+    if (!this.attachedShadowRoots.has(sr)) {
+      return;
+    }
+    sr.removeEventListener('scroll', this.onDocumentScroll, true);
+    sr.removeEventListener('transitionrun', this.onTransitionRun, true);
+    sr.removeEventListener('transitionend', this.onTransitionFinish, true);
+    sr.removeEventListener('transitioncancel', this.onTransitionFinish, true);
+    sr.removeEventListener('animationstart', this.onAnimationStart, true);
+    sr.removeEventListener('animationend', this.onAnimationFinish, true);
+    sr.removeEventListener('animationcancel', this.onAnimationFinish, true);
+    this.attachedShadowRoots.delete(sr);
+  }
+
+  private retainShadowRoot(sr: ShadowRoot): void {
+    const prev = this.shadowRootListenerCounts.get(sr) ?? 0;
+    this.shadowRootListenerCounts.set(sr, prev + 1);
+    if (prev === 0 && this.listenersAttached) {
+      this.attachShadowRootListeners(sr);
+    }
+  }
+
+  private releaseShadowRoot(sr: ShadowRoot): void {
+    const prev = this.shadowRootListenerCounts.get(sr) ?? 0;
+    if (prev <= 1) {
+      this.shadowRootListenerCounts.delete(sr);
+      this.detachShadowRootListeners(sr);
+    } else {
+      this.shadowRootListenerCounts.set(sr, prev - 1);
+    }
+  }
+
+  private syncSurfaceShadowRoot(managed: ManagedLightSurface): void {
+    const nextSr = this.resolveElementShadowRoot(managed.element);
+    if (managed.shadowRoot === nextSr) {
+      if (nextSr && this.listenersAttached) {
+        this.attachShadowRootListeners(nextSr);
+      }
+      return;
+    }
+    if (managed.shadowRoot) {
+      this.releaseShadowRoot(managed.shadowRoot);
+    }
+    managed.shadowRoot = nextSr;
+    if (nextSr) {
+      this.retainShadowRoot(nextSr);
+    }
+  }
+
+  private releaseSurfaceShadowRoot(managed: ManagedLightSurface): void {
+    if (!managed.shadowRoot) {
+      return;
+    }
+    this.releaseShadowRoot(managed.shadowRoot);
+    managed.shadowRoot = null;
+  }
+
   private ensureListeners(): void {
-    if (this.listenersAttached || this.disposed) {
+    if (this.disposed) {
+      return;
+    }
+    if (this.listenersAttached) {
+      for (const sr of this.shadowRootListenerCounts.keys()) {
+        this.attachShadowRootListeners(sr);
+      }
       return;
     }
     const root = this.doc.documentElement;
@@ -2430,9 +2536,15 @@ export class GlassPointLightEngine {
       win.addEventListener('resize', this.onWindowResize, { passive: true });
     }
     this.listenersAttached = true;
+    for (const sr of this.shadowRootListenerCounts.keys()) {
+      this.attachShadowRootListeners(sr);
+    }
   }
 
   private removeListeners(): void {
+    for (const sr of Array.from(this.attachedShadowRoots)) {
+      this.detachShadowRootListeners(sr);
+    }
     if (!this.listenersAttached) {
       return;
     }
@@ -3140,7 +3252,8 @@ export class GlassPointLightEngine {
     const view = this.doc.defaultView;
     const needClipAncestors = managed.ancestorsDirty;
     const ancestors: ClipAncestorEntry[] = needClipAncestors ? [] : managed.clipAncestors;
-    let effOpacity = 1;
+    let selfOpacity = 1;
+    let ancOpacity = 1;
 
     const getCachedStyle = (node: Element): CSSStyleDeclaration | null => {
       if (styleCache.has(node)) {
@@ -3182,33 +3295,33 @@ export class GlassPointLightEngine {
           elCs.visibility === 'hidden' ||
           elCs.visibility === 'collapse'
         ) {
-          effOpacity = 0;
+          selfOpacity = 0;
         } else if (elCs.opacity) {
           const op = Number.parseFloat(elCs.opacity);
           if (Number.isFinite(op)) {
-            effOpacity *= clamp(op, 0, 1);
+            selfOpacity = clamp(op, 0, 1);
           }
         }
       }
 
       let cur: Element | null = getComposedParentElement(el);
       while (cur && cur !== this.doc.documentElement) {
-        if (!needClipAncestors && effOpacity <= 0.005) {
+        if (!needClipAncestors && selfOpacity * ancOpacity <= 0.005) {
           break;
         }
         const cs = getCachedStyle(cur);
         if (cs) {
-          if (effOpacity > 0.005) {
+          if (ancOpacity > 0.005) {
             if (
               cs.display === 'none' ||
               cs.visibility === 'hidden' ||
               cs.visibility === 'collapse'
             ) {
-              effOpacity = 0;
+              ancOpacity = 0;
             } else if (cs.opacity) {
               const op = Number.parseFloat(cs.opacity);
               if (Number.isFinite(op)) {
-                effOpacity *= clamp(op, 0, 1);
+                ancOpacity *= clamp(op, 0, 1);
               }
             }
           }
@@ -3249,20 +3362,38 @@ export class GlassPointLightEngine {
       managed.ancestorsDirty = false;
     }
 
+    managed.ancestorOpacity = ancOpacity <= 0.005 ? 0 : clamp(ancOpacity, 0, 1);
+    const effOpacity = selfOpacity * ancOpacity;
     managed.effectiveOpacity = effOpacity <= 0.005 ? 0 : clamp(effOpacity, 0, 1);
 
     let r = el.getBoundingClientRect();
+    let measureEl: HTMLElement = el;
     if (
       (r.width < 1 || r.height < 1) &&
       el.getAttribute('data-apogee-glass-plate') === '1' &&
       el.parentElement
     ) {
-      r = el.parentElement.getBoundingClientRect();
+      measureEl = el.parentElement;
+      r = measureEl.getBoundingClientRect();
     }
     managed.rectLeft = r.left;
     managed.rectTop = r.top;
     managed.rectWidth = r.width;
     managed.rectHeight = r.height;
+    // Track untransformed CSS layout dimensions so local-underlay canvases mounted inside
+    // hosts animating `transform: scale(...)` stay pixel-locked without double-scaling.
+    let layW = measureEl.offsetWidth;
+    let layH = measureEl.offsetHeight;
+    if (
+      (layW < 1 || layH < 1) &&
+      measureEl.getAttribute('data-apogee-glass-plate') === '1' &&
+      measureEl.parentElement
+    ) {
+      layW = measureEl.parentElement.offsetWidth;
+      layH = measureEl.parentElement.offsetHeight;
+    }
+    managed.layoutWidth = layW >= 1 ? layW : r.width;
+    managed.layoutHeight = layH >= 1 ? layH : r.height;
 
     let ancLeft = 0;
     let ancTop = 0;
@@ -3760,7 +3891,9 @@ export class GlassPointLightEngine {
   private bindAnalyticalShapeUniforms(
     gl: WebGL2RenderingContext,
     uniforms: UniformLocations,
-    managed: ManagedLightSurface
+    managed: ManagedLightSurface,
+    overrideWidth?: number,
+    overrideHeight?: number
   ): boolean {
     const desc = managed.descriptor;
     const shape = desc.shape;
@@ -3772,8 +3905,8 @@ export class GlassPointLightEngine {
       return false;
     }
 
-    const w = Math.max(1, managed.rectWidth);
-    const h = Math.max(1, managed.rectHeight);
+    const w = Math.max(1, overrideWidth ?? managed.rectWidth);
+    const h = Math.max(1, overrideHeight ?? managed.rectHeight);
     const nExp = clamp(desc.squircleExponent, 2, 8);
     const effBevel = computeEffectiveBevelWidth(w, h, desc.bevelWidth, shape);
     const oe = resolveOpenEdges(shape);
@@ -3815,7 +3948,8 @@ export class GlassPointLightEngine {
         shape.orientation,
         shape.armWidth,
         shape.armHeight,
-        shape.innerCornerRadius
+        shape.innerCornerRadius,
+        shape.openEdges
       );
       gl.uniform1i(uniforms.uShapeKind, 2);
       gl.uniform4f(uniforms.uShapeParams0, g.armW, g.armH, g.notchH, g.innerFilletSpan);
@@ -4052,6 +4186,63 @@ export class GlassPointLightEngine {
     layer.cleared = false;
   }
 
+  private resolveLocalBoxMetrics(managed: ManagedLightSurface): {
+    localW: number;
+    localH: number;
+    scaleX: number;
+    scaleY: number;
+  } {
+    const localW = managed.layoutWidth > 1 ? managed.layoutWidth : managed.rectWidth;
+    const localH = managed.layoutHeight > 1 ? managed.layoutHeight : managed.rectHeight;
+    const rawScaleX =
+      managed.rectWidth > 0.5 && localW > 0.5 ? managed.rectWidth / localW : 1;
+    const rawScaleY =
+      managed.rectHeight > 0.5 && localH > 0.5 ? managed.rectHeight / localH : 1;
+    const scaleX = Math.abs(rawScaleX - 1) < 0.002 ? 1 : clamp(rawScaleX, 0.25, 4);
+    const scaleY = Math.abs(rawScaleY - 1) < 0.002 ? 1 : clamp(rawScaleY, 0.25, 4);
+    return { localW, localH, scaleX, scaleY };
+  }
+
+  /**
+   * Compensates direct CSS `opacity < 1` applied onto a `local-underlay` canvas itself
+   * (e.g. Console `.ap-rail` / Backdrop-Root-free popup direct-child fade forwarding where
+   * both plate and sibling light canvas fade together at opacity `p`) so final on-screen light
+   * opacity fades linearly (`p`, never `p^2`), while preserving ancestor/plate `effectiveOpacity`
+   * proportionality when the local canvas itself has CSS `opacity: 1`.
+   */
+  private computeLocalShaderOpacity(
+    managed: ManagedLightSurface,
+    canvas: HTMLCanvasElement
+  ): number {
+    let canvasOp = 1;
+    const view = this.doc.defaultView;
+    if (view && typeof view.getComputedStyle === 'function') {
+      try {
+        const cs = view.getComputedStyle(canvas);
+        if (
+          cs.display === 'none' ||
+          cs.visibility === 'hidden' ||
+          cs.visibility === 'collapse'
+        ) {
+          return 0;
+        }
+        const parsed = Number.parseFloat(cs.opacity);
+        if (Number.isFinite(parsed)) {
+          canvasOp = clamp(parsed, 0, 1);
+        }
+      } catch {
+        canvasOp = 1;
+      }
+    }
+    if (canvasOp <= 0.005) {
+      return 0;
+    }
+    if (canvasOp < 0.999) {
+      return clamp(managed.effectiveOpacity / canvasOp, 0, 1);
+    }
+    return managed.effectiveOpacity;
+  }
+
   private renderLocalCandidatesWebGL2(
     layer: WebGL2LayerState,
     candidates: ManagedLightSurface[]
@@ -4065,17 +4256,18 @@ export class GlassPointLightEngine {
     let maxNeedH = layer.canvas.height;
     for (let i = 0; i < candidates.length; i++) {
       const m = candidates[i];
+      const { localW, localH } = this.resolveLocalBoxMetrics(m);
       const pad =
         (m.descriptor.excludeRects?.length ?? 0) <= MAX_ANALYTICAL_EXCLUDE_RECTS
           ? OUTER_HALO_PAD
           : 0;
       const needW = Math.min(
         MAX_LOCAL_GL_DIM,
-        Math.max(1, Math.ceil((m.rectWidth + pad * 2) * dpr))
+        Math.max(1, Math.ceil((localW + pad * 2) * dpr))
       );
       const needH = Math.min(
         MAX_LOCAL_GL_DIM,
-        Math.max(1, Math.ceil((m.rectHeight + pad * 2) * dpr))
+        Math.max(1, Math.ceil((localH + pad * 2) * dpr))
       );
       if (needW > maxNeedW) {
         maxNeedW = Math.min(MAX_LOCAL_GL_DIM, Math.ceil(needW / 64) * 64);
@@ -4149,10 +4341,28 @@ export class GlassPointLightEngine {
         continue;
       }
 
+      const { canvas, ctx } = mounted;
+      if (!managed.localVisible) {
+        canvas.style.removeProperty('display');
+        managed.localVisible = true;
+      }
+      const shaderOpacity = this.computeLocalShaderOpacity(managed, canvas);
+      if (shaderOpacity <= 0.005) {
+        this.clearLocalCanvas(managed);
+        continue;
+      }
+
+      const { localW, localH, scaleX, scaleY } = this.resolveLocalBoxMetrics(managed);
       const shapeKind = managed.descriptor.shape?.kind ?? 'rect';
       const isNonConvex = shapeKind === 'l-panel' || shapeKind === 'hollow-rect';
       const hasOpenEdges = resolveOpenEdges(managed.descriptor.shape).any;
-      const useAnalytical = this.bindAnalyticalShapeUniforms(gl, uniforms, managed);
+      const useAnalytical = this.bindAnalyticalShapeUniforms(
+        gl,
+        uniforms,
+        managed,
+        localW,
+        localH
+      );
       if (useAnalytical) {
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, layer.lutTexture);
@@ -4175,11 +4385,11 @@ export class GlassPointLightEngine {
       const pad = useAnalytical ? OUTER_HALO_PAD : 0;
       const needW = Math.min(
         glW,
-        Math.max(1, Math.ceil((managed.rectWidth + pad * 2) * dpr))
+        Math.max(1, Math.ceil((localW + pad * 2) * dpr))
       );
       const needH = Math.min(
         glH,
-        Math.max(1, Math.ceil((managed.rectHeight + pad * 2) * dpr))
+        Math.max(1, Math.ceil((localH + pad * 2) * dpr))
       );
 
       gl.uniform1f(
@@ -4190,19 +4400,13 @@ export class GlassPointLightEngine {
         uniforms.uLightInside,
         computeLightInsideFactor(this.currentX, this.currentY, managed)
       );
-      gl.uniform1f(uniforms.uIntensity, baseIntensity * managed.effectiveOpacity);
+      gl.uniform1f(uniforms.uIntensity, baseIntensity * shaderOpacity);
       gl.uniform1f(uniforms.uQuadPad, pad);
-      gl.uniform4f(
-        uniforms.uQuadRect,
-        pad,
-        pad,
-        managed.rectWidth,
-        managed.rectHeight
-      );
+      gl.uniform4f(uniforms.uQuadRect, pad, pad, localW, localH);
       gl.uniform2f(
         uniforms.uLightPos,
-        this.currentX - managed.rectLeft + pad,
-        this.currentY - managed.rectTop + pad
+        (this.currentX - managed.rectLeft) / scaleX + pad,
+        (this.currentY - managed.rectTop) / scaleY + pad
       );
 
       // Clear & draw exclusively into top-left (0, 0 .. needW, needH) in CSS-top coordinates
@@ -4211,7 +4415,6 @@ export class GlassPointLightEngine {
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
 
-      const { canvas, ctx } = mounted;
       if (canvas.width !== needW || canvas.height !== needH) {
         canvas.width = needW;
         canvas.height = needH;
@@ -4223,10 +4426,6 @@ export class GlassPointLightEngine {
       if (canvas.style.top !== cssOff) canvas.style.setProperty('top', cssOff);
       if (canvas.style.width !== cssW) canvas.style.setProperty('width', cssW);
       if (canvas.style.height !== cssH) canvas.style.setProperty('height', cssH);
-      if (!managed.localVisible) {
-        canvas.style.removeProperty('display');
-        managed.localVisible = true;
-      }
       ctx.clearRect(0, 0, needW, needH);
       ctx.drawImage(layer.canvas, 0, 0, needW, needH, 0, 0, needW, needH);
       managed.localCleared = false;
@@ -4260,8 +4459,18 @@ export class GlassPointLightEngine {
         continue;
       }
       const { canvas, ctx } = mounted;
-      const needW = Math.max(1, Math.ceil(managed.rectWidth * dpr));
-      const needH = Math.max(1, Math.ceil(managed.rectHeight * dpr));
+      if (!managed.localVisible) {
+        canvas.style.removeProperty('display');
+        managed.localVisible = true;
+      }
+      const shaderOpacity = this.computeLocalShaderOpacity(managed, canvas);
+      if (shaderOpacity <= 0.005) {
+        this.clearLocalCanvas(managed);
+        continue;
+      }
+      const { localW, localH } = this.resolveLocalBoxMetrics(managed);
+      const needW = Math.max(1, Math.ceil(localW * dpr));
+      const needH = Math.max(1, Math.ceil(localH * dpr));
       if (canvas.width !== needW || canvas.height !== needH) {
         canvas.width = needW;
         canvas.height = needH;
@@ -4270,10 +4479,6 @@ export class GlassPointLightEngine {
       canvas.style.setProperty('top', '0px');
       canvas.style.setProperty('width', `${needW / dpr}px`);
       canvas.style.setProperty('height', `${needH / dpr}px`);
-      if (!managed.localVisible) {
-        canvas.style.removeProperty('display');
-        managed.localVisible = true;
-      }
 
       const desc = managed.descriptor;
       const buf = getPointLightNormalBuffer({
@@ -4330,7 +4535,7 @@ export class GlassPointLightEngine {
 
       ctx.clearRect(0, 0, needW, needH);
       ctx.save();
-      ctx.globalAlpha = managed.effectiveOpacity;
+      ctx.globalAlpha = shaderOpacity;
       ctx.drawImage(temp, 0, 0, needW, needH);
       ctx.restore();
       managed.localCleared = false;

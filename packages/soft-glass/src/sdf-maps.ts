@@ -11,6 +11,7 @@ import type {
   SoftGlassExcludeRect,
   SoftGlassInsetBox,
   SoftGlassLPanelOrientation,
+  SoftGlassOpenEdges,
   SoftGlassShape,
 } from './types';
 
@@ -543,7 +544,8 @@ export function resolveLPanelGeometry(
   orientation: SoftGlassLPanelOrientation,
   rawArmWidth: number,
   rawArmHeight: number,
-  innerCornerRadius?: number
+  innerCornerRadius?: number,
+  openEdges?: SoftGlassOpenEdges
 ): ResolvedLPanelGeometry {
   const width = sanitizeDim(rawWidth);
   const height = sanitizeDim(rawHeight);
@@ -556,8 +558,16 @@ export function resolveLPanelGeometry(
   const rawArmW = armWidth > 0 && armWidth <= 1 ? armWidth * width : armWidth;
   const rawArmH = armHeight > 0 && armHeight <= 1 ? armHeight * height : armHeight;
 
-  const minW = Math.min(12, width * 0.25);
-  const minH = Math.min(12, height * 0.25);
+  const flipX = orientation === 'bottom-right' || orientation === 'top-right';
+  const flipY = orientation === 'top-left' || orientation === 'top-right';
+  const openBackX = Boolean(openEdges && (flipX ? openEdges.right : openEdges.left));
+  const openBackY = Boolean(openEdges && (flipY ? openEdges.top : openEdges.bottom));
+
+  // Closed L-panels keep a 12px structural arm floor so opposing glass walls stay non-degenerate.
+  // Open-outer-edge arms (e.g. Region A sidebar sliding off the viewport edge) allow continuous
+  // collapse down to 1px so the vertical glass wall never stalls at 12px before disappearing.
+  const minW = openBackX ? Math.min(1, width * 0.25) : Math.min(12, width * 0.25);
+  const minH = openBackY ? Math.min(1, height * 0.25) : Math.min(12, height * 0.25);
   const armW = clamp(rawArmW, minW, Math.max(minW, width - 8));
   const armH = clamp(rawArmH, minH, Math.max(minH, height - 8));
 
@@ -588,9 +598,6 @@ export function resolveLPanelGeometry(
             squircleExponent
           )
         );
-
-  const flipX = orientation === 'bottom-right' || orientation === 'top-right';
-  const flipY = orientation === 'top-left' || orientation === 'top-right';
 
   return {
     armW,
@@ -637,12 +644,19 @@ export function computeMinBarThickness(
       shape.orientation,
       shape.armWidth,
       shape.armHeight,
-      shape.innerCornerRadius
+      shape.innerCornerRadius,
+      shape.openEdges
     );
     const openBackX = g.flipX ? oe.right : oe.left;
     const openBackY = g.flipY ? oe.top : oe.bottom;
-    const effArmW = openBackX ? g.armW * 2 : g.armW;
-    const effArmH = openBackY ? g.armH * 2 : g.armH;
+    const rawEffArmW = openBackX ? g.armW * 2 : g.armW;
+    const rawEffArmH = openBackY ? g.armH * 2 : g.armH;
+    // When both outer backs are open (Region A sliding off the viewport edge), a collapsing
+    // vertical arm has no opposing outer wall and must never choke the surviving horizontal
+    // arm's optical bevel/lensing scale or trigger per-pixel parametric filter rebuilds.
+    const effArmW =
+      openBackX && openBackY ? Math.max(rawEffArmW, rawEffArmH) : rawEffArmW;
+    const effArmH = rawEffArmH;
     const effW = oe.left && oe.right ? width * 4 : width;
     const effH = oe.top && oe.bottom ? height * 4 : height;
     minBar = Math.min(effArmW, effArmH, effW, effH);
@@ -1157,7 +1171,8 @@ export function evaluateShapeSdf(
     shape.orientation,
     shape.armWidth,
     shape.armHeight,
-    shape.innerCornerRadius
+    shape.innerCornerRadius,
+    shape.openEdges
   );
 
   const u = g.flipX ? width - x : x;
@@ -1468,7 +1483,8 @@ export function buildShapeClipPathData(
     shape.orientation,
     shape.armWidth,
     shape.armHeight,
-    shape.innerCornerRadius
+    shape.innerCornerRadius,
+    shape.openEdges
   );
 
   const n = clamp(squircleExponent, 2, 8);
@@ -2156,7 +2172,8 @@ function planDisjointMaskTiles(
       shape.orientation,
       shape.armWidth,
       shape.armHeight,
-      shape.innerCornerRadius
+      shape.innerCornerRadius,
+      shape.openEdges
     );
     const armX = g.flipX ? width - g.armW : g.armW;
     // Canonical l-panel is 'bottom-left' (horizontal arm at bottom y=height-armH..height).
@@ -2551,7 +2568,8 @@ function buildLocalizedOpenEdgeTaps(
     shape.orientation,
     shape.armWidth,
     shape.armHeight,
-    shape.innerCornerRadius
+    shape.innerCornerRadius,
+    shape.openEdges
   );
   const armX = g.flipX ? width - g.armW : g.armW;
   // Canonical l-panel is 'bottom-left' (horizontal arm at bottom, inner edge y = height - armH, normal -Y).
@@ -4692,7 +4710,8 @@ function resolveSafeOpenLPanelInnerRadius(
     shape.orientation,
     shape.armWidth,
     shape.armHeight,
-    shape.innerCornerRadius
+    shape.innerCornerRadius,
+    shape.openEdges
   );
   const rawR =
     shape.innerCornerRadius !== undefined

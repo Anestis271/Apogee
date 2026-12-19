@@ -1037,6 +1037,150 @@ const themeOpticsPlugin: ApogeePlugin = {
       managedPopupFadeHosts.clear();
     };
 
+    const applyPopupPhaseTransition = (
+      entry: ManagedPopupFadeHost,
+      el: HTMLElement,
+      rawPhase: 'starting' | 'ending' | 'steady',
+      instant: boolean,
+      timing: 'overview' | 'overlay',
+      mode: 'self' | 'ancestor',
+      effectiveMotion: MotionTier
+    ) => {
+      if (instant || effectiveMotion === 'off') {
+        clearPopupFadeSettle(entry);
+        entry.phase = 'steady';
+        if (el.hasAttribute('data-apogee-popup-phase')) {
+          el.removeAttribute('data-apogee-popup-phase');
+        }
+        return;
+      }
+
+      if (rawPhase === 'starting') {
+        clearPopupFadeSettle(entry);
+        entry.phase = 'starting';
+        if (el.getAttribute('data-apogee-popup-phase') !== 'starting') {
+          el.setAttribute('data-apogee-popup-phase', 'starting');
+        }
+        return;
+      }
+
+      if (rawPhase === 'ending') {
+        clearPopupFadeSettle(entry);
+        entry.phase = 'ending';
+        if (el.getAttribute('data-apogee-popup-phase') !== 'ending') {
+          el.setAttribute('data-apogee-popup-phase', 'ending');
+        }
+        return;
+      }
+
+      // rawPhase === 'steady'
+      if (entry.phase === 'starting') {
+        clearPopupFadeSettle(entry);
+        entry.phase = 'entering';
+        el.setAttribute('data-apogee-popup-phase', 'entering');
+
+        const activeEntry = entry;
+        const settle = () => {
+          if (managedPopupFadeHosts.get(el) !== activeEntry) return;
+          clearPopupFadeSettle(activeEntry);
+          if (activeEntry.phase !== 'entering') return;
+          activeEntry.phase = 'steady';
+          if (el.isConnected && el.getAttribute('data-apogee-popup-phase') === 'entering') {
+            el.removeAttribute('data-apogee-popup-phase');
+          }
+          if (!signal.aborted && latestCfg.wallpaper.enabled) {
+            softGlassEngine?.notifySurfacePositionChanged();
+          }
+        };
+
+        const settleAc = new AbortController();
+        activeEntry.settleAc = settleAc;
+        el.addEventListener(
+          'transitionend',
+          (ev: Event) => {
+            const prop = (ev as TransitionEvent).propertyName;
+            const isHostTransform = ev.target === el && (!prop || prop === 'transform');
+            const isPlateOpacity =
+              ev.target instanceof Element &&
+              ev.target.getAttribute('data-apogee-glass-plate') === '1' &&
+              (!prop || prop === 'opacity') &&
+              (mode === 'self'
+                ? ev.target.parentElement === el
+                : ev.target.closest('[data-apogee-popup-fade-host]') === el);
+            if (isHostTransform || isPlateOpacity) {
+              settle();
+            }
+          },
+          { passive: true, signal: settleAc.signal }
+        );
+        const fallbackMs =
+          effectiveMotion === 'reduced'
+            ? 160
+            : timing === 'overview'
+              ? SPRING_PRESETS.smooth.durationMs + 40
+              : SPRING_PRESETS.snappy.durationMs + 40;
+        activeEntry.timerId = setTimeout(settle, fallbackMs);
+
+        // Kick point-light out of any Frame-0 `starting` effectiveOpacity=0 cache immediately.
+        softGlassEngine?.notifySurfacePositionChanged();
+      } else if (entry.phase !== 'entering') {
+        clearPopupFadeSettle(entry);
+        entry.phase = 'steady';
+        if (el.hasAttribute('data-apogee-popup-phase')) {
+          el.removeAttribute('data-apogee-popup-phase');
+        }
+      }
+    };
+
+    /**
+     * Zero-reflow pre-sync of already-tracked popup fade hosts BEFORE any `getBoundingClientRect()`
+     * or `getComputedStyle()` call can force a Blink style recalc. Prevents transient mismatch
+     * between Base UI `data-starting-style` / `data-ending-style` / `data-instant` mutations and
+     * `data-apogee-popup-phase` from cancelling transitions mid-microtask.
+     */
+    const preSyncTrackedPopupPhases = () => {
+      if (managedPopupFadeHosts.size === 0) return;
+      const effectiveMotion = resolveEffectiveMotionTier(latestCfg.theme.motion, doc.defaultView);
+      const hasTruthy = (el: Element, attr: string): boolean =>
+        el.hasAttribute(attr) && el.getAttribute(attr) !== 'false';
+      for (const [el, entry] of managedPopupFadeHosts.entries()) {
+        if (!el.isConnected) continue;
+        const instant = hasTruthy(el, 'data-instant');
+        const reopening =
+          hasTruthy(el, 'data-open') &&
+          !hasTruthy(el, 'data-closed') &&
+          hasTruthy(el, 'data-ending-style') &&
+          el.getAttribute('data-state') !== 'closed';
+        const parent = el.parentElement;
+        const parentIsOpenPositioner =
+          parent !== null &&
+          parent.getAttribute('role') === 'presentation' &&
+          hasTruthy(parent, 'data-open') &&
+          !hasTruthy(parent, 'data-closed') &&
+          parent.getAttribute('data-state') !== 'closed';
+        const parentRawOp = parentIsOpenPositioner ? (parent!.style.opacity?.trim() ?? '') : '';
+        const parentOp = parentRawOp ? Number.parseFloat(parentRawOp) : Number.NaN;
+        const prePosition =
+          el.getAttribute('data-open') !== 'false' &&
+          !hasTruthy(el, 'data-closed') &&
+          el.getAttribute('data-state') !== 'closed' &&
+          parentIsOpenPositioner &&
+          Number.isFinite(parentOp) &&
+          parentOp <= 0.005;
+        const rawPhase: 'starting' | 'ending' | 'steady' =
+          hasTruthy(el, 'data-starting-style') || reopening || prePosition
+            ? 'starting'
+            : hasTruthy(el, 'data-ending-style')
+              ? 'ending'
+              : 'steady';
+        const timing: 'overview' | 'overlay' =
+          el.getAttribute('data-apogee-popup-timing') === 'overview' ? 'overview' : 'overlay';
+        const mode: 'self' | 'ancestor' =
+          el.getAttribute('data-apogee-popup-fade-host') === 'ancestor' ? 'ancestor' : 'self';
+        applyPopupPhaseTransition(entry, el, rawPhase, instant, timing, mode, effectiveMotion);
+      }
+    };
+
     const syncPopupFadeHosts = (descriptors: readonly PopupFadeHostDescriptor[]) => {
       if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
         detachAllPopupFadeHosts();
@@ -1056,7 +1200,6 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
 
       const effectiveMotion = resolveEffectiveMotionTier(latestCfg.theme.motion, doc.defaultView);
-      const motionOff = effectiveMotion === 'off';
 
       for (const desc of descriptors) {
         const el = desc.element;
@@ -1092,90 +1235,15 @@ const themeOpticsPlugin: ApogeePlugin = {
           managedPopupFadeHosts.set(el, entry);
         }
 
-        if (desc.instant || motionOff) {
-          clearPopupFadeSettle(entry);
-          entry.phase = 'steady';
-          if (el.hasAttribute('data-apogee-popup-phase')) {
-            el.removeAttribute('data-apogee-popup-phase');
-          }
-          continue;
-        }
-
-        if (desc.phase === 'starting') {
-          clearPopupFadeSettle(entry);
-          entry.phase = 'starting';
-          if (el.getAttribute('data-apogee-popup-phase') !== 'starting') {
-            el.setAttribute('data-apogee-popup-phase', 'starting');
-          }
-          continue;
-        }
-
-        if (desc.phase === 'ending') {
-          clearPopupFadeSettle(entry);
-          entry.phase = 'ending';
-          if (el.getAttribute('data-apogee-popup-phase') !== 'ending') {
-            el.setAttribute('data-apogee-popup-phase', 'ending');
-          }
-          continue;
-        }
-
-        // desc.phase === 'steady'
-        if (entry.phase === 'starting') {
-          clearPopupFadeSettle(entry);
-          entry.phase = 'entering';
-          el.setAttribute('data-apogee-popup-phase', 'entering');
-
-          const activeEntry = entry;
-          const settle = () => {
-            if (managedPopupFadeHosts.get(el) !== activeEntry) return;
-            clearPopupFadeSettle(activeEntry);
-            if (activeEntry.phase !== 'entering') return;
-            activeEntry.phase = 'steady';
-            if (el.isConnected && el.getAttribute('data-apogee-popup-phase') === 'entering') {
-              el.removeAttribute('data-apogee-popup-phase');
-            }
-            if (!signal.aborted && latestCfg.wallpaper.enabled) {
-              softGlassEngine?.notifySurfacePositionChanged();
-            }
-          };
-
-          const settleAc = new AbortController();
-          activeEntry.settleAc = settleAc;
-          el.addEventListener(
-            'transitionend',
-            (ev: Event) => {
-              const prop = (ev as TransitionEvent).propertyName;
-              const isHostTransform = ev.target === el && (!prop || prop === 'transform');
-              const isPlateOpacity =
-                ev.target instanceof Element &&
-                ev.target.getAttribute('data-apogee-glass-plate') === '1' &&
-                (!prop || prop === 'opacity') &&
-                (desc.mode === 'self'
-                  ? ev.target.parentElement === el
-                  : ev.target.closest('[data-apogee-popup-fade-host]') === el);
-              if (isHostTransform || isPlateOpacity) {
-                settle();
-              }
-            },
-            { passive: true, signal: settleAc.signal }
-          );
-          const fallbackMs =
-            effectiveMotion === 'reduced'
-              ? 160
-              : desc.timing === 'overview'
-                ? SPRING_PRESETS.smooth.durationMs + 40
-                : SPRING_PRESETS.snappy.durationMs + 40;
-          activeEntry.timerId = setTimeout(settle, fallbackMs);
-
-          // Kick point-light out of any Frame-0 `starting` effectiveOpacity=0 cache immediately.
-          softGlassEngine?.notifySurfacePositionChanged();
-        } else if (entry.phase !== 'entering') {
-          clearPopupFadeSettle(entry);
-          entry.phase = 'steady';
-          if (el.hasAttribute('data-apogee-popup-phase')) {
-            el.removeAttribute('data-apogee-popup-phase');
-          }
-        }
+        applyPopupPhaseTransition(
+          entry,
+          el,
+          desc.phase,
+          desc.instant,
+          desc.timing,
+          desc.mode,
+          effectiveMotion
+        );
       }
     };
 
@@ -1190,6 +1258,9 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
       isSyncingPopupsNow = true;
       try {
+        // Mirror phase transitions on already-tracked hosts BEFORE any layout/style reads below
+        // so forced style recalculation never starts a mismatched transition.
+        preSyncTrackedPopupPhases();
         const targets = ctx.host.collectSoftGlassTargets();
         const fadeHosts = ctx.host.collectPopupFadeHosts();
         const occluders = ctx.host.collectNonGlassModalOccluders();
@@ -1377,6 +1448,7 @@ const themeOpticsPlugin: ApogeePlugin = {
               'data-closed',
               'data-starting-style',
               'data-ending-style',
+              'data-instant',
               'data-layout',
               'data-cards-overlay',
               'data-state',
@@ -1433,6 +1505,7 @@ const themeOpticsPlugin: ApogeePlugin = {
               'data-cards-overlay',
               'data-starting-style',
               'data-ending-style',
+              'data-instant',
               'data-open',
               'data-closed',
               'data-selected',
