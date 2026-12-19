@@ -6409,4 +6409,344 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       ac2.abort();
     }
   });
+
+  it('38. lights real-world Antigravity Model Picker parent + Level-2 + Level-3 DOM-child submenus through overflow:hidden/auto scroll containers and active SmoothHeight overflow:clip with exact WebGL2 rects, strict non-nesting, and zero-residue teardown', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const ro = installScopedResizeObserver();
+    const gfx = installSvgAndWebGL2Mock();
+    let parentMenuRef: HTMLElement | null = null;
+    let parentPlateRef: HTMLElement | null = null;
+    const setParentMenuHeight = (hPx: number) => {
+      if (parentMenuRef) {
+        mockLayoutAndRect(parentMenuRef, { top: 420, left: 450, width: 320, height: hPx });
+      }
+      if (parentPlateRef) {
+        mockLayoutAndRect(parentPlateRef, { top: 420, left: 450, width: 320, height: hPx });
+      }
+    };
+    const waapi = installThemeWaapiMock({
+      onAnimate: (el, keyframes) => {
+        if (el === parentMenuRef) {
+          const kf0H = Number.parseFloat(String(keyframes[0]?.height ?? ''));
+          if (Number.isFinite(kf0H) && kf0H > 0) {
+            setParentMenuHeight(kf0H);
+          }
+        }
+      },
+    });
+
+    const dispatchPointerMove = (clientX: number, clientY: number) => {
+      const ev = new Event('pointermove', { bubbles: true }) as PointerEvent;
+      Object.defineProperty(ev, 'clientX', { value: clientX });
+      Object.defineProperty(ev, 'clientY', { value: clientY });
+      document.dispatchEvent(ev);
+    };
+
+    try {
+      mountAntigravityWorkbenchDom();
+
+      // Exact real-world Antigravity Model Picker DOM hierarchy:
+      // [data-base-ui-portal] -> outerPositioner(position:absolute; transform:matrix(...))
+      //   -> parentMenu([role="menu"]) -> [data-testid="model-selector-panel"](overflow:hidden)
+      //     -> [data-testid="model-selector-scroll-container"](overflow:auto)
+      //       -> submenuPositioner(position:fixed; transform:matrix(...))
+      //         -> level2Submenu([role="menu"]) (completely to the right of parentMenu, 0 horizontal overlap!)
+      //           -> level3Positioner(position:fixed; transform:matrix(...))
+      //             -> level3Submenu([role="menu"]) (completely to the right of level2Submenu!)
+      const portal = document.createElement('div');
+      portal.setAttribute('data-base-ui-portal', '');
+
+      const outerPositioner = document.createElement('div');
+      outerPositioner.style.position = 'absolute';
+      outerPositioner.style.transform = 'matrix(1, 0, 0, 1, 450, 420)';
+      outerPositioner.style.overflow = 'visible';
+      mockLayoutAndRect(outerPositioner, { top: 420, left: 450, width: 320, height: 280 });
+
+      const parentMenu = document.createElement('div');
+      parentMenu.setAttribute('role', 'menu');
+      parentMenu.className = 'agy-overlay surface-glass';
+      parentMenu.style.borderRadius = '10px';
+      mockLayoutAndRect(parentMenu, { top: 420, left: 450, width: 320, height: 280 });
+      parentMenuRef = parentMenu;
+
+      const panel = document.createElement('div');
+      panel.setAttribute('data-testid', 'model-selector-panel');
+      panel.style.overflow = 'hidden';
+      mockLayoutAndRect(panel, { top: 420, left: 450, width: 320, height: 280 });
+
+      const scrollContainer = document.createElement('div');
+      scrollContainer.setAttribute('data-testid', 'model-selector-scroll-container');
+      scrollContainer.style.overflow = 'auto';
+      mockLayoutAndRect(scrollContainer, { top: 420, left: 450, width: 320, height: 280 });
+
+      const submenuPositioner = document.createElement('div');
+      submenuPositioner.style.position = 'fixed';
+      submenuPositioner.style.transform = 'matrix(1, 0, 0, 1, 774, 440)';
+      submenuPositioner.style.overflow = 'visible';
+      mockLayoutAndRect(submenuPositioner, { top: 440, left: 774, width: 180, height: 140 });
+
+      // Zero horizontal overlap with scrollContainer [450..770]: left=774 > 770!
+      const level2Submenu = document.createElement('div');
+      level2Submenu.setAttribute('role', 'menu');
+      level2Submenu.className = 'agy-overlay surface-glass';
+      level2Submenu.style.borderRadius = '10px';
+      mockLayoutAndRect(level2Submenu, { top: 440, left: 774, width: 180, height: 140 });
+
+      const level3Positioner = document.createElement('div');
+      level3Positioner.style.position = 'fixed';
+      level3Positioner.style.transform = 'matrix(1, 0, 0, 1, 958, 440)';
+      level3Positioner.style.overflow = 'visible';
+      mockLayoutAndRect(level3Positioner, { top: 440, left: 958, width: 160, height: 120 });
+
+      // Zero horizontal overlap with parentMenu [450..770] OR level2Submenu [774..954]: left=958 > 954!
+      const level3Submenu = document.createElement('div');
+      level3Submenu.setAttribute('role', 'menu');
+      level3Submenu.className = 'agy-overlay surface-glass';
+      level3Submenu.style.borderRadius = '10px';
+      mockLayoutAndRect(level3Submenu, { top: 440, left: 958, width: 160, height: 120 });
+
+      level3Positioner.appendChild(level3Submenu);
+      level2Submenu.appendChild(level3Positioner);
+      submenuPositioner.appendChild(level2Submenu);
+      scrollContainer.appendChild(submenuPositioner);
+      panel.appendChild(scrollContainer);
+      parentMenu.appendChild(panel);
+      outerPositioner.appendChild(parentMenu);
+      portal.appendChild(outerPositioner);
+      document.body.appendChild(portal);
+
+      // Keep each dynamically prepended leaf-plate's mocked layout box synchronized with its host menu
+      const origAttachSurface = SoftGlassEngine.prototype.attachSurface;
+      vi.spyOn(SoftGlassEngine.prototype, 'attachSurface').mockImplementation(function (
+        this: SoftGlassEngine,
+        el,
+        opts
+      ) {
+        if (el.getAttribute('data-apogee-glass-plate') === '1' && el.parentElement) {
+          const pr = el.parentElement.getBoundingClientRect();
+          if (pr.width > 0 && pr.height > 0) {
+            mockLayoutAndRect(el, {
+              top: pr.top,
+              left: pr.left,
+              width: pr.width,
+              height: pr.height,
+            });
+          }
+          if (el.parentElement === parentMenu) {
+            parentPlateRef = el;
+          }
+        }
+        return origAttachSurface.call(this, el, opts);
+      });
+
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      // Vitest stubs `?inline` CSS imports to ""; hydrate the injected <style> with the real theme.css
+      // so happy-dom evaluates the actual leaf-plate (`position: absolute`) & host (`position: relative; overflow: visible !important`) rules.
+      const injectedStyle = document.getElementById(STYLE_ID) as HTMLStyleElement | null;
+      if (injectedStyle && !injectedStyle.textContent?.trim()) {
+        injectedStyle.textContent = REAL_THEME_CSS;
+      }
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      // 1. All 3 menu levels mount non-nested leaf-plates with SVG Soft Glass
+      const parentPlate = parentMenu.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+      const level2Plate = level2Submenu.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+      const level3Plate = level3Submenu.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+      expect(parentPlate, 'parent menu leaf-plate').not.toBeNull();
+      expect(level2Plate, 'level-2 submenu leaf-plate').not.toBeNull();
+      expect(level3Plate, 'level-3 submenu leaf-plate').not.toBeNull();
+      assertHasSvgBackdropFilter(parentPlate, 'parentModelMenu');
+      assertHasSvgBackdropFilter(level2Plate, 'level2Submenu');
+      assertHasSvgBackdropFilter(level3Plate, 'level3Submenu');
+      assertZeroNestedSoftGlass();
+
+      // Verify theme.css styles are live in computed style (leaf-plate position:absolute, menu host position:relative)
+      expect(window.getComputedStyle(parentPlate).position).toBe('absolute');
+      expect(window.getComputedStyle(level2Plate).position).toBe('absolute');
+      expect(window.getComputedStyle(level3Plate).position).toBe('absolute');
+      expect(window.getComputedStyle(parentMenu).position).toBe('relative');
+      expect(window.getComputedStyle(level2Submenu).position).toBe('relative');
+      expect(window.getComputedStyle(level3Submenu).position).toBe('relative');
+
+      // 2. Dispatch real pointermove over Level-2 submenu (860, 510) -> ALL 3 menus mount .sg-point-light-local
+      //    canvases and receive non-zero WebGL2 uRenderRole=3 draws at their exact screen rects!
+      gfx.draws.length = 0;
+      dispatchPointerMove(860, 510);
+      raf!.flushAll(80, 40);
+
+      const parentCanvas = parentMenu.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+      const level2Canvas = level2Submenu.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+      const level3Canvas = level3Submenu.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+
+      for (const [label, plate, canvas, expW, expH] of [
+        ['parentMenu', parentPlate, parentCanvas, 320, 280],
+        ['level2Submenu', level2Plate, level2Canvas, 180, 140],
+        ['level3Submenu', level3Plate, level3Canvas, 160, 120],
+      ] as const) {
+        expect(canvas, `${label}: .sg-point-light-local mounted`).not.toBeNull();
+        expect(canvas.getAttribute('data-apogee-owned'), `${label}: owned`).toBe('1');
+        expect(canvas.previousSibling, `${label}: immediately after leaf-plate`).toBe(plate);
+        expect(canvas.style.zIndex, `${label}: under-content z-index -1`).toBe('-1');
+        expect(canvas.style.display, `${label}: visible (not culled by scroll/panel)`).not.toBe('none');
+        expect(canvas.style.width, `${label}: exact CSS width (+12px halo)`).toBe(`${expW + 12}px`);
+        expect(canvas.style.height, `${label}: exact CSS height (+12px halo)`).toBe(`${expH + 12}px`);
+      }
+
+      const lastDrawFor = (w: number, hPx: number) =>
+        gfx.draws.filter((d) => d.renderRole === 3 && d.quadRect[2] === w && d.quadRect[3] === hPx).at(-1);
+
+      const pDraw1 = lastDrawFor(320, 280);
+      const l2Draw1 = lastDrawFor(180, 140);
+      const l3Draw1 = lastDrawFor(160, 120);
+      expect(pDraw1, 'parentMenu received WebGL2 draw').toBeDefined();
+      expect(l2Draw1, 'level2Submenu received WebGL2 draw despite zero X overlap with scroll-container').toBeDefined();
+      expect(l3Draw1, 'level3Submenu received WebGL2 draw despite zero X overlap with parent & level2').toBeDefined();
+      expect(pDraw1!.quadRect).toEqual([6, 6, 320, 280]);
+      expect(pDraw1!.lightPos![0]).toBeCloseTo(860 - 450 + 6, 1);
+      expect(pDraw1!.lightPos![1]).toBeCloseTo(510 - 420 + 6, 1);
+      expect(l2Draw1!.quadRect).toEqual([6, 6, 180, 140]);
+      expect(l2Draw1!.lightPos![0]).toBeCloseTo(860 - 774 + 6, 1);
+      expect(l2Draw1!.lightPos![1]).toBeCloseTo(510 - 440 + 6, 1);
+      expect(l3Draw1!.quadRect).toEqual([6, 6, 160, 120]);
+      expect(l3Draw1!.lightPos![0]).toBeCloseTo(860 - 958 + 6, 1);
+      expect(l3Draw1!.lightPos![1]).toBeCloseTo(510 - 440 + 6, 1);
+
+      // Also verify pointermove directly over Level-3 submenu (1038, 500)
+      gfx.draws.length = 0;
+      dispatchPointerMove(1038, 500);
+      raf!.flushAll(80, 40);
+      const l3DrawHover = lastDrawFor(160, 120);
+      expect(l3DrawHover, 'level3Submenu lit under direct hover').toBeDefined();
+      expect(l3DrawHover!.lightPos![0]).toBeCloseTo(1038 - 958 + 6, 1);
+      expect(l3DrawHover!.lightPos![1]).toBeCloseTo(500 - 440 + 6, 1);
+
+      // 3. Trigger SmoothHeight (`overflow: clip !important`) on parentMenu (280 -> 360px) while submenus are open!
+      setParentMenuHeight(360);
+      ro.triggerBatch([
+        { el: parentPlate, width: 320, height: 360 },
+        { el: parentMenu, width: 320, height: 360 },
+      ]);
+      expect(waapi.calls.length, 'SmoothHeight started WAAPI on parentMenu').toBeGreaterThanOrEqual(1);
+      const smoothCallIdx = waapi.calls.length - 1;
+      expect(parentMenu.getAttribute('data-apogee-smooth-height')).toBe('1');
+      expect(parentMenu.getAttribute('data-apogee-smooth-height-mode')).toBe('overflow-clip');
+      expect(window.getComputedStyle(parentMenu).overflow).toBe('clip');
+
+      // Advance parentMenu mid-glide to 320px while SmoothHeight overflow:clip !important is STILL active
+      setParentMenuHeight(320);
+      ro.triggerBatch([
+        { el: parentPlate, width: 320, height: 320 },
+        { el: parentMenu, width: 320, height: 320 },
+      ]);
+      expect(window.getComputedStyle(parentMenu).overflow).toBe('clip');
+
+      // Dispatch fresh pointermove from idle so GlassPointLightEngine forces markAllAncestorsDirty()
+      // while parentMenu actively holds inline `overflow: clip !important`!
+      gfx.draws.length = 0;
+      dispatchPointerMove(845, 495);
+      raf!.flushAll(80, 40);
+
+      expect(parentCanvas.style.display, 'parentMenu lit during SmoothHeight').not.toBe('none');
+      expect(level2Canvas.style.display, 'level2Submenu 100% lit during parent SmoothHeight overflow:clip').not.toBe('none');
+      expect(level3Canvas.style.display, 'level3Submenu 100% lit during parent SmoothHeight overflow:clip').not.toBe('none');
+
+      const pDrawSmooth = lastDrawFor(320, 320);
+      const l2DrawSmooth = lastDrawFor(180, 140);
+      const l3DrawSmooth = lastDrawFor(160, 120);
+      expect(pDrawSmooth, 'parentMenu WebGL2 draw at mid-glide height 320').toBeDefined();
+      expect(l2DrawSmooth, 'level2Submenu WebGL2 draw unclipped during parent SmoothHeight').toBeDefined();
+      expect(l3DrawSmooth, 'level3Submenu WebGL2 draw unclipped during parent SmoothHeight').toBeDefined();
+      expect(l2DrawSmooth!.lightPos![0]).toBeCloseTo(845 - 774 + 6, 1);
+      expect(l2DrawSmooth!.lightPos![1]).toBeCloseTo(495 - 440 + 6, 1);
+      expect(l3DrawSmooth!.lightPos![0]).toBeCloseTo(845 - 958 + 6, 1);
+      expect(l3DrawSmooth!.lightPos![1]).toBeCloseTo(495 - 440 + 6, 1);
+
+      // 4. Dynamically mount a fresh Level-2 submenu via portal MutationObserver WHILE parentMenu is STILL running SmoothHeight!
+      const dynPos = document.createElement('div');
+      dynPos.style.position = 'fixed';
+      dynPos.style.transform = 'matrix(1, 0, 0, 1, 774, 590)';
+      dynPos.style.overflow = 'visible';
+      const dynSubmenu = document.createElement('div');
+      dynSubmenu.setAttribute('role', 'menu');
+      dynSubmenu.className = 'agy-overlay surface-glass';
+      dynSubmenu.style.borderRadius = '10px';
+      mockLayoutAndRect(dynSubmenu, { top: 590, left: 774, width: 190, height: 110 });
+      dynPos.appendChild(dynSubmenu);
+      scrollContainer.appendChild(dynPos);
+
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      const dynPlate = dynSubmenu.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+      expect(dynPlate, 'dynamic submenu mounted leaf-plate while parent SmoothHeight active').not.toBeNull();
+      assertHasSvgBackdropFilter(dynPlate, 'dynamicSubmenuDuringSmoothHeight');
+      assertZeroNestedSoftGlass();
+
+      gfx.draws.length = 0;
+      dispatchPointerMove(830, 620);
+      raf!.flushAll(80, 40);
+
+      const dynCanvas = dynSubmenu.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+      expect(dynCanvas, 'dynamic submenu mounted .sg-point-light-local').not.toBeNull();
+      expect(dynCanvas.style.display, 'dynamic submenu visible while parent has overflow:clip !important').not.toBe('none');
+      const dynDraw = lastDrawFor(190, 110);
+      expect(dynDraw, 'dynamic submenu received exact WebGL2 draw').toBeDefined();
+      expect(dynDraw!.quadRect).toEqual([6, 6, 190, 110]);
+      expect(dynDraw!.lightPos![0]).toBeCloseTo(830 - 774 + 6, 1);
+      expect(dynDraw!.lightPos![1]).toBeCloseTo(620 - 590 + 6, 1);
+
+      // 5. Finish parent SmoothHeight, then trigger SmoothHeight on Level-2 submenu (140 -> 200px)
+      //    and verify Level-3 submenu (position:fixed inside Level-2) ALSO remains 100% unclipped!
+      setParentMenuHeight(360);
+      waapi.calls[smoothCallIdx].triggerFinish();
+      raf!.flushAll(40, 40);
+      expect(parentMenu.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(parentMenu.style.getPropertyValue('overflow')).toBe('');
+
+      mockLayoutAndRect(level2Submenu, { top: 440, left: 774, width: 180, height: 200 });
+      mockLayoutAndRect(level2Plate, { top: 440, left: 774, width: 180, height: 200 });
+      ro.triggerBatch([
+        { el: level2Plate, width: 180, height: 200 },
+        { el: level2Submenu, width: 180, height: 200 },
+      ]);
+      expect(level2Submenu.getAttribute('data-apogee-smooth-height')).toBe('1');
+      expect(window.getComputedStyle(level2Submenu).overflow).toBe('clip');
+
+      gfx.draws.length = 0;
+      dispatchPointerMove(1020, 500);
+      raf!.flushAll(80, 40);
+      expect(level3Canvas.style.display, 'level3Submenu 100% lit during level2 SmoothHeight overflow:clip').not.toBe('none');
+      const l3DuringL2Smooth = lastDrawFor(160, 120);
+      expect(l3DuringL2Smooth, 'level3Submenu WebGL2 draw unclipped during level2 SmoothHeight').toBeDefined();
+      expect(l3DuringL2Smooth!.lightPos![0]).toBeCloseTo(1020 - 958 + 6, 1);
+      expect(l3DuringL2Smooth!.lightPos![1]).toBeCloseTo(500 - 440 + 6, 1);
+
+      waapi.calls.at(-1)!.triggerFinish();
+      raf!.flushAll(40, 40);
+      expect(level2Submenu.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(level2Submenu.style.getPropertyValue('overflow')).toBe('');
+      assertZeroNestedSoftGlass();
+      expect(gfx.getImageDataCalls()).toBe(0);
+
+      ac.abort();
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('canvas')).toHaveLength(0);
+      expect(document.querySelectorAll('filter')).toHaveLength(0);
+    } finally {
+      gfx.restore();
+      waapi.restore();
+      ro.restore();
+      vi.useRealTimers();
+    }
+  });
 });

@@ -16264,3 +16264,1209 @@ describe('Adversarial: Pre-Paint Synchronous Point-Light Flush, SmoothHeight Fra
     }
   );
 });
+
+describe('Adversarial: W3C CSS Containing-Block Overflow Clipping, Per-Axis Overflow, display:contents, Individual Transforms & Stacking Contexts', () => {
+  let gfx: UnderlayGraphicsRecorder | null = null;
+  let raf: ManualRafHarness | null = null;
+  const origDprDesc = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+
+  const VP_W = 1440;
+  const VP_H = 1000;
+
+  const setDpr = (dpr: number): void => {
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: dpr });
+  };
+
+  const restoreDpr = (): void => {
+    if (origDprDesc) {
+      Object.defineProperty(window, 'devicePixelRatio', origDprDesc);
+    } else {
+      delete (window as unknown as Record<string, unknown>).devicePixelRatio;
+    }
+  };
+
+  const makeDesc = (
+    el: HTMLElement,
+    width: number,
+    height: number,
+    layer: SoftGlassPointLightLayer
+  ) => ({
+    element: el,
+    enabled: true,
+    pointLightLayer: layer,
+    culledByViewport: false,
+    localWidth: width,
+    localHeight: height,
+    quantizedWidth: width,
+    quantizedHeight: height,
+    cornerRadius: 10,
+    squircleExponent: 2.0,
+    bevelWidth: 24,
+    shape: { kind: 'rect' as const },
+  });
+
+  const dispatchPointerMove = (clientX: number, clientY: number): void => {
+    const ev = new Event('pointermove', { bubbles: true }) as PointerEvent;
+    Object.defineProperty(ev, 'clientX', { value: clientX });
+    Object.defineProperty(ev, 'clientY', { value: clientY });
+    document.dispatchEvent(ev);
+  };
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(VP_W, VP_H);
+    setDpr(1);
+    raf = installSoftGlassManualRaf();
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true });
+  });
+
+  afterEach(() => {
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    gfx?.restore();
+    gfx = null;
+    raf?.restore();
+    raf = null;
+    restoreDpr();
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it.each(['local-underlay', 'overlay'] as const)(
+    '1a. position:fixed at ANY ancestor depth escapes intermediate overflow:auto/hidden/clip/scroll non-fixed-CB ancestors on %s layer (direct fixed, leaf-plate inside fixed wrapper, and 3-level nested fixed)',
+    (layer) => {
+      // Exact Model Picker nesting topology:
+      // portal -> outerPositioner(abs, transform) -> parentMenu(rel, overflow:clip)
+      //   -> panel(static, overflow:hidden) -> scrollContainer(static, overflow:auto)
+      //     -> submenuPositioner(fixed, transform) -> submenuHost(rel) -> leafPlate(abs)
+      //       -> level3Positioner(fixed, transform) -> level3Host(rel) -> level3Plate(abs)
+      const portal = document.createElement('div');
+      const outerPositioner = document.createElement('div');
+      outerPositioner.style.position = 'absolute';
+      outerPositioner.style.transform = 'matrix(1, 0, 0, 1, 100, 100)';
+      outerPositioner.style.overflow = 'visible';
+      mockRect(outerPositioner, { top: 100, left: 100, width: 320, height: 280 });
+
+      const parentMenu = document.createElement('div');
+      parentMenu.style.position = 'relative';
+      parentMenu.style.setProperty('overflow', 'clip', 'important');
+      mockRect(parentMenu, { top: 100, left: 100, width: 320, height: 280 });
+
+      const panel = document.createElement('div');
+      panel.style.overflow = 'hidden';
+      mockRect(panel, { top: 100, left: 100, width: 320, height: 280 });
+
+      const scrollContainer = document.createElement('div');
+      scrollContainer.style.overflow = 'auto';
+      mockRect(scrollContainer, { top: 100, left: 100, width: 320, height: 280 });
+
+      const submenuPositioner = document.createElement('div');
+      submenuPositioner.style.position = 'fixed';
+      submenuPositioner.style.transform = 'matrix(1, 0, 0, 1, 500, 140)';
+      submenuPositioner.style.overflow = 'visible';
+      mockRect(submenuPositioner, { top: 140, left: 500, width: 200, height: 150 });
+
+      const submenuHost = document.createElement('div');
+      submenuHost.style.position = 'relative';
+      submenuHost.style.overflow = 'visible';
+      mockRect(submenuHost, { top: 140, left: 500, width: 200, height: 150 });
+
+      const submenuPlate = document.createElement('div');
+      submenuPlate.setAttribute('data-apogee-glass-plate', '1');
+      submenuPlate.style.position = 'absolute';
+      mockRect(submenuPlate, { top: 140, left: 500, width: 200, height: 150 });
+
+      const level3Positioner = document.createElement('div');
+      level3Positioner.style.position = 'fixed';
+      level3Positioner.style.transform = 'matrix(1, 0, 0, 1, 740, 150)';
+      level3Positioner.style.overflow = 'visible';
+      mockRect(level3Positioner, { top: 150, left: 740, width: 170, height: 120 });
+
+      const level3Host = document.createElement('div');
+      level3Host.style.position = 'relative';
+      level3Host.style.overflow = 'visible';
+      mockRect(level3Host, { top: 150, left: 740, width: 170, height: 120 });
+
+      const level3Plate = document.createElement('div');
+      level3Plate.setAttribute('data-apogee-glass-plate', '1');
+      level3Plate.style.position = 'absolute';
+      mockRect(level3Plate, { top: 150, left: 740, width: 170, height: 120 });
+
+      // Direct `position: fixed` surface inside `overflow: scroll` + `overflow: hidden` non-CB ancestors
+      const directFixedScroller = document.createElement('div');
+      directFixedScroller.style.overflow = 'scroll';
+      mockRect(directFixedScroller, { top: 40, left: 40, width: 160, height: 120 });
+      const directFixedSurface = document.createElement('div');
+      directFixedSurface.style.position = 'fixed';
+      mockRect(directFixedSurface, { top: 340, left: 520, width: 180, height: 110 });
+      directFixedScroller.appendChild(directFixedSurface);
+
+      level3Host.appendChild(level3Plate);
+      level3Positioner.appendChild(level3Host);
+      submenuHost.append(submenuPlate, level3Positioner);
+      submenuPositioner.appendChild(submenuHost);
+      scrollContainer.appendChild(submenuPositioner);
+      panel.appendChild(scrollContainer);
+      parentMenu.appendChild(panel);
+      outerPositioner.appendChild(parentMenu);
+      portal.appendChild(outerPositioner);
+      document.body.append(portal, directFixedScroller);
+
+      const pl = new GlassPointLightEngine(document, {
+        enabled: true,
+        intensity: 1.08,
+        radius: 520,
+      });
+
+      try {
+        pl.syncSurface(makeDesc(submenuPlate, 200, 150, layer));
+        pl.syncSurface(makeDesc(level3Plate, 170, 120, layer));
+        pl.syncSurface(makeDesc(directFixedSurface, 180, 110, layer));
+
+        gfx!.draws.length = 0;
+        gfx!.blits2d.length = 0;
+        pl.setCursor(620, 220, true, true);
+
+        expect(pl.getStats().visibleLitSurfaces).toBe(3);
+
+        if (layer === 'local-underlay') {
+          const role3Draws = gfx!.draws.filter((d) => d.renderRole === 3);
+          expect(role3Draws).toHaveLength(3);
+
+          const subDraw = role3Draws.find((d) => d.quadRect[2] === 200)!;
+          const l3Draw = role3Draws.find((d) => d.quadRect[2] === 170)!;
+          const directDraw = role3Draws.find((d) => d.quadRect[2] === 180)!;
+          expect(subDraw.quadRect).toEqual([6, 6, 200, 150]);
+          expect(subDraw.lightPos).toEqual([620 - 500 + 6, 220 - 140 + 6]);
+          expect(l3Draw.quadRect).toEqual([6, 6, 170, 120]);
+          expect(l3Draw.lightPos).toEqual([620 - 740 + 6, 220 - 150 + 6]);
+          expect(directDraw.quadRect).toEqual([6, 6, 180, 110]);
+          expect(directDraw.lightPos).toEqual([620 - 520 + 6, 220 - 340 + 6]);
+
+          const subCanvas = submenuHost.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+          const l3Canvas = level3Host.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+          expect(subCanvas).not.toBeNull();
+          expect(subCanvas.style.display).not.toBe('none');
+          expect(subCanvas.style.width).toBe('212px');
+          expect(subCanvas.style.height).toBe('162px');
+          expect(l3Canvas).not.toBeNull();
+          expect(l3Canvas.style.display).not.toBe('none');
+          expect(l3Canvas.style.width).toBe('182px');
+          expect(l3Canvas.style.height).toBe('132px');
+          expect(gfx!.blits2d.some((b) => b.dstCanvas === subCanvas)).toBe(true);
+          expect(gfx!.blits2d.some((b) => b.dstCanvas === l3Canvas)).toBe(true);
+        } else {
+          const dodgeDraws = gfx!.draws.filter((d) => d.renderRole === 1);
+          const rimDraws = gfx!.draws.filter((d) => d.renderRole === 0);
+          expect(dodgeDraws).toHaveLength(3);
+          expect(rimDraws).toHaveLength(3);
+
+          // Exact unclipped WebGL2 scissors (y inverted from VP_H=1000)
+          const subDodge = dodgeDraws.find((d) => d.quadRect[0] === 500 && d.quadRect[2] === 200)!;
+          const subRim = rimDraws.find((d) => d.quadRect[0] === 500 && d.quadRect[2] === 200)!;
+          expect(subDodge.scissor).toEqual([500, VP_H - 290, 200, 150]);
+          expect(subRim.scissor).toEqual([494, VP_H - 296, 212, 162]);
+
+          const l3Dodge = dodgeDraws.find((d) => d.quadRect[0] === 740 && d.quadRect[2] === 170)!;
+          const l3Rim = rimDraws.find((d) => d.quadRect[0] === 740 && d.quadRect[2] === 170)!;
+          expect(l3Dodge.scissor).toEqual([740, VP_H - 270, 170, 120]);
+          expect(l3Rim.scissor).toEqual([734, VP_H - 276, 182, 132]);
+
+          const dirDodge = dodgeDraws.find((d) => d.quadRect[0] === 520 && d.quadRect[2] === 180)!;
+          expect(dirDodge.scissor).toEqual([520, VP_H - 450, 180, 110]);
+        }
+      } finally {
+        pl.dispose();
+      }
+    }
+  );
+
+  it('1b. position:fixed MUST STILL be clipped by every W3C fixed containing block with clipping overflow, MUST escape non-CB property values, and MUST propagate through an outer absolute fixed-CB', () => {
+    const fixedCbTriggers: ReadonlyArray<{ label: string; apply: (el: HTMLElement) => void }> = [
+      { label: 'transform:translateZ(0)', apply: (el) => { el.style.transform = 'translateZ(0)'; } },
+      { label: 'transform:matrix(identity)', apply: (el) => { el.style.transform = 'matrix(1, 0, 0, 1, 0, 0)'; } },
+      { label: 'translate:10px 0px', apply: (el) => { el.style.setProperty('translate', '10px 0px'); } },
+      { label: 'rotate:1deg', apply: (el) => { el.style.setProperty('rotate', '1deg'); } },
+      { label: 'scale:1', apply: (el) => { el.style.setProperty('scale', '1'); } },
+      { label: 'filter:blur(2px)', apply: (el) => { el.style.filter = 'blur(2px)'; } },
+      { label: 'perspective:800px', apply: (el) => { el.style.perspective = '800px'; } },
+      { label: 'backdrop-filter:blur(4px)', apply: (el) => { el.style.setProperty('backdrop-filter', 'blur(4px)'); } },
+      { label: 'contain:paint', apply: (el) => { el.style.setProperty('contain', 'paint'); } },
+      { label: 'contain:layout', apply: (el) => { el.style.setProperty('contain', 'layout'); } },
+      { label: 'contain:strict', apply: (el) => { el.style.setProperty('contain', 'strict'); } },
+      { label: 'contain:content', apply: (el) => { el.style.setProperty('contain', 'content'); } },
+      { label: 'contain:size layout', apply: (el) => { el.style.setProperty('contain', 'size layout'); } },
+      { label: 'will-change:transform', apply: (el) => { el.style.willChange = 'transform'; } },
+      { label: 'will-change:filter', apply: (el) => { el.style.willChange = 'filter'; } },
+      { label: 'will-change:perspective', apply: (el) => { el.style.willChange = 'perspective'; } },
+      { label: 'will-change:backdrop-filter', apply: (el) => { el.style.willChange = 'backdrop-filter'; } },
+      { label: 'will-change:-webkit-backdrop-filter', apply: (el) => { el.style.willChange = '-webkit-backdrop-filter'; } },
+      { label: 'will-change:translate', apply: (el) => { el.style.willChange = 'translate'; } },
+      { label: 'will-change:rotate', apply: (el) => { el.style.willChange = 'rotate'; } },
+      { label: 'will-change:scale', apply: (el) => { el.style.willChange = 'scale'; } },
+      { label: 'will-change:contain', apply: (el) => { el.style.willChange = 'contain'; } },
+      { label: 'will-change:opacity, transform', apply: (el) => { el.style.willChange = 'opacity, transform'; } },
+    ];
+
+    for (const trig of fixedCbTriggers) {
+      for (const layer of ['local-underlay', 'overlay'] as const) {
+        const fixedCb = document.createElement('div');
+        fixedCb.style.overflow = 'hidden';
+        trig.apply(fixedCb);
+        mockRect(fixedCb, { top: 100, left: 100, width: 200, height: 200 }); // [100..300] x [100..300]
+
+        const fixedWrap = document.createElement('div');
+        fixedWrap.style.position = 'fixed';
+        fixedWrap.style.overflow = 'visible';
+
+        const host = document.createElement('div');
+        host.style.position = 'relative';
+        const plate = document.createElement('div');
+        plate.setAttribute('data-apogee-glass-plate', '1');
+        plate.style.position = 'absolute';
+        // Completely outside fixedCb horizontally ([400..560] vs [100..300])
+        mockRect(plate, { top: 140, left: 400, width: 160, height: 100 });
+
+        host.appendChild(plate);
+        fixedWrap.appendChild(host);
+        fixedCb.appendChild(fixedWrap);
+        document.body.appendChild(fixedCb);
+
+        const pl = new GlassPointLightEngine(document, { enabled: true, intensity: 1.08, radius: 500 });
+        try {
+          pl.syncSurface(makeDesc(plate, 160, 100, layer));
+          gfx!.draws.length = 0;
+          pl.setCursor(460, 190, true, true);
+          expect(pl.getStats().visibleLitSurfaces, `${trig.label} (${layer}) outside -> culled`).toBe(0);
+          expect(gfx!.draws, `${trig.label} (${layer}) outside -> 0 draws`).toHaveLength(0);
+
+          // Partially overlapping fixedCb ([220..380] x [140..240] clipped to [220..300])
+          mockRect(plate, { top: 140, left: 220, width: 160, height: 100 });
+          gfx!.draws.length = 0;
+          pl.notifyPositionChanged(plate);
+          expect(pl.getStats().visibleLitSurfaces, `${trig.label} (${layer}) partial -> lit`).toBe(1);
+          if (layer === 'overlay') {
+            const dodge = gfx!.draws.find((d) => d.renderRole === 1)!;
+            expect(dodge.scissor, `${trig.label} partial dodge scissor clipped to right=300`).toEqual([
+              220,
+              VP_H - 240,
+              80,
+              100,
+            ]);
+          }
+        } finally {
+          pl.dispose();
+          fixedCb.remove();
+        }
+      }
+    }
+
+    // `-webkit-backdrop-filter` fallback (happy-dom strips vendor-prefixed inline props, so verify via computed-style getter)
+    {
+      const webkitCb = document.createElement('div');
+      webkitCb.style.overflow = 'hidden';
+      mockRect(webkitCb, { top: 100, left: 100, width: 200, height: 200 });
+      const fixedWrap = document.createElement('div');
+      fixedWrap.style.position = 'fixed';
+      const surf = document.createElement('div');
+      mockRect(surf, { top: 140, left: 400, width: 160, height: 100 });
+      fixedWrap.appendChild(surf);
+      webkitCb.appendChild(fixedWrap);
+      document.body.appendChild(webkitCb);
+
+      const origGetComputedStyle = window.getComputedStyle.bind(window);
+      const csSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation((target, pseudo) => {
+        const real = origGetComputedStyle(target, pseudo);
+        if (target !== webkitCb) return real;
+        return new Proxy(real, {
+          get(obj, prop, receiver) {
+            if (prop === 'getPropertyValue') {
+              return (name: string) =>
+                name === '-webkit-backdrop-filter' ? 'blur(6px)' : obj.getPropertyValue(name);
+            }
+            return Reflect.get(obj, prop, receiver);
+          },
+        });
+      });
+
+      const plWebkit = new GlassPointLightEngine(document, { enabled: true, intensity: 1.08, radius: 500 });
+      try {
+        plWebkit.syncSurface(makeDesc(surf, 160, 100, 'overlay'));
+        gfx!.draws.length = 0;
+        plWebkit.setCursor(460, 190, true, true);
+        expect(plWebkit.getStats().visibleLitSurfaces, '-webkit-backdrop-filter fixed-CB clips fixed child').toBe(0);
+      } finally {
+        plWebkit.dispose();
+        csSpy.mockRestore();
+        webkitCb.remove();
+      }
+    }
+
+    // Negative controls: CSS values that MUST NOT establish a fixed containing block
+    const nonFixedCbValues: ReadonlyArray<{ label: string; apply: (el: HTMLElement) => void }> = [
+      { label: 'transform:none', apply: (el) => { el.style.transform = 'none'; } },
+      { label: 'translate:none', apply: (el) => { el.style.setProperty('translate', 'none'); } },
+      { label: 'rotate:none', apply: (el) => { el.style.setProperty('rotate', 'none'); } },
+      { label: 'scale:none', apply: (el) => { el.style.setProperty('scale', 'none'); } },
+      { label: 'filter:none', apply: (el) => { el.style.filter = 'none'; } },
+      { label: 'perspective:none', apply: (el) => { el.style.perspective = 'none'; } },
+      { label: 'backdrop-filter:none', apply: (el) => { el.style.setProperty('backdrop-filter', 'none'); } },
+      { label: 'contain:size', apply: (el) => { el.style.setProperty('contain', 'size'); } },
+      { label: 'contain:style', apply: (el) => { el.style.setProperty('contain', 'style'); } },
+      { label: 'contain:none', apply: (el) => { el.style.setProperty('contain', 'none'); } },
+      { label: 'will-change:opacity', apply: (el) => { el.style.willChange = 'opacity'; } },
+      { label: 'will-change:scroll-position', apply: (el) => { el.style.willChange = 'scroll-position'; } },
+      { label: 'will-change:auto', apply: (el) => { el.style.willChange = 'auto'; } },
+    ];
+
+    for (const neg of nonFixedCbValues) {
+      const box = document.createElement('div');
+      box.style.overflow = 'hidden';
+      neg.apply(box);
+      mockRect(box, { top: 100, left: 100, width: 200, height: 200 });
+
+      const fixedWrap = document.createElement('div');
+      fixedWrap.style.position = 'fixed';
+      const surf = document.createElement('div');
+      surf.style.position = 'relative';
+      mockRect(surf, { top: 140, left: 420, width: 160, height: 100 });
+
+      fixedWrap.appendChild(surf);
+      box.appendChild(fixedWrap);
+      document.body.appendChild(box);
+
+      const pl = new GlassPointLightEngine(document, { enabled: true, intensity: 1.08, radius: 500 });
+      try {
+        pl.syncSurface(makeDesc(surf, 160, 100, 'overlay'));
+        gfx!.draws.length = 0;
+        pl.setCursor(480, 190, true, true);
+        expect(pl.getStats().visibleLitSurfaces, `${neg.label} must NOT trap position:fixed`).toBe(1);
+        const dodge = gfx!.draws.find((d) => d.renderRole === 1)!;
+        expect(dodge.scissor, `${neg.label} unclipped scissor`).toEqual([420, VP_H - 240, 160, 100]);
+      } finally {
+        pl.dispose();
+        box.remove();
+      }
+    }
+
+    // Chained containing block transition:
+    // grandClip(rel, overflow:hidden [50..350]) -> midStaticClip(static, overflow:hidden [50..120])
+    //   -> absFixedCb(abs, transform:translateZ(0), overflow:visible) -> fixedChild(fixed) -> surface
+    const grandClip = document.createElement('div');
+    grandClip.style.position = 'relative';
+    grandClip.style.overflow = 'hidden';
+    mockRect(grandClip, { top: 50, left: 50, width: 300, height: 300 }); // [50..350]
+
+    const midStaticClip = document.createElement('div');
+    midStaticClip.style.position = 'static';
+    midStaticClip.style.overflow = 'hidden';
+    mockRect(midStaticClip, { top: 50, left: 50, width: 70, height: 300 }); // [50..120]
+
+    const absFixedCb = document.createElement('div');
+    absFixedCb.style.position = 'absolute';
+    absFixedCb.style.transform = 'translateZ(0)';
+    absFixedCb.style.overflow = 'visible';
+    mockRect(absFixedCb, { top: 50, left: 50, width: 550, height: 300 });
+
+    const fixedChild = document.createElement('div');
+    fixedChild.style.position = 'fixed';
+    const chainSurf = document.createElement('div');
+    mockRect(chainSurf, { top: 100, left: 200, width: 100, height: 100 }); // outside midStaticClip, inside grandClip
+
+    fixedChild.appendChild(chainSurf);
+    absFixedCb.appendChild(fixedChild);
+    midStaticClip.appendChild(absFixedCb);
+    grandClip.appendChild(midStaticClip);
+    document.body.appendChild(grandClip);
+
+    const plChain = new GlassPointLightEngine(document, { enabled: true, intensity: 1.08, radius: 500 });
+    try {
+      plChain.syncSurface(makeDesc(chainSurf, 100, 100, 'overlay'));
+      gfx!.draws.length = 0;
+      plChain.setCursor(250, 150, true, true);
+      expect(plChain.getStats().visibleLitSurfaces, 'escapes midStaticClip via absFixedCb').toBe(1);
+      expect(gfx!.draws.find((d) => d.renderRole === 1)!.scissor).toEqual([200, VP_H - 200, 100, 100]);
+
+      // Move outside grandClip ([400..500] > 350) -> clipped by grandClip!
+      mockRect(chainSurf, { top: 100, left: 400, width: 100, height: 100 });
+      gfx!.draws.length = 0;
+      plChain.notifyPositionChanged(chainSurf);
+      expect(plChain.getStats().visibleLitSurfaces, 'clipped by outer grandClip containing absFixedCb').toBe(0);
+    } finally {
+      plChain.dispose();
+      grandClip.remove();
+    }
+  });
+
+  it('1c. position:fixed MUST STILL inherit opacity:0, multiplicative opacity, display:none, and visibility:hidden|collapse from ANY composed DOM ancestor (including non-fixed-CB & ShadowRoot hosts)', () => {
+    for (const layer of ['local-underlay', 'overlay'] as const) {
+      const outerWrap = document.createElement('div');
+      const midNonCb = document.createElement('div');
+      midNonCb.style.overflow = 'hidden'; // non-fixed-CB
+      mockRect(midNonCb, { top: 50, left: 50, width: 120, height: 120 });
+
+      const fixedWrap = document.createElement('div');
+      fixedWrap.style.position = 'fixed';
+      const host = document.createElement('div');
+      host.style.position = 'relative';
+      const plate = document.createElement('div');
+      plate.setAttribute('data-apogee-glass-plate', '1');
+      plate.style.position = 'absolute';
+      mockRect(plate, { top: 100, left: 400, width: 180, height: 120 });
+
+      host.appendChild(plate);
+      fixedWrap.appendChild(host);
+      midNonCb.appendChild(fixedWrap);
+      outerWrap.appendChild(midNonCb);
+      document.body.appendChild(outerWrap);
+
+      const pl = new GlassPointLightEngine(document, { enabled: true, intensity: 1.0, radius: 500 });
+      try {
+        pl.syncSurface(makeDesc(plate, 180, 120, layer));
+        gfx!.draws.length = 0;
+        pl.setCursor(490, 160, true, true);
+        expect(pl.getStats().visibleLitSurfaces, `${layer}: baseline visible`).toBe(1);
+        const baselineIntensity = gfx!.draws.at(-1)!.intensity;
+        expect(baselineIntensity).toBeCloseTo(1.0, 3);
+
+        // Hide via each visibility/opacity mechanism on intermediate non-fixed-CB ancestor
+        const hideCases: ReadonlyArray<{
+          label: string;
+          apply: () => void;
+          revert: () => void;
+        }> = [
+          {
+            label: 'opacity:0',
+            apply: () => { midNonCb.style.opacity = '0'; },
+            revert: () => { midNonCb.style.opacity = '1'; },
+          },
+          {
+            label: 'display:none',
+            apply: () => { midNonCb.style.display = 'none'; },
+            revert: () => { midNonCb.style.display = 'block'; },
+          },
+          {
+            label: 'visibility:hidden',
+            apply: () => { midNonCb.style.visibility = 'hidden'; },
+            revert: () => { midNonCb.style.visibility = 'visible'; },
+          },
+          {
+            label: 'visibility:collapse',
+            apply: () => { midNonCb.style.visibility = 'collapse'; },
+            revert: () => { midNonCb.style.visibility = 'visible'; },
+          },
+        ];
+
+        for (const hc of hideCases) {
+          hc.apply();
+          gfx!.draws.length = 0;
+          pl.notifyPositionChanged(plate);
+          expect(pl.getStats().visibleLitSurfaces, `${layer}: ${hc.label} must cull fixed descendant`).toBe(0);
+          expect(gfx!.draws, `${layer}: ${hc.label} -> 0 draws`).toHaveLength(0);
+          if (layer === 'local-underlay') {
+            const c = host.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local');
+            expect(c?.style.display, `${layer}: ${hc.label} hides local canvas`).toBe('none');
+          }
+
+          hc.revert();
+          gfx!.draws.length = 0;
+          pl.notifyPositionChanged(plate);
+          expect(pl.getStats().visibleLitSurfaces, `${layer}: revert ${hc.label} restores rendering`).toBe(1);
+        }
+
+        // Multiplicative opacity across outerWrap (0.5) * midNonCb (0.4) = 0.2
+        outerWrap.style.opacity = '0.5';
+        midNonCb.style.opacity = '0.4';
+        gfx!.draws.length = 0;
+        pl.notifyPositionChanged(plate);
+        expect(pl.getStats().visibleLitSurfaces).toBe(1);
+        expect(gfx!.draws.at(-1)!.intensity, `${layer}: multiplicative opacity 0.5*0.4=0.2`).toBeCloseTo(0.2, 3);
+      } finally {
+        pl.dispose();
+        outerWrap.remove();
+      }
+    }
+
+    // ShadowRoot boundary: hidden Light DOM shadow host hides position:fixed surface inside ShadowRoot
+    const srHost = document.createElement('div');
+    const sr = srHost.attachShadow({ mode: 'open' });
+    const srFixed = document.createElement('div');
+    srFixed.style.position = 'fixed';
+    mockRect(srFixed, { top: 200, left: 400, width: 160, height: 100 });
+    sr.appendChild(srFixed);
+    document.body.appendChild(srHost);
+
+    const plSr = new GlassPointLightEngine(document, { enabled: true, intensity: 1.0, radius: 500 });
+    try {
+      plSr.syncSurface(makeDesc(srFixed, 160, 100, 'local-underlay'));
+      plSr.setCursor(480, 250, true, true);
+      expect(plSr.getStats().visibleLitSurfaces).toBe(1);
+
+      for (const [prop, val, restore] of [
+        ['opacity', '0', '1'],
+        ['display', 'none', 'block'],
+        ['visibility', 'hidden', 'visible'],
+        ['visibility', 'collapse', 'visible'],
+      ] as const) {
+        srHost.style.setProperty(prop, val);
+        gfx!.draws.length = 0;
+        plSr.notifyPositionChanged(srFixed);
+        expect(plSr.getStats().visibleLitSurfaces, `ShadowHost ${prop}:${val} hides fixed shadow surface`).toBe(0);
+        expect(gfx!.draws).toHaveLength(0);
+
+        srHost.style.setProperty(prop, restore);
+        plSr.notifyPositionChanged(srFixed);
+        expect(plSr.getStats().visibleLitSurfaces, `ShadowHost ${prop}:${restore} restores shadow surface`).toBe(1);
+      }
+    } finally {
+      plSr.dispose();
+      srHost.remove();
+    }
+  });
+
+  it.each(['local-underlay', 'overlay'] as const)(
+    '2. position:absolute escapes intermediate position:static overflow:hidden|auto boxes on %s, is clipped by outer CB & in-flow scroll ancestors, and in-flow User Message Bubbles stay scroll-clipped',
+    (layer) => {
+      // 2a. outerCB(relative, overflow:visible) -> staticHidden(static, overflow:hidden) -> staticAuto(static, overflow:auto) -> absSurface / absWrapper->plate
+      const outerScroller = document.createElement('div');
+      outerScroller.style.position = 'static';
+      outerScroller.style.overflow = 'visible';
+      mockRect(outerScroller, { top: 80, left: 80, width: 420, height: 320 }); // [80..500] x [80..400]
+
+      const outerCB = document.createElement('div');
+      outerCB.style.position = 'relative';
+      outerCB.style.overflow = 'visible';
+      mockRect(outerCB, { top: 80, left: 80, width: 520, height: 320 }); // [80..600]
+
+      const staticHidden = document.createElement('div');
+      staticHidden.style.position = 'static';
+      staticHidden.style.overflow = 'hidden';
+      mockRect(staticHidden, { top: 80, left: 80, width: 120, height: 120 }); // [80..200]
+
+      const staticAuto = document.createElement('div');
+      staticAuto.style.position = 'static';
+      staticAuto.style.overflow = 'auto';
+      mockRect(staticAuto, { top: 80, left: 80, width: 120, height: 120 }); // [80..200]
+
+      // Direct position:absolute surface completely outside staticHidden/staticAuto ([280..440] > 200)
+      const absDirect = document.createElement('div');
+      absDirect.style.position = 'absolute';
+      mockRect(absDirect, { top: 140, left: 280, width: 160, height: 110 });
+
+      // Surface inside intermediate position:absolute wrapper
+      const absWrapper = document.createElement('div');
+      absWrapper.style.position = 'absolute';
+      absWrapper.style.overflow = 'visible';
+      const absNestedPlate = document.createElement('div');
+      absNestedPlate.setAttribute('data-apogee-glass-plate', '1');
+      absNestedPlate.style.position = 'absolute';
+      mockRect(absNestedPlate, { top: 270, left: 280, width: 150, height: 90 });
+      absWrapper.appendChild(absNestedPlate);
+
+      staticAuto.append(absDirect, absWrapper);
+      staticHidden.appendChild(staticAuto);
+      outerCB.appendChild(staticHidden);
+      outerScroller.appendChild(outerCB);
+      document.body.appendChild(outerScroller);
+
+      const pl = new GlassPointLightEngine(document, { enabled: true, intensity: 1.08, radius: 520 });
+      try {
+        pl.syncSurface(makeDesc(absDirect, 160, 110, layer));
+        pl.syncSurface(makeDesc(absNestedPlate, 150, 90, layer));
+
+        gfx!.draws.length = 0;
+        pl.setCursor(350, 220, true, true);
+        expect(pl.getStats().visibleLitSurfaces, `${layer}: both abs surfaces escape static overflow boxes`).toBe(2);
+        if (layer === 'overlay') {
+          const directDodge = gfx!.draws.find((d) => d.renderRole === 1 && d.quadRect[2] === 160)!;
+          const nestedDodge = gfx!.draws.find((d) => d.renderRole === 1 && d.quadRect[2] === 150)!;
+          expect(directDodge.scissor).toEqual([280, VP_H - 250, 160, 110]);
+          expect(nestedDodge.scissor).toEqual([280, VP_H - 360, 150, 90]);
+        }
+      } finally {
+        pl.dispose();
+        outerScroller.remove();
+      }
+
+      // 2b. Outer containing block (position:relative OR fixed-CB) WITH overflow:hidden MUST clip accurately
+      for (const cbMode of ['relative', 'fixed-cb'] as const) {
+        const cb = document.createElement('div');
+        if (cbMode === 'relative') {
+          cb.style.position = 'relative';
+        } else {
+          cb.style.position = 'static';
+          cb.style.transform = 'translateZ(0)';
+        }
+        cb.style.overflow = 'hidden';
+        mockRect(cb, { top: 80, left: 80, width: 300, height: 320 }); // [80..380]
+
+        const midStatic = document.createElement('div');
+        midStatic.style.position = 'static';
+        midStatic.style.overflow = 'hidden';
+        mockRect(midStatic, { top: 80, left: 80, width: 100, height: 100 }); // [80..180] — escaped!
+
+        const partialAbs = document.createElement('div');
+        partialAbs.style.position = 'absolute';
+        mockRect(partialAbs, { top: 140, left: 280, width: 160, height: 110 }); // [280..440], clipped at 380 -> w=100
+
+        midStatic.appendChild(partialAbs);
+        cb.appendChild(midStatic);
+        document.body.appendChild(cb);
+
+        const plCb = new GlassPointLightEngine(document, { enabled: true, intensity: 1.08, radius: 520 });
+        try {
+          plCb.syncSurface(makeDesc(partialAbs, 160, 110, layer));
+          gfx!.draws.length = 0;
+          plCb.setCursor(350, 195, true, true);
+          expect(plCb.getStats().visibleLitSurfaces, `${cbMode} (${layer}): partial overhang lit`).toBe(1);
+          if (layer === 'overlay') {
+            const dodge = gfx!.draws.find((d) => d.renderRole === 1)!;
+            expect(dodge.scissor, `${cbMode}: clipped at outer CB right=380`).toEqual([280, VP_H - 250, 100, 110]);
+          }
+
+          // Push completely outside outer CB ([420..580] > 380) -> culled!
+          mockRect(partialAbs, { top: 140, left: 420, width: 160, height: 110 });
+          gfx!.draws.length = 0;
+          plCb.notifyPositionChanged(partialAbs);
+          expect(plCb.getStats().visibleLitSurfaces, `${cbMode} (${layer}): completely outside -> culled`).toBe(0);
+          expect(gfx!.draws).toHaveLength(0);
+        } finally {
+          plCb.dispose();
+          cb.remove();
+        }
+      }
+
+      // 2c. Outer in-flow ancestor of the containing block (relative OR sticky) WITH overflow:auto MUST clip accurately
+      for (const cbPos of ['relative', 'sticky'] as const) {
+        const outerScroll = document.createElement('div');
+        outerScroll.style.position = 'static';
+        outerScroll.style.overflow = 'auto';
+        mockRect(outerScroll, { top: 80, left: 80, width: 420, height: 320 }); // [80..500]
+
+        const innerCb = document.createElement('div');
+        innerCb.style.position = cbPos;
+        innerCb.style.overflow = 'visible';
+        mockRect(innerCb, { top: 80, left: 80, width: 600, height: 320 });
+
+        const midStatic = document.createElement('div');
+        midStatic.style.position = 'static';
+        midStatic.style.overflow = 'hidden';
+        mockRect(midStatic, { top: 80, left: 80, width: 100, height: 100 }); // escaped!
+
+        const absInScroll = document.createElement('div');
+        absInScroll.style.position = 'absolute';
+        mockRect(absInScroll, { top: 140, left: 440, width: 160, height: 110 }); // [440..600] -> clipped at 500 (w=60)
+
+        midStatic.appendChild(absInScroll);
+        innerCb.appendChild(midStatic);
+        outerScroll.appendChild(innerCb);
+        document.body.appendChild(outerScroll);
+
+        const plScroll = new GlassPointLightEngine(document, { enabled: true, intensity: 1.08, radius: 520 });
+        try {
+          plScroll.syncSurface(makeDesc(absInScroll, 160, 110, layer));
+          gfx!.draws.length = 0;
+          plScroll.setCursor(460, 195, true, true);
+          expect(plScroll.getStats().visibleLitSurfaces, `outerScroller->${cbPos} (${layer}): partial overhang lit`).toBe(1);
+          if (layer === 'overlay') {
+            const dodge = gfx!.draws.find((d) => d.renderRole === 1)!;
+            expect(dodge.scissor, `outerScroller->${cbPos}: clipped at 500`).toEqual([440, VP_H - 250, 60, 110]);
+          }
+
+          // Push completely outside outerScroll ([520..680] > 500) -> culled!
+          mockRect(absInScroll, { top: 140, left: 520, width: 160, height: 110 });
+          gfx!.draws.length = 0;
+          plScroll.notifyPositionChanged(absInScroll);
+          expect(plScroll.getStats().visibleLitSurfaces, `outerScroller->${cbPos} (${layer}): outside -> culled`).toBe(0);
+        } finally {
+          plScroll.dispose();
+          outerScroll.remove();
+        }
+      }
+
+      // 2d. In-flow User Message Bubble (leaf-plate inside position:relative bubble + direct in-flow bubble)
+      // inside autoscroll-viewport (position:static; overflow:auto [320..1200] x [100..600])
+      const viewport = document.createElement('div');
+      viewport.setAttribute('data-testid', 'autoscroll-viewport');
+      viewport.style.position = 'static';
+      viewport.style.overflow = 'auto';
+      mockRect(viewport, { top: 100, left: 320, width: 880, height: 500 }); // Y [100..600]
+
+      const bubbleHost = document.createElement('div');
+      bubbleHost.style.position = 'relative';
+      bubbleHost.style.overflow = 'visible';
+      const bubblePlate = document.createElement('div');
+      bubblePlate.setAttribute('data-apogee-glass-plate', '1');
+      bubblePlate.style.position = 'absolute';
+      mockRect(bubblePlate, { top: 220, left: 420, width: 640, height: 64 });
+      bubbleHost.appendChild(bubblePlate);
+
+      const directInFlow = document.createElement('div');
+      directInFlow.style.position = 'static';
+      mockRect(directInFlow, { top: 320, left: 420, width: 520, height: 60 });
+
+      viewport.append(bubbleHost, directInFlow);
+      document.body.appendChild(viewport);
+
+      const plBubble = new GlassPointLightEngine(document, { enabled: true, intensity: 1.08, radius: 520 });
+      try {
+        plBubble.syncSurface(makeDesc(bubblePlate, 640, 64, layer));
+        plBubble.syncSurface(makeDesc(directInFlow, 520, 60, layer));
+
+        gfx!.draws.length = 0;
+        plBubble.setCursor(600, 260, true, true);
+        expect(plBubble.getStats().visibleLitSurfaces, `${layer}: in-flow bubbles visible inside scroller`).toBe(2);
+
+        // Partially scroll bubblePlate past top edge of autoscroll-viewport (top=70, bottom=134 -> visible [100..134], h=34)
+        mockRect(bubblePlate, { top: 70, left: 420, width: 640, height: 64 });
+        gfx!.draws.length = 0;
+        plBubble.notifyPositionChanged(bubblePlate);
+        expect(plBubble.getStats().visibleLitSurfaces).toBe(2);
+        if (layer === 'overlay') {
+          const bDodge = gfx!.draws.find((d) => d.renderRole === 1 && d.quadRect[2] === 640)!;
+          expect(bDodge.scissor).toEqual([420, VP_H - 134, 640, 34]);
+        }
+
+        // Scroll completely above top edge (top=10, bottom=74 < 100) and completely below bottom edge (top=620 > 600)
+        mockRect(bubblePlate, { top: 10, left: 420, width: 640, height: 64 });
+        mockRect(directInFlow, { top: 620, left: 420, width: 520, height: 60 });
+        gfx!.draws.length = 0;
+        plBubble.notifyPositionChanged();
+        expect(plBubble.getStats().visibleLitSurfaces, `${layer}: bubbles scrolled completely outside must cull`).toBe(0);
+        expect(gfx!.draws).toHaveLength(0);
+        if (layer === 'local-underlay') {
+          const c = bubbleHost.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local');
+          expect(c?.style.display).toBe('none');
+        }
+      } finally {
+        plBubble.dispose();
+        viewport.remove();
+      }
+    }
+  );
+
+  it('3. enforces per-axis overflow clipping (separate overflowX/overflowY AND two-token shorthand) and ensures display:contents NEVER clips or establishes a containing block', () => {
+    // 3a. Per-axis overflow-x:visible + overflow-y:clip (both separate props and two-token shorthand)
+    for (const mode of ['separate', 'shorthand'] as const) {
+      const box = document.createElement('div');
+      if (mode === 'separate') {
+        box.style.overflowX = 'visible';
+        box.style.overflowY = 'clip';
+      } else {
+        box.style.overflow = 'visible clip';
+      }
+      mockRect(box, { top: 200, left: 200, width: 200, height: 160 }); // X [200..400], Y [200..360]
+
+      const horizOverhang = document.createElement('div');
+      mockRect(horizOverhang, { top: 240, left: 460, width: 160, height: 80 }); // X completely outside [460..620], Y inside [240..320]
+
+      const partialYOverhangX = document.createElement('div');
+      mockRect(partialYOverhangX, { top: 310, left: 460, width: 140, height: 110 }); // X outside, Y [310..420] clipped to [310..360] (h=50)
+
+      const vertOutside = document.createElement('div');
+      mockRect(vertOutside, { top: 400, left: 240, width: 120, height: 80 }); // X inside, Y completely outside [400..480]
+
+      box.append(horizOverhang, partialYOverhangX, vertOutside);
+      document.body.appendChild(box);
+
+      for (const layer of ['overlay', 'local-underlay'] as const) {
+        const pl = new GlassPointLightEngine(document, { enabled: true, intensity: 1.08, radius: 600 });
+        try {
+          pl.syncSurface(makeDesc(horizOverhang, 160, 80, layer));
+          pl.syncSurface(makeDesc(partialYOverhangX, 140, 110, layer));
+          pl.syncSurface(makeDesc(vertOutside, 120, 80, layer));
+
+          gfx!.draws.length = 0;
+          pl.setCursor(450, 320, true, true);
+          expect(pl.getStats().visibleLitSurfaces, `visible/clip (${mode}, ${layer}): X overhangs lit, Y-outside culled`).toBe(2);
+          expect(gfx!.draws.some((d) => d.quadRect[2] === 120), `visible/clip (${mode}, ${layer}): Y-outside culled`).toBe(false);
+
+          if (layer === 'overlay') {
+            const hDodge = gfx!.draws.find((d) => d.renderRole === 1 && d.quadRect[2] === 160)!;
+            const hRim = gfx!.draws.find((d) => d.renderRole === 0 && d.quadRect[2] === 160)!;
+            expect(hDodge.scissor, `visible/clip (${mode}) X-overhang dodge unclipped`).toEqual([460, VP_H - 320, 160, 80]);
+            expect(hRim.scissor, `visible/clip (${mode}) X-overhang rim halo unclipped`).toEqual([454, VP_H - 326, 172, 92]);
+
+            const pDodge = gfx!.draws.find((d) => d.renderRole === 1 && d.quadRect[2] === 140)!;
+            const pRim = gfx!.draws.find((d) => d.renderRole === 0 && d.quadRect[2] === 140)!;
+            // X unclipped [460..600] (halo [454..606]), Y clipped bottom at 360!
+            expect(pDodge.scissor, `visible/clip (${mode}) partial-Y dodge`).toEqual([460, VP_H - 360, 140, 50]);
+            expect(pRim.scissor, `visible/clip (${mode}) partial-Y rim halo clamped at Y=360`).toEqual([454, VP_H - 360, 152, 56]);
+          }
+        } finally {
+          pl.dispose();
+        }
+      }
+      box.remove();
+    }
+
+    // 3b. Per-axis overflow-x:clip + overflow-y:visible (both separate props and two-token shorthand)
+    for (const mode of ['separate', 'shorthand'] as const) {
+      const box = document.createElement('div');
+      if (mode === 'separate') {
+        box.style.overflowX = 'clip';
+        box.style.overflowY = 'visible';
+      } else {
+        box.style.overflow = 'clip visible';
+      }
+      mockRect(box, { top: 200, left: 200, width: 200, height: 160 }); // X [200..400], Y [200..360]
+
+      const vertOverhang = document.createElement('div');
+      mockRect(vertOverhang, { top: 430, left: 240, width: 120, height: 100 }); // X inside, Y completely outside [430..530]
+
+      const partialXOverhangY = document.createElement('div');
+      mockRect(partialXOverhangY, { top: 430, left: 340, width: 140, height: 90 }); // X [340..480] clipped to [340..400] (w=60), Y outside
+
+      const horizOutside = document.createElement('div');
+      mockRect(horizOutside, { top: 240, left: 460, width: 160, height: 80 }); // X completely outside, Y inside
+
+      box.append(vertOverhang, partialXOverhangY, horizOutside);
+      document.body.appendChild(box);
+
+      for (const layer of ['overlay', 'local-underlay'] as const) {
+        const pl = new GlassPointLightEngine(document, { enabled: true, intensity: 1.08, radius: 600 });
+        try {
+          pl.syncSurface(makeDesc(vertOverhang, 120, 100, layer));
+          pl.syncSurface(makeDesc(partialXOverhangY, 140, 90, layer));
+          pl.syncSurface(makeDesc(horizOutside, 160, 80, layer));
+
+          gfx!.draws.length = 0;
+          pl.setCursor(350, 420, true, true);
+          expect(pl.getStats().visibleLitSurfaces, `clip/visible (${mode}, ${layer}): Y overhangs lit, X-outside culled`).toBe(2);
+          expect(gfx!.draws.some((d) => d.quadRect[2] === 160), `clip/visible (${mode}, ${layer}): X-outside culled`).toBe(false);
+
+          if (layer === 'overlay') {
+            const vDodge = gfx!.draws.find((d) => d.renderRole === 1 && d.quadRect[2] === 120)!;
+            const vRim = gfx!.draws.find((d) => d.renderRole === 0 && d.quadRect[2] === 120)!;
+            expect(vDodge.scissor, `clip/visible (${mode}) Y-overhang dodge unclipped`).toEqual([240, VP_H - 530, 120, 100]);
+            expect(vRim.scissor, `clip/visible (${mode}) Y-overhang rim halo unclipped`).toEqual([234, VP_H - 536, 132, 112]);
+
+            const pDodge = gfx!.draws.find((d) => d.renderRole === 1 && d.quadRect[2] === 140)!;
+            const pRim = gfx!.draws.find((d) => d.renderRole === 0 && d.quadRect[2] === 140)!;
+            // X clipped right at 400 (halo right clamped at 400), Y completely unclipped [430..520] (halo [424..526])
+            expect(pDodge.scissor, `clip/visible (${mode}) partial-X dodge`).toEqual([340, VP_H - 520, 60, 90]);
+            expect(pRim.scissor, `clip/visible (${mode}) partial-X rim halo clamped at X=400`).toEqual([334, VP_H - 526, 66, 102]);
+          }
+        } finally {
+          pl.dispose();
+        }
+      }
+      box.remove();
+    }
+
+    // 3c. display:contents generates NO box: NEVER clips, NEVER establishes fixed/abs CB, NEVER creates a stacking context
+    const contentsInFlow = document.createElement('div');
+    contentsInFlow.style.display = 'contents';
+    contentsInFlow.style.overflow = 'hidden';
+    contentsInFlow.style.transform = 'translateX(10px)';
+    mockRect(contentsInFlow, { top: 0, left: 0, width: 0, height: 0 });
+    const inFlowChild = document.createElement('div');
+    mockRect(inFlowChild, { top: 150, left: 250, width: 160, height: 100 });
+    contentsInFlow.appendChild(inFlowChild);
+
+    const contentsFixedCb = document.createElement('div');
+    contentsFixedCb.style.display = 'contents';
+    contentsFixedCb.style.overflow = 'hidden';
+    contentsFixedCb.style.transform = 'scale(1)';
+    contentsFixedCb.style.position = 'relative';
+    mockRect(contentsFixedCb, { top: 0, left: 0, width: 0, height: 0 });
+    const fixedChild = document.createElement('div');
+    fixedChild.style.position = 'fixed';
+    mockRect(fixedChild, { top: 150, left: 450, width: 150, height: 100 });
+    contentsFixedCb.appendChild(fixedChild);
+
+    const outerAbsCb = document.createElement('div');
+    outerAbsCb.style.position = 'relative';
+    outerAbsCb.style.overflow = 'visible';
+    mockRect(outerAbsCb, { top: 100, left: 100, width: 800, height: 400 });
+    const contentsAbsCb = document.createElement('div');
+    contentsAbsCb.style.display = 'contents';
+    contentsAbsCb.style.position = 'relative';
+    contentsAbsCb.style.overflow = 'hidden';
+    mockRect(contentsAbsCb, { top: 0, left: 0, width: 0, height: 0 });
+    const absChild = document.createElement('div');
+    absChild.style.position = 'absolute';
+    mockRect(absChild, { top: 280, left: 250, width: 140, height: 90 });
+    contentsAbsCb.appendChild(absChild);
+    outerAbsCb.appendChild(contentsAbsCb);
+
+    document.body.append(contentsInFlow, contentsFixedCb, outerAbsCb);
+
+    const plContents = new GlassPointLightEngine(document, { enabled: true, intensity: 1.08, radius: 600 });
+    try {
+      plContents.syncSurface(makeDesc(inFlowChild, 160, 100, 'overlay'));
+      plContents.syncSurface(makeDesc(fixedChild, 150, 100, 'overlay'));
+      plContents.syncSurface(makeDesc(absChild, 140, 90, 'local-underlay'));
+
+      gfx!.draws.length = 0;
+      plContents.setCursor(380, 230, true, true);
+      expect(plContents.getStats().visibleLitSurfaces, 'display:contents with 0x0 + overflow:hidden + transform never clips').toBe(3);
+
+      const inFlowDodge = gfx!.draws.find((d) => d.renderRole === 1 && d.quadRect[2] === 160)!;
+      const fixedDodge = gfx!.draws.find((d) => d.renderRole === 1 && d.quadRect[2] === 150)!;
+      const absLocal = gfx!.draws.find((d) => d.renderRole === 3 && d.quadRect[2] === 140)!;
+      expect(inFlowDodge.scissor).toEqual([250, VP_H - 250, 160, 100]);
+      expect(fixedDodge.scissor).toEqual([450, VP_H - 250, 150, 100]);
+      expect(absLocal.quadRect).toEqual([6, 6, 140, 90]);
+    } finally {
+      plContents.dispose();
+      contentsInFlow.remove();
+      contentsFixedCb.remove();
+      outerAbsCb.remove();
+    }
+  });
+
+  it('4. individual transforms (translate/rotate/scale), backdrop-filter, and will-change establish stacking contexts across Light DOM & ShadowRoot boundaries', () => {
+    const stackingCreators: ReadonlyArray<{ label: string; apply: (el: HTMLElement) => void }> = [
+      { label: 'translate:12px 0px', apply: (el) => { el.style.setProperty('translate', '12px 0px'); } },
+      { label: 'rotate:15deg', apply: (el) => { el.style.setProperty('rotate', '15deg'); } },
+      { label: 'scale:1.05', apply: (el) => { el.style.setProperty('scale', '1.05'); } },
+      { label: 'backdrop-filter:blur(4px)', apply: (el) => { el.style.setProperty('backdrop-filter', 'blur(4px)'); } },
+      { label: 'will-change:translate', apply: (el) => { el.style.willChange = 'translate'; } },
+      { label: 'will-change:rotate', apply: (el) => { el.style.willChange = 'rotate'; } },
+      { label: 'will-change:scale', apply: (el) => { el.style.willChange = 'scale'; } },
+      { label: 'will-change:perspective', apply: (el) => { el.style.willChange = 'perspective'; } },
+      { label: 'will-change:contain', apply: (el) => { el.style.willChange = 'contain'; } },
+    ];
+
+    // Baseline control: plain static wrapper does NOT trap z:9999 child behind later z:1 sibling
+    {
+      const plainWrap = document.createElement('div');
+      const highChild = document.createElement('div');
+      highChild.style.position = 'relative';
+      highChild.style.zIndex = '9999';
+      mockRect(highChild, { top: 100, left: 100, width: 120, height: 80 });
+      plainWrap.appendChild(highChild);
+
+      const laterSib = document.createElement('div');
+      laterSib.style.position = 'relative';
+      laterSib.style.zIndex = '1';
+      mockRect(laterSib, { top: 100, left: 100, width: 120, height: 80 });
+
+      document.body.append(plainWrap, laterSib);
+      const pl = new GlassPointLightEngine(document);
+      try {
+        pl.syncSurface(makeDesc(highChild, 120, 80, 'overlay'));
+        pl.syncSurface(makeDesc(laterSib, 120, 80, 'overlay'));
+        expect(pl.getOrderedSurfaceElements(), 'baseline: plain wrapper does not trap z:9999').toEqual([
+          laterSib,
+          highChild,
+        ]);
+      } finally {
+        pl.dispose();
+        plainWrap.remove();
+        laterSib.remove();
+      }
+    }
+
+    // Light DOM AND ShadowRoot host tests for every stacking context creator
+    for (const creator of stackingCreators) {
+      // 4a. Light DOM stacking context traps z:9999 child at outer z:0 behind later sibling at z:1
+      const scWrap = document.createElement('div');
+      creator.apply(scWrap);
+      const trappedChild = document.createElement('div');
+      trappedChild.style.position = 'relative';
+      trappedChild.style.zIndex = '9999';
+      mockRect(trappedChild, { top: 100, left: 100, width: 120, height: 80 });
+      scWrap.appendChild(trappedChild);
+
+      const laterSib = document.createElement('div');
+      laterSib.style.position = 'relative';
+      laterSib.style.zIndex = '1';
+      mockRect(laterSib, { top: 100, left: 100, width: 120, height: 80 });
+
+      document.body.append(scWrap, laterSib);
+      const plLight = new GlassPointLightEngine(document);
+      try {
+        // Attach out of order to prove insertion order does not determine sort
+        plLight.syncSurface(makeDesc(laterSib, 120, 80, 'overlay'));
+        plLight.syncSurface(makeDesc(trappedChild, 120, 80, 'overlay'));
+        expect(
+          plLight.getOrderedSurfaceElements(),
+          `Light DOM ${creator.label} traps z:9999 child behind later z:1 sibling`
+        ).toEqual([trappedChild, laterSib]);
+      } finally {
+        plLight.dispose();
+        scWrap.remove();
+        laterSib.remove();
+      }
+
+      // 4b. ShadowRoot host with creator traps z:9999 surface inside ShadowRoot behind later Light DOM z:1 sibling
+      const srHost = document.createElement('div');
+      creator.apply(srHost);
+      const sr = srHost.attachShadow({ mode: 'open' });
+      const srHighChild = document.createElement('div');
+      srHighChild.style.position = 'relative';
+      srHighChild.style.zIndex = '9999';
+      mockRect(srHighChild, { top: 100, left: 100, width: 120, height: 80 });
+      sr.appendChild(srHighChild);
+
+      const lightLaterSib = document.createElement('div');
+      lightLaterSib.style.position = 'relative';
+      lightLaterSib.style.zIndex = '1';
+      mockRect(lightLaterSib, { top: 100, left: 100, width: 120, height: 80 });
+
+      document.body.append(srHost, lightLaterSib);
+      const plShadow = new GlassPointLightEngine(document);
+      try {
+        plShadow.syncSurface(makeDesc(lightLaterSib, 120, 80, 'overlay'));
+        plShadow.syncSurface(makeDesc(srHighChild, 120, 80, 'overlay'));
+        expect(
+          plShadow.getOrderedSurfaceElements(),
+          `ShadowHost ${creator.label} traps shadow z:9999 behind later Light DOM z:1`
+        ).toEqual([srHighChild, lightLaterSib]);
+      } finally {
+        plShadow.dispose();
+        srHost.remove();
+        lightLaterSib.remove();
+      }
+    }
+
+    // 4c. Nested ShadowRoots & pointermove-triggered ancestor refresh across ShadowRoot
+    const outerHost = document.createElement('div');
+    outerHost.style.position = 'relative';
+    outerHost.style.zIndex = '20';
+    const outerSr = outerHost.attachShadow({ mode: 'open' });
+
+    const innerNeg = document.createElement('div');
+    innerNeg.style.position = 'relative';
+    innerNeg.style.zIndex = '-1';
+    mockRect(innerNeg, { top: 120, left: 120, width: 100, height: 80 });
+
+    const nestedHost = document.createElement('div');
+    nestedHost.style.setProperty('scale', '1.01');
+    const nestedSr = nestedHost.attachShadow({ mode: 'open' });
+    const nestedChild = document.createElement('div');
+    nestedChild.style.position = 'relative';
+    nestedChild.style.zIndex = '99';
+    mockRect(nestedChild, { top: 120, left: 120, width: 100, height: 80 });
+    nestedSr.appendChild(nestedChild);
+
+    const innerSiblingHigh = document.createElement('div');
+    innerSiblingHigh.style.position = 'relative';
+    innerSiblingHigh.style.zIndex = '2';
+    mockRect(innerSiblingHigh, { top: 120, left: 120, width: 100, height: 80 });
+
+    outerSr.append(innerNeg, nestedHost, innerSiblingHigh);
+
+    const lightLow = document.createElement('div');
+    lightLow.style.position = 'relative';
+    lightLow.style.zIndex = '10';
+    mockRect(lightLow, { top: 120, left: 120, width: 100, height: 80 });
+
+    document.body.append(outerHost, lightLow);
+    const plNested = new GlassPointLightEngine(document);
+    try {
+      plNested.syncSurface(makeDesc(innerSiblingHigh, 100, 80, 'overlay'));
+      plNested.syncSurface(makeDesc(nestedChild, 100, 80, 'overlay'));
+      plNested.syncSurface(makeDesc(lightLow, 100, 80, 'overlay'));
+      plNested.syncSurface(makeDesc(innerNeg, 100, 80, 'overlay'));
+
+      // lightLow (z:10) < outerHost (z:20) { innerNeg (z:-1) < nestedHost(scale, z:0){nestedChild(z:99)} < innerSiblingHigh (z:2) }
+      expect(plNested.getOrderedSurfaceElements()).toEqual([
+        lightLow,
+        innerNeg,
+        nestedChild,
+        innerSiblingHigh,
+      ]);
+
+      // Pointer move from idle refreshes ancestors & renders cleanly without throwing
+      dispatchPointerMove(160, 150);
+      raf!.flushAll(40, 40);
+      expect(plNested.getStats().visibleLitSurfaces).toBe(4);
+      expect(plNested.getStats().active).toBe(false);
+    } finally {
+      plNested.dispose();
+      outerHost.remove();
+      lightLow.remove();
+    }
+  });
+
+  it.each(['local-underlay', 'overlay'] as const)(
+    '5. notifyOrderChanged() immediately refreshes stale clipAncestors when ancestor position/overflow changes without a geometryDirty event (%s)',
+    (layer) => {
+      const scroller = document.createElement('div');
+      scroller.style.overflow = 'auto';
+      mockRect(scroller, { top: 100, left: 100, width: 200, height: 200 }); // [100..300]
+
+      const wrapper = document.createElement('div');
+      wrapper.style.position = 'fixed';
+      const host = document.createElement('div');
+      host.style.position = 'relative';
+      const plate = document.createElement('div');
+      plate.setAttribute('data-apogee-glass-plate', '1');
+      plate.style.position = 'absolute';
+      mockRect(plate, { top: 140, left: 420, width: 160, height: 100 }); // completely outside scroller
+
+      host.appendChild(plate);
+      wrapper.appendChild(host);
+      scroller.appendChild(wrapper);
+      document.body.appendChild(scroller);
+
+      const pl = new GlassPointLightEngine(document, { enabled: true, intensity: 1.08, radius: 520 });
+      try {
+        pl.syncSurface(makeDesc(plate, 160, 100, layer));
+        pl.setCursor(480, 190, true, true);
+        expect(pl.getStats().visibleLitSurfaces, `${layer}: initially unclipped via position:fixed`).toBe(1);
+
+        // Mutate ancestor position: fixed -> static WITHOUT moving plate (geometryDirty stays false)
+        // and call notifyOrderChanged() -> MUST refresh clipAncestors and cull plate immediately!
+        wrapper.style.position = 'static';
+        gfx!.draws.length = 0;
+        pl.notifyOrderChanged();
+        expect(
+          pl.getStats().visibleLitSurfaces,
+          `${layer}: notifyOrderChanged() must refresh ancestorsDirty & cull now-clipped surface`
+        ).toBe(0);
+        expect(gfx!.draws).toHaveLength(0);
+
+        // Revert wrapper back to position: fixed + notifyOrderChanged() -> MUST un-cull immediately!
+        wrapper.style.position = 'fixed';
+        gfx!.draws.length = 0;
+        pl.notifyOrderChanged();
+        expect(
+          pl.getStats().visibleLitSurfaces,
+          `${layer}: notifyOrderChanged() must un-cull surface when position:fixed is restored`
+        ).toBe(1);
+      } finally {
+        pl.dispose();
+        scroller.remove();
+      }
+    }
+  );
+
+  it('6. display:contents generates no box (W3C CSS Display 3 §2.2) and MUST NOT establish a stacking context even with transform or position/z-index', () => {
+    const contentsTransform = document.createElement('div');
+    contentsTransform.style.display = 'contents';
+    contentsTransform.style.transform = 'translateX(10px)';
+    const highZChild = document.createElement('div');
+    highZChild.style.position = 'relative';
+    highZChild.style.zIndex = '50';
+    mockRect(highZChild, { top: 100, left: 100, width: 120, height: 80 });
+    contentsTransform.appendChild(highZChild);
+
+    const laterSiblingLowZ = document.createElement('div');
+    laterSiblingLowZ.style.position = 'relative';
+    laterSiblingLowZ.style.zIndex = '10';
+    mockRect(laterSiblingLowZ, { top: 100, left: 100, width: 120, height: 80 });
+
+    document.body.append(contentsTransform, laterSiblingLowZ);
+    const pl = new GlassPointLightEngine(document);
+    try {
+      pl.syncSurface(makeDesc(highZChild, 120, 80, 'overlay'));
+      pl.syncSurface(makeDesc(laterSiblingLowZ, 120, 80, 'overlay'));
+      expect(
+        pl.getOrderedSurfaceElements(),
+        'display:contents;transform must NOT trap z:50 child in a z:0 stacking context'
+      ).toEqual([laterSiblingLowZ, highZChild]);
+    } finally {
+      pl.dispose();
+      contentsTransform.remove();
+      laterSiblingLowZ.remove();
+    }
+  });
+});

@@ -108,6 +108,12 @@ interface StackingPathEntry {
   z: number;
 }
 
+interface ClipAncestorEntry {
+  element: HTMLElement;
+  clipX: boolean;
+  clipY: boolean;
+}
+
 interface SurfaceTextureEntry {
   texture: WebGLTexture;
   normalKey: string;
@@ -121,7 +127,7 @@ interface ManagedLightSurface {
   zeroLevel: number;
   ancestorsDirty: boolean;
   geometryDirty: boolean;
-  clipAncestors: HTMLElement[];
+  clipAncestors: ClipAncestorEntry[];
   stackingPath: StackingPathEntry[];
   rectLeft: number;
   rectTop: number;
@@ -1135,17 +1141,97 @@ function buildColorLutBytes(
   return lut;
 }
 
-function isClippingOverflow(val: string): boolean {
+function isSingleAxisClippingOverflow(val: string | undefined | null): boolean {
   if (!val) return false;
   const trimmed = val.trim().toLowerCase();
-  if (!trimmed) return false;
-  if (!trimmed.includes(' ')) {
-    return trimmed === 'auto' || trimmed === 'scroll' || trimmed === 'hidden' || trimmed === 'clip';
-  }
-  return trimmed
-    .split(/\s+/)
-    .some((tok) => tok === 'auto' || tok === 'scroll' || tok === 'hidden' || tok === 'clip');
+  return (
+    trimmed === 'auto' ||
+    trimmed === 'scroll' ||
+    trimmed === 'hidden' ||
+    trimmed === 'clip'
+  );
 }
+
+function resolveOverflowClipAxes(cs: CSSStyleDeclaration): {
+  clipX: boolean;
+  clipY: boolean;
+} {
+  const rawX = (cs.overflowX || '').trim().toLowerCase();
+  const rawY = (cs.overflowY || '').trim().toLowerCase();
+  const rawBoth = (cs.overflow || '').trim().toLowerCase();
+
+  let clipX = isSingleAxisClippingOverflow(rawX);
+  let clipY = isSingleAxisClippingOverflow(rawY);
+
+  if (rawBoth && (!rawX || !rawY)) {
+    const tokens = rawBoth.split(/\s+/);
+    if (!rawX) {
+      clipX = isSingleAxisClippingOverflow(tokens[0]);
+    }
+    if (!rawY) {
+      clipY = isSingleAxisClippingOverflow(tokens[1] ?? tokens[0]);
+    }
+  }
+
+  return { clipX, clipY };
+}
+
+function isNonNoneCssValue(val: string | undefined | null): boolean {
+  if (!val) {
+    return false;
+  }
+  const trimmed = val.trim().toLowerCase();
+  return trimmed !== '' && trimmed !== 'none' && trimmed !== 'auto';
+}
+
+function hasWillChangeToken(
+  willChange: string | undefined | null,
+  tokens: ReadonlySet<string>
+): boolean {
+  if (!willChange) {
+    return false;
+  }
+  const lower = willChange.trim().toLowerCase();
+  if (!lower || lower === 'auto') {
+    return false;
+  }
+  const parts = lower.split(/[,\s]+/);
+  for (let i = 0; i < parts.length; i++) {
+    if (tokens.has(parts[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const FIXED_CB_WILL_CHANGE_TOKENS = new Set([
+  'transform',
+  'perspective',
+  'filter',
+  'backdrop-filter',
+  '-webkit-backdrop-filter',
+  'translate',
+  'rotate',
+  'scale',
+  'contain',
+]);
+
+const STACKING_WILL_CHANGE_TOKENS = new Set([
+  'transform',
+  'opacity',
+  'filter',
+  'backdrop-filter',
+  '-webkit-backdrop-filter',
+  'z-index',
+  'perspective',
+  'translate',
+  'rotate',
+  'scale',
+  'contain',
+  'isolation',
+  'mix-blend-mode',
+  'clip-path',
+]);
 
 function boxesOverlap(a: ScreenBox, b: ScreenBox): boolean {
   return (
@@ -1246,20 +1332,51 @@ function compareComposedTreeOrder(a: Element, b: Element): number {
   return 0;
 }
 
+function getIndividualTransformProp(
+  cs: CSSStyleDeclaration,
+  prop: 'translate' | 'rotate' | 'scale'
+): string {
+  const fromProp = typeof cs.getPropertyValue === 'function' ? cs.getPropertyValue(prop) : '';
+  if (fromProp) {
+    return fromProp;
+  }
+  const direct = (cs as unknown as Record<string, unknown>)[prop];
+  return typeof direct === 'string' ? direct : '';
+}
+
 function isFixedContainingBlock(cs: CSSStyleDeclaration): boolean {
-  const transform = cs.transform;
-  if (transform && transform !== 'none') {
+  if (isNonNoneCssValue(cs.transform)) {
     return true;
   }
-  const filter = cs.filter;
-  if (filter && filter !== 'none') {
+  if (
+    isNonNoneCssValue(getIndividualTransformProp(cs, 'translate')) ||
+    isNonNoneCssValue(getIndividualTransformProp(cs, 'rotate')) ||
+    isNonNoneCssValue(getIndividualTransformProp(cs, 'scale'))
+  ) {
     return true;
   }
-  const perspective = cs.perspective;
-  if (perspective && perspective !== 'none') {
+  if (isNonNoneCssValue(cs.filter)) {
     return true;
   }
-  const contain = cs.getPropertyValue('contain');
+  if (isNonNoneCssValue(cs.perspective)) {
+    return true;
+  }
+  const backdrop =
+    (typeof cs.getPropertyValue === 'function'
+      ? cs.getPropertyValue('backdrop-filter') ||
+        cs.getPropertyValue('-webkit-backdrop-filter')
+      : '') ||
+    (typeof (cs as unknown as { backdropFilter?: string }).backdropFilter === 'string'
+      ? (cs as unknown as { backdropFilter: string }).backdropFilter
+      : '');
+  if (isNonNoneCssValue(backdrop)) {
+    return true;
+  }
+  const contain = (
+    typeof cs.getPropertyValue === 'function' ? cs.getPropertyValue('contain') : ''
+  )
+    .trim()
+    .toLowerCase();
   if (
     contain &&
     (contain.includes('paint') ||
@@ -1267,6 +1384,9 @@ function isFixedContainingBlock(cs: CSSStyleDeclaration): boolean {
       contain.includes('strict') ||
       contain.includes('content'))
   ) {
+    return true;
+  }
+  if (hasWillChangeToken(cs.willChange, FIXED_CB_WILL_CHANGE_TOKENS)) {
     return true;
   }
   return false;
@@ -1281,6 +1401,9 @@ function createsStackingContext(
 ): boolean {
   if (el === docEl) {
     return true;
+  }
+  if ((cs.display || '').trim().toLowerCase() === 'contents') {
+    return false;
   }
   const pos = cs.position;
   if (pos === 'fixed' || pos === 'sticky') {
@@ -1302,43 +1425,16 @@ function createsStackingContext(
   if (cs.isolation === 'isolate') {
     return true;
   }
-  if (cs.transform && cs.transform !== 'none') {
-    return true;
-  }
-  if (cs.filter && cs.filter !== 'none') {
-    return true;
-  }
-  const backdrop =
-    cs.getPropertyValue('backdrop-filter') ||
-    cs.getPropertyValue('-webkit-backdrop-filter');
-  if (backdrop && backdrop !== 'none') {
+  if (isFixedContainingBlock(cs)) {
     return true;
   }
   if (cs.mixBlendMode && cs.mixBlendMode !== 'normal') {
     return true;
   }
-  if (cs.clipPath && cs.clipPath !== 'none') {
+  if (isNonNoneCssValue(cs.clipPath)) {
     return true;
   }
-  const contain = cs.getPropertyValue('contain');
-  if (
-    contain &&
-    (contain.includes('layout') ||
-      contain.includes('paint') ||
-      contain.includes('strict') ||
-      contain.includes('content'))
-  ) {
-    return true;
-  }
-  const willChange = cs.willChange;
-  if (
-    willChange &&
-    (willChange.includes('transform') ||
-      willChange.includes('opacity') ||
-      willChange.includes('filter') ||
-      willChange.includes('backdrop-filter') ||
-      willChange.includes('z-index'))
-  ) {
+  if (hasWillChangeToken(cs.willChange, STACKING_WILL_CHANGE_TOKENS)) {
     return true;
   }
   return false;
@@ -1371,6 +1467,7 @@ function computeStackingPath(
 
   const docEl = doc.documentElement;
   const path: StackingPathEntry[] = [];
+  let lastBoxParentCs: CSSStyleDeclaration | null = null;
 
   for (let i = 0; i < chain.length; i++) {
     const node = chain[i];
@@ -1381,19 +1478,22 @@ function computeStackingPath(
       }
       continue;
     }
-    const parentCs = i > 0 ? getStyle(chain[i - 1]) : null;
+    const isContents = (cs.display || '').trim().toLowerCase() === 'contents';
     const rawZ = cs.zIndex;
     const parsedZ = rawZ && rawZ !== 'auto' ? Number.parseInt(rawZ, 10) : Number.NaN;
     const hasIntZ = Number.isFinite(parsedZ);
 
     if (
       node === el ||
-      createsStackingContext(node, cs, parentCs, hasIntZ, docEl)
+      createsStackingContext(node, cs, lastBoxParentCs, hasIntZ, docEl)
     ) {
       path.push({
         el: node,
         z: hasIntZ ? parsedZ : 0,
       });
+    }
+    if (!isContents) {
+      lastBoxParentCs = cs;
     }
   }
 
@@ -3039,7 +3139,7 @@ export class GlassPointLightEngine {
     const el = managed.element;
     const view = this.doc.defaultView;
     const needClipAncestors = managed.ancestorsDirty;
-    const ancestors: HTMLElement[] = needClipAncestors ? [] : managed.clipAncestors;
+    const ancestors: ClipAncestorEntry[] = needClipAncestors ? [] : managed.clipAncestors;
     let effOpacity = 1;
 
     const getCachedStyle = (node: Element): CSSStyleDeclaration | null => {
@@ -3062,9 +3162,21 @@ export class GlassPointLightEngine {
       const HtmlEl = view.HTMLElement ?? HTMLElement;
       const elCs = getCachedStyle(el);
 
-      let isFixed = false;
+      // Walk CSS containing-block chain for overflow clipping while keeping DOM-tree walk
+      // for visibility/opacity inheritance:
+      // - `position: fixed` escapes all intermediate overflow ancestors up to the nearest
+      //   fixed containing block (transform/filter/backdrop-filter/perspective/contain/will-change)
+      //   or the viewport (e.g. Base UI nested submenus inside scrollable parent menus).
+      // - `position: absolute` escapes intermediate `position: static` non-CB overflow wrappers
+      //   up to its nearest positioned or fixed-CB containing block.
+      let clipSearch: 'in-flow' | 'absolute' | 'fixed' = 'in-flow';
       if (elCs) {
-        isFixed = elCs.position === 'fixed';
+        const elPos = (elCs.position || '').trim().toLowerCase();
+        if (elPos === 'fixed') {
+          clipSearch = 'fixed';
+        } else if (elPos === 'absolute') {
+          clipSearch = 'absolute';
+        }
         if (
           elCs.display === 'none' ||
           elCs.visibility === 'hidden' ||
@@ -3100,21 +3212,28 @@ export class GlassPointLightEngine {
               }
             }
           }
-          if (
-            needClipAncestors &&
-            cur !== this.doc.body &&
-            cur instanceof HtmlEl &&
-            (!isFixed || isFixedContainingBlock(cs))
-          ) {
-            if (
-              isClippingOverflow(cs.overflowX) ||
-              isClippingOverflow(cs.overflowY) ||
-              isClippingOverflow(cs.overflow)
-            ) {
-              ancestors.push(cur);
-            }
-            if (isFixed && isFixedContainingBlock(cs)) {
-              isFixed = false;
+          if (needClipAncestors && cs.display !== 'contents') {
+            const curPos = (cs.position || 'static').trim().toLowerCase();
+            const fixedCB = isFixedContainingBlock(cs);
+            const absCB = fixedCB || (curPos !== '' && curPos !== 'static');
+            const reachedCB =
+              clipSearch === 'in-flow' ||
+              (clipSearch === 'absolute' && absCB) ||
+              (clipSearch === 'fixed' && fixedCB);
+
+            if (reachedCB) {
+              if (cur !== this.doc.body && cur instanceof HtmlEl) {
+                const { clipX, clipY } = resolveOverflowClipAxes(cs);
+                if (clipX || clipY) {
+                  ancestors.push({ element: cur, clipX, clipY });
+                }
+              }
+              clipSearch =
+                curPos === 'fixed'
+                  ? 'fixed'
+                  : curPos === 'absolute'
+                    ? 'absolute'
+                    : 'in-flow';
             }
           }
         }
@@ -3151,7 +3270,8 @@ export class GlassPointLightEngine {
     let ancBottom = this.vpHeight;
 
     for (let i = 0; i < managed.clipAncestors.length; i++) {
-      const anc = managed.clipAncestors[i];
+      const entry = managed.clipAncestors[i];
+      const anc = entry.element;
       const ar = anc.getBoundingClientRect();
       const padL = anc.clientLeft || 0;
       const padT = anc.clientTop || 0;
@@ -3162,10 +3282,14 @@ export class GlassPointLightEngine {
       const innerB =
         anc.clientHeight > 0 ? innerT + anc.clientHeight : ar.bottom - padT;
 
-      if (innerL > ancLeft) ancLeft = innerL;
-      if (innerT > ancTop) ancTop = innerT;
-      if (innerR < ancRight) ancRight = innerR;
-      if (innerB < ancBottom) ancBottom = innerB;
+      if (entry.clipX) {
+        if (innerL > ancLeft) ancLeft = innerL;
+        if (innerR < ancRight) ancRight = innerR;
+      }
+      if (entry.clipY) {
+        if (innerT > ancTop) ancTop = innerT;
+        if (innerB < ancBottom) ancBottom = innerB;
+      }
     }
 
     managed.ancClipLeft = ancLeft;
@@ -3427,7 +3551,7 @@ export class GlassPointLightEngine {
         continue;
       }
 
-      if (forceRefreshAll || managed.geometryDirty) {
+      if (forceRefreshAll || managed.geometryDirty || managed.ancestorsDirty) {
         this.refreshSurfaceGeometry(managed, frameStyleCache);
       }
 
