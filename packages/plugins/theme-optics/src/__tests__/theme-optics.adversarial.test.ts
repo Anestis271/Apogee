@@ -19,11 +19,13 @@ import type {
   WallpaperStatus,
 } from '@apogee/protocol';
 import {
+  GlassPointLightEngine,
   SoftGlassEngine,
   clearSoftGlassModuleCaches,
   getSharedSoftGlassEngine,
   getSharedSoftGlassRefCount,
   releaseSharedSoftGlassEngine,
+  type SurfaceHandle,
 } from '@apogee/soft-glass';
 import themeOpticsPlugin from '../index';
 import wallpaperPlugin from '../../../wallpaper/src/index';
@@ -46,7 +48,6 @@ function makeDefaultConfig(overrides?: {
       palette: 'zenith-dark',
       followHostScheme: false,
       motion: 'precision',
-      horizonAura: true,
       smoothCaret: true,
       streamingInkFade: true,
       ...overrides?.theme,
@@ -1451,6 +1452,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
           let maxY = -Infinity;
           let area = 0;
           const urls: string[] = [];
+          const tileRects: Array<{ x: number; y: number; w: number; h: number; href: string }> = [];
           for (const ti of tileImgs) {
             const fx = Number(ti.getAttribute('x'));
             const fy = Number(ti.getAttribute('y'));
@@ -1469,12 +1471,32 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
             const href = ti.getAttribute('href') ?? ti.getAttribute('xlink:href') ?? '';
             expect(href, `${spec.id} ${maskName} href`).toMatch(/^data:image\/png;base64,/);
             urls.push(href);
+            tileRects.push({ x: fx, y: fy, w: fw, h: fh, href });
+          }
+          // Pairwise disjoint across all emitted tiles (3-tile 1D or 8-tile 2D perimeter ring)
+          for (let i = 0; i < tileRects.length; i += 1) {
+            for (let j = i + 1; j < tileRects.length; j += 1) {
+              const a = tileRects[i];
+              const b = tileRects[j];
+              const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+              const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+              expect(ox > 0.01 && oy > 0.01, `${spec.id} ${maskName} tiles[${i}]x[${j}] overlap`).toBe(false);
+            }
           }
           expect(minX, `${spec.id} ${maskName} minX`).toBeCloseTo(0, 2);
           expect(minY, `${spec.id} ${maskName} minY`).toBeCloseTo(0, 2);
           expect(maxX, `${spec.id} ${maskName} maxX`).toBeCloseTo(spec.width, 2);
           expect(maxY, `${spec.id} ${maskName} maxY`).toBeCloseTo(spec.height, 2);
-          expect(area, `${spec.id} ${maskName} disjoint union area`).toBeCloseTo(spec.width * spec.height, 0);
+          if (tileImgs.length === 8) {
+            // Parametric rect-2d emits an 8-tile perimeter ring omitting the empty interior
+            const topLeft = tileRects.find((r) => r.x <= 0.01 && r.y <= 0.01)!;
+            expect(topLeft, `${spec.id} ${maskName} top-left corner cap`).toBeDefined();
+            const expectedPerimeterArea =
+              spec.width * spec.height - (spec.width - 2 * topLeft.w) * (spec.height - 2 * topLeft.h);
+            expect(area, `${spec.id} ${maskName} 8-tile perimeter area`).toBeCloseTo(expectedPerimeterArea, 0);
+          } else {
+            expect(area, `${spec.id} ${maskName} disjoint union area`).toBeCloseTo(spec.width * spec.height, 0);
+          }
           hrefs[maskName] = urls;
         }
         filterById.set(spec.id, { filterId, hrefs });
@@ -1496,25 +1518,33 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         pairB.hrefs.gpm_1
       );
 
-      // Wide 766x60 bubble uses 3 disjoint 1:1 edge tiles retaining full 60px vertical resolution & strong bottom rim alpha
-      const wideRimUrls = filterById.get('b-766x60')!.hrefs.b_rim_mask;
-      expect(wideRimUrls).toHaveLength(3);
-      const wideLeftCap = byUrl.get(wideRimUrls[0]);
-      const wideMidStrip = byUrl.get(wideRimUrls[1]);
-      const wideRightCap = byUrl.get(wideRimUrls[2]);
-      expect(wideLeftCap).toBeDefined();
-      expect(wideMidStrip).toBeDefined();
-      expect(wideRightCap).toBeDefined();
-      expect(wideLeftCap!.height).toBe(60);
-      expect([wideMidStrip!.width, wideMidStrip!.height]).toEqual([2, 60]);
-      expect(wideRightCap!.height).toBe(60);
+      // Wide 766x60 bubble uses parametric 8-tile 1:1 perimeter ring retaining crisp 1:1 top & bottom edge strips
+      const wideFilter = document.getElementById(filterById.get('b-766x60')!.filterId)!;
+      const wideRimImgs = Array.from(wideFilter.querySelectorAll('feImage[result^="b_rim_mask_t"]'));
+      expect(wideRimImgs).toHaveLength(8);
+      const topStripImg = wideRimImgs.find(
+        (im) => Number(im.getAttribute('y')) <= 0.01 && Number(im.getAttribute('width')) > 100
+      );
+      const botStripImg = wideRimImgs.find(
+        (im) =>
+          Number(im.getAttribute('y')) + Number(im.getAttribute('height')) >= 59.9 &&
+          Number(im.getAttribute('width')) > 100
+      );
+      expect(topStripImg, '766x60 top 1:1 perimeter strip').toBeDefined();
+      expect(botStripImg, '766x60 bottom 1:1 perimeter strip').toBeDefined();
+      const topStripFrame = byUrl.get(topStripImg!.getAttribute('href') ?? '')!;
+      const botStripFrame = byUrl.get(botStripImg!.getAttribute('href') ?? '')!;
+      expect(topStripFrame).toBeDefined();
+      expect(botStripFrame).toBeDefined();
+      expect(topStripFrame.width).toBe(2);
+      expect(botStripFrame.width).toBe(2);
       let topPeak = 0;
       let botPeak = 0;
       for (let dy = 0; dy < 3; dy += 1) {
-        topPeak = Math.max(topPeak, wideMidStrip!.data[(dy * wideMidStrip!.width + 0) * 4 + 3]);
+        topPeak = Math.max(topPeak, topStripFrame.data[(dy * topStripFrame.width + 0) * 4 + 3]);
         botPeak = Math.max(
           botPeak,
-          wideMidStrip!.data[((wideMidStrip!.height - 1 - dy) * wideMidStrip!.width + 0) * 4 + 3]
+          botStripFrame.data[((botStripFrame.height - 1 - dy) * botStripFrame.width + 0) * 4 + 3]
         );
       }
       expect(topPeak).toBeGreaterThanOrEqual(80);
@@ -1668,7 +1698,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       mockRect(dom.header, { top: 0, left: SB, width: W - SB, height: TB });
       mockRect(dom.mainBody, { top: TB, left: SB, width: W - SB, height: H - TB });
 
-      let regionASetOptionsSpy: ReturnType<typeof vi.spyOn> | null = null;
+      const regionAShapeUpdates: unknown[] = [];
       const origAttach = SoftGlassEngine.prototype.attachSurface;
       const attachSpy = vi
         .spyOn(SoftGlassEngine.prototype, 'attachSurface')
@@ -1696,7 +1726,16 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
           }
           const handle = origAttach.call(this, el, opts);
           if (el.id === REGION_A_GLASS_ID) {
-            regionASetOptionsSpy = vi.spyOn(handle, 'setOptions');
+            const origSetOptions = handle.setOptions.bind(handle);
+            vi.spyOn(handle, 'setOptions').mockImplementation((patch) => {
+              if (patch.shape) regionAShapeUpdates.push(patch.shape);
+              return origSetOptions(patch);
+            });
+            const origUpdateGeom = handle.updateGeometry.bind(handle);
+            vi.spyOn(handle, 'updateGeometry').mockImplementation((update) => {
+              if (update.shape) regionAShapeUpdates.push(update.shape);
+              return origUpdateGeom(update);
+            });
           }
           return handle;
         });
@@ -1789,9 +1828,11 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       if (lSbGpm1 !== 255) state1Defects.push(`L-panel sidebar right (256,500) gpm_1=${lSbGpm1} !== 255`);
       if (lTbGpm1 !== 255) state1Defects.push(`L-panel titlebar bottom (900,45) gpm_1=${lTbGpm1} !== 255`);
 
-      // Tap <feImage> nodes (bm_rl_*, gm_s*) also have 0 alpha on outer borders
+      // Tap <feImage> nodes (parametric b_rl_m_*/g_s* or legacy bm_rl_*/gm_s*) also have 0 alpha on outer borders
       const lTaps = Array.from(
-        lFilter.querySelectorAll('feImage[result^="bm_rl_"], feImage[result^="gm_s"]')
+        lFilter.querySelectorAll(
+          'feImage[result^="bm_rl_"], feImage[result^="gm_s"], feImage[result^="b_rl_m_"], feImage[result^="g_s"]'
+        )
       );
       expect(lTaps.length).toBeGreaterThan(0);
       for (const [bx, by] of [
@@ -1813,9 +1854,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       expect(regionA!.style.width).toBe(`${W}px`);
       expect(regionA!.style.height).toBe(`${TB}px`);
-      expect(regionASetOptionsSpy).not.toBeNull();
-      const collapsedCall = regionASetOptionsSpy!.mock.calls.at(-1);
-      expect(collapsedCall?.[0]?.shape).toEqual({
+      expect(regionAShapeUpdates.at(-1)).toEqual({
         kind: 'rect',
         openEdges: { top: true, right: true, left: true },
       });
@@ -1855,8 +1894,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       expect(regionA!.style.width).toBe(`${SB}px`);
       expect(regionA!.style.height).toBe(`${H}px`);
-      const sidebarOnlyCall = regionASetOptionsSpy!.mock.calls.at(-1);
-      expect(sidebarOnlyCall?.[0]?.shape).toEqual({
+      expect(regionAShapeUpdates.at(-1)).toEqual({
         kind: 'rect',
         openEdges: { top: true, bottom: true, left: true },
       });
@@ -4227,6 +4265,28 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     globalThis.ResizeObserver = ScopedMockRO as unknown as typeof ResizeObserver;
     (window as unknown as Record<string, unknown>).ResizeObserver = ScopedMockRO;
 
+    const makeEntry = (el: Element, width?: number, height?: number): ResizeObserverEntry => {
+      const rect = el.getBoundingClientRect();
+      const w = width ?? rect.width;
+      const h = height ?? rect.height;
+      return {
+        target: el,
+        borderBoxSize: [{ inlineSize: w, blockSize: h }],
+        contentBoxSize: [{ inlineSize: w, blockSize: h }],
+        contentRect: {
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          width: w,
+          height: h,
+          right: w,
+          bottom: h,
+          toJSON: () => ({}),
+        },
+      } as unknown as ResizeObserverEntry;
+    };
+
     return {
       isObserved(el: Element): boolean {
         for (const inst of instances) {
@@ -4235,28 +4295,24 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         return false;
       },
       trigger(el: Element, width?: number, height?: number): void {
-        const rect = el.getBoundingClientRect();
-        const w = width ?? rect.width;
-        const h = height ?? rect.height;
-        const entry = {
-          target: el,
-          borderBoxSize: [{ inlineSize: w, blockSize: h }],
-          contentBoxSize: [{ inlineSize: w, blockSize: h }],
-          contentRect: {
-            x: 0,
-            y: 0,
-            top: 0,
-            left: 0,
-            width: w,
-            height: h,
-            right: w,
-            bottom: h,
-            toJSON: () => ({}),
-          },
-        } as unknown as ResizeObserverEntry;
+        const entry = makeEntry(el, width, height);
         for (const inst of Array.from(instances)) {
           if (inst.observed.has(el)) {
             inst.cb([entry], inst as unknown as ResizeObserver);
+          }
+        }
+      },
+      triggerBatch(items: ReadonlyArray<{ el: Element; width?: number; height?: number }>): void {
+        const built = items.map((item) => ({ el: item.el, entry: makeEntry(item.el, item.width, item.height) }));
+        for (const inst of Array.from(instances)) {
+          const matched: ResizeObserverEntry[] = [];
+          for (const item of built) {
+            if (inst.observed.has(item.el)) {
+              matched.push(item.entry);
+            }
+          }
+          if (matched.length > 0) {
+            inst.cb(matched, inst as unknown as ResizeObserver);
           }
         }
       },
@@ -4268,7 +4324,13 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     };
   }
 
-  function installThemeWaapiMock() {
+  function installThemeWaapiMock(opts?: {
+    onAnimate?: (
+      el: HTMLElement,
+      keyframes: Keyframe[],
+      options?: number | KeyframeAnimationOptions
+    ) => void;
+  }) {
     const origDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'animate');
     const calls: Array<{
       element: HTMLElement;
@@ -4285,6 +4347,8 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
       options?: number | KeyframeAnimationOptions
     ): Animation {
+      const kfArray = Array.isArray(keyframes) ? keyframes : [];
+      opts?.onAnimate?.(this, kfArray, options);
       const animObj: {
         playState: string;
         onfinish: ((ev: AnimationPlaybackEvent) => void) | null;
@@ -4310,7 +4374,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       };
       const rec = {
         element: this,
-        keyframes: Array.isArray(keyframes) ? keyframes : [],
+        keyframes: kfArray,
         options,
         cancelled: false,
         finished: false,
@@ -4482,7 +4546,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     }
   });
 
-  it('29. decoupled sidebar-split ResizeObserver fast-path skips full DOM collector scans, updates Region A in a single live-resize proxy pass per frame, and settles cleanly to full l-panel optics', async () => {
+  it('29. decoupled sidebar-split ResizeObserver fast-path skips full DOM collector scans and mutates Region A parametric l-panel <filter> in-place with 0 PNG encodes & 0 proxy elements', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const ro = installScopedResizeObserver();
     const svgCanvasMock = installSvgCanvas2DMock();
@@ -4514,7 +4578,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
 
-      // Mirror real Chromium CSS layout for dynamically created #apogee-region-a-glass in happy-dom
+      let regionAHandle: SurfaceHandle | null = null;
       const origAttachSurface = SoftGlassEngine.prototype.attachSurface;
       vi.spyOn(SoftGlassEngine.prototype, 'attachSurface').mockImplementation(function (
         this: SoftGlassEngine,
@@ -4541,7 +4605,11 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
             },
           });
         }
-        return origAttachSurface.call(this, el, opts);
+        const handle = origAttachSurface.call(this, el, opts);
+        if (el.id === REGION_A_GLASS_ID) {
+          regionAHandle = handle;
+        }
+        return handle;
       });
 
       themeOpticsPlugin.mount(h.ctx, ac.signal);
@@ -4551,7 +4619,12 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       expect(raf!.pendingCount()).toBe(0);
 
       const regionA = document.getElementById(REGION_A_GLASS_ID)!;
-      expect(regionA.getAttribute('data-apogee-glass-resizing')).toBeNull();
+      expect(regionAHandle).not.toBeNull();
+      expect(regionAHandle!.getDiagnostics().parametricActive).toBe(true);
+      const initialFilterId = regionAHandle!.getDiagnostics().filterId;
+      const initialFilterNode = document.getElementById(initialFilterId)!;
+      expect(initialFilterNode).not.toBeNull();
+      expect(initialFilterNode.getAttribute('filterUnits')).toBe('userSpaceOnUse');
 
       const collectSoftGlassSpy = vi.spyOn(h.host, 'collectSoftGlassTargets');
       const collectScrimSpy = vi.spyOn(h.host, 'collectStageScrimOverlays');
@@ -4595,9 +4668,19 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         // Flush single rAF frame
         raf!.flushNext();
 
-        // Single Region A pass per frame (coalesced, NOT double rebuild!)
+        // Single Region A pass per frame, full parametric filter mutated in-place with ZERO proxy attrs/elements!
         expect(measureRegionASpy).toHaveBeenCalledTimes(1);
-        expect(regionA.getAttribute('data-apogee-glass-resizing')).toBe('1');
+        expect(regionAHandle!.getDiagnostics().parametricActive).toBe(true);
+        expect(regionAHandle!.getDiagnostics().filterId).toBe(initialFilterId);
+        expect(document.getElementById(initialFilterId)).toBe(initialFilterNode);
+        expect(initialFilterNode.getAttribute('filterUnits')).toBe('userSpaceOnUse');
+        expect(regionA.getAttribute('data-apogee-glass-resizing')).toBeNull();
+        expect(regionA.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+        expect(
+          document.querySelectorAll(
+            '[data-apogee-glass-bevel-proxy], [data-apogee-glass-rim-proxy], [data-apogee-glass-spec-proxy]'
+          )
+        ).toHaveLength(0);
       }
 
       // ZERO full 12-collector scans and ZERO toDataURL PNG encodes across the entire sidebar drag!
@@ -4611,40 +4694,23 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       expect(collectUnlockSpy).not.toHaveBeenCalled();
       expect(toDataUrlSpy).not.toHaveBeenCalled();
 
-      // Region A proxy filter is objectBoundingBox during drag
-      const proxyMatch = regionA.style.backdropFilter.match(/url\(["']?#([^"')]+)["']?\)/);
-      expect(proxyMatch).not.toBeNull();
-      const proxyFilterEl = document.getElementById(proxyMatch![1]);
-      expect(proxyFilterEl?.getAttribute('filterUnits')).toBe('objectBoundingBox');
-
-      // Drag ends -> advance debounce (~110ms) + flush rAF -> settles cleanly back to full l-panel optics!
-      vi.advanceTimersByTime(160);
-      raf!.flushAll(20);
-      await flushMicrotasks();
-
-      expect(regionA.getAttribute('data-apogee-glass-resizing')).toBeNull();
-      const settledMatch = regionA.style.backdropFilter.match(/url\(["']?#([^"')]+)["']?\)/);
-      expect(settledMatch).not.toBeNull();
-      const settledFilterEl = document.getElementById(settledMatch![1]);
-      expect(settledFilterEl).not.toBeNull();
-      expect(settledFilterEl!.getAttribute('filterUnits')).toBe('userSpaceOnUse');
+      // Full Soft Glass clipPath tracks immediately with 0ms lag
       expect(regionA.style.clipPath).toContain('216');
-      expect(raf!.pendingCount()).toBe(0);
 
-      // Sidebar animated transition: RO enters live-resize proxy, then transitionend settles immediately to full optics
+      // Sidebar animated transition + transitionend keeps full parametric optics with 0 encodes & sameFilterId
       mockRect(leftPane, { top: 0, left: 0, width: 260, height: 1002 });
       mockRect(dom.sidebarNav, { top: 0, left: 0, width: 260, height: 1002 });
       mockRect(dom.sheet, { top: 0, left: 261, width: 1650, height: 1002 });
       mockRect(dom.header, { top: 0, left: 261, width: 1650, height: 46 });
       ro.trigger(leftPane, 260, 1002);
       raf!.flushNext();
-      expect(regionA.getAttribute('data-apogee-glass-resizing')).toBe('1');
-
       leftPane.dispatchEvent(new Event('transitionend', { bubbles: true }));
-      vi.advanceTimersByTime(160);
       raf!.flushAll(20);
       await flushMicrotasks();
-      expect(regionA.getAttribute('data-apogee-glass-resizing')).toBeNull();
+
+      expect(toDataUrlSpy).not.toHaveBeenCalled();
+      expect(regionAHandle!.getDiagnostics().parametricActive).toBe(true);
+      expect(regionAHandle!.getDiagnostics().filterId).toBe(initialFilterId);
       expect(regionA.style.clipPath).toContain('261');
       expect(raf!.pendingCount()).toBe(0);
     } finally {
@@ -4654,14 +4720,14 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     }
   });
 
-  it('30. attaches SmoothHeight strictly to composer (composer-flex), menu/popover/overview (overflow-clip), excludes user-bubble & Region A, and coordinates liveResizeProxyActive across animation & settle', async () => {
+  it('30. attaches SmoothHeight strictly to composer (composer-flex), menu/popover/overview (overflow-clip), excludes user-bubble & Region A, and keeps full parametric Soft Glass active throughout animation & settle', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const ro = installScopedResizeObserver();
     const waapi = installThemeWaapiMock();
     const svgCanvasMock = installSvgCanvas2DMock();
     try {
       const dom = mountAntigravityWorkbenchDom();
-      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 960, height: 80 });
+      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 960, height: 132 });
       mockLayoutAndRect(dom.bubble, { top: 180, left: 520, width: 720, height: 64 });
 
       const portal = document.createElement('div');
@@ -4678,7 +4744,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       popover.setAttribute('data-popover-popup', '');
       popover.className = 'agy-overlay surface-glass';
       popover.style.borderRadius = '8px';
-      mockLayoutAndRect(popover, { top: 500, left: 900, width: 280, height: 160 });
+      mockLayoutAndRect(popover, { top: 500, left: 900, width: 280, height: 180 });
 
       portal.append(menu, popover);
 
@@ -4692,11 +4758,23 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       const overviewCard = document.createElement('div');
       overviewCard.setAttribute('data-testid', 'overview-panel-overview-card');
       overviewCard.style.borderRadius = '16px';
-      mockLayoutAndRect(overviewCard, { top: 70, left: 1580, width: 300, height: 120 });
+      mockLayoutAndRect(overviewCard, { top: 70, left: 1580, width: 300, height: 190 });
       overviewPanel.appendChild(overviewCard);
       overviewHost.appendChild(overviewPanel);
       dom.mainBody.appendChild(overviewHost);
       document.body.appendChild(portal);
+
+      const handlesByPlate = new WeakMap<HTMLElement, SurfaceHandle>();
+      const origAttachSurface = SoftGlassEngine.prototype.attachSurface;
+      vi.spyOn(SoftGlassEngine.prototype, 'attachSurface').mockImplementation(function (
+        this: SoftGlassEngine,
+        el,
+        opts
+      ) {
+        const handle = origAttachSurface.call(this, el, opts);
+        handlesByPlate.set(el, handle);
+        return handle;
+      });
 
       const cfg = makeDefaultConfig({
         theme: { motion: 'precision' },
@@ -4718,13 +4796,16 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         nextHeight: number,
         label: string
       ) => {
-        const plate = el.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+        const plate = el.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
         expect(plate, `${label}: leaf-plate`).not.toBeNull();
-        expect(plate!.getAttribute('data-apogee-glass-resizing'), `${label}: initially not resizing`).toBeNull();
+        const handle = handlesByPlate.get(plate)!;
+        expect(handle, `${label}: captured SurfaceHandle`).toBeDefined();
+        expect(handle.getDiagnostics().parametricActive, `${label}: initially parametric`).toBe(true);
 
         const beforeCalls = waapi.calls.length;
         const rect = el.getBoundingClientRect();
         mockLayoutAndRect(el, { top: rect.top, left: rect.left, width, height: nextHeight });
+        mockLayoutAndRect(plate, { top: rect.top, left: rect.left, width, height: nextHeight });
         ro.trigger(el, width, nextHeight);
 
         expect(waapi.calls.length, `${label}: WAAPI started`).toBe(beforeCalls + 1);
@@ -4734,22 +4815,29 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         if (expectedMode === 'overflow-clip') {
           expect(el.style.getPropertyValue('overflow'), `${label}: overflow clip`).toBe('clip');
         }
-        // Coordinates liveResizeProxyActive on its Soft Glass leaf-plate while animating!
-        expect(plate!.getAttribute('data-apogee-glass-resizing'), `${label}: plate live-resize proxy`).toBe('1');
 
-        // Settle WAAPI animation -> attributes cleared, then plate upgrades back to full optics
+        // Full parametric Soft Glass stays active throughout WAAPI animation with ZERO legacy proxy markers!
+        expect(handle.getDiagnostics().parametricActive, `${label}: parametric during glide`).toBe(true);
+        expect(plate.getAttribute('data-apogee-glass-resizing'), `${label}: no resizing attr`).toBeNull();
+        expect(
+          el.querySelector(
+            '[data-apogee-glass-bevel-proxy], [data-apogee-glass-rim-proxy], [data-apogee-glass-spec-proxy]'
+          ),
+          `${label}: zero proxy siblings`
+        ).toBeNull();
+
+        // Settle WAAPI animation -> attributes cleared, settled geometry synced cleanly on full parametric filter
         waapi.calls[beforeCalls].triggerFinish();
+        raf!.flushAll(20);
         expect(el.getAttribute('data-apogee-smooth-height'), `${label}: cleared attr`).toBeNull();
         expect(el.style.height, `${label}: zero inline height residue`).toBe('');
-
-        vi.advanceTimersByTime(160);
-        raf!.flushAll(20);
-        expect(plate!.getAttribute('data-apogee-glass-resizing'), `${label}: plate settled`).toBeNull();
+        expect(handle.getDiagnostics().parametricActive, `${label}: parametric after settle`).toBe(true);
+        expect(handle.getDiagnostics().height, `${label}: settled height synced`).toBe(nextHeight);
         assertHasSvgBackdropFilter(plate, `${label}-settled`);
       };
 
       // Opted-in roles: composer, menu, popover, overview (single)
-      assertSmoothHeightRole(dom.composerCard, 'composer-flex', 960, 140, 'composer');
+      assertSmoothHeightRole(dom.composerCard, 'composer-flex', 960, 156, 'composer');
       assertSmoothHeightRole(menu, 'overflow-clip', 320, 290, 'menu');
       expect(menu.style.overflow).toBe('auto');
       assertSmoothHeightRole(popover, 'overflow-clip', 280, 230, 'popover');
@@ -4759,7 +4847,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       overviewPanel.setAttribute('data-layout', 'cards');
       await flushMicrotasks();
       raf!.flushAll(20);
-      assertSmoothHeightRole(overviewCard, 'overflow-clip', 300, 190, 'overview-card');
+      assertSmoothHeightRole(overviewCard, 'overflow-clip', 300, 250, 'overview-card');
 
       const callsAfterOptedIn = waapi.calls.length;
       // Outer overviewHost (no longer a glass surface in cards mode) MUST NOT trigger SmoothHeight
@@ -4946,6 +5034,14 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
     const glByCanvas = new WeakMap<HTMLCanvasElement, WebGL2RenderingContext>();
     const ctx2dByCanvas = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+    const draws: Array<{
+      canvas: HTMLCanvasElement;
+      renderRole: number;
+      quadRect: [number, number, number, number];
+      quadPad: number;
+      lightPos: [number, number] | null;
+      scissor: [number, number, number, number] | null;
+    }> = [];
     let encodeCount = 0;
     let getImageDataCalls = 0;
 
@@ -4958,6 +5054,13 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         if (ctx2dByCanvas.has(canvas)) return null;
         const existing = glByCanvas.get(canvas);
         if (existing) return existing;
+        let currentRenderRole = 0;
+        let currentQuadRect: [number, number, number, number] = [0, 0, 0, 0];
+        let currentQuadPad = 0;
+        let currentLightPos: [number, number] | null = null;
+        let currentScissor: [number, number, number, number] | null = null;
+        let nextUniformId = 1;
+        const uniformNames = new Map<object, string>();
         const gl = {
           canvas,
           VERTEX_SHADER: 0x8b31,
@@ -5015,24 +5118,47 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
           deleteTexture: vi.fn(),
           pixelStorei: vi.fn(),
           activeTexture: vi.fn(),
-          getUniformLocation: vi.fn(() => ({} as WebGLUniformLocation)),
+          getUniformLocation: vi.fn((_prog: WebGLProgram, name: string) => {
+            const tok = { id: nextUniformId++, name };
+            uniformNames.set(tok, name);
+            return tok as unknown as WebGLUniformLocation;
+          }),
           useProgram: vi.fn(),
           enable: vi.fn(),
           disable: vi.fn(),
           viewport: vi.fn(),
-          scissor: vi.fn(),
+          scissor: vi.fn((x: number, y: number, w: number, h: number) => {
+            currentScissor = [x, y, w, h];
+          }),
           clearColor: vi.fn(),
           clear: vi.fn(),
           blendFunc: vi.fn(),
           blendFuncSeparate: vi.fn(),
           getParameter: vi.fn((p: number) => (p === 0x0d33 ? 4096 : 16)),
-          uniform1i: vi.fn(),
-          uniform1f: vi.fn(),
-          uniform2f: vi.fn(),
-          uniform4f: vi.fn(),
+          uniform1i: vi.fn((loc: WebGLUniformLocation | null, val: number) => {
+            if (loc && uniformNames.get(loc) === 'uRenderRole') currentRenderRole = val;
+          }),
+          uniform1f: vi.fn((loc: WebGLUniformLocation | null, val: number) => {
+            if (loc && uniformNames.get(loc) === 'uQuadPad') currentQuadPad = val;
+          }),
+          uniform2f: vi.fn((loc: WebGLUniformLocation | null, x: number, y: number) => {
+            if (loc && uniformNames.get(loc) === 'uLightPos') currentLightPos = [x, y];
+          }),
+          uniform4f: vi.fn((loc: WebGLUniformLocation | null, x: number, y: number, z: number, w: number) => {
+            if (loc && uniformNames.get(loc) === 'uQuadRect') currentQuadRect = [x, y, z, w];
+          }),
           uniform4fv: vi.fn(),
           uniform1fv: vi.fn(),
-          drawArrays: vi.fn(),
+          drawArrays: vi.fn(() => {
+            draws.push({
+              canvas,
+              renderRole: currentRenderRole,
+              quadRect: [...currentQuadRect],
+              quadPad: currentQuadPad,
+              lightPos: currentLightPos ? [...currentLightPos] : null,
+              scissor: currentScissor ? [...currentScissor] : null,
+            });
+          }),
           getExtension: vi.fn(() => ({ loseContext: vi.fn() })),
         } as unknown as WebGL2RenderingContext;
         glByCanvas.set(canvas, gl);
@@ -5079,6 +5205,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     }) as unknown as typeof HTMLCanvasElement.prototype.toDataURL;
 
     return {
+      draws,
       getEncodeCount: () => encodeCount,
       getImageDataCalls: () => getImageDataCalls,
       restore() {
@@ -5088,7 +5215,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     };
   }
 
-  it('32. SmoothHeight live 9-slice rim continuity & instant settle (0ms + 1 rAF): mounts rim/spec proxies strictly before local-underlay canvas & host content with 0 PNG encodes during glide, and restores full optics immediately on WAAPI finish', async () => {
+  it('32. SmoothHeight runs full parametric Soft Glass throughout WAAPI animation & settle across Composer, Menu, Popover & Overview (single/cards) with 0 PNG encodes, 0 proxy siblings, plate->localCanvas->content DOM order, and clean finish/abort', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const ro = installScopedResizeObserver();
     const waapi = installThemeWaapiMock();
@@ -5098,7 +5225,8 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       const composerContent = document.createElement('textarea');
       composerContent.className = 'composer-input';
       dom.composerCard.appendChild(composerContent);
-      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 960, height: 80 });
+      // Within-bucket height (132 -> 156 -> 144 -> 156) proves 0 PNG encodes & sameFilterId throughout glide
+      mockLayoutAndRect(dom.composerCard, { top: 820, left: 480, width: 960, height: 132 });
       mockLayoutAndRect(dom.bubble, { top: 180, left: 520, width: 720, height: 64 });
 
       const portal = document.createElement('div');
@@ -5112,7 +5240,18 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       menuContent.className = 'menu-content';
       menu.appendChild(menuContent);
       mockLayoutAndRect(menu, { top: 420, left: 450, width: 320, height: 220 });
-      portal.appendChild(menu);
+
+      const popover = document.createElement('div');
+      popover.setAttribute('data-popover-popup', '');
+      popover.className = 'agy-overlay surface-glass';
+      popover.style.borderRadius = '10px';
+      popover.style.overflow = 'auto';
+      const popoverContent = document.createElement('div');
+      popoverContent.className = 'popover-content';
+      popover.appendChild(popoverContent);
+      mockLayoutAndRect(popover, { top: 460, left: 860, width: 280, height: 180 });
+
+      portal.append(menu, popover);
 
       const overviewHost = document.createElement('div');
       overviewHost.setAttribute('data-testid', 'overview-panel-host-sibling');
@@ -5121,9 +5260,29 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       const overviewPanel = document.createElement('div');
       overviewPanel.setAttribute('data-testid', 'overview-panel');
       overviewPanel.setAttribute('data-layout', 'single');
+      const overviewCard = document.createElement('div');
+      overviewCard.setAttribute('data-testid', 'overview-panel-overview-card');
+      overviewCard.style.borderRadius = '16px';
+      const overviewCardContent = document.createElement('div');
+      overviewCardContent.className = 'overview-card-content';
+      overviewCard.appendChild(overviewCardContent);
+      mockLayoutAndRect(overviewCard, { top: 72, left: 1581, width: 300, height: 190 });
+      overviewPanel.appendChild(overviewCard);
       overviewHost.appendChild(overviewPanel);
       dom.mainBody.appendChild(overviewHost);
       document.body.appendChild(portal);
+
+      const handlesByPlate = new WeakMap<HTMLElement, SurfaceHandle>();
+      const origAttachSurface = SoftGlassEngine.prototype.attachSurface;
+      vi.spyOn(SoftGlassEngine.prototype, 'attachSurface').mockImplementation(function (
+        this: SoftGlassEngine,
+        el,
+        opts
+      ) {
+        const handle = origAttachSurface.call(this, el, opts);
+        handlesByPlate.set(el, handle);
+        return handle;
+      });
 
       const cfg = makeDefaultConfig({
         theme: { motion: 'precision' },
@@ -5144,6 +5303,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
           container: HTMLElement;
           content: HTMLElement;
           width: number;
+          midHeight: number;
           nextHeight: number;
           cursor: [number, number];
         }> = [
@@ -5152,22 +5312,34 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
             container: dom.composerCard,
             content: composerContent,
             width: 960,
-            nextHeight: 148,
-            cursor: [640, 900],
+            midHeight: 144,
+            nextHeight: 156,
+            cursor: [640, 860],
           },
           {
             label: 'menu',
             container: menu,
             content: menuContent,
             width: 320,
+            midHeight: 260,
             nextHeight: 296,
             cursor: [540, 500],
+          },
+          {
+            label: 'popover',
+            container: popover,
+            content: popoverContent,
+            width: 280,
+            midHeight: 214,
+            nextHeight: 248,
+            cursor: [940, 520],
           },
           {
             label: 'overview-single',
             container: overviewHost,
             content: overviewPanel,
             width: 320,
+            midHeight: 355,
             nextHeight: 410,
             cursor: [1650, 180],
           },
@@ -5176,107 +5348,113 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         for (const c of cases) {
           const plate = c.container.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
           expect(plate, `${c.label}: plate`).not.toBeNull();
-          mockLayoutAndRect(plate, c.container.getBoundingClientRect());
+          const handle = handlesByPlate.get(plate)!;
+          expect(handle, `${c.label}: SurfaceHandle`).toBeDefined();
+          expect(handle.getDiagnostics().parametricActive, `${c.label}: parametric at rest`).toBe(true);
+          const origFilterId = handle.getDiagnostics().filterId;
+          const origFilterNode = document.getElementById(origFilterId)!;
+          expect(origFilterNode.getAttribute('filterUnits')).toBe('userSpaceOnUse');
 
-          // Ensure local-underlay point-light canvas is mounted & lit prior to glide
+          mockLayoutAndRect(plate, c.container.getBoundingClientRect());
           engine.setPointLightCursor(c.cursor[0], c.cursor[1], true, true);
           const localCanvas = c.container.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
           expect(localCanvas, `${c.label}: local-underlay canvas`).not.toBeNull();
-          expect(plate.nextElementSibling, `${c.label}: at-rest canvas right after plate`).toBe(localCanvas);
+          expect(localCanvas.previousSibling, `${c.label}: at-rest canvas directly after plate`).toBe(plate);
 
           const encodesBefore = gfx.getEncodeCount();
           const callIdx = waapi.calls.length;
           const rect = c.container.getBoundingClientRect();
-          mockLayoutAndRect(c.container, {
-            top: rect.top,
-            left: rect.left,
-            width: c.width,
-            height: c.nextHeight,
-          });
-          mockLayoutAndRect(plate, {
-            top: rect.top,
-            left: rect.left,
-            width: c.width,
-            height: c.nextHeight,
-          });
+          mockLayoutAndRect(c.container, { top: rect.top, left: rect.left, width: c.width, height: c.nextHeight });
+          mockLayoutAndRect(plate, { top: rect.top, left: rect.left, width: c.width, height: c.midHeight });
           ro.trigger(c.container, c.width, c.nextHeight);
 
           expect(waapi.calls.length, `${c.label}: WAAPI started`).toBe(callIdx + 1);
-          expect(plate.getAttribute('data-apogee-glass-resizing'), `${c.label}: resizing attr`).toBe('1');
-          expect(
-            plate.getAttribute('data-apogee-glass-rim-proxy-active'),
-            `${c.label}: rim-proxy-active attr`
-          ).toBe('1');
 
-          const rimProxy = c.container.querySelector<HTMLElement>(':scope > [data-apogee-glass-rim-proxy="1"]');
-          const specProxy = c.container.querySelector<HTMLElement>(':scope > [data-apogee-glass-spec-proxy="1"]');
-          expect(rimProxy, `${c.label}: rim proxy mounted`).not.toBeNull();
-          expect(specProxy, `${c.label}: spec proxy mounted`).not.toBeNull();
-          expect(rimProxy!.getAttribute('data-apogee-owned')).toBe('1');
-          expect(specProxy!.getAttribute('data-apogee-owned')).toBe('1');
-
-          // Mid-glide cursor move & RO tick: 0 PNG encodes and strict sibling order preserved!
-          ro.trigger(plate, c.width, c.nextHeight - 12);
+          // Mid-glide plate RO tick + cursor move: 0 PNG encodes, full parametric filter mutated in-place,
+          // 0 legacy proxy elements, exact DOM order plate -> .sg-point-light-local -> content!
+          ro.trigger(plate, c.width, c.midHeight);
           engine.setPointLightCursor(c.cursor[0] + 10, c.cursor[1] + 8, true, true);
           raf!.flushNext();
 
-          expect(gfx.getEncodeCount(), `${c.label}: 0 PNG encodes during SmoothHeight glide`).toBe(encodesBefore);
-          const kids = Array.from(c.container.children);
-          const idxPlate = kids.indexOf(plate);
-          const idxRim = kids.indexOf(rimProxy!);
-          const idxSpec = kids.indexOf(specProxy!);
-          const idxCanvas = kids.indexOf(localCanvas);
-          const idxContent = kids.indexOf(c.content);
-          expect(idxPlate, `${c.label}: plate first`).toBe(0);
-          expect(idxRim, `${c.label}: rim after plate`).toBeGreaterThan(idxPlate);
-          expect(idxSpec, `${c.label}: spec after plate`).toBeGreaterThan(idxPlate);
-          expect(idxCanvas, `${c.label}: local canvas strictly after rim proxy`).toBeGreaterThan(idxRim);
-          expect(idxCanvas, `${c.label}: local canvas strictly after spec proxy`).toBeGreaterThan(idxSpec);
-          expect(idxContent, `${c.label}: host content strictly after local canvas`).toBeGreaterThan(idxCanvas);
+          expect(gfx.getEncodeCount(), `${c.label}: 0 PNG encodes during height glide`).toBe(encodesBefore);
+          expect(handle.getDiagnostics().parametricActive, `${c.label}: parametric active mid-glide`).toBe(true);
+          expect(handle.getDiagnostics().filterId, `${c.label}: identical filterId mid-glide`).toBe(origFilterId);
+          expect(document.getElementById(origFilterId)).toBe(origFilterNode);
+          expect(origFilterNode.getAttribute('filterUnits')).toBe('userSpaceOnUse');
+          expect(plate.getAttribute('data-apogee-glass-resizing')).toBeNull();
+          expect(plate.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+          expect(
+            c.container.querySelector(
+              '[data-apogee-glass-bevel-proxy], [data-apogee-glass-rim-proxy], [data-apogee-glass-spec-proxy]'
+            ),
+            `${c.label}: 0 proxy sibling elements`
+          ).toBeNull();
 
-          // Finish WAAPI animation -> 0ms timer advance + 1 rAF flush (NO 110ms wait!) immediately upgrades!
+          const kids = Array.from(c.container.children);
+          expect(kids.indexOf(plate), `${c.label}: plate first`).toBe(0);
+          expect(localCanvas.previousSibling, `${c.label}: localCanvas directly after plate`).toBe(plate);
+          expect(kids.indexOf(c.content), `${c.label}: content strictly after localCanvas`).toBeGreaterThan(
+            kids.indexOf(localCanvas)
+          );
+
+          // Finish WAAPI animation -> 0 PNG encodes on settle, settled geometry synced cleanly
+          mockLayoutAndRect(plate, { top: rect.top, left: rect.left, width: c.width, height: c.nextHeight });
           waapi.calls[callIdx].triggerFinish();
           raf!.flushNext();
 
-          expect(c.container.getAttribute('data-apogee-smooth-height'), `${c.label}: smooth-height cleared`).toBeNull();
-          expect(c.container.style.height, `${c.label}: zero height residue`).toBe('');
-          expect(plate.getAttribute('data-apogee-glass-resizing'), `${c.label}: resizing cleared at 0ms + 1 rAF`).toBeNull();
-          expect(
-            plate.getAttribute('data-apogee-glass-rim-proxy-active'),
-            `${c.label}: rim-proxy-active cleared at 0ms + 1 rAF`
-          ).toBeNull();
-          expect(
-            c.container.querySelector('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]'),
-            `${c.label}: proxies removed`
-          ).toBeNull();
-
-          assertHasSvgBackdropFilter(plate, `${c.label}-instant-settled`);
-          const settledFilterId = plate.style.backdropFilter.match(/url\(["']?#([^"')]+)["']?\)/)![1];
-          expect(
-            document.getElementById(settledFilterId)?.getAttribute('filterUnits'),
-            `${c.label}: full userSpaceOnUse filter restored`
-          ).toBe('userSpaceOnUse');
-          expect(plate.nextElementSibling, `${c.label}: local canvas re-anchored directly after plate`).toBe(localCanvas);
+          expect(gfx.getEncodeCount(), `${c.label}: 0 PNG encodes on settle`).toBe(encodesBefore);
+          expect(c.container.getAttribute('data-apogee-smooth-height')).toBeNull();
+          expect(c.container.style.height).toBe('');
+          expect(handle.getDiagnostics().parametricActive).toBe(true);
+          expect(handle.getDiagnostics().filterId).toBe(origFilterId);
+          expect(handle.getDiagnostics().height).toBe(c.nextHeight);
+          assertHasSvgBackdropFilter(plate, `${c.label}-settled`);
+          expect(localCanvas.previousSibling).toBe(plate);
         }
 
-        // Mid-glide abort (when composer is actively animating with rim/spec proxies mounted) leaves 0 residue!
+        // Switch Overview to `cards` layout -> inner card runs full parametric SmoothHeight with 0 encodes & 0 proxies
+        overviewPanel.setAttribute('data-layout', 'cards');
+        await flushMicrotasks();
+        raf!.flushAll(20);
+        const cardPlate = overviewCard.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+        const cardHandle = handlesByPlate.get(cardPlate)!;
+        expect(cardPlate, 'overview-card: leaf-plate').not.toBeNull();
+        expect(cardHandle.getDiagnostics().parametricActive).toBe(true);
+        expect(overviewHost.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+        const cardOrigId = cardHandle.getDiagnostics().filterId;
+        mockLayoutAndRect(cardPlate, overviewCard.getBoundingClientRect());
+        engine.setPointLightCursor(1650, 120, true, true);
+        const cardCanvas = overviewCard.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+        expect(cardCanvas, 'overview-card: local-underlay canvas').not.toBeNull();
+
+        const cardEncodesBefore = gfx.getEncodeCount();
+        const cardCallIdx = waapi.calls.length;
+        mockLayoutAndRect(overviewCard, { top: 72, left: 1581, width: 300, height: 250 });
+        mockLayoutAndRect(cardPlate, { top: 72, left: 1581, width: 300, height: 220 });
+        ro.trigger(overviewCard, 300, 250);
+        ro.trigger(cardPlate, 300, 220);
+        raf!.flushNext();
+
+        expect(waapi.calls.length).toBe(cardCallIdx + 1);
+        expect(gfx.getEncodeCount()).toBe(cardEncodesBefore);
+        expect(cardHandle.getDiagnostics().parametricActive).toBe(true);
+        expect(cardHandle.getDiagnostics().filterId).toBe(cardOrigId);
+        expect(Array.from(overviewCard.children)).toEqual([cardPlate, cardCanvas, overviewCardContent]);
+
+        mockLayoutAndRect(cardPlate, { top: 72, left: 1581, width: 300, height: 250 });
+        waapi.calls[cardCallIdx].triggerFinish();
+        raf!.flushNext();
+        expect(gfx.getEncodeCount()).toBe(cardEncodesBefore);
+        expect(cardHandle.getDiagnostics().height).toBe(250);
+        expect(Array.from(overviewCard.children)).toEqual([cardPlate, cardCanvas, overviewCardContent]);
+
+        // Mid-glide plugin abort leaves 0 residue
         const composerPlate = dom.composerCard.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
         const compRect = dom.composerCard.getBoundingClientRect();
-        mockLayoutAndRect(dom.composerCard, {
-          top: compRect.top,
-          left: compRect.left,
-          width: 960,
-          height: 220,
-        });
-        mockLayoutAndRect(composerPlate, {
-          top: compRect.top,
-          left: compRect.left,
-          width: 960,
-          height: 220,
-        });
-        ro.trigger(dom.composerCard, 960, 220);
-        expect(composerPlate.getAttribute('data-apogee-glass-rim-proxy-active')).toBe('1');
-        expect(dom.composerCard.querySelector('[data-apogee-glass-rim-proxy="1"]')).not.toBeNull();
+        mockLayoutAndRect(dom.composerCard, { top: compRect.top, left: compRect.left, width: 960, height: 170 });
+        mockLayoutAndRect(composerPlate, { top: compRect.top, left: compRect.left, width: 960, height: 162 });
+        ro.trigger(dom.composerCard, 960, 170);
+        expect(dom.composerCard.getAttribute('data-apogee-smooth-height')).toBe('1');
       } finally {
         releaseSharedSoftGlassEngine(document);
       }
@@ -5285,9 +5463,13 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       expect(gfx.getImageDataCalls()).toBe(0);
 
       ac.abort();
-      expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
-      expect(document.querySelectorAll('[data-apogee-glass-rim-proxy-active]')).toHaveLength(0);
+      expect(
+        document.querySelectorAll(
+          '[data-apogee-glass-bevel-proxy], [data-apogee-glass-rim-proxy], [data-apogee-glass-spec-proxy], [data-apogee-glass-resizing], [data-apogee-glass-rim-proxy-active]'
+        )
+      ).toHaveLength(0);
       expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(dom.composerCard.getAttribute('data-apogee-smooth-height')).toBeNull();
     } finally {
       gfx.restore();
       waapi.restore();
@@ -5296,7 +5478,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     }
   });
 
-  it('33. Region A l-panel mounts live inner-seam ribbon strictly before sg-point-light-root-overlay & #root with 0 PNG encodes during sidebar-split slide, and upgrades immediately on transitionend (0ms + 1 rAF) even when final frame matches last measured frame', async () => {
+  it('33. Region A l-panel mutates parametric <filter> in-place with 0 PNG encodes & identical filterId across sidebar-split slide, anchors root-underlay directly after regionA, transitions cleanly to rect-single-edge topbar on collapse & back on reopen, and leaves 0 residue on abort', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const ro = installScopedResizeObserver();
     const gfx = installSvgAndWebGL2Mock();
@@ -5318,6 +5500,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       rootEl.appendChild(dom.shell);
       document.body.appendChild(rootEl);
 
+      let regionAHandle: SurfaceHandle | null = null;
       const origAttachSurface = SoftGlassEngine.prototype.attachSurface;
       vi.spyOn(SoftGlassEngine.prototype, 'attachSurface').mockImplementation(function (
         this: SoftGlassEngine,
@@ -5344,7 +5527,11 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
             },
           });
         }
-        return origAttachSurface.call(this, el, opts);
+        const handle = origAttachSurface.call(this, el, opts);
+        if (el.id === REGION_A_GLASS_ID) {
+          regionAHandle = handle;
+        }
+        return handle;
       });
 
       const cfg = makeDefaultConfig({
@@ -5364,6 +5551,12 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       const regionA = document.getElementById(REGION_A_GLASS_ID)!;
       expect(stage).not.toBeNull();
       expect(regionA).not.toBeNull();
+      expect(regionAHandle).not.toBeNull();
+      expect(regionAHandle!.getDiagnostics().parametricActive).toBe(true);
+      const lPanelFilterId = regionAHandle!.getDiagnostics().filterId;
+      const lPanelFilterNode = document.getElementById(lPanelFilterId)!;
+      expect(lPanelFilterNode).not.toBeNull();
+      expect(lPanelFilterNode.getAttribute('filterUnits')).toBe('userSpaceOnUse');
 
       const engine = getSharedSoftGlassEngine(document);
       try {
@@ -5371,15 +5564,14 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         const rootOverlay = document.querySelector<HTMLCanvasElement>('.sg-point-light-root-overlay')!;
         expect(rootOverlay).not.toBeNull();
         expect(stage.nextElementSibling).toBe(regionA);
-        expect(regionA.nextElementSibling).toBe(rootOverlay);
+        expect(rootOverlay.previousSibling).toBe(regionA);
         expect(rootOverlay.nextElementSibling).toBe(rootEl);
-        expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
 
         const encodesBeforeSlide = gfx.getEncodeCount();
         const seenClips: string[] = [];
 
-        // Slide sidebar across 3 frames -> 0 PNG encodes, ribbon mounted strictly before rootOverlay & #root!
-        for (const nextSidebarW of [280, 240, 200]) {
+        // Continuous armWidth slide -> 0 PNG encodes, exact sameFilterId, direct anchoring, 0 proxy siblings!
+        for (const nextSidebarW of [280, 240, 200, 140, 80]) {
           const sheetLeft = nextSidebarW + 1;
           const sheetW = 1911 - sheetLeft;
           mockRect(leftPane, { top: 0, left: 0, width: nextSidebarW, height: 1002 });
@@ -5392,110 +5584,829 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
           raf!.flushNext();
           engine.setPointLightCursor(sheetLeft, 46, true, true);
 
-          expect(gfx.getEncodeCount()).toBe(encodesBeforeSlide);
-          expect(regionA.getAttribute('data-apogee-glass-resizing')).toBe('1');
-          expect(regionA.getAttribute('data-apogee-glass-rim-proxy-active')).toBe('1');
-
-          const bodyKids = Array.from(document.body.children);
-          const stageIdx = bodyKids.indexOf(stage);
-          const regIdx = bodyKids.indexOf(regionA);
-          const rootOverlayIdx = bodyKids.indexOf(rootOverlay);
-          const rootIdx = bodyKids.indexOf(rootEl);
-          const rimProxies = document.querySelectorAll<HTMLElement>('[data-apogee-glass-rim-proxy="1"]');
-          const specProxies = document.querySelectorAll<HTMLElement>('[data-apogee-glass-spec-proxy="1"]');
-          expect(rimProxies).toHaveLength(1);
-          expect(specProxies).toHaveLength(1);
-
-          const rimProxy = rimProxies[0];
-          const specProxy = specProxies[0];
-          const rimIdx = bodyKids.indexOf(rimProxy);
-          const specIdx = bodyKids.indexOf(specProxy);
-
-          expect(stageIdx).toBeLessThan(regIdx);
-          expect(rimIdx).toBeGreaterThan(regIdx);
-          expect(specIdx).toBeGreaterThan(regIdx);
-          expect(rootOverlayIdx).toBeGreaterThan(rimIdx);
-          expect(rootOverlayIdx).toBeGreaterThan(specIdx);
-          expect(rootIdx).toBeGreaterThan(rootOverlayIdx);
-          expect(rimProxy.getAttribute('data-apogee-owned')).toBe('1');
-          expect(specProxy.getAttribute('data-apogee-owned')).toBe('1');
-          expect(rimProxy.style.clipPath).toMatch(/^path\("M [\s\S]+Z"\)$/);
-          seenClips.push(rimProxy.style.clipPath);
+          expect(gfx.getEncodeCount(), `armW=${nextSidebarW}: 0 PNG encodes`).toBe(encodesBeforeSlide);
+          expect(regionAHandle!.getDiagnostics().parametricActive).toBe(true);
+          expect(regionAHandle!.getDiagnostics().filterId).toBe(lPanelFilterId);
+          expect(document.getElementById(lPanelFilterId)).toBe(lPanelFilterNode);
+          expect(regionA.getAttribute('data-apogee-glass-resizing')).toBeNull();
+          expect(regionA.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
+          expect(
+            document.querySelectorAll(
+              '[data-apogee-glass-bevel-proxy], [data-apogee-glass-rim-proxy], [data-apogee-glass-spec-proxy]'
+            )
+          ).toHaveLength(0);
+          expect(stage.nextElementSibling).toBe(regionA);
+          expect(rootOverlay.previousSibling).toBe(regionA);
+          expect(rootOverlay.nextElementSibling).toBe(rootEl);
+          seenClips.push(regionA.style.clipPath);
         }
+        expect(new Set(seenClips).size).toBe(5);
 
-        expect(new Set(seenClips).size).toBe(3);
+        // Collapse sidebar to 0 -> transitions cleanly to rect-single-edge topbar (parametricActive === true)
+        dom.sheet.setAttribute('data-sidebar-closed', '');
+        mockRect(leftPane, { top: 0, left: 0, width: 0, height: 1002 });
+        mockRect(dom.sidebarNav, { top: 0, left: 0, width: 0, height: 1002 });
+        mockRect(dom.sheet, { top: 0, left: 0, width: 1911, height: 1002 });
+        mockRect(dom.header, { top: 0, left: 0, width: 1911, height: 46 });
+        ro.trigger(leftPane, 0, 1002);
+        ro.trigger(dom.sheet, 1911, 1002);
+        raf!.flushAll(20);
 
-        // Dispatch transitionend WITHOUT changing rects (final frame === last measured 200px frame!)
-        // Must upgrade IMMEDIATELY on next rAF(s) at 0ms — NO 110ms wait!
-        // (rAF #1 runs DomEventHub read/write -> calls setLiveResizeActive(false, { immediateSettle: true });
-        //  rAF #2 executes the queued SvgGlassFilterEngine upgrade — 0ms timer advance!)
-        dispatchTransitionEnd(leftPane, 'width', true);
-        raf!.flushNext();
-        raf!.flushNext();
+        expect(regionA.style.height).toBe('46px');
+        expect(regionAHandle!.getDiagnostics().parametricActive).toBe(true);
+        expect(regionAHandle!.getDiagnostics().shapeKind).toBe('rect');
+        expect(rootOverlay.previousSibling).toBe(regionA);
 
-        expect(regionA.getAttribute('data-apogee-glass-resizing')).toBeNull();
-        expect(regionA.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
-        expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+        const encodesAfterCollapse = gfx.getEncodeCount();
 
-        const settledMatch = regionA.style.backdropFilter.match(/url\(["']?#([^"')]+)["']?\)/);
-        expect(settledMatch).not.toBeNull();
-        expect(document.getElementById(settledMatch![1])?.getAttribute('filterUnits')).toBe('userSpaceOnUse');
-        expect(stage.nextElementSibling).toBe(regionA);
-        expect(regionA.nextElementSibling).toBe(rootOverlay);
-        expect(rootOverlay.nextElementSibling).toBe(rootEl);
+        // Reopen sidebar -> restores l-panel-open with 0 new encodes!
+        dom.sheet.removeAttribute('data-sidebar-closed');
+        mockRect(leftPane, { top: 0, left: 0, width: 260, height: 1002 });
+        mockRect(dom.sidebarNav, { top: 0, left: 0, width: 260, height: 1002 });
+        mockRect(dom.sheet, { top: 0, left: 261, width: 1650, height: 1002 });
+        mockRect(dom.header, { top: 0, left: 261, width: 1650, height: 46 });
+        ro.trigger(leftPane, 260, 1002);
+        ro.trigger(dom.sheet, 1650, 1002);
+        raf!.flushAll(20);
 
-        // Also verify transitionend instant settle when final frame DIFFERS from last measured frame
-        // (e.g. sidebar settles at 230px right on transitionend without a prior RO tick at 230px):
-        mockRect(leftPane, { top: 0, left: 0, width: 250, height: 1002 });
-        mockRect(dom.sidebarNav, { top: 0, left: 0, width: 250, height: 1002 });
-        mockRect(dom.sheet, { top: 0, left: 251, width: 1660, height: 1002 });
-        mockRect(dom.header, { top: 0, left: 251, width: 1660, height: 46 });
-        ro.trigger(leftPane, 250, 1002);
-        raf!.flushNext();
-        expect(regionA.getAttribute('data-apogee-glass-resizing')).toBe('1');
-        expect(regionA.getAttribute('data-apogee-glass-rim-proxy-active')).toBe('1');
+        expect(regionA.style.height).toBe('1002px');
+        expect(regionAHandle!.getDiagnostics().parametricActive).toBe(true);
+        expect(regionAHandle!.getDiagnostics().shapeKind).toBe('l-panel');
+        expect(regionA.style.clipPath).toContain('261');
+        expect(gfx.getEncodeCount(), 'reopen l-panel-open hits cached packs with 0 encodes').toBe(encodesAfterCollapse);
+        expect(rootOverlay.previousSibling).toBe(regionA);
 
-        // Final settled geometry moves to 230px right as transitionend fires (0ms elapsed!)
-        mockRect(leftPane, { top: 0, left: 0, width: 230, height: 1002 });
-        mockRect(dom.sidebarNav, { top: 0, left: 0, width: 230, height: 1002 });
-        mockRect(dom.sheet, { top: 0, left: 231, width: 1680, height: 1002 });
-        mockRect(dom.header, { top: 0, left: 231, width: 1680, height: 46 });
-        dispatchTransitionEnd(leftPane, 'width', true);
-        raf!.flushNext();
-        raf!.flushNext();
-
-        expect(regionA.getAttribute('data-apogee-glass-resizing')).toBeNull();
-        expect(regionA.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
-        expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
-        expect(regionA.style.clipPath).toContain('231');
-
-        // Same-frame race: RO resize + transitionend dispatched BEFORE rAF flushes MUST still settle at 0ms!
-        mockRect(leftPane, { top: 0, left: 0, width: 210, height: 1002 });
-        mockRect(dom.sidebarNav, { top: 0, left: 0, width: 210, height: 1002 });
-        mockRect(dom.sheet, { top: 0, left: 211, width: 1700, height: 1002 });
-        mockRect(dom.header, { top: 0, left: 211, width: 1700, height: 46 });
-        ro.trigger(leftPane, 210, 1002);
-        dispatchTransitionEnd(leftPane, 'width', true);
-        raf!.flushNext();
-        raf!.flushNext();
-
-        expect(regionA.getAttribute('data-apogee-glass-resizing')).toBeNull();
-        expect(regionA.getAttribute('data-apogee-glass-rim-proxy-active')).toBeNull();
-        expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
-        expect(regionA.style.clipPath).toContain('211');
+        // Second collapse -> also 0 encodes!
+        dom.sheet.setAttribute('data-sidebar-closed', '');
+        mockRect(leftPane, { top: 0, left: 0, width: 0, height: 1002 });
+        mockRect(dom.sidebarNav, { top: 0, left: 0, width: 0, height: 1002 });
+        mockRect(dom.sheet, { top: 0, left: 0, width: 1911, height: 1002 });
+        mockRect(dom.header, { top: 0, left: 0, width: 1911, height: 46 });
+        ro.trigger(leftPane, 0, 1002);
+        raf!.flushAll(20);
+        expect(gfx.getEncodeCount(), 'second collapse to topbar hits cached packs with 0 encodes').toBe(
+          encodesAfterCollapse
+        );
       } finally {
         releaseSharedSoftGlassEngine(document);
       }
 
       themeAc.abort();
       wpAc.abort();
-      expect(document.querySelectorAll('[data-apogee-glass-rim-proxy="1"], [data-apogee-glass-spec-proxy="1"]')).toHaveLength(0);
+      expect(
+        document.querySelectorAll(
+          '[data-apogee-glass-bevel-proxy], [data-apogee-glass-rim-proxy], [data-apogee-glass-spec-proxy], [data-apogee-glass-resizing], [data-apogee-glass-rim-proxy-active]'
+        )
+      ).toHaveLength(0);
       expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('filter')).toHaveLength(0);
       expect(gfx.getImageDataCalls()).toBe(0);
     } finally {
       gfx.restore();
       ro.restore();
       vi.useRealTimers();
+    }
+  });
+
+  it('34. Prompt Composer end-to-end Frame-0 zero-teleport: same-batch RO [plate, composerCard] keeps 80px on grow (80->124px) & 124px on shrink (124->80px) even after rAF, glides synchronously before rAF, and stays single-bucket across 80<->102<->114px', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const ro = installScopedResizeObserver();
+    const waapi = installThemeWaapiMock();
+    const gfx = installSvgAndWebGL2Mock();
+    const getFilterBoxHeight = (filterEl: Element): number => {
+      const y = Number(filterEl.getAttribute('y') ?? 0);
+      const h = Number(filterEl.getAttribute('height') ?? 0);
+      return Math.round((h + 2 * y) * 100) / 100;
+    };
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 960, height: 80 });
+      mockLayoutAndRect(dom.bubble, { top: 180, left: 520, width: 720, height: 64 });
+
+      const handlesByPlate = new WeakMap<HTMLElement, SurfaceHandle>();
+      const origAttachSurface = SoftGlassEngine.prototype.attachSurface;
+      vi.spyOn(SoftGlassEngine.prototype, 'attachSurface').mockImplementation(function (
+        this: SoftGlassEngine,
+        el,
+        opts
+      ) {
+        if (el.getAttribute('data-apogee-glass-plate') === '1' && el.parentElement === dom.composerCard) {
+          mockLayoutAndRect(el, { top: 880, left: 480, width: 960, height: 80 });
+        }
+        const handle = origAttachSurface.call(this, el, opts);
+        handlesByPlate.set(el, handle);
+        return handle;
+      });
+
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      const plate = dom.composerCard.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+      expect(plate).not.toBeNull();
+      const handle = handlesByPlate.get(plate)!;
+      expect(handle).toBeDefined();
+      expect(handle.getDiagnostics().parametricActive).toBe(true);
+      expect(handle.getDiagnostics().height).toBe(80);
+      const id80 = handle.getDiagnostics().filterId;
+      const node80 = document.getElementById(id80)!;
+      expect(getFilterBoxHeight(node80)).toBe(80);
+
+      // 1. Grow jump 80 -> 124px with adversarial batch order [plate, composerCard]
+      const enc0 = gfx.getEncodeCount();
+      mockLayoutAndRect(dom.composerCard, { top: 836, left: 480, width: 960, height: 124 });
+      mockLayoutAndRect(plate, { top: 836, left: 480, width: 960, height: 124 });
+      ro.triggerBatch([
+        { el: plate, width: 960, height: 124 },
+        { el: dom.composerCard, width: 960, height: 124 },
+      ]);
+
+      expect(waapi.calls).toHaveLength(1);
+      expect(waapi.calls[0].keyframes).toEqual([{ height: '80px' }, { height: '124px' }]);
+      expect(gfx.getEncodeCount(), 'Frame-0 grow: 0 encodes').toBe(enc0);
+      expect(handle.getDiagnostics().filterId).toBe(id80);
+      expect(handle.getDiagnostics().height).toBe(80);
+      expect(getFilterBoxHeight(node80)).toBe(80);
+
+      // Post-rAF zero teleport
+      raf!.flushAll(20);
+      expect(gfx.getEncodeCount()).toBe(enc0);
+      expect(handle.getDiagnostics().filterId).toBe(id80);
+      expect(handle.getDiagnostics().height).toBe(80);
+      expect(getFilterBoxHeight(node80)).toBe(80);
+
+      // Synchronous animated frames before rAF: 94, 108, 114, 116, 124
+      for (const hPx of [94, 108, 114, 116, 124]) {
+        mockLayoutAndRect(dom.composerCard, { top: 960 - hPx, left: 480, width: 960, height: hPx });
+        mockLayoutAndRect(plate, { top: 960 - hPx, left: 480, width: 960, height: hPx });
+        ro.triggerBatch([
+          { el: plate, width: 960, height: hPx },
+          { el: dom.composerCard, width: 960, height: hPx },
+        ]);
+        expect(handle.getDiagnostics().height, `grow h=${hPx}: sync before rAF`).toBe(hPx);
+        expect(
+          getFilterBoxHeight(document.getElementById(handle.getDiagnostics().filterId)!),
+          `grow h=${hPx}: <filter> height sync before rAF`
+        ).toBe(hPx);
+        if (hPx <= 114) {
+          expect(handle.getDiagnostics().filterId, `grow h=${hPx}: stays in 80px 2-shell bucket`).toBe(id80);
+          expect(gfx.getEncodeCount(), `grow h=${hPx}: 0 encodes`).toBe(enc0);
+        }
+      }
+      waapi.calls[0].triggerFinish();
+      raf!.flushAll(20);
+
+      // 2. Shrink jump 124 -> 80px: Frame-0 keeps 124px (0 encodes, zero rAF teleport), glides synchronously with 0 encodes
+      const id124 = handle.getDiagnostics().filterId;
+      const node124 = document.getElementById(id124)!;
+      const encWarm = gfx.getEncodeCount();
+      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 960, height: 80 });
+      mockLayoutAndRect(plate, { top: 880, left: 480, width: 960, height: 80 });
+      ro.triggerBatch([
+        { el: plate, width: 960, height: 80 },
+        { el: dom.composerCard, width: 960, height: 80 },
+      ]);
+      expect(waapi.calls).toHaveLength(2);
+      expect(handle.getDiagnostics().height).toBe(124);
+      expect(handle.getDiagnostics().filterId).toBe(id124);
+      expect(getFilterBoxHeight(node124)).toBe(124);
+      expect(gfx.getEncodeCount()).toBe(encWarm);
+
+      raf!.flushAll(20);
+      expect(handle.getDiagnostics().height).toBe(124);
+      expect(getFilterBoxHeight(node124)).toBe(124);
+      expect(gfx.getEncodeCount()).toBe(encWarm);
+
+      for (const hPx of [110, 96, 84, 80]) {
+        mockLayoutAndRect(dom.composerCard, { top: 960 - hPx, left: 480, width: 960, height: hPx });
+        mockLayoutAndRect(plate, { top: 960 - hPx, left: 480, width: 960, height: hPx });
+        ro.triggerBatch([
+          { el: plate, width: 960, height: hPx },
+          { el: dom.composerCard, width: 960, height: hPx },
+        ]);
+        expect(handle.getDiagnostics().height, `shrink h=${hPx}: sync before rAF`).toBe(hPx);
+        expect(getFilterBoxHeight(document.getElementById(handle.getDiagnostics().filterId)!)).toBe(hPx);
+        expect(gfx.getEncodeCount(), `shrink h=${hPx}: 0 encodes on warm repeat`).toBe(encWarm);
+      }
+      waapi.calls[1].triggerFinish();
+      raf!.flushAll(20);
+
+      // 3. Single-line Composer 80 <-> 102 <-> 114 stays inside ONE single filterId with 0 encodes
+      const singleId = handle.getDiagnostics().filterId;
+      for (const [targetH, frames] of [
+        [102, [88, 96, 102]],
+        [114, [106, 110, 114]],
+        [80, [102, 90, 80]],
+      ] as const) {
+        const idx = waapi.calls.length;
+        const startH = handle.getDiagnostics().height;
+        mockLayoutAndRect(dom.composerCard, { top: 960 - targetH, left: 480, width: 960, height: targetH });
+        mockLayoutAndRect(plate, { top: 960 - targetH, left: 480, width: 960, height: targetH });
+        ro.triggerBatch([
+          { el: plate, width: 960, height: targetH },
+          { el: dom.composerCard, width: 960, height: targetH },
+        ]);
+        expect(handle.getDiagnostics().height).toBe(startH);
+        raf!.flushAll(20);
+        expect(handle.getDiagnostics().height).toBe(startH);
+
+        for (const fH of frames) {
+          mockLayoutAndRect(dom.composerCard, { top: 960 - fH, left: 480, width: 960, height: fH });
+          mockLayoutAndRect(plate, { top: 960 - fH, left: 480, width: 960, height: fH });
+          ro.triggerBatch([
+            { el: plate, width: 960, height: fH },
+            { el: dom.composerCard, width: 960, height: fH },
+          ]);
+          expect(handle.getDiagnostics().filterId, `single-bucket fH=${fH}: sameFilterId`).toBe(singleId);
+          expect(handle.getDiagnostics().height).toBe(fH);
+          expect(gfx.getEncodeCount()).toBe(encWarm);
+        }
+        waapi.calls[idx].triggerFinish();
+        raf!.flushAll(20);
+      }
+      expect(gfx.getImageDataCalls()).toBe(0);
+    } finally {
+      gfx.restore();
+      waapi.restore();
+      ro.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('35. Prompt Composer end-to-end 0-frame-lag point-light tracking across idle (0 FPS) and active-pointer (rafId !== null + pre-RO rAF race + HiDPI dpr=1.25) grow (80->124px) & shrink (124->80px) glides with shifted sibling uLightPos co-alignment', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const origDprDesc = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+    const setDpr = (dpr: number) => {
+      Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: dpr });
+    };
+    const restoreDpr = () => {
+      if (origDprDesc) {
+        Object.defineProperty(window, 'devicePixelRatio', origDprDesc);
+      } else {
+        delete (window as unknown as Record<string, unknown>).devicePixelRatio;
+      }
+    };
+    const dispatchPointerMove = (clientX: number, clientY: number) => {
+      const ev = new Event('pointermove', { bubbles: true }) as PointerEvent;
+      Object.defineProperty(ev, 'clientX', { value: clientX });
+      Object.defineProperty(ev, 'clientY', { value: clientY });
+      document.dispatchEvent(ev);
+    };
+
+    setDpr(1);
+    const ro = installScopedResizeObserver();
+    const gfx = installSvgAndWebGL2Mock();
+    let composerCardRef: HTMLElement | null = null;
+    let setComposerLayoutRef: ((hPx: number) => void) | null = null;
+    const waapi = installThemeWaapiMock({
+      onAnimate: (el, keyframes) => {
+        if (el === composerCardRef && setComposerLayoutRef) {
+          const kf0H = Number.parseFloat(String(keyframes[0]?.height ?? ''));
+          if (Number.isFinite(kf0H) && kf0H > 0) {
+            setComposerLayoutRef(kf0H);
+          }
+        }
+      },
+    });
+
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+      composerCardRef = dom.composerCard;
+
+      // Mount real New Conversation Device/Project pill directly above Prompt Composer (shifts with composer height!)
+      const a3Wrapper = document.createElement('div');
+      a3Wrapper.style.gridTemplateRows = '1fr';
+      const a3Inner = document.createElement('div');
+      const contextBar = document.createElement('div');
+      contextBar.setAttribute('data-testid', 'input-box-bottom-toolbar');
+      contextBar.style.borderRadius = '12px';
+      a3Inner.appendChild(contextBar);
+      a3Wrapper.appendChild(a3Inner);
+      dom.composerOuter.insertBefore(a3Wrapper, dom.composerCard);
+
+      const composerBottom = 960;
+      let composerPlate: HTMLElement | null = null;
+      let pillPlate: HTMLElement | null = null;
+
+      const setComposerLayout = (hPx: number) => {
+        const compTop = composerBottom - hPx;
+        const pillTop = compTop - 50; // 18px gap above composer top (32px tall pill)
+        mockLayoutAndRect(dom.composerCard, { top: compTop, left: 480, width: 960, height: hPx });
+        if (composerPlate) {
+          mockLayoutAndRect(composerPlate, { top: compTop, left: 480, width: 960, height: hPx });
+        }
+        mockLayoutAndRect(a3Wrapper, { top: pillTop, left: 480, width: 240, height: 32 });
+        mockLayoutAndRect(contextBar, { top: pillTop, left: 480, width: 240, height: 32 });
+        if (pillPlate) {
+          mockLayoutAndRect(pillPlate, { top: pillTop, left: 480, width: 240, height: 32 });
+        }
+      };
+      setComposerLayoutRef = setComposerLayout;
+      setComposerLayout(80);
+      mockLayoutAndRect(dom.bubble, { top: 180, left: 520, width: 720, height: 64 });
+
+      const handlesByPlate = new WeakMap<HTMLElement, SurfaceHandle>();
+      const origAttachSurface = SoftGlassEngine.prototype.attachSurface;
+      vi.spyOn(SoftGlassEngine.prototype, 'attachSurface').mockImplementation(function (
+        this: SoftGlassEngine,
+        el,
+        opts
+      ) {
+        if (el.getAttribute('data-apogee-glass-plate') === '1') {
+          if (el.parentElement === dom.composerCard) {
+            composerPlate = el;
+            mockLayoutAndRect(el, dom.composerCard.getBoundingClientRect());
+          } else if (el.parentElement === contextBar) {
+            pillPlate = el;
+            mockLayoutAndRect(el, contextBar.getBoundingClientRect());
+          }
+        }
+        const handle = origAttachSurface.call(this, el, opts);
+        handlesByPlate.set(el, handle);
+        return handle;
+      });
+
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      expect(composerPlate, 'composer leaf-plate mounted').not.toBeNull();
+      expect(pillPlate, 'sibling context-bar leaf-plate mounted').not.toBeNull();
+      const compHandle = handlesByPlate.get(composerPlate!)!;
+      expect(compHandle.getDiagnostics().parametricActive).toBe(true);
+      expect(compHandle.getDiagnostics().height).toBe(80);
+
+      const engine = getSharedSoftGlassEngine(document);
+      try {
+        // =====================================================================
+        // Phase A: Idle 0 FPS (rafId === null) at dpr = 1
+        // =====================================================================
+        engine.setPointLightCursor(600, 910, true, true);
+        expect(engine.getPointLightStats().active, 'idle 0 FPS baseline').toBe(false);
+        expect(raf!.pendingCount()).toBe(0);
+
+        const compCanvas = dom.composerCard.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+        const pillCanvas = contextBar.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+        expect(compCanvas, 'composer local-underlay canvas mounted').not.toBeNull();
+        expect(pillCanvas, 'sibling pill local-underlay canvas mounted').not.toBeNull();
+        expect(compCanvas.height).toBe(92);
+        expect(compCanvas.style.height).toBe('92px');
+
+        const assertIdleCycle = (label: string, fromH: number, targetH: number, frames: readonly number[]) => {
+          const callIdx = waapi.calls.length;
+
+          // Frame 0: natural jump -> SmoothHeight intercepts & snaps back to fromH (never flashes targetH!)
+          setComposerLayout(targetH);
+          gfx.draws.length = 0;
+          ro.triggerBatch([
+            { el: composerPlate!, width: 960, height: targetH },
+            { el: dom.composerCard, width: 960, height: targetH },
+          ]);
+
+          expect(waapi.calls.length, `${label} Frame 0: WAAPI started`).toBe(callIdx + 1);
+          expect(compHandle.getDiagnostics().height, `${label} Frame 0: glass stays ${fromH}`).toBe(fromH);
+          expect(compCanvas.height, `${label} Frame 0: canvas backing stays ${fromH + 12}`).toBe(fromH + 12);
+          expect(compCanvas.style.height, `${label} Frame 0: never flashes ${targetH + 12}px`).toBe(`${fromH + 12}px`);
+          expect(
+            gfx.draws.some((d) => d.renderRole === 3 && d.quadRect[2] === 960 && Math.abs(d.quadRect[3] - targetH) < 1),
+            `${label} Frame 0: must never draw transient ${targetH}px`
+          ).toBe(false);
+
+          // Flush rAF on Frame 0 -> still locked at fromH (zero teleport!)
+          raf!.flushAll(20);
+          expect(compCanvas.style.height, `${label} post-rAF Frame 0: still ${fromH + 12}px`).toBe(`${fromH + 12}px`);
+
+          // Frame 1 through final frame: strictly BEFORE rAF, canvas + uQuadRect + sibling uLightPos track with 0-frame lag!
+          for (const hPx of frames) {
+            setComposerLayout(hPx);
+            gfx.draws.length = 0;
+            ro.triggerBatch([
+              { el: composerPlate!, width: 960, height: hPx },
+              { el: dom.composerCard, width: 960, height: hPx },
+            ]);
+
+            expect(compCanvas.height, `${label} h=${hPx}: sync backing height before Paint`).toBe(hPx + 12);
+            expect(compCanvas.style.height, `${label} h=${hPx}: sync CSS height before Paint (0-frame lag)`).toBe(
+              `${hPx + 12}px`
+            );
+            expect(compCanvas.previousSibling, `${label} h=${hPx}: directly after plate`).toBe(composerPlate);
+
+            const compDraws = gfx.draws.filter((d) => d.renderRole === 3 && d.quadRect[2] === 960);
+            const pillDraws = gfx.draws.filter((d) => d.renderRole === 3 && d.quadRect[2] === 240);
+            expect(compDraws, `${label} h=${hPx}: 1 coalesced sync draw for composer`).toHaveLength(1);
+            expect(pillDraws, `${label} h=${hPx}: 1 coalesced sync draw for shifted pill`).toHaveLength(1);
+            expect(compDraws[0].quadRect).toEqual([6, 6, 960, hPx]);
+            const expectedPillTop = composerBottom - hPx - 50;
+            expect(pillDraws[0].lightPos, `${label} h=${hPx}: shifted pill uLightPos co-aligned in same frame`).toEqual([
+              600 - 480 + 6,
+              910 - expectedPillTop + 6,
+            ]);
+          }
+
+          waapi.calls[callIdx].triggerFinish();
+          raf!.flushAll(20);
+          expect(compCanvas.style.height, `${label} settle: locked at ${targetH + 12}px`).toBe(`${targetH + 12}px`);
+          expect(engine.getPointLightStats().active, `${label} settle: back to 0 FPS`).toBe(false);
+        };
+
+        assertIdleCycle('idle grow 80->124', 80, 124, [94, 108, 114, 116, 124]);
+        assertIdleCycle('idle shrink 124->80', 124, 80, [110, 96, 84, 80]);
+
+        // =====================================================================
+        // Phase B: Active moving pointer (rafId !== null) + Pre-RO rAF Race + HiDPI dpr = 1.25
+        // =====================================================================
+        const dpr = 1.25;
+        const expBackingH = (hPx: number) => Math.ceil((hPx + 12) * dpr);
+        const expCssH = (hPx: number) => `${Math.ceil((hPx + 12) * dpr) / dpr}px`;
+
+        setDpr(dpr);
+        window.dispatchEvent(new Event('resize'));
+        raf!.flushAll(20);
+
+        const assertActivePointerRaceCycle = (
+          label: string,
+          fromH: number,
+          targetH: number,
+          frames: readonly number[]
+        ) => {
+          const callIdx = waapi.calls.length;
+
+          // Pointer actively moving -> rafId !== null & allGeometryDirty = true
+          dispatchPointerMove(640, 902);
+          expect(engine.getPointLightStats().active, `${label}: damping loop running (rafId !== null)`).toBe(true);
+
+          // Natural layout jumps to targetH BEFORE rAF & ResizeObserver
+          setComposerLayout(targetH);
+
+          // Pre-RO rAF tick fires first in browser frame -> transiently renders composer at targetH!
+          gfx.draws.length = 0;
+          raf!.flushNext();
+          expect(compCanvas.style.height, `${label} pre-RO rAF transiently observed ${targetH}px`).toBe(
+            expCssH(targetH)
+          );
+          expect(gfx.draws.find((d) => d.renderRole === 3 && d.quadRect[2] === 960)!.quadRect).toEqual([
+            6,
+            6,
+            960,
+            targetH,
+          ]);
+          const raceStats = engine.getPointLightStats();
+          expect(raceStats.active, `${label}: damping loop still running after pre-RO rAF`).toBe(true);
+
+          // Same-frame ResizeObserver runs strictly BEFORE Paint:
+          // SmoothHeight snaps DOM back to fromH; reconcileSurfaceBoxIfStale + endBatch(true) reconciles synchronously!
+          gfx.draws.length = 0;
+          ro.triggerBatch([
+            { el: composerPlate!, width: 960, height: targetH },
+            { el: dom.composerCard, width: 960, height: targetH },
+          ]);
+
+          expect(waapi.calls.length, `${label} Frame 0: WAAPI started`).toBe(callIdx + 1);
+          expect(compCanvas.height, `${label} Frame 0 race: reconciled backing height before Paint`).toBe(
+            expBackingH(fromH)
+          );
+          expect(compCanvas.style.height, `${label} Frame 0 race: reconciled CSS height before Paint`).toBe(
+            expCssH(fromH)
+          );
+          const recComp = gfx.draws.filter((d) => d.renderRole === 3 && d.quadRect[2] === 960).at(-1)!;
+          const recPill = gfx.draws.filter((d) => d.renderRole === 3 && d.quadRect[2] === 240).at(-1)!;
+          expect(recComp.quadRect).toEqual([6, 6, 960, fromH]);
+          expect(recPill.lightPos![0]).toBeCloseTo(raceStats.currentX - 480 + 6, 2);
+          expect(recPill.lightPos![1]).toBeCloseTo(raceStats.currentY - (composerBottom - fromH - 50) + 6, 2);
+
+          // Intermediate glide frames while pointer continues moving (rafId !== null): 0-frame lag BEFORE rAF!
+          let step = 0;
+          for (const hPx of frames) {
+            step += 1;
+            dispatchPointerMove(640 + (step % 2 === 0 ? 32 : -32), 902 - (step % 3) * 3);
+            expect(engine.getPointLightStats().active, `${label} h=${hPx}: rafId !== null`).toBe(true);
+            const curStats = engine.getPointLightStats();
+
+            setComposerLayout(hPx);
+            gfx.draws.length = 0;
+            ro.triggerBatch([
+              { el: composerPlate!, width: 960, height: hPx },
+              { el: dom.composerCard, width: 960, height: hPx },
+            ]);
+
+            expect(compCanvas.height, `${label} h=${hPx}: HiDPI backing height before Paint`).toBe(expBackingH(hPx));
+            expect(compCanvas.style.height, `${label} h=${hPx}: HiDPI CSS height before Paint`).toBe(expCssH(hPx));
+            const frameComp = gfx.draws.filter((d) => d.renderRole === 3 && d.quadRect[2] === 960);
+            const framePill = gfx.draws.filter((d) => d.renderRole === 3 && d.quadRect[2] === 240);
+            expect(frameComp, `${label} h=${hPx}: 1 sync composer draw while rafId!==null`).toHaveLength(1);
+            expect(framePill, `${label} h=${hPx}: 1 sync pill draw while rafId!==null`).toHaveLength(1);
+            expect(frameComp[0].quadRect).toEqual([6, 6, 960, hPx]);
+            expect(framePill[0].lightPos![0]).toBeCloseTo(curStats.currentX - 480 + 6, 2);
+            expect(framePill[0].lightPos![1]).toBeCloseTo(curStats.currentY - (composerBottom - hPx - 50) + 6, 2);
+
+            raf!.flushNext();
+          }
+
+          waapi.calls[callIdx].triggerFinish();
+          raf!.flushAll(80, 40);
+          expect(compCanvas.height, `${label} settle: locked HiDPI backing height`).toBe(expBackingH(targetH));
+          expect(compCanvas.style.height, `${label} settle: locked HiDPI CSS height`).toBe(expCssH(targetH));
+          expect(engine.getPointLightStats().active, `${label} settle: converged to 0 FPS`).toBe(false);
+        };
+
+        assertActivePointerRaceCycle('active-raf grow 80->124 @1.25x', 80, 124, [94, 108, 114, 116, 124]);
+        assertActivePointerRaceCycle('active-raf shrink 124->80 @1.25x', 124, 80, [110, 96, 84, 80]);
+
+        assertZeroNestedSoftGlass();
+        expect(gfx.getImageDataCalls()).toBe(0);
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+
+      ac.abort();
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('canvas')).toHaveLength(0);
+      expect(document.querySelectorAll('filter')).toHaveLength(0);
+    } finally {
+      restoreDpr();
+      gfx.restore();
+      waapi.restore();
+      ro.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('36. contains zero horizon-aura, ambient-paused, or shell::after rules in theme.css (raw & LightningCSS minified)', () => {
+    const minified = new TextDecoder().decode(
+      lightningTransform({
+        filename: 'theme.css',
+        code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+        minify: true,
+      }).code
+    );
+
+    for (const cssText of [REAL_THEME_CSS, stripCssComments(REAL_THEME_CSS), minified]) {
+      expect(cssText).not.toMatch(/data-apogee-horizon-aura/i);
+      expect(cssText).not.toMatch(/data-apogee-ambient-paused/i);
+      expect(cssText).not.toMatch(/\[data-apogee-surface\s*=\s*['"]?shell['"]?\]\s*::?after/i);
+    }
+  });
+
+  it('37. keeps onActivity fast-path zero-DOM-scan & zero-horizon/ambient-paused residue across all 7 states, honors immediate blur/hidden suspension + motion:off precedence, and treats post-abort calls as safe no-ops', () => {
+    mountAntigravityWorkbenchDom();
+    const subDoc1 = document.implementation.createHTMLDocument('sub-frame-1');
+    const subDoc2 = document.implementation.createHTMLDocument('sub-frame-2');
+
+    const cfg = makeDefaultConfig({
+      theme: { palette: 'zenith-dark', motion: 'precision' },
+      wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+    });
+    const h = trackHarness({
+      config: cfg,
+      sameOriginFrames: [subDoc1, subDoc2],
+    });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    const assertNoForbiddenAttrs = (label: string) => {
+      for (const targetDoc of [document, subDoc1, subDoc2]) {
+        const root = targetDoc.documentElement;
+        expect(root.hasAttribute('data-apogee-horizon-aura'), `${label}: horizon-aura`).toBe(false);
+        expect(root.hasAttribute('data-apogee-ambient-paused'), `${label}: ambient-paused`).toBe(false);
+      }
+    };
+
+    assertNoForbiddenAttrs('initial primary mount');
+
+    const engine = getSharedSoftGlassEngine(document);
+    try {
+      expect(engine.isSuspended()).toBe(false);
+
+      // Spy on all heavy DOM collectors, domHub scheduling, root token writes, and GlassPointLightEngine.setSuspended
+      const collectorSpies = [
+        vi.spyOn(h.host, 'collectSoftGlassTargets'),
+        vi.spyOn(h.host, 'collectCanvasBackdropClearTargets'),
+        vi.spyOn(h.host, 'collectStageScrimOverlays'),
+        vi.spyOn(h.host, 'collectRegionBBorderTargets'),
+        vi.spyOn(h.host, 'collectBackdropUnlockScrollers'),
+        vi.spyOn(h.host, 'collectSidebarAccentHighlights'),
+        vi.spyOn(h.host, 'collectPopupFadeHosts'),
+        vi.spyOn(h.host, 'collectNonGlassModalOccluders'),
+        vi.spyOn(h.host, 'measureRegionAFrame'),
+        vi.spyOn(h.host, 'getComposerParts'),
+        vi.spyOn(h.host, 'discoverSameOriginFrames'),
+        vi.spyOn(h.host, 'detectHostColorScheme'),
+      ];
+      const scheduleReadSpy = vi.spyOn(h.domHub, 'scheduleRead');
+      const scheduleWriteSpy = vi.spyOn(h.domHub, 'scheduleWrite');
+
+      const rootMutationSpies = [
+        vi.spyOn(document.documentElement, 'setAttribute'),
+        vi.spyOn(document.documentElement, 'removeAttribute'),
+        vi.spyOn(document.documentElement.style, 'setProperty'),
+        vi.spyOn(document.documentElement.style, 'removeProperty'),
+        vi.spyOn(subDoc1.documentElement, 'setAttribute'),
+        vi.spyOn(subDoc1.documentElement, 'removeAttribute'),
+        vi.spyOn(subDoc1.documentElement.style, 'setProperty'),
+        vi.spyOn(subDoc1.documentElement.style, 'removeProperty'),
+        vi.spyOn(subDoc2.documentElement, 'setAttribute'),
+        vi.spyOn(subDoc2.documentElement, 'removeAttribute'),
+      ];
+      const pointLightSuspendSpy = vi.spyOn(GlassPointLightEngine.prototype, 'setSuspended');
+
+      const assertZeroScanOrRootRewrite = (label: string) => {
+        for (const spy of collectorSpies) {
+          expect(spy, `${label}: collector should not run`).toHaveBeenCalledTimes(0);
+        }
+        expect(scheduleReadSpy, `${label}: scheduleRead`).toHaveBeenCalledTimes(0);
+        expect(scheduleWriteSpy, `${label}: scheduleWrite`).toHaveBeenCalledTimes(0);
+        for (const spy of rootMutationSpies) {
+          expect(spy, `${label}: root token rewrite`).toHaveBeenCalledTimes(0);
+        }
+      };
+
+      const clearAllSpies = () => {
+        for (const spy of collectorSpies) spy.mockClear();
+        scheduleReadSpy.mockClear();
+        scheduleWriteSpy.mockClear();
+        for (const spy of rootMutationSpies) spy.mockClear();
+        pointLightSuspendSpy.mockClear();
+      };
+
+      // Clear any pre-existing mock call history (e.g. discoverSameOriginFrames spied inside createHarness)
+      clearAllSpies();
+
+      // 1. Non-blur activity flips must NOT scan DOM collectors, rewrite root tokens, or suspend point-light
+      const nonBlurSequence: ActivityState[] = [
+        'scrolling',
+        'streaming',
+        'typing',
+        'idle',
+        'active',
+        'scrolling',
+        'typing',
+        'streaming',
+        'idle',
+        'active',
+      ];
+      for (const state of nonBlurSequence) {
+        themeOpticsPlugin.onActivity?.(state);
+        expect(engine.isSuspended(), `non-blur '${state}' must stay unsuspended`).toBe(false);
+        expect(raf!.pendingCount(), `non-blur '${state}' must not queue rAF`).toBe(0);
+        assertNoForbiddenAttrs(`non-blur ${state}`);
+      }
+      raf!.flushAll();
+      assertZeroScanOrRootRewrite('non-blur activity flips');
+
+      // 2. 'blurred' & 'hidden' immediately suspend GlassPointLightEngine; 'active' resumes immediately
+      themeOpticsPlugin.onActivity?.('blurred');
+      expect(engine.isSuspended(), 'blurred suspends immediately without rAF').toBe(true);
+      expect(pointLightSuspendSpy).toHaveBeenLastCalledWith(true);
+      assertNoForbiddenAttrs('blurred');
+      assertZeroScanOrRootRewrite('blurred');
+
+      themeOpticsPlugin.onActivity?.('active');
+      expect(engine.isSuspended(), 'active resumes immediately without rAF').toBe(false);
+      expect(pointLightSuspendSpy).toHaveBeenLastCalledWith(false);
+      assertNoForbiddenAttrs('active after blurred');
+      assertZeroScanOrRootRewrite('active after blurred');
+
+      themeOpticsPlugin.onActivity?.('hidden');
+      expect(engine.isSuspended(), 'hidden suspends immediately without rAF').toBe(true);
+      expect(pointLightSuspendSpy).toHaveBeenLastCalledWith(true);
+      assertNoForbiddenAttrs('hidden');
+
+      themeOpticsPlugin.onActivity?.('blurred');
+      expect(engine.isSuspended(), 'blurred after hidden stays suspended').toBe(true);
+
+      themeOpticsPlugin.onActivity?.('active');
+      expect(engine.isSuspended(), 'active after hidden/blurred resumes immediately').toBe(false);
+      expect(pointLightSuspendSpy).toHaveBeenLastCalledWith(false);
+      assertZeroScanOrRootRewrite('blur/hidden/active transitions');
+
+      // 3. theme.motion === 'off' MUST keep GlassPointLightEngine suspended even across 'active' & all non-blur states
+      const motionOffCfg = makeDefaultConfig({
+        theme: { palette: 'zenith-dark', motion: 'off' },
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      h.setConfig(motionOffCfg);
+      themeOpticsPlugin.onConfig?.(motionOffCfg);
+      raf!.flushAll();
+      expect(engine.isSuspended(), 'motion:off suspends point light').toBe(true);
+      assertNoForbiddenAttrs('motion:off');
+
+      clearAllSpies();
+      const allSevenStates: ActivityState[] = [
+        'active',
+        'typing',
+        'scrolling',
+        'streaming',
+        'idle',
+        'blurred',
+        'hidden',
+        'active',
+      ];
+      for (const state of allSevenStates) {
+        themeOpticsPlugin.onActivity?.(state);
+        expect(
+          engine.isSuspended(),
+          `motion:off must stay suspended on '${state}'`
+        ).toBe(true);
+        assertNoForbiddenAttrs(`motion:off ${state}`);
+      }
+      assertZeroScanOrRootRewrite('motion:off activity transitions');
+
+      // Re-enabling motion while blurred must keep suspension until 'active' arrives
+      themeOpticsPlugin.onActivity?.('blurred');
+      const motionOnCfg = makeDefaultConfig({
+        theme: { palette: 'zenith-dark', motion: 'precision' },
+        wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+      });
+      h.setConfig(motionOnCfg);
+      themeOpticsPlugin.onConfig?.(motionOnCfg);
+      raf!.flushAll();
+      expect(engine.isSuspended(), 'blurred + motion:precision stays suspended').toBe(true);
+
+      themeOpticsPlugin.onActivity?.('active');
+      expect(engine.isSuspended(), 'active + motion:precision resumes').toBe(false);
+
+      // 4. Post-abort onActivity calls (both via plugin property and captured stale closure) are safe no-ops
+      const capturedOnActivity = themeOpticsPlugin.onActivity!;
+      expect(typeof capturedOnActivity).toBe('function');
+
+      ac.abort();
+      expect(themeOpticsPlugin.onActivity).toBeUndefined();
+
+      clearAllSpies();
+      // Engine is still alive because this test holds a shared ref — stale callback MUST NOT touch it
+      expect(engine.isDisposed()).toBe(false);
+      expect(engine.isSuspended()).toBe(false);
+
+      for (const state of allSevenStates) {
+        expect(() => capturedOnActivity(state)).not.toThrow();
+        expect(() => themeOpticsPlugin.onActivity?.(state)).not.toThrow();
+      }
+      expect(engine.isSuspended(), 'stale post-abort onActivity must not mutate live shared engine').toBe(false);
+      expect(pointLightSuspendSpy).not.toHaveBeenCalled();
+      expect(raf!.pendingCount()).toBe(0);
+      assertNoForbiddenAttrs('post-abort');
+      assertZeroScanOrRootRewrite('post-abort onActivity');
+    } finally {
+      releaseSharedSoftGlassEngine(document);
+    }
+
+    // 5. Verify pre-flush blur arrives cleanly before engine creation and stays suspended on first mount flush
+    {
+      const hPre = trackHarness({
+        config: makeDefaultConfig({
+          theme: { motion: 'precision' },
+          wallpaper: { enabled: true, source: { kind: 'onboarding-ambient-glow' } },
+        }),
+      });
+      const acPre = trackAc();
+      themeOpticsPlugin.mount(hPre.ctx, acPre.signal);
+      themeOpticsPlugin.onActivity?.('blurred');
+      raf!.flushAll();
+      const preEngine = getSharedSoftGlassEngine(document);
+      try {
+        expect(preEngine.isSuspended(), 'pre-flush blurred must suspend engine on mount flush').toBe(true);
+        themeOpticsPlugin.onActivity?.('active');
+        expect(preEngine.isSuspended(), 'active after pre-flush blur resumes immediately').toBe(false);
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+      acPre.abort();
+    }
+
+    // 6. Verify sub-panel mode & wallpaper-disabled primary mode also never stamp forbidden attributes
+    for (const role of ['primary', 'sub-panel'] as const) {
+      const h2 = trackHarness({
+        config: makeDefaultConfig({ wallpaper: { enabled: false } }),
+        surfaceRole: role,
+        sameOriginFrames: [subDoc1],
+      });
+      const ac2 = trackAc();
+      themeOpticsPlugin.mount(h2.ctx, ac2.signal);
+      raf!.flushAll();
+      for (const state of ['scrolling', 'streaming', 'typing', 'idle', 'blurred', 'hidden', 'active'] as const) {
+        themeOpticsPlugin.onActivity?.(state);
+        assertNoForbiddenAttrs(`${role} stage-off ${state}`);
+      }
+      ac2.abort();
     }
   });
 });

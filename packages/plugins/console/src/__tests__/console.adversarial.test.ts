@@ -30,7 +30,6 @@ function makeDefaultConfig(): ApogeeConfig {
       palette: 'zenith-dark',
       followHostScheme: false,
       motion: 'precision',
-      horizonAura: true,
       smoothCaret: true,
       streamingInkFade: true,
     },
@@ -1409,6 +1408,104 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     } finally {
       HTMLCanvasElement.prototype.getContext = origGetContext;
       HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+    }
+  });
+
+  it('never renders any Horizon Aura control in Optics (or any other tab) and never emits horizonAura in patchConfig payloads', () => {
+    const h = createHarness();
+    harnesses.push(h);
+    const ac = new AbortController();
+    controllers.push(ac);
+
+    consolePlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // Open Console (defaults to Optics / appearance tab)
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+    );
+    raf!.flushAll();
+
+    const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+    const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
+    expect(rail).not.toBeNull();
+
+    const opticsTab = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (t) => t.textContent === 'Optics'
+    )!;
+    expect(opticsTab.getAttribute('aria-selected')).toBe('true');
+
+    // 1. Zero Horizon Aura text, labels, or attributes in Optics tab
+    expect(rail.textContent).not.toMatch(/horizon\s*aura/i);
+    expect(rail.textContent).not.toMatch(/horizonAura|horizon_aura|ambient.?paused/i);
+
+    const rowTitles = Array.from(shadow.querySelectorAll<HTMLElement>('.ap-row-title')).map((el) =>
+      el.textContent?.trim()
+    );
+    expect(rowTitles).not.toContain('Horizon Aura');
+    expect(rowTitles).toContain('Smooth Caret');
+    expect(rowTitles).toContain('Streaming Ink Fade');
+
+    // Optical Pipeline section specifically contains ONLY Smooth Caret & Streaming Ink Fade
+    const sections = Array.from(shadow.querySelectorAll<HTMLElement>('section.ap-section'));
+    const opticalSection = sections.find(
+      (s) => s.querySelector('.ap-eyebrow')?.textContent?.trim() === 'Optical Pipeline'
+    );
+    expect(opticalSection).toBeDefined();
+    const opticalRowTitles = Array.from(
+      opticalSection!.querySelectorAll<HTMLElement>('.ap-row-title')
+    ).map((el) => el.textContent?.trim());
+    expect(opticalRowTitles).toEqual(['Smooth Caret', 'Streaming Ink Fade']);
+
+    // 2. Trigger every interactive control in the Optics tab and verify zero horizonAura in patchConfig payloads
+    h.patchConfig.mockClear();
+
+    for (const segBtn of Array.from(shadow.querySelectorAll<HTMLButtonElement>('button.ap-seg-btn'))) {
+      segBtn.click();
+    }
+    for (const sw of Array.from(shadow.querySelectorAll<HTMLButtonElement>('button[role="switch"]'))) {
+      sw.click();
+    }
+    for (const chip of Array.from(shadow.querySelectorAll<HTMLButtonElement>('button.ap-light-chip'))) {
+      chip.click();
+    }
+    const range = shadow.querySelector<HTMLInputElement>('input[type="range"]')!;
+    range.value = '1.8';
+    range.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+
+    expect(h.patchConfig.mock.calls.length).toBeGreaterThanOrEqual(10);
+
+    let themePatchCount = 0;
+    for (const [payload] of h.patchConfig.mock.calls as Array<[Record<string, unknown>]>) {
+      const serialized = JSON.stringify(payload);
+      expect(serialized).not.toContain('horizonAura');
+      expect(serialized).not.toContain('horizon_aura');
+
+      if (payload && typeof payload === 'object' && 'theme' in payload && payload.theme) {
+        themePatchCount += 1;
+        const themeObj = payload.theme as Record<string, unknown>;
+        expect('horizonAura' in themeObj).toBe(false);
+        expect('horizon_aura' in themeObj).toBe(false);
+        expect(Object.keys(themeObj).sort()).toEqual([
+          'followHostScheme',
+          'motion',
+          'palette',
+          'smoothCaret',
+          'streamingInkFade',
+        ]);
+      }
+    }
+    expect(themePatchCount).toBeGreaterThanOrEqual(8);
+
+    // 3. No other Console tab renders a Horizon Aura control either
+    for (const tabLabel of ['Stage', 'Tools', 'Core']) {
+      const tabBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+        (t) => t.textContent === tabLabel
+      )!;
+      tabBtn.click();
+      expect(rail.textContent, `tab '${tabLabel}' must not mention Horizon Aura`).not.toMatch(
+        /horizon\s*aura|horizonAura|horizon_aura/i
+      );
     }
   });
 });

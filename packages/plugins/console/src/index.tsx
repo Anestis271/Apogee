@@ -1013,14 +1013,6 @@ const consolePlugin: ApogeePlugin = {
 
                       <HairlineSection title="Optical Pipeline">
                         <ToggleRow
-                          title="Horizon Aura"
-                          description="Subtle bottom hairline accent (0 FPS when paused)"
-                          checked={c().theme.horizonAura}
-                          onChange={(horizonAura) =>
-                            ctx.patchConfig({ theme: { ...c().theme, horizonAura } })
-                          }
-                        />
-                        <ToggleRow
                           title="Smooth Caret"
                           description="GPU transform caret tracking"
                           checked={c().theme.smoothCaret}

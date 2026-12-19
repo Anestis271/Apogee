@@ -352,13 +352,6 @@
   background-color: rgba(255, 255, 255, 0.002);
 }
 
-/* Fallback specular contour ONLY when live 9-slice SDF rim proxy is unavailable (e.g. disableRim) */
-[data-apogee-glass-plate='1'][data-apogee-glass-resizing='1']:not([data-apogee-glass-rim-proxy-active='1']) {
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.13),
-    inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
-}
-
 /* SmoothHeight composer-flex clipping: keeps bottom footer anchored while editor glides smoothly */
 :root[data-apogee-active='1'][data-apogee-stage-active='1']
   [data-apogee-glass-role='composer'][data-apogee-smooth-height='1'][data-apogee-smooth-height-mode='composer-flex']
@@ -516,25 +509,4 @@
 :root[data-apogee-active='1'][data-apogee-motion='off'] * {
   transition-duration: 0.001ms !important;
   animation-duration: 0.001ms !important;
-}
-
-/* Horizon Aura: subtle single-hairline bottom accent on primary shell; disabled when ambient paused */
-:root[data-apogee-active='1'][data-apogee-horizon-aura='1']:not([data-apogee-ambient-paused='1'])
-  [data-apogee-surface='shell']::after {
-  content: '';
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1px;
-  pointer-events: none;
-  z-index: 2;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    var(--apogee-gradient-start) 35%,
-    var(--apogee-gradient-end) 65%,
-    transparent 100%
-  );
-  opacity: 0.4;
 }

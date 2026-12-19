@@ -65,16 +65,16 @@
      - `AutoStage`（`auto-stage` —— 由进程外纯 Rust OKLCH 提取自当前 Stage 媒体的 6 色标扇区 LUT）
 - **允许浮层重叠，严禁玻璃嵌套**：独立悬浮的柔光玻璃弹出层/面板允许覆盖在底层柔光玻璃之上（如 Model Picker 浮于 Prompt Composer 之上、`Thinking effort` 紧邻 Model Picker、Console 浮于 Region A/Overview 之上），更高层级的非玻璃控件（`↓` 滚动到底部按钮、Tooltip、模态框）亦自动经由 Chromium 原生 DOM 层叠顺序自然遮挡底层光晕；**严禁柔光玻璃内部再嵌套柔光玻璃**，由结构约束与运行时祖先守卫双重阻断。
 
-### 2.4 动态缩放保真与可复用 `SmoothHeight` 高度动效规范 `[Implemented]`
+### 2.4 零妥协动态缩放保真与可复用 `SmoothHeight` 高度动效规范 `[Implemented]`
 
-- **1:1 拖拽与滑移保真及无跳变实时边缘连续性**：在持续布局拖拽（侧边栏宽度拖拽、右侧辅助栏分割线拖拽、窗口缩放）及 `SmoothHeight` 高度过渡期间，活跃柔光玻璃通过零 PNG 共享 Branch A 内部代理（`data-apogee-glass-resizing="1"`）搭配单原语实时背景自适应边缘层（Plane 2 / 控制台叶背板使用精确 9-Slice SDF 边缘与 `145°` 倒角高光掩膜；Region A `l-panel` 使用仅沿内部交界的纯矢量丝带，四条贴窗外缘零边缘）保持 1:1 零延迟跟手且起止边缘视觉一致；确定时长的 `SmoothHeight` 与左侧栏滑移在动画落地当帧立即恢复全量折射光学（`immediateSettle: true`，`0ms` 延迟），手动拖拽则在停稳 `110ms` 后按每帧 `rAF` 1 块表面错峰恢复。
+- **运动全程 100% 全量柔光玻璃保真（参数化不变瓦片 SVG `<filter>`）**：在持续布局拖拽（侧边栏滑移、右侧辅助栏分割线拖拽、窗口缩放）及 `SmoothHeight` 高度过渡期间，活跃柔光玻璃**永不**降级至简化代理滤镜或兄弟代理叠层；`SvgGlassFilterEngine` 在浏览器绘制前的 `ResizeObserver` 阶段，借助尺寸无关参数化瓦片包（`rect-2d`、`rect-1d-x`、`rect-1d-y`、`l-panel-open`、`rect-single-edge`）直接**原地变更全量柔光玻璃 SVG `<filter>`**（多壳 GPU 八分扇区倒角折射、`125px`/`blur 32` 焦散边缘透镜、`blur 140` 漫散射、`1:1` 边缘与高光掩膜、蓝噪点抖动），实现起帧、运动中段与落定全链路 **0% 视觉跳变**、**缩放期 `0` 次 PNG 编码** 与稳定 180Hz 帧率。
 - **可复用 `SmoothHeight` 高度过渡动效（`@apogee/soft-glass` `attachSmoothHeight` / `SmoothHeightController`）**：
   - **触发条件与缓动曲线**：仅对宽度不变的离散高度变化（`>= 4px`，`|ΔW| <= 1.5px`）沿 Antigravity 原生 `--ease-expo-out` 曲线（`cubic-bezier(0.16, 1, 0.3, 1)`）执行 Web Animations 过渡，静止时完整保持原生 `height: auto`；任何同步宽度变化（分栏/窗口拖拽）立刻中断过渡回归 `0ms` 1:1 跟随；`theme.motion === 'off'` 时即刻关闭。
   - **当前接入容器**：
     - **Prompt 输入框**（`190ms`，`clipMode: 'composer-flex'`）：底部操作栏稳固锚定，打字换行与粘贴图片时顶边连同落雪层与柔光玻璃平滑向上生长/向下收起。
     - **菜单与弹出层**（`190ms`，`clipMode: 'overflow-clip'`）：为可折叠菜单分组（如侧栏筛选菜单 `Advanced` 展开/收起）提供无 Backdrop Root 临时 `overflow: clip` 丝滑过渡。
     - **Overview 面板**（`210ms`，`clipMode: 'overflow-clip'`）：在 `single` 与 `cards` 两种布局下为可折叠区块（`Background Tasks`、`Subagents`、`Artifacts`）提供平滑高度过渡，同时严格避让弹窗进退场淡入淡出周期。
-  - **统一复用规范**：非接入表面（Region A、滚动用户消息气泡）保持直接 1:1 几何追踪；今后任何可展开/折叠或多行增高的柔光玻璃容器，均**必须**复用 `@apogee/soft-glass` 导出的 `attachSmoothHeight` 并联动 `SurfaceHandle.setLiveResizeActive()`，不再另写临时 CSS 过渡或自定义缩放监听。
+  - **统一复用规范**：非接入表面（Region A、滚动用户消息气泡）保持直接 1:1 几何追踪；今后任何可展开/折叠或多行增高的柔光玻璃容器，均**必须**复用 `@apogee/soft-glass` 导出的 `attachSmoothHeight`（由 `@apogee/soft-glass` 自动通过绘制前同步参数化原地 `<filter>` 变更跟帧，并在 `!animating` 落地时调用 `SurfaceHandle.updateGeometry()` 校准），不再另写临时 CSS 过渡或自定义缩放监听。
 
 ---
 
@@ -118,7 +118,7 @@
     - **深色模式**：阅读画布低彩炭黑（$L \in [0.12, 0.15],\; C \le 0.012$）、外部框架抬亮炭灰（$L \in [0.17, 0.21],\; C \le 0.016$）、强调色目标 $L \approx 0.68,\; C \le \min(0.15, C_{\max})$。
     - **浅色模式**：阅读画布（$L \in [0.96, 0.985],\; C \le 0.008$）、外部框架（$L \in [0.93, 0.955],\; C \le 0.012$）、强调色目标 $L \approx 0.50,\; C \le \min(0.15, C_{\max})$。
     - **对比度兜底**：动态选择 `--apogee-on-accent`（深墨色或 `#FFFFFF`）并按需微调强调色亮度 $L$，确保「强调色/阅读画布」与「前景色/强调色」均满足 **WCAG 2.1 `>= 4.5:1`**（对黄/青色相尤为关键）。
-  - **OKLCH 短弧渐变与禁止 `:root` 变量过渡风暴**：Effort 滑块轨道、Horizon Aura 与聚焦微光等点缀位采用 OKLCH 短弧插值（$H_1 \to H_2$ 或 $H_1 \to H_1 + 28^\circ$）。严禁在高频定时器上通过 `@property` 连续动画化 `:root` CSS 变量，所有实时取色更新均在 ΔE 滞回后离散应用。
+  - **OKLCH 短弧渐变与禁止 `:root` 变量过渡风暴**：Effort 滑块轨道与聚焦微光等点缀位采用 OKLCH 短弧插值（$H_1 \to H_2$ 或 $H_1 \to H_1 + 28^\circ$）。严禁在高频定时器上通过 `@property` 连续动画化 `:root` CSS 变量，所有实时取色更新均在 ΔE 滞回后离散应用。
 
 ---
 

@@ -1492,6 +1492,7 @@ export class GlassPointLightEngine {
   private deferredRenderRafId: number | null = null;
   private batchDepth = 0;
   private batchRenderPending = false;
+  private batchFlushSyncPending = false;
   private lastFrameTs = 0;
   private loopHasPrevFrameTs = false;
   private smoothedFps = 0;
@@ -1724,7 +1725,7 @@ export class GlassPointLightEngine {
 
   /**
    * Brackets multiple surface geometry updates (e.g. a batched ResizeObserver or IntersectionObserver
-   * flush) so point-light rendering coalesces into at most one deferred animation frame after writes.
+   * flush) so point-light rendering coalesces into at most one draw.
    */
   beginBatch(): void {
     if (this.disposed) {
@@ -1733,21 +1734,38 @@ export class GlassPointLightEngine {
     this.batchDepth += 1;
   }
 
-  endBatch(): void {
+  /**
+   * Closes a `beginBatch()` scope. By default (`flushSync = false`), pending draws coalesce
+   * into a single deferred animation frame. Pass `flushSync = true` inside post-layout
+   * ResizeObserver callbacks so local/root underlay point-light canvases stay 0-frame locked
+   * to resized surfaces immediately before Blink paints.
+   */
+  endBatch(flushSync = false): void {
     if (this.disposed || this.batchDepth <= 0) {
       return;
     }
+    if (flushSync) {
+      this.batchFlushSyncPending = true;
+    }
     this.batchDepth -= 1;
-    if (this.batchDepth === 0 && this.batchRenderPending) {
+    if (this.batchDepth === 0) {
+      const shouldRender = this.batchRenderPending;
+      const shouldFlushSync = this.batchFlushSyncPending;
       this.batchRenderPending = false;
+      this.batchFlushSyncPending = false;
       if (
+        shouldRender &&
         !this.suspended &&
         this.config.enabled &&
         this.envelope > 0.002 &&
-        this.surfaces.size > 0 &&
-        this.rafId === null
+        this.surfaces.size > 0
       ) {
-        this.scheduleDeferredRender();
+        if (shouldFlushSync) {
+          this.allGeometryDirty = true;
+          this.renderFrame();
+        } else if (this.rafId === null) {
+          this.scheduleDeferredRender();
+        }
       }
     }
   }
@@ -1948,6 +1966,50 @@ export class GlassPointLightEngine {
       } else {
         this.ensureLoopRunning();
       }
+    }
+  }
+
+  /**
+   * O(1) guard against Frame-0 point-light desync (for example when a pre-ResizeObserver rAF tick
+   * sampled a transient un-intercepted natural height before SmoothHeight WAAPI snapped back).
+   * No-op when last rendered box already matches `(expectedW, expectedH)`; triggers a coalesced
+   * synchronous pre-paint re-render when diverged.
+   */
+  reconcileSurfaceBoxIfStale(
+    el: HTMLElement,
+    expectedW: number,
+    expectedH: number
+  ): void {
+    if (
+      this.disposed ||
+      this.suspended ||
+      !this.config.enabled ||
+      this.envelope <= 0.002 ||
+      !Number.isFinite(expectedW) ||
+      !Number.isFinite(expectedH) ||
+      expectedW < 2 ||
+      expectedH < 2
+    ) {
+      return;
+    }
+    const managed = this.surfaces.get(el);
+    if (!managed || !managed.descriptor.enabled || managed.descriptor.culledByViewport) {
+      return;
+    }
+    const widthDiverged =
+      managed.rectWidth > 0 && Math.abs(managed.rectWidth - expectedW) > 1.5;
+    const heightDiverged =
+      managed.rectHeight > 0 && Math.abs(managed.rectHeight - expectedH) > 1.5;
+    if (!widthDiverged && !heightDiverged) {
+      return;
+    }
+    managed.geometryDirty = true;
+    this.allGeometryDirty = true;
+    if (this.batchDepth > 0) {
+      this.batchRenderPending = true;
+      this.batchFlushSyncPending = true;
+    } else {
+      this.renderFrame();
     }
   }
 
@@ -2407,23 +2469,10 @@ export class GlassPointLightEngine {
     if (!ctx) {
       return null;
     }
-    const anchorTail = this.resolveGlassPlateAnchorTail(managed.element);
-    if (canvas.previousSibling !== anchorTail) {
-      anchorTail.after(canvas);
+    if (canvas.previousSibling !== managed.element) {
+      managed.element.after(canvas);
     }
     return { canvas, ctx };
-  }
-
-  private resolveGlassPlateAnchorTail(el: HTMLElement): Element {
-    let tail: Element = el;
-    while (
-      tail.nextElementSibling &&
-      (tail.nextElementSibling.getAttribute('data-apogee-glass-rim-proxy') === '1' ||
-        tail.nextElementSibling.getAttribute('data-apogee-glass-spec-proxy') === '1')
-    ) {
-      tail = tail.nextElementSibling;
-    }
-    return tail;
   }
 
   private disposeOverlayLayers(): void {
@@ -2501,15 +2550,14 @@ export class GlassPointLightEngine {
       return;
     }
     if (anchorEl && anchorEl.isConnected && anchorEl.parentNode) {
-      const anchorTail = this.resolveGlassPlateAnchorTail(anchorEl);
       if (this.rootRimLayer) {
-        if (this.rootRimLayer.canvas.previousSibling !== anchorTail) {
-          anchorTail.after(this.rootRimLayer.canvas);
+        if (this.rootRimLayer.canvas.previousSibling !== anchorEl) {
+          anchorEl.after(this.rootRimLayer.canvas);
           this.viewportDirty = true;
         }
       } else if (this.rootFallbackCanvas) {
-        if (this.rootFallbackCanvas.previousSibling !== anchorTail) {
-          anchorTail.after(this.rootFallbackCanvas);
+        if (this.rootFallbackCanvas.previousSibling !== anchorEl) {
+          anchorEl.after(this.rootFallbackCanvas);
           this.viewportDirty = true;
         }
       }
@@ -2555,7 +2603,7 @@ export class GlassPointLightEngine {
       canvas.height = 256;
     } else {
       if (mountMode === 'root-anchor' && anchorEl && anchorEl.isConnected && anchorEl.parentNode) {
-        this.resolveGlassPlateAnchorTail(anchorEl).after(canvas);
+        anchorEl.after(canvas);
         this.viewportDirty = true;
         this.allGeometryDirty = true;
       } else {
@@ -2848,7 +2896,7 @@ export class GlassPointLightEngine {
           );
           fbCanvas.style.setProperty('mix-blend-mode', 'screen');
           if (rootAnchor && rootAnchor.isConnected && rootAnchor.parentNode) {
-            this.resolveGlassPlateAnchorTail(rootAnchor).after(fbCanvas);
+            rootAnchor.after(fbCanvas);
           } else {
             this.mountCanvasIfDisconnected(fbCanvas);
           }
@@ -3292,6 +3340,7 @@ export class GlassPointLightEngine {
   private stopLoop(): void {
     this.cancelDeferredRender();
     this.batchRenderPending = false;
+    this.batchFlushSyncPending = false;
     if (this.rafId !== null) {
       const win = this.doc.defaultView ?? globalThis;
       const caf = win.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;

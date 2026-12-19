@@ -1,8 +1,9 @@
 use apogee_protocol::{
     ActivityState, AdaptivePalette, ApogeeConfig, ApogeeConfigPatch, CURRENT_SCHEMA_VERSION,
-    I18nConfig, LightGradientPreset, MascotConfig, MotionTier, PaletteId, PaletteTokenSet,
-    ServerMessage, SoftGlassConfig, StageSource, TelemetryConfig, ThemeConfig, TypographyConfig,
-    WallpaperConfig, WallpaperSource, WallpaperStatus, WorkbenchConfig, migrate_config_json,
+    ClientMessage, I18nConfig, LightGradientPreset, MascotConfig, MotionTier, PaletteId,
+    PaletteTokenSet, ServerMessage, SoftGlassConfig, StageSource, TelemetryConfig, ThemeConfig,
+    TypographyConfig, WallpaperConfig, WallpaperSource, WallpaperStatus, WorkbenchConfig,
+    migrate_config_json,
 };
 
 fn sample_token_set(seed: &str) -> PaletteTokenSet {
@@ -114,7 +115,6 @@ fn migrate_v1_full_config_upgrades_to_v3_and_ignores_legacy_frosted_fields() {
     assert_eq!(cfg.theme.palette, PaletteId::AlabasterLight);
     assert!(!cfg.theme.follow_host_scheme);
     assert_eq!(cfg.theme.motion, MotionTier::Reduced);
-    assert!(!cfg.theme.horizon_aura);
     assert!(!cfg.theme.smooth_caret);
     assert!(!cfg.theme.streaming_ink_fade);
 
@@ -705,6 +705,7 @@ fn legacy_frosted_glass_types_are_absent_from_protocol_and_generated_types() {
                     "BlurStrategy",
                     "GlassStrategy",
                     "preblurUrl",
+                    "horizonAura",
                 ] {
                     assert!(
                         !text.contains(forbidden),
@@ -726,6 +727,7 @@ fn legacy_frosted_glass_types_are_absent_from_protocol_and_generated_types() {
         "preblurUrl",
         "wellOpacity",
         "shellBlurPx",
+        "horizonAura",
     ] {
         assert!(
             !serialized_default.contains(legacy_key),
@@ -778,14 +780,247 @@ fn soft_glass_sanitize_and_migrate_edge_cases_recover_cleanly() {
     let bad_soft_glass = r#"{
         "schemaVersion": 3,
         "softGlass": { "masterIntensity": "not-a-number", "lightPalette": 123 },
-        "theme": { "palette": "graphite-warm", "horizonAura": false },
+        "theme": { "palette": "graphite-warm", "smoothCaret": false, "horizonAura": false },
         "wallpaper": { "enabled": true, "maxFps": 240.6 }
     }"#;
     let cfg = migrate_config_json(bad_soft_glass);
     assert_config_invariants(&cfg);
     assert_eq!(cfg.soft_glass, SoftGlassConfig::default());
     assert_eq!(cfg.theme.palette, PaletteId::GraphiteWarm);
-    assert!(!cfg.theme.horizon_aura);
+    assert!(!cfg.theme.smooth_caret);
     assert!(cfg.wallpaper.enabled);
     assert_eq!(cfg.wallpaper.max_fps, 60);
+}
+
+#[test]
+fn horizon_aura_permanently_removed_from_protocol_json_and_generated_types() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let lib_rs = std::fs::read_to_string(manifest_dir.join("src/lib.rs"))
+        .expect("read crates/apogee-protocol/src/lib.rs");
+    for forbidden in ["horizon_aura", "horizonAura"] {
+        assert!(
+            !lib_rs.contains(forbidden),
+            "removed identifier '{forbidden}' must be absent from apogee-protocol/src/lib.rs"
+        );
+    }
+
+    let custom_theme = ThemeConfig {
+        palette: PaletteId::GraphiteWarm,
+        follow_host_scheme: false,
+        motion: MotionTier::Reduced,
+        smooth_caret: false,
+        streaming_ink_fade: false,
+    };
+    for theme in [ThemeConfig::default(), custom_theme.clone()] {
+        let val = serde_json::to_value(&theme).expect("serialize ThemeConfig");
+        let obj = val.as_object().expect("ThemeConfig must serialize as JSON object");
+        let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "followHostScheme",
+                "motion",
+                "palette",
+                "smoothCaret",
+                "streamingInkFade",
+            ],
+            "ThemeConfig JSON keys must match exact v3 contract without horizonAura"
+        );
+        let raw = serde_json::to_string(&theme).expect("serialize ThemeConfig string");
+        assert!(!raw.contains("horizonAura"));
+        assert!(!raw.contains("horizon_aura"));
+    }
+
+    let mut custom_cfg = ApogeeConfig::default();
+    custom_cfg.theme = custom_theme;
+    for cfg in [ApogeeConfig::default(), custom_cfg] {
+        let raw = serde_json::to_string(&cfg).expect("serialize ApogeeConfig string");
+        assert!(!raw.contains("horizonAura"));
+        assert!(!raw.contains("horizon_aura"));
+    }
+
+    let gen_dir = manifest_dir.join("../../packages/generated-types/src");
+    assert!(
+        gen_dir.is_dir(),
+        "generated-types/src directory must exist (run export_bindings first)"
+    );
+    let mut ts_file_count = 0usize;
+    for entry in std::fs::read_dir(&gen_dir).expect("read generated-types/src") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) == Some("ts") {
+            ts_file_count += 1;
+            let text = std::fs::read_to_string(&path).expect("read generated .ts");
+            for forbidden in ["horizonAura", "horizon_aura"] {
+                assert!(
+                    !text.contains(forbidden),
+                    "removed identifier '{forbidden}' must be absent from {}",
+                    path.display()
+                );
+            }
+        }
+    }
+    assert!(ts_file_count > 0, "expected generated .ts bindings");
+}
+
+#[test]
+fn migrate_legacy_v1_v2_v3_with_arbitrary_horizon_aura_preserves_valid_theme_fields() {
+    let schema_versions: [Option<u32>; 4] = [None, Some(1), Some(2), Some(3)];
+    let adversarial_values = [
+        serde_json::json!(true),
+        serde_json::json!(false),
+        serde_json::json!("malformed"),
+        serde_json::json!(123),
+        serde_json::json!(null),
+        serde_json::json!({}),
+        serde_json::json!({ "nested": [1, "bad"] }),
+        serde_json::json!([true, 42]),
+    ];
+
+    for version in schema_versions {
+        for raw_horizon in &adversarial_values {
+            let mut root = serde_json::json!({
+                "theme": {
+                    "palette": "graphite-warm",
+                    "followHostScheme": false,
+                    "motion": "reduced",
+                    "smoothCaret": false,
+                    "streamingInkFade": false,
+                    "horizonAura": raw_horizon,
+                    "horizon_aura": raw_horizon,
+                },
+                "softGlass": {
+                    "masterIntensity": 1.6,
+                    "lightPalette": "aurora-sectoral"
+                }
+            });
+            if let Some(v) = version {
+                root["schemaVersion"] = serde_json::json!(v);
+            }
+
+            let raw_str = serde_json::to_string(&root).expect("serialize legacy fixture");
+            let cfg = migrate_config_json(&raw_str);
+            assert_config_invariants(&cfg);
+            assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
+            assert_eq!(
+                cfg.theme,
+                ThemeConfig {
+                    palette: PaletteId::GraphiteWarm,
+                    follow_host_scheme: false,
+                    motion: MotionTier::Reduced,
+                    smooth_caret: false,
+                    streaming_ink_fade: false,
+                },
+                "migration failed to preserve sibling theme fields for schema={version:?}, horizonAura={raw_horizon}"
+            );
+            assert!((cfg.soft_glass.master_intensity - 1.6).abs() < 1e-6);
+            assert_eq!(
+                cfg.soft_glass.light_palette,
+                LightGradientPreset::AuroraSectoral
+            );
+
+            let reserialized =
+                serde_json::to_string(&cfg).expect("reserialize migrated ApogeeConfig");
+            assert!(!reserialized.contains("horizonAura"));
+            assert!(!reserialized.contains("horizon_aura"));
+
+            // Direct ThemeConfig deserialization with ONLY removed horizonAura yields clean defaults
+            let only_horizon = serde_json::json!({ "horizonAura": raw_horizon });
+            let theme_only: ThemeConfig = serde_json::from_value(only_horizon)
+                .expect("ThemeConfig should ignore removed horizonAura");
+            assert_eq!(theme_only, ThemeConfig::default());
+        }
+    }
+}
+
+#[test]
+fn apply_patch_with_removed_horizon_aura_applies_valid_fields_without_corrupting_defaults() {
+    let adversarial_values = [
+        serde_json::json!(true),
+        serde_json::json!(false),
+        serde_json::json!("malformed"),
+        serde_json::json!(123),
+        serde_json::json!(null),
+        serde_json::json!({}),
+    ];
+
+    for raw_horizon in &adversarial_values {
+        let mut cfg = ApogeeConfig::default();
+        cfg.soft_glass.master_intensity = 1.75;
+        cfg.soft_glass.light_palette = LightGradientPreset::WarmGoldSolid;
+        cfg.typography.mono_family = "Cascadia Code".to_string();
+        cfg.wallpaper.max_fps = 24;
+
+        let patch_json = serde_json::json!({
+            "theme": {
+                "palette": "alabaster-light",
+                "motion": "off",
+                "smoothCaret": false,
+                "horizonAura": raw_horizon,
+            }
+        });
+        let patch: ApogeeConfigPatch = serde_json::from_value(patch_json)
+            .expect("ApogeeConfigPatch with removed horizonAura must deserialize cleanly");
+        cfg.apply_patch(patch);
+
+        assert_config_invariants(&cfg);
+        assert_eq!(cfg.theme.palette, PaletteId::AlabasterLight);
+        assert_eq!(cfg.theme.motion, MotionTier::Off);
+        assert!(!cfg.theme.smooth_caret);
+        // Omitted theme fields retain clean ThemeConfig defaults
+        assert_eq!(
+            cfg.theme.follow_host_scheme,
+            ThemeConfig::default().follow_host_scheme
+        );
+        assert_eq!(
+            cfg.theme.streaming_ink_fade,
+            ThemeConfig::default().streaming_ink_fade
+        );
+        // Untouched sibling sections remain intact
+        assert!((cfg.soft_glass.master_intensity - 1.75).abs() < 1e-6);
+        assert_eq!(
+            cfg.soft_glass.light_palette,
+            LightGradientPreset::WarmGoldSolid
+        );
+        assert_eq!(cfg.typography.mono_family, "Cascadia Code");
+        assert_eq!(cfg.wallpaper.max_fps, 24);
+
+        let reserialized = serde_json::to_string(&cfg).expect("serialize patched ApogeeConfig");
+        assert!(!reserialized.contains("horizonAura"));
+        assert!(!reserialized.contains("horizon_aura"));
+    }
+
+    // Wire ClientMessage::PatchConfig envelope with removed horizonAura alongside valid fields
+    let wire_msg = serde_json::json!({
+        "type": "patch_config",
+        "patch": {
+            "theme": {
+                "palette": "porcelain-cool",
+                "followHostScheme": false,
+                "streamingInkFade": false,
+                "horizonAura": { "legacy": true }
+            }
+        }
+    });
+    let decoded: ClientMessage = serde_json::from_value(wire_msg)
+        .expect("ClientMessage::PatchConfig with removed horizonAura must deserialize cleanly");
+    let mut cfg = ApogeeConfig::default();
+    match decoded {
+        ClientMessage::PatchConfig { patch } => cfg.apply_patch(patch),
+        other => panic!("expected PatchConfig, got {other:?}"),
+    }
+    assert_config_invariants(&cfg);
+    assert_eq!(cfg.theme.palette, PaletteId::PorcelainCool);
+    assert!(!cfg.theme.follow_host_scheme);
+    assert_eq!(cfg.theme.motion, MotionTier::Precision);
+    assert!(cfg.theme.smooth_caret);
+    assert!(!cfg.theme.streaming_ink_fade);
+
+    // Partial theme patch containing ONLY removed horizonAura resets theme cleanly to defaults
+    let only_removed_patch: ApogeeConfigPatch =
+        serde_json::from_str(r#"{"theme":{"horizonAura":"malformed"}}"#)
+            .expect("patch with only horizonAura must deserialize cleanly");
+    cfg.apply_patch(only_removed_patch);
+    assert_config_invariants(&cfg);
+    assert_eq!(cfg.theme, ThemeConfig::default());
 }

@@ -158,7 +158,6 @@ pub struct ThemeConfig {
     pub palette: PaletteId,
     pub follow_host_scheme: bool,
     pub motion: MotionTier,
-    pub horizon_aura: bool,
     pub smooth_caret: bool,
     pub streaming_ink_fade: bool,
 }
@@ -169,7 +168,6 @@ impl Default for ThemeConfig {
             palette: PaletteId::ZenithDark,
             follow_host_scheme: true,
             motion: MotionTier::Precision,
-            horizon_aura: true,
             smooth_caret: true,
             streaming_ink_fade: true,
         }

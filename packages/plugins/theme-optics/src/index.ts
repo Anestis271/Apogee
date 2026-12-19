@@ -446,22 +446,11 @@ const themeOpticsPlugin: ApogeePlugin = {
 
     let primarySyncQueued = false;
     let regionAGeomSyncQueued = false;
-    let regionAGeomLiveResize = false;
     let auxPosSyncQueued = false;
     let portalSyncQueued = false;
     let subPanelSyncQueued = false;
     let subPanelResizeTimer: ReturnType<typeof setTimeout> | null = null;
     let isSyncingPopupsNow = false;
-
-    const isAmbientPaused = (cfg: ApogeeConfig, activity: ActivityState): boolean => {
-      if ((activity === 'blurred' || activity === 'hidden') && cfg.wallpaper.pauseOnBlur) {
-        return true;
-      }
-      if ((activity === 'streaming' || activity === 'scrolling') && cfg.wallpaper.pauseOnStreaming) {
-        return true;
-      }
-      return false;
-    };
 
     const syncAttrSet = (
       tracked: Set<HTMLElement>,
@@ -748,7 +737,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       lastRegionAFrame = null;
     };
 
-    const syncRegionAGlass = (frame: RegionAFrame | null, liveResize = false) => {
+    const syncRegionAGlass = (frame: RegionAFrame | null) => {
       const engine = ensureSoftGlassEngine();
       if (!engine || !frame || (frame.sidebarWidth <= 0 && frame.titlebarHeight <= 0)) {
         disposeRegionAGlass();
@@ -760,9 +749,6 @@ const themeOpticsPlugin: ApogeePlugin = {
 
       const frameChanged = !sameRegionAFrame(lastRegionAFrame, frame);
       if (!frameChanged && regionAHandle) {
-        if (!liveResize && regionAHandle.getDiagnostics().liveResizeProxyActive) {
-          regionAHandle.setLiveResizeActive(false, { immediateSettle: true });
-        }
         return;
       }
       lastRegionAFrame = frame;
@@ -829,21 +815,13 @@ const themeOpticsPlugin: ApogeePlugin = {
           label: 'region-a',
         });
         engine.notifySurfaceOrderChanged();
-      } else if (liveResize) {
-        // Continuous sidebar drag/slide: zero-PNG live-resize proxy with debounced settle
+      } else {
+        // Parametric zero-PNG in-place update when open l-panel/single-edge structure is unchanged;
+        // atomic rebuild automatically when shape kind flips (e.g. l-panel <-> collapsed topbar).
         regionAHandle.updateGeometry({
           shape,
           width: targetW,
           height: targetH,
-          liveResize: true,
-        });
-      } else {
-        // Atomic single-pass full rebuild via setOptions (which re-measures el once; no trailing refresh())
-        regionAHandle.setOptions({
-          shape,
-          skipFilterSdfClip: true,
-          viewportCulling: false,
-          pointLightLayer: 'root-underlay',
         });
       }
     };
@@ -943,20 +921,15 @@ const themeOpticsPlugin: ApogeePlugin = {
               clipMode: target.role === 'composer' ? 'composer-flex' : 'overflow-clip',
               disabled: latestCfg.theme.motion === 'off',
               onAnimationStateChange: (animating) => {
-                if (animating) {
-                  handle.setLiveResizeActive(true);
-                } else {
+                if (!animating) {
                   const settledW = plate.offsetWidth || target.element.offsetWidth;
                   const settledH = plate.offsetHeight || target.element.offsetHeight;
-                  handle.setLiveResizeActive(
-                    false,
-                    settledW >= 2 && settledH >= 2
-                      ? { immediateSettle: true, width: settledW, height: settledH }
-                      : { immediateSettle: true }
-                  );
-                }
-                if (!signal.aborted && latestCfg.wallpaper.enabled) {
-                  softGlassEngine?.notifySurfacePositionChanged();
+                  if (settledW >= 2 && settledH >= 2) {
+                    handle.updateGeometry({ width: settledW, height: settledH });
+                  }
+                  if (!signal.aborted && latestCfg.wallpaper.enabled) {
+                    softGlassEngine?.notifySurfacePositionChanged();
+                  }
                 }
               },
             });
@@ -1214,23 +1187,18 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
-    const scheduleRegionAGeometrySync = (liveResize = true) => {
+    const scheduleRegionAGeometrySync = () => {
       if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) return;
-      if (liveResize) {
-        regionAGeomLiveResize = true;
-      }
       if (regionAGeomSyncQueued) return;
       regionAGeomSyncQueued = true;
 
       ctx.domHub.scheduleRead(() => {
-        const useLiveResize = regionAGeomLiveResize;
         regionAGeomSyncQueued = false;
-        regionAGeomLiveResize = false;
         if (signal.aborted || !latestCfg.wallpaper.enabled) return;
         const regionAFrame = ctx.host.measureRegionAFrame();
         ctx.domHub.scheduleWrite(() => {
           if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-          syncRegionAGlass(regionAFrame, useLiveResize);
+          syncRegionAGlass(regionAFrame);
           softGlassEngine?.notifySurfacePositionChanged();
         });
       });
@@ -1256,13 +1224,13 @@ const themeOpticsPlugin: ApogeePlugin = {
               el,
               () => {
                 if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-                scheduleRegionAGeometrySync(true);
+                scheduleRegionAGeometrySync();
               },
               ac.signal
             );
             const onLayoutTransitionSettled = (ev: Event) => {
               if (ev.target !== el || signal.aborted || !latestCfg.wallpaper.enabled) return;
-              scheduleRegionAGeometrySync(false);
+              scheduleRegionAGeometrySync();
               schedulePrimarySync();
             };
             el.addEventListener('transitionend', onLayoutTransitionSettled, {
@@ -1523,7 +1491,6 @@ const themeOpticsPlugin: ApogeePlugin = {
       cfg: ApogeeConfig,
       resolved: ResolvedPalette,
       surfaceRole: string,
-      ambientPaused: boolean,
       stageActive: boolean
     ) => {
       const root = targetDoc.documentElement;
@@ -1561,18 +1528,6 @@ const themeOpticsPlugin: ApogeePlugin = {
         setAttrIfChanged('data-apogee-stage-passthrough', '1');
       } else {
         removeAttrIfPresent('data-apogee-stage-passthrough');
-      }
-
-      if (cfg.theme.horizonAura && surfaceRole === 'primary') {
-        setAttrIfChanged('data-apogee-horizon-aura', '1');
-      } else {
-        removeAttrIfPresent('data-apogee-horizon-aura');
-      }
-
-      if (ambientPaused) {
-        setAttrIfChanged('data-apogee-ambient-paused', '1');
-      } else {
-        removeAttrIfPresent('data-apogee-ambient-paused');
       }
 
       // Apply or clear discrete OKLCH adaptive tokens (never animated via @property).
@@ -1618,8 +1573,6 @@ const themeOpticsPlugin: ApogeePlugin = {
       root.removeAttribute('data-apogee-scheme');
       root.removeAttribute('data-apogee-surface-role');
       root.removeAttribute('data-apogee-motion');
-      root.removeAttribute('data-apogee-horizon-aura');
-      root.removeAttribute('data-apogee-ambient-paused');
       root.removeAttribute('data-apogee-stage-active');
       root.removeAttribute('data-apogee-stage-passthrough');
       for (const prop of ADAPTIVE_CSS_PROPS) {
@@ -1641,10 +1594,9 @@ const themeOpticsPlugin: ApogeePlugin = {
         if (signal.aborted) return;
         const hostScheme = ctx.host.detectHostColorScheme();
         const resolved = resolvePalette(cfg, hostScheme, latestAdaptive);
-        const ambientPaused = isAmbientPaused(cfg, activity);
         const stageActive = ctx.surfaceRole === 'primary' && cfg.wallpaper.enabled;
 
-        applyRootTokens(doc, cfg, resolved, ctx.surfaceRole, ambientPaused, stageActive);
+        applyRootTokens(doc, cfg, resolved, ctx.surfaceRole, stageActive);
 
         for (const [slotId, surfaceTag] of SURFACE_BINDINGS) {
           const el = ctx.host.getSlot(slotId);
@@ -1679,7 +1631,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         // Mirror lightweight palette + typography into accessible same-origin embedded iframes.
         for (const subDoc of ctx.host.discoverSameOriginFrames()) {
           ensureStyleElement(subDoc);
-          applyRootTokens(subDoc, cfg, resolved, 'sub-panel', ambientPaused, false);
+          applyRootTokens(subDoc, cfg, resolved, 'sub-panel', false);
           mirroredDocs.add(subDoc);
         }
       });
@@ -1812,7 +1764,14 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
     this.onActivity = (nextActivity) => {
       if (signal.aborted) return;
-      applyVisualTargets(latestCfg, nextActivity);
+      latestActivity = nextActivity;
+      if (softGlassEngine && !softGlassEngine.isDisposed()) {
+        const shouldSuspend =
+          latestCfg.theme.motion === 'off' ||
+          latestActivity === 'blurred' ||
+          latestActivity === 'hidden';
+        softGlassEngine.setSuspended(shouldSuspend);
+      }
     };
     this.onWallpaperStatus = () => {
       if (signal.aborted) return;

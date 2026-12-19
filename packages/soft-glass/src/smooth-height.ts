@@ -60,55 +60,209 @@ const DEFAULT_MAX_WIDTH_DELTA_PX = 1.5;
 const MAX_CHAIN_RETARGETS = 2;
 
 interface SharedResizeHub {
+  ctor: typeof ResizeObserver;
   observer: ResizeObserver;
-  callbacks: Map<HTMLElement, (entry: ResizeObserverEntry) => void>;
+  /** Priority-0 callbacks (SmoothHeight WAAPI interceptors) always run before Priority-1 glass updates. */
+  preCallbacks: Map<HTMLElement, (entry: ResizeObserverEntry) => void>;
+  /** Priority-1 callbacks (SvgGlassFilterEngine surfaces) run strictly after SmoothHeight in the same batch. */
+  postCallbacks: Map<HTMLElement, (entry: ResizeObserverEntry) => void>;
+  /** Optional batch lifecycle hooks bracketing Priority-1 dispatches (e.g. PointLight beginBatch/endBatch). */
+  postBatchHooks: Set<{ begin: () => void; end: () => void }>;
 }
 
 const sharedResizeHubsByDoc = new WeakMap<Document, SharedResizeHub>();
+
+interface SmoothHeightFrame0Override {
+  startH: number;
+  targetH: number;
+}
+
+const frame0OverrideByHost = new WeakMap<HTMLElement, SmoothHeightFrame0Override>();
+
+function getOrCreateSharedResizeHub(doc: Document): SharedResizeHub | null {
+  const RO = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
+  if (typeof RO !== 'function') {
+    return null;
+  }
+  const existing = sharedResizeHubsByDoc.get(doc);
+  if (existing && existing.ctor === RO) {
+    return existing;
+  }
+  if (existing && existing.preCallbacks.size === 0 && existing.postCallbacks.size === 0) {
+    existing.observer.disconnect();
+    sharedResizeHubsByDoc.delete(doc);
+  }
+  const preCallbacks = new Map<HTMLElement, (entry: ResizeObserverEntry) => void>();
+  const postCallbacks = new Map<HTMLElement, (entry: ResizeObserverEntry) => void>();
+  const postBatchHooks = new Set<{ begin: () => void; end: () => void }>();
+  const observer = new RO((entries) => {
+    // Pass A: SmoothHeight interceptors run first so WAAPI Frame-0 snap happens before glass updates.
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      const pre = preCallbacks.get(entry.target as HTMLElement);
+      if (pre) {
+        pre(entry);
+      }
+    }
+    // Pass B: SvgGlassFilterEngine surface updates run second inside batched point-light brackets.
+    if (postCallbacks.size === 0) {
+      return;
+    }
+    const hooks = postBatchHooks.size > 0 ? Array.from(postBatchHooks) : null;
+    if (hooks) {
+      for (let h = 0; h < hooks.length; h += 1) {
+        hooks[h].begin();
+      }
+    }
+    try {
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i];
+        const post = postCallbacks.get(entry.target as HTMLElement);
+        if (post) {
+          post(entry);
+        }
+      }
+    } finally {
+      if (hooks) {
+        for (let h = 0; h < hooks.length; h += 1) {
+          hooks[h].end();
+        }
+      }
+    }
+  });
+  const hub: SharedResizeHub = {
+    ctor: RO,
+    observer,
+    preCallbacks,
+    postCallbacks,
+    postBatchHooks,
+  };
+  sharedResizeHubsByDoc.set(doc, hub);
+  return hub;
+}
+
+function cleanupHubIfIdle(doc: Document, hub: SharedResizeHub): void {
+  if (hub.preCallbacks.size === 0 && hub.postCallbacks.size === 0 && hub.postBatchHooks.size === 0) {
+    hub.observer.disconnect();
+    if (sharedResizeHubsByDoc.get(doc) === hub) {
+      sharedResizeHubsByDoc.delete(doc);
+    }
+  }
+}
+
+/**
+ * Registers a Priority-1 (post-SmoothHeight) ResizeObserver subscriber on the single shared
+ * per-Document ResizeObserver hub.
+ */
+export function observePostSmoothHeightResize(
+  doc: Document,
+  el: HTMLElement,
+  cb: (entry: ResizeObserverEntry) => void
+): () => void {
+  const hub = getOrCreateSharedResizeHub(doc);
+  if (!hub) {
+    return () => {};
+  }
+  const alreadyObserved = hub.preCallbacks.has(el) || hub.postCallbacks.has(el);
+  hub.postCallbacks.set(el, cb);
+  if (!alreadyObserved) {
+    hub.observer.observe(el);
+  }
+  return () => {
+    const current = sharedResizeHubsByDoc.get(doc);
+    if (!current || current !== hub) return;
+    if (current.postCallbacks.get(el) === cb) {
+      current.postCallbacks.delete(el);
+      if (!current.preCallbacks.has(el)) {
+        try {
+          current.observer.unobserve(el);
+        } catch {
+          // Ignore already-detached element unobserve errors.
+        }
+      }
+      cleanupHubIfIdle(doc, current);
+    }
+  };
+}
+
+/**
+ * Registers batch begin/end hooks bracketing Priority-1 resize dispatches on `doc`.
+ */
+export function registerPostResizeBatchHook(
+  doc: Document,
+  hook: { begin: () => void; end: () => void }
+): () => void {
+  const hub = getOrCreateSharedResizeHub(doc);
+  if (!hub) {
+    return () => {};
+  }
+  hub.postBatchHooks.add(hook);
+  return () => {
+    const current = sharedResizeHubsByDoc.get(doc);
+    if (!current || current !== hub) return;
+    current.postBatchHooks.delete(hook);
+    cleanupHubIfIdle(doc, current);
+  };
+}
+
+/**
+ * Consumes a pending Frame-0 start-height override if SmoothHeight just intercepted a discrete
+ * height jump (`startH -> targetH`) on `el` or its direct parent host in the same ResizeObserver turn.
+ */
+export function consumeSmoothHeightFrame0StartHeight(
+  el: HTMLElement,
+  observedH: number
+): number | null {
+  const host = frame0OverrideByHost.has(el)
+    ? el
+    : el.parentElement && frame0OverrideByHost.has(el.parentElement)
+      ? el.parentElement
+      : null;
+  if (!host) {
+    return null;
+  }
+  const ov = frame0OverrideByHost.get(host);
+  // Always expire the one-shot Frame-0 override on first observation of this plate/host
+  // so a missed Frame-0 followed by an intermediate frame can never snap backwards later.
+  frame0OverrideByHost.delete(host);
+  if (!ov) {
+    return null;
+  }
+  if (Math.abs(observedH - ov.targetH) <= 1.5) {
+    return ov.startH;
+  }
+  return null;
+}
 
 function observeSharedResize(
   doc: Document,
   el: HTMLElement,
   cb: (entry: ResizeObserverEntry) => void
 ): () => void {
-  const RO = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
-  if (typeof RO !== 'function') {
+  const hub = getOrCreateSharedResizeHub(doc);
+  if (!hub) {
     return () => {};
   }
 
-  let hub = sharedResizeHubsByDoc.get(doc);
-  if (!hub) {
-    const callbacks = new Map<HTMLElement, (entry: ResizeObserverEntry) => void>();
-    const observer = new RO((entries) => {
-      for (let i = 0; i < entries.length; i += 1) {
-        const entry = entries[i];
-        const handler = callbacks.get(entry.target as HTMLElement);
-        if (handler) {
-          handler(entry);
-        }
-      }
-    });
-    hub = { observer, callbacks };
-    sharedResizeHubsByDoc.set(doc, hub);
+  const alreadyObserved = hub.preCallbacks.has(el) || hub.postCallbacks.has(el);
+  hub.preCallbacks.set(el, cb);
+  if (!alreadyObserved) {
+    hub.observer.observe(el);
   }
-
-  hub.callbacks.set(el, cb);
-  hub.observer.observe(el);
 
   return () => {
     const current = sharedResizeHubsByDoc.get(doc);
-    if (!current) return;
-    if (current.callbacks.get(el) === cb) {
-      current.callbacks.delete(el);
-      try {
-        current.observer.unobserve(el);
-      } catch {
-        // Ignore already-detached element unobserve errors.
+    if (!current || current !== hub) return;
+    if (current.preCallbacks.get(el) === cb) {
+      current.preCallbacks.delete(el);
+      if (!current.postCallbacks.has(el)) {
+        try {
+          current.observer.unobserve(el);
+        } catch {
+          // Ignore already-detached element unobserve errors.
+        }
       }
-      if (current.callbacks.size === 0) {
-        current.observer.disconnect();
-        sharedResizeHubsByDoc.delete(doc);
-      }
+      cleanupHubIfIdle(doc, current);
     }
   };
 }
@@ -405,6 +559,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
 
   private cancelActiveAnimation(notifyIfWasAnimating: boolean): void {
     const wasAnimating = this.animating;
+    frame0OverrideByHost.delete(this.element);
     this.clearFallbackTimer();
     const anim = this.activeAnim;
     this.activeAnim = null;
@@ -457,16 +612,13 @@ export class SmoothHeightController implements SmoothHeightHandle {
     }
 
     this.applyAnimatingAttributes();
+    frame0OverrideByHost.set(this.element, { startH: fromH, targetH: toH });
     this.animating = true;
     this.targetH = toH;
     this.currentVisualH = fromH;
     this.activeChainDepth = chainDepth;
     this.animStartTs = this.nowMs();
     this.animDurationMs = durationMs;
-
-    if (!wasAnimating) {
-      this.onAnimationStateChange?.(true);
-    }
 
     let anim: Animation;
     const cssFromH = toCssHeightPx(this.element, fromH);
@@ -480,8 +632,10 @@ export class SmoothHeightController implements SmoothHeightHandle {
         }
       );
     } catch {
+      frame0OverrideByHost.delete(this.element);
       this.clearAnimatingAttributes();
       this.animating = false;
+      this.activeChainDepth = 0;
       this.lastH = toH;
       this.onAnimationStateChange?.(false);
       return;
@@ -500,6 +654,12 @@ export class SmoothHeightController implements SmoothHeightHandle {
     this.fallbackTimer = setTimeout(() => {
       this.finishAnimation(anim);
     }, durationMs + 80);
+
+    // Invoke lifecycle callback strictly AFTER element.animate() is active so any layout
+    // read (e.g. getBoundingClientRect) sees keyframe-0 `fromH` rather than transient `toH`.
+    if (!wasAnimating) {
+      this.onAnimationStateChange?.(true);
+    }
   }
 
   private finishAnimation(anim: Animation): void {
@@ -507,6 +667,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
       return;
     }
     this.clearFallbackTimer();
+    frame0OverrideByHost.delete(this.element);
     this.activeAnim = null;
     anim.onfinish = null;
     anim.oncancel = null;
@@ -647,6 +808,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
     }
 
     if (this.animating) {
+      frame0OverrideByHost.delete(this.element);
       this.currentVisualH = nextH;
       return;
     }

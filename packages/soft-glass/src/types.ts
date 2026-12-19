@@ -254,8 +254,8 @@ export interface SurfaceDiagnostics {
   shapeKind: SoftGlassShape['kind'];
   refractionMode: SoftGlassRefractionMode;
   culledByViewport: boolean;
-  liveResizeProxyActive: boolean;
-  liveRimProxyActive: boolean;
+  /** True when the surface uses a zero-PNG parametric invariant-tile full Soft Glass `<filter>`. */
+  parametricActive: boolean;
   sharedFilterRefCount: number;
   linearRGB: boolean;
   displacementActive: boolean;
@@ -273,11 +273,6 @@ export interface SurfaceGeometryUpdate {
   shape?: SoftGlassShape;
   width?: number;
   height?: number;
-  /**
-   * When true, transitions immediately onto the shared zero-PNG `objectBoundingBox` resize proxy
-   * filter and schedules a debounced settle upgrade to full refraction/rim optics.
-   */
-  liveResize?: boolean;
 }
 
 export interface FilterPoolStats {
@@ -286,27 +281,13 @@ export interface FilterPoolStats {
   culledSurfaces: number;
 }
 
-export interface SurfaceLiveResizeOptions {
-  /**
-   * When releasing live-resize (`active: false`), skip the 110ms drag debounce and queue the
-   * upgrade on the very next `rAF` (ideal for deterministic `SmoothHeight` / sidebar transitions).
-   */
-  immediateSettle?: boolean;
-  /** Optional exact settled width in CSS px to apply atomically on release. */
-  width?: number;
-  /** Optional exact settled height in CSS px to apply atomically on release. */
-  height?: number;
-}
-
 export interface SurfaceHandle {
   readonly id: string;
   readonly element: HTMLElement;
   updateParams(patch: Partial<SoftGlassParams>): void;
   setOptions(patch: Partial<Omit<SurfaceOptions, 'preset' | 'params'>>): void;
-  /** Atomic geometry/shape update with optional zero-PNG live-resize proxy fast-path. */
+  /** Atomic geometry/shape update using zero-PNG parametric in-place `<filter>` mutation when eligible. */
   updateGeometry(update: SurfaceGeometryUpdate): void;
-  /** Explicitly engages or releases the shared zero-PNG live-resize proxy filter (e.g. for SmoothHeight). */
-  setLiveResizeActive(active: boolean, options?: SurfaceLiveResizeOptions): void;
   /** Zero-reflow position invalidation hook for rAF translate3d dragging. */
   notifyPositionChanged(): void;
   refresh(): void;

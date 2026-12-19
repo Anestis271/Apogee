@@ -17,31 +17,47 @@ import {
   type SurfaceDiagnostics,
   type SurfaceGeometryUpdate,
   type SurfaceHandle,
-  type SurfaceLiveResizeOptions,
   type SurfaceOptions,
 } from './types';
 import { GlassPointLightEngine } from './point-light';
 import {
+  consumeSmoothHeightFrame0StartHeight,
+  observePostSmoothHeightResize,
+  registerPostResizeBatchHook,
+} from './smooth-height';
+import {
   type GpuOctantTapResult,
+  type ParametricGpuRefractionPackResult,
+  type ParametricMaskPackResult,
+  type ParametricMaskTileResult,
+  type ParametricOctantTapResult,
+  type ParametricRectSpec,
+  type ParametricRimLensingPackResult,
   SdfMapCache,
   type SdfMapEncodingMode,
   type SdfMaskTileResult,
-  buildOpenEdgeRibbonPathData,
   buildShapeClipPathData,
+  computeEffectiveBevelWidth,
   computeEffectiveRimLensing,
+  computeGpuShellRatios,
   computeMaxSafeRefractionScale,
+  computeMinBarThickness,
+  computeParametricMaskCap,
+  computeParametricWedgeBucket,
+  computeSquircleCornerSpan,
   getBlueNoiseDataUrl,
   quantizeDimension,
+  resolveLPanelGeometry,
   resolveOpenEdges,
+  resolveParametricLayoutMode,
+  resolveParametricRect,
   serializeShapeKey,
 } from './sdf-maps';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const BLOOM_LUT_STEPS = 32;
 const MAX_FILTER_POOL_ENTRIES = 64;
-const MAX_RESIZE_PROXY_POOL_ENTRIES = 8;
 const DEFAULT_SDF_CACHE_ENTRIES = 128;
-const RESIZE_SETTLE_DELAY_MS = 110;
 
 let globalEngineInstanceSeq = 0;
 
@@ -101,13 +117,25 @@ interface BuiltFilterMetadata {
   blueNoiseActive: boolean;
   usedSdfMaps: boolean;
   cacheHit: boolean;
+  parametricActive: boolean;
+}
+
+interface ParametricFilterController {
+  readonly structuralKey: string;
+  update(
+    width: number,
+    height: number,
+    shape: SoftGlassShape,
+    params: SoftGlassParams
+  ): void;
 }
 
 interface FilterPoolEntry {
-  readonly poolKey: string;
+  poolKey: string;
   readonly filterId: string;
   readonly filterEl: SVGElement;
   readonly meta: BuiltFilterMetadata;
+  readonly parametric: ParametricFilterController | null;
   refCount: number;
 }
 
@@ -118,8 +146,7 @@ interface TreeScopeContainer {
   svgRoot: SVGElement | null;
   defsEl: SVGElement | null;
   readonly filterPool: Map<string, FilterPoolEntry>;
-  readonly resizeProxyPool: Map<string, FilterPoolEntry>;
-  readonly rimBoostProxyPool: Map<string, FilterPoolEntry>;
+  readonly unpooledParametricEntries: Set<FilterPoolEntry>;
   surfaceCount: number;
 }
 
@@ -135,23 +162,12 @@ interface SurfaceRecord {
   baseParams: SoftGlassParams;
   localOverrides: Partial<SoftGlassParams>;
   observingResize: boolean;
+  unobserveResize: (() => void) | null;
   pendingWidth: number | null;
   pendingHeight: number | null;
   observingIntersection: boolean;
   culledByViewport: boolean;
-  hasBuiltFullFilter: boolean;
-  liveResizeProxyActive: boolean;
-  liveRimProxyActive: boolean;
-  externalLiveResizePinned: boolean;
-  resizeSettleTimer: ReturnType<typeof setTimeout> | null;
-  queuedForSettleUpgrade: boolean;
   activePoolEntry: FilterPoolEntry | null;
-  activeProxyEntry: FilterPoolEntry | null;
-  activeRimBoostEntry: FilterPoolEntry | null;
-  rimProxyEl: HTMLDivElement | null;
-  specProxyEl: HTMLDivElement | null;
-  rimProxyMode: 'none' | 'nine-slice' | 'open-edge-ribbon';
-  rimProxyMaskKey: string;
   width: number;
   height: number;
   diagnostics: SurfaceDiagnostics;
@@ -384,17 +400,10 @@ function buildFusedRimColorMatrixValues(
   );
 }
 
-function buildFilterPoolKey(
-  exactWStr: string,
-  exactHStr: string,
-  qW: number,
-  qH: number,
+function buildFilterOpticsSignature(
   params: SoftGlassParams,
   options: ResolvedSurfaceOptions
 ): string {
-  const sizePrefix = options.quantizeFilterPool
-    ? `q${qW}x${qH}|qfp1|sqz${options.sizeQuantization}`
-    : `${exactWStr}x${exactHStr}|q${qW}x${qH}|qfp0`;
   const branchFlags =
     (params.blurRadius > 0.01 ? 1 << 0 : 0) |
     (params.ambientScatterMix > 0.005 ? 1 << 1 : 0) |
@@ -416,8 +425,7 @@ function buildFilterPoolKey(
     (params.squircleExponent > 2.05 ? 1 << 17 : 0) |
     (params.cornerRadius > 0.25 ? 1 << 18 : 0);
   return (
-    `${sizePrefix}|${serializeShapeKey(options.shape)}` +
-    `|rm:${options.refractionMode}` +
+    `rm:${options.refractionMode}` +
     `|d${options.disableDisplacement ? 1 : 0}r${options.disableRim ? 1 : 0}sc${options.applySquircleClip ? 1 : 0}sfc${options.skipFilterSdfClip ? 1 : 0}` +
     `|bf${branchFlags.toString(36)}` +
     `|l${params.linearLight ? 1 : 0}` +
@@ -436,23 +444,225 @@ function buildFilterPoolKey(
   );
 }
 
-function buildResizeProxyKey(params: SoftGlassParams): string {
+function buildFilterPoolKey(
+  exactWStr: string,
+  exactHStr: string,
+  qW: number,
+  qH: number,
+  params: SoftGlassParams,
+  options: ResolvedSurfaceOptions
+): string {
+  const sizePrefix = options.quantizeFilterPool
+    ? `q${qW}x${qH}|qfp1|sqz${options.sizeQuantization}`
+    : `${exactWStr}x${exactHStr}|q${qW}x${qH}|qfp0`;
+  return `${sizePrefix}|${serializeShapeKey(options.shape)}|${buildFilterOpticsSignature(params, options)}`;
+}
+
+function computeParametricStructuralKey(
+  width: number,
+  height: number,
+  params: SoftGlassParams,
+  options: ResolvedSurfaceOptions
+): string | null {
+  if (width < 4 || height < 4) {
+    return null;
+  }
+  const needsFilterSdfClip =
+    options.applySquircleClip &&
+    !options.skipFilterSdfClip &&
+    (options.shape.kind !== 'rect' ||
+      (params.squircleExponent > 2.05 && params.cornerRadius > 0.25));
+  if (needsFilterSdfClip) {
+    return null;
+  }
+
+  const oe = resolveOpenEdges(options.shape);
+  const isClosedRect = options.shape.kind === 'rect' && !oe.any;
+  const isOpenLPanel = options.shape.kind === 'l-panel' && oe.allOuter;
+  const singleEdgeMode = resolveParametricLayoutMode(width, height, options.shape, 8);
+  const isSingleEdgeRect = singleEdgeMode === 'rect-single-edge';
+  if (!isClosedRect && !isOpenLPanel && !isSingleEdgeRect) {
+    return null;
+  }
+
+  const effectiveScale = computeMaxSafeRefractionScale(
+    width,
+    height,
+    params.refractionStrength,
+    params.chromaticDispersion,
+    options.shape
+  );
+  const displacementActive =
+    !options.disableDisplacement &&
+    effectiveScale > 0.05 &&
+    params.bevelWidth > 0.25;
+  if (displacementActive && options.refractionMode !== 'gpu') {
+    return null;
+  }
+
+  const rimActive =
+    !options.disableRim &&
+    params.rimIntensity > 0.005 &&
+    (params.rimWidth > 0.02 || params.rimInnerHaloWidth > 0.05);
+  const specActive =
+    !options.disableRim &&
+    params.rimSpecularBoost > 0.005 &&
+    params.rimWidth > 0.02;
+  const rimLensGeom = computeEffectiveRimLensing(
+    width,
+    height,
+    params.rimInwardShift,
+    params.rimLensingBlur,
+    options.shape
+  );
+  const rimLensingActive =
+    rimActive &&
+    params.rimLensingMix > 0.005 &&
+    rimLensGeom.effectiveShift > 0.5;
+
+  const minDim = Math.max(1, Math.min(width, height));
+  const minBar = computeMinBarThickness(width, height, options.shape);
+  const cornerR = Math.max(0, params.cornerRadius);
+  const n = clamp(params.squircleExponent, 2, 8);
+  const cornerSpan = computeSquircleCornerSpan(
+    Math.max(256, cornerR * 4),
+    Math.max(256, cornerR * 4),
+    cornerR,
+    n
+  );
+  let maxCap = 8;
+
+  let gpuSig = 'g0';
+  if (displacementActive) {
+    const bevel = computeEffectiveBevelWidth(width, height, params.bevelWidth, options.shape);
+    const rawBaseShift =
+      Math.max(0, effectiveScale * 0.5) + Math.max(0, params.chromaticDispersion) * 0.75;
+    const maxShift = isClosedRect
+      ? Math.min(minDim * 0.47, rawBaseShift * 1.24)
+      : rawBaseShift * 1.24;
+    const ratios = computeGpuShellRatios(maxShift);
+    if (bevel <= 0.1 || ratios.length === 0) {
+      return null;
+    }
+    const maxSafeWedge = isClosedRect
+      ? computeParametricWedgeBucket(minDim, 76)
+      : Math.min(76, 0.44 * minBar);
+    const padBlur = Math.max(
+      16,
+      params.blurRadius > 0.01 ? Math.min(360, Math.ceil(params.blurRadius * 2.5)) : 0
+    );
+    const blurMargin = Math.min(44, Math.max(14, padBlur));
+    const maxInward = Math.max(Math.min(bevel, maxSafeWedge), Math.min(maxSafeWedge, bevel + blurMargin));
+    const postCap = computeParametricMaskCap(cornerSpan, bevel);
+    const octCap = Math.max(8, Math.ceil((Math.max(cornerSpan, maxInward) + 2) / 2) * 2);
+    maxCap = Math.max(maxCap, postCap, octCap);
+    gpuSig = `g1:b${fmt(bevel, 2)}:sc${ratios.length}:wb${fmt(maxSafeWedge, 1)}:pb${padBlur}`;
+  }
+
+  let rlSig = 'rl0';
+  if (rimLensingActive) {
+    const wedgeLim = isClosedRect
+      ? computeParametricWedgeBucket(minDim, 76)
+      : rimLensGeom.wedgeInwardLimit;
+    const octCap = Math.max(8, Math.ceil((Math.max(cornerSpan, wedgeLim) + 2) / 2) * 2);
+    maxCap = Math.max(maxCap, octCap);
+    rlSig = `rl1:gp${rimLensGeom.padRimLens}:wl${fmt(wedgeLim, 1)}`;
+  }
+
+  if (rimActive) {
+    const rimMaxD = Math.max(
+      params.rimWidth * 2.1 + 2,
+      params.rimWidth + params.rimInnerHaloWidth * 2.6 + 2
+    );
+    const rimCap = computeParametricMaskCap(cornerSpan, rimMaxD);
+    maxCap = Math.max(maxCap, rimCap);
+  }
+  if (specActive) {
+    const rw = Math.max(0.5, params.rimWidth);
+    const specPeak = Math.min(1.12, Math.max(0.82, rw * 0.49));
+    const specMaxD = specPeak + Math.max(0.42, rw * 0.42) * 3.8 + 1;
+    const specCap = computeParametricMaskCap(cornerSpan, specMaxD);
+    maxCap = Math.max(maxCap, specCap);
+  }
+
+  const mode = resolveParametricLayoutMode(width, height, options.shape, maxCap);
+  if (!mode) {
+    return null;
+  }
+
+  let geomSig = mode as string;
+  if (mode === 'rect-1d-x') {
+    geomSig = `rect-1d-x:h${Math.max(2, Math.round(height))}`;
+  } else if (mode === 'rect-1d-y') {
+    geomSig = `rect-1d-y:w${Math.max(2, Math.round(width))}`;
+  } else if (mode === 'l-panel-open' && options.shape.kind === 'l-panel') {
+    const g = resolveLPanelGeometry(
+      width,
+      height,
+      cornerR,
+      n,
+      options.shape.orientation,
+      options.shape.armWidth,
+      options.shape.armHeight,
+      options.shape.innerCornerRadius
+    );
+    geomSig = `lp:${options.shape.orientation}:if${fmt(Math.min(256, g.innerFilletSpan), 2)}`;
+  } else if (mode === 'rect-single-edge') {
+    geomSig = `se:t${oe.top ? 1 : 0}r${oe.right ? 1 : 0}b${oe.bottom ? 1 : 0}l${oe.left ? 1 : 0}`;
+  }
+
+  return `pm|${geomSig}|${gpuSig}|${rlSig}|${buildFilterOpticsSignature(params, options)}`;
+}
+
+function resolveParametricPackDims(
+  width: number,
+  height: number,
+  qW: number,
+  qH: number,
+  sizeQuantization: number
+): { packW: number; packH: number } {
+  if (sizeQuantization > 1 && Math.min(width, height) < 76) {
+    return {
+      packW: qW >= 4 ? qW : width,
+      packH: qH >= 4 ? qH : height,
+    };
+  }
+  return { packW: width, packH: height };
+}
+
+function isRectSpecDynamic(spec: ParametricRectSpec): boolean {
   return (
-    `rproxy|l${params.linearLight ? 1 : 0}` +
-    `|br${fmt(params.blurRadius, 2)}|am${fmt(params.ambientScatterMix, 3)}|ar${fmt(params.ambientScatterRadius, 2)}` +
-    `|sa${fmt(params.saturation, 3)}|bn${fmt(params.brightness, 3)}|ct${fmt(params.contrast, 3)}` +
-    `|fl${fmt(params.frostLift, 3)}|fg${fmt(params.frostGamma, 2)}` +
-    `|tc${params.tintColor}|to${fmt(params.tintOpacity, 3)}` +
-    `|bs${fmt(params.bloomStrength, 3)}|bt${fmt(params.bloomThreshold, 3)}|bd${fmt(params.bloomRadius, 2)}` +
-    `|no${fmt(params.blueNoiseStrength, 4)}`
+    spec.xAnchor !== 'start' ||
+    spec.x2Anchor !== 'start' ||
+    spec.yAnchor !== 'start' ||
+    spec.y2Anchor !== 'start'
   );
 }
 
-function buildRimBoostProxyKey(params: SoftGlassParams): string {
-  return (
-    `rbproxy|rbr${fmt(params.rimBrightness, 3)}|rlf${fmt(params.rimLift, 3)}` +
-    `|rsa${fmt(params.rimSaturation, 3)}|rin${fmt(params.rimIntensity, 3)}`
+function resolveArmCoords(
+  width: number,
+  height: number,
+  cornerRadius: number,
+  squircleExponent: number,
+  shape: SoftGlassShape
+): { armX: number; armY: number } {
+  if (shape.kind !== 'l-panel') {
+    return { armX: 0, armY: 0 };
+  }
+  const g = resolveLPanelGeometry(
+    width,
+    height,
+    cornerRadius,
+    squircleExponent,
+    shape.orientation,
+    shape.armWidth,
+    shape.armHeight,
+    shape.innerCornerRadius
   );
+  return {
+    armX: g.flipX ? width - g.armW : g.armW,
+    armY: g.flipY ? g.armH : height - g.armH,
+  };
 }
 
 function restoreInlineProperty(
@@ -579,17 +789,13 @@ export class SvgGlassFilterEngine {
   private readonly scopes = new Map<ScopeRoot, TreeScopeContainer>();
 
   private intersectionObserver: IntersectionObserver | null = null;
-  private sharedResizeObserver: ResizeObserver | null = null;
+  private unregisterPostResizeBatchHook: (() => void) | null = null;
   private readonly pendingResizeRecords = new Set<SurfaceRecord>();
   private pendingResizeRafId: number | null = null;
-  private readonly settleUpgradeQueue: SurfaceRecord[] = [];
-  private settleUpgradeRafId: number | null = null;
   private activePreset: SoftGlassPresetName;
   private engineParams: SoftGlassParams;
   private surfaceSeq = 0;
   private filterPoolSeq = 0;
-  private resizeProxySeq = 0;
-  private rimBoostProxySeq = 0;
   private shadowScopeSeq = 0;
   private disposed = false;
 
@@ -680,23 +886,12 @@ export class SvgGlassFilterEngine {
       baseParams,
       localOverrides: options?.params ? { ...options.params } : {},
       observingResize: false,
+      unobserveResize: null,
       pendingWidth: null,
       pendingHeight: null,
       observingIntersection: false,
       culledByViewport: false,
-      hasBuiltFullFilter: false,
-      liveResizeProxyActive: false,
-      liveRimProxyActive: false,
-      externalLiveResizePinned: false,
-      resizeSettleTimer: null,
-      queuedForSettleUpgrade: false,
       activePoolEntry: null,
-      activeProxyEntry: null,
-      activeRimBoostEntry: null,
-      rimProxyEl: null,
-      specProxyEl: null,
-      rimProxyMode: 'none',
-      rimProxyMaskKey: '',
       width: measured.width,
       height: measured.height,
       diagnostics: {
@@ -709,8 +904,7 @@ export class SvgGlassFilterEngine {
         shapeKind: resolvedOptions.shape.kind,
         refractionMode: resolvedOptions.refractionMode,
         culledByViewport: false,
-        liveResizeProxyActive: false,
-        liveRimProxyActive: false,
+        parametricActive: false,
         sharedFilterRefCount: 0,
         linearRGB: baseParams.linearLight,
         displacementActive: false,
@@ -751,10 +945,6 @@ export class SvgGlassFilterEngine {
           const nextSize = measureLocalElementSize(record.element);
           record.width = nextSize.width;
           record.height = nextSize.height;
-          if (!record.externalLiveResizePinned) {
-            this.cancelResizeSettle(record);
-            record.liveResizeProxyActive = false;
-          }
         }
         if (patch.refractionMode !== undefined) {
           record.options.refractionMode = patch.refractionMode;
@@ -830,72 +1020,13 @@ export class SvgGlassFilterEngine {
           return;
         }
 
-        const wantLiveProxy =
-          Boolean(update.liveResize) &&
-          record.hasBuiltFullFilter &&
-          record.width >= 2 &&
-          record.height >= 2;
-
-        if (wantLiveProxy) {
-          record.liveResizeProxyActive = true;
-          this.rebuildSurface(record);
-          this.scheduleResizeSettle(record);
-        } else {
-          this.cancelResizeSettle(record);
-          if (!record.externalLiveResizePinned) {
-            record.liveResizeProxyActive = false;
-          }
-          this.rebuildSurface(record);
-        }
-      },
-      setLiveResizeActive: (active: boolean, liveOptions?: SurfaceLiveResizeOptions) => {
-        if (record.disposed || this.disposed) {
-          return;
-        }
-        if (active) {
-          record.externalLiveResizePinned = true;
-          this.cancelResizeSettle(record);
-          if (
-            !record.culledByViewport &&
-            record.hasBuiltFullFilter &&
-            !record.liveResizeProxyActive &&
-            record.width >= 2 &&
-            record.height >= 2
-          ) {
-            record.liveResizeProxyActive = true;
-            this.rebuildSurface(record);
-          }
-        } else {
-          record.externalLiveResizePinned = false;
-          if (liveOptions?.width !== undefined && Number.isFinite(liveOptions.width) && liveOptions.width >= 2) {
-            record.width = roundSubpixel(liveOptions.width);
-          }
-          if (liveOptions?.height !== undefined && Number.isFinite(liveOptions.height) && liveOptions.height >= 2) {
-            record.height = roundSubpixel(liveOptions.height);
-          }
-          if (record.liveResizeProxyActive && !record.culledByViewport) {
-            if (liveOptions?.immediateSettle) {
-              this.cancelPendingResize(record);
-              if (record.resizeSettleTimer !== null) {
-                clearTimeout(record.resizeSettleTimer);
-                record.resizeSettleTimer = null;
-              }
-              this.enqueueSettleUpgrade(record);
-            } else {
-              this.scheduleResizeSettle(record);
-            }
-          }
-        }
+        this.rebuildSurface(record);
       },
       refresh: () => {
         if (record.disposed || this.disposed) {
           return;
         }
         this.cancelPendingResize(record);
-        this.cancelResizeSettle(record);
-        if (!record.externalLiveResizePinned) {
-          record.liveResizeProxyActive = false;
-        }
         const nextSize = measureLocalElementSize(record.element);
         record.width = nextSize.width;
         record.height = nextSize.height;
@@ -908,11 +1039,8 @@ export class SvgGlassFilterEngine {
         this.pointLight.notifyPositionChanged(record.element);
       },
       getDiagnostics: () => {
-        const activeEntry = record.liveResizeProxyActive
-          ? record.activeProxyEntry
-          : record.activePoolEntry;
-        if (activeEntry) {
-          record.diagnostics.sharedFilterRefCount = activeEntry.refCount;
+        if (record.activePoolEntry) {
+          record.diagnostics.sharedFilterRefCount = record.activePoolEntry.refCount;
         }
         return { ...record.diagnostics };
       },
@@ -1052,7 +1180,7 @@ export class SvgGlassFilterEngine {
           activeUniqueFilters += 1;
         }
       }
-      for (const entry of scope.resizeProxyPool.values()) {
+      for (const entry of scope.unpooledParametricEntries.values()) {
         if (entry.refCount > 0) {
           activeUniqueFilters += 1;
         }
@@ -1095,17 +1223,6 @@ export class SvgGlassFilterEngine {
     this.pendingResizeRafId = null;
     this.pendingResizeRecords.clear();
 
-    if (this.settleUpgradeRafId !== null && typeof caf === 'function') {
-      caf.call(win, this.settleUpgradeRafId);
-    }
-    this.settleUpgradeRafId = null;
-    this.settleUpgradeQueue.length = 0;
-
-    if (this.sharedResizeObserver) {
-      this.sharedResizeObserver.disconnect();
-      this.sharedResizeObserver = null;
-    }
-
     if (this.intersectionObserver) {
       this.intersectionObserver.disconnect();
       this.intersectionObserver = null;
@@ -1117,10 +1234,14 @@ export class SvgGlassFilterEngine {
     }
     this.surfaces.clear();
 
+    if (this.unregisterPostResizeBatchHook) {
+      this.unregisterPostResizeBatchHook();
+      this.unregisterPostResizeBatchHook = null;
+    }
+
     for (const scope of this.scopes.values()) {
       scope.filterPool.clear();
-      scope.resizeProxyPool.clear();
-      scope.rimBoostProxyPool.clear();
+      scope.unpooledParametricEntries.clear();
       if (scope.svgRoot && scope.svgRoot.parentNode) {
         scope.svgRoot.parentNode.removeChild(scope.svgRoot);
       }
@@ -1154,8 +1275,7 @@ export class SvgGlassFilterEngine {
       svgRoot: null,
       defsEl: null,
       filterPool: new Map<string, FilterPoolEntry>(),
-      resizeProxyPool: new Map<string, FilterPoolEntry>(),
-      rimBoostProxyPool: new Map<string, FilterPoolEntry>(),
+      unpooledParametricEntries: new Set<FilterPoolEntry>(),
       surfaceCount: 0,
     };
     this.scopes.set(root, created);
@@ -1212,8 +1332,12 @@ export class SvgGlassFilterEngine {
       return;
     }
     this.evictWarmPoolEntries(scope, 0);
-    this.evictWarmProxyEntries(scope, 0);
-    this.evictWarmRimBoostEntries(scope, 0);
+    for (const entry of scope.unpooledParametricEntries) {
+      if (entry.filterEl.parentNode) {
+        entry.filterEl.parentNode.removeChild(entry.filterEl);
+      }
+    }
+    scope.unpooledParametricEntries.clear();
     if (scope.isShadow) {
       if (scope.svgRoot && scope.svgRoot.parentNode) {
         scope.svgRoot.parentNode.removeChild(scope.svgRoot);
@@ -1221,8 +1345,6 @@ export class SvgGlassFilterEngine {
       scope.svgRoot = null;
       scope.defsEl = null;
       scope.filterPool.clear();
-      scope.resizeProxyPool.clear();
-      scope.rimBoostProxyPool.clear();
       this.scopes.delete(scope.root);
     }
   }
@@ -1254,11 +1376,10 @@ export class SvgGlassFilterEngine {
             if (shouldCull === record.culledByViewport) {
               continue;
             }
-            record.culledByViewport = shouldCull;
-            if (!shouldCull && !record.externalLiveResizePinned) {
-              this.cancelResizeSettle(record);
-              record.liveResizeProxyActive = false;
+            if (shouldCull) {
+              this.cancelPendingResize(record);
             }
+            record.culledByViewport = shouldCull;
             this.rebuildSurface(record);
           }
         } finally {
@@ -1302,150 +1423,128 @@ export class SvgGlassFilterEngine {
     record.pendingHeight = null;
   }
 
-  private cancelResizeSettle(record: SurfaceRecord): void {
-    if (record.resizeSettleTimer !== null) {
-      clearTimeout(record.resizeSettleTimer);
-      record.resizeSettleTimer = null;
-    }
-    if (record.queuedForSettleUpgrade) {
-      record.queuedForSettleUpgrade = false;
-      const idx = this.settleUpgradeQueue.indexOf(record);
-      if (idx >= 0) {
-        this.settleUpgradeQueue.splice(idx, 1);
-      }
-    }
-  }
-
-  private scheduleResizeSettle(record: SurfaceRecord): void {
-    if (record.disposed || this.disposed || record.externalLiveResizePinned) {
+  private ensurePostResizeBatchHook(): void {
+    if (this.unregisterPostResizeBatchHook) {
       return;
     }
-    if (record.resizeSettleTimer !== null) {
-      clearTimeout(record.resizeSettleTimer);
-      record.resizeSettleTimer = null;
-    }
-    record.resizeSettleTimer = setTimeout(() => {
-      record.resizeSettleTimer = null;
-      if (
-        record.disposed ||
-        this.disposed ||
-        record.externalLiveResizePinned ||
-        !record.liveResizeProxyActive ||
-        record.culledByViewport
-      ) {
-        return;
-      }
-      this.enqueueSettleUpgrade(record);
-    }, RESIZE_SETTLE_DELAY_MS);
-  }
-
-  private enqueueSettleUpgrade(record: SurfaceRecord): void {
-    if (record.queuedForSettleUpgrade || record.disposed || this.disposed) {
-      return;
-    }
-    record.queuedForSettleUpgrade = true;
-    this.settleUpgradeQueue.push(record);
-    this.pumpSettleUpgradeQueue();
-  }
-
-  private pumpSettleUpgradeQueue(): void {
-    if (this.disposed || this.settleUpgradeRafId !== null || this.settleUpgradeQueue.length === 0) {
-      return;
-    }
-    const win = this.doc.defaultView ?? globalThis;
-    const raf = win.requestAnimationFrame ?? globalThis.requestAnimationFrame;
-
-    const stepOne = (): void => {
-      this.settleUpgradeRafId = null;
-      if (this.disposed) {
-        this.settleUpgradeQueue.length = 0;
-        return;
-      }
-      while (this.settleUpgradeQueue.length > 0) {
-        const next = this.settleUpgradeQueue.shift()!;
-        next.queuedForSettleUpgrade = false;
-        if (
-          next.disposed ||
-          next.culledByViewport ||
-          next.externalLiveResizePinned ||
-          !next.liveResizeProxyActive
-        ) {
-          continue;
+    this.unregisterPostResizeBatchHook = registerPostResizeBatchHook(this.doc, {
+      begin: () => {
+        if (!this.disposed) {
+          this.pointLight.beginBatch();
         }
-        // Upgrade strictly 1 surface per animation frame so post-drag full-filter rebuilds
-        // never drop a frame even when multiple User Message Bubbles are visible.
-        next.liveResizeProxyActive = false;
-        this.rebuildSurface(next);
-        break;
-      }
-      if (this.settleUpgradeQueue.length > 0) {
-        this.pumpSettleUpgradeQueue();
-      }
-    };
-
-    if (typeof raf === 'function') {
-      this.settleUpgradeRafId = raf.call(win, stepOne);
-    } else {
-      stepOne();
-    }
-  }
-
-  private ensureSharedResizeObserver(): ResizeObserver | null {
-    if (this.sharedResizeObserver) {
-      return this.sharedResizeObserver;
-    }
-    const RO = this.doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
-    if (typeof RO !== 'function') {
-      return null;
-    }
-
-    this.sharedResizeObserver = new RO((entries) => {
-      if (this.disposed) {
-        return;
-      }
-      for (let i = 0; i < entries.length; i++) {
-        const entry = entries[i];
-        const record = this.surfaces.get(entry.target as HTMLElement);
-        if (!record || record.disposed) {
-          continue;
+      },
+      end: () => {
+        if (this.disposed) {
+          return;
         }
-
-        let nextW = 0;
-        let nextH = 0;
-        const borderBox = entry.borderBoxSize?.[0];
-        if (borderBox && borderBox.inlineSize > 0 && borderBox.blockSize > 0) {
-          nextW = roundSubpixel(borderBox.inlineSize);
-          nextH = roundSubpixel(borderBox.blockSize);
-        } else {
-          const measured = measureLocalElementSize(record.element);
-          nextW = measured.width;
-          nextH = measured.height;
+        // ResizeObserver runs after Layout and immediately before Paint; flush coalesced
+        // point-light updates synchronously here so underlay glow canvases stay 0-frame locked.
+        this.pointLight.endBatch(true);
+        if (this.pendingResizeRecords.size === 0) {
+          return;
         }
-
-        record.pendingWidth = nextW;
-        record.pendingHeight = nextH;
-        this.pendingResizeRecords.add(record);
-      }
-
-      if (this.pendingResizeRecords.size === 0) {
-        return;
-      }
-
-      const win = this.doc.defaultView ?? globalThis;
-      const raf = win.requestAnimationFrame ?? globalThis.requestAnimationFrame;
-      if (typeof raf !== 'function') {
-        this.flushPendingResizes();
-        return;
-      }
-      if (this.pendingResizeRafId === null) {
-        this.pendingResizeRafId = raf.call(win, () => {
-          this.pendingResizeRafId = null;
+        const win = this.doc.defaultView ?? globalThis;
+        const raf = win.requestAnimationFrame ?? globalThis.requestAnimationFrame;
+        if (typeof raf !== 'function') {
           this.flushPendingResizes();
-        });
-      }
+          return;
+        }
+        if (this.pendingResizeRafId === null) {
+          this.pendingResizeRafId = raf.call(win, () => {
+            this.pendingResizeRafId = null;
+            this.flushPendingResizes();
+          });
+        }
+      },
     });
+  }
 
-    return this.sharedResizeObserver;
+  private handleObservedResize(record: SurfaceRecord, entry: ResizeObserverEntry): void {
+    if (this.disposed || record.disposed) {
+      return;
+    }
+
+    let nextW = 0;
+    let nextH = 0;
+    const borderBox = entry.borderBoxSize?.[0];
+    if (borderBox && borderBox.inlineSize > 0 && borderBox.blockSize > 0) {
+      nextW = roundSubpixel(borderBox.inlineSize);
+      nextH = roundSubpixel(borderBox.blockSize);
+    } else {
+      const measured = measureLocalElementSize(record.element);
+      nextW = measured.width;
+      nextH = measured.height;
+    }
+
+    const smoothStartH = consumeSmoothHeightFrame0StartHeight(record.element, nextH);
+    if (smoothStartH !== null) {
+      nextH = roundSubpixel(smoothStartH);
+    }
+
+    if (nextW < 2 || nextH < 2) {
+      this.cancelPendingResize(record);
+      return;
+    }
+
+    if (
+      Math.abs(nextW - record.width) < 0.005 &&
+      Math.abs(nextH - record.height) < 0.005
+    ) {
+      // Cancel any stale pending resize queued on an earlier ResizeObserver pass
+      // (e.g. Pass 1 saw natural target height before SmoothHeight snapped back to start height).
+      this.cancelPendingResize(record);
+      this.pointLight.reconcileSurfaceBoxIfStale(record.element, nextW, nextH);
+      return;
+    }
+
+    // O(1) short-circuit for offscreen viewport-culled surfaces (eliminates O(N^2) long-chat resize storms).
+    if (record.culledByViewport) {
+      this.cancelPendingResize(record);
+      record.width = nextW;
+      record.height = nextH;
+      record.diagnostics.width = nextW;
+      record.diagnostics.height = nextH;
+      return;
+    }
+
+    // Zero-lag synchronous before-paint update for solely-owned parametric surfaces:
+    // - Same structural bucket: ~0.1ms in-place attribute mutation (0 encodes, identical filterId).
+    // - Cross-bucket parametric transition (e.g. Prompt Composer crossing 2<->3 GPU shells):
+    //   still updates synchronously before paint (0-frame lag, never defers a stale box to rAF).
+    if (
+      record.activePoolEntry?.parametric &&
+      record.activePoolEntry.refCount === 1 &&
+      nextW >= 4 &&
+      nextH >= 4
+    ) {
+      const params = this.getEffectiveParams(record);
+      const nextQW = quantizeDimension(nextW, record.options.sizeQuantization);
+      const nextQH = quantizeDimension(nextH, record.options.sizeQuantization);
+      const { packW: nextPackW, packH: nextPackH } = resolveParametricPackDims(
+        nextW,
+        nextH,
+        nextQW,
+        nextQH,
+        record.options.sizeQuantization
+      );
+      const nextKey = computeParametricStructuralKey(
+        nextPackW,
+        nextPackH,
+        params,
+        record.options
+      );
+      if (nextKey !== null) {
+        this.cancelPendingResize(record);
+        record.width = nextW;
+        record.height = nextH;
+        this.rebuildSurface(record);
+        return;
+      }
+    }
+
+    record.pendingWidth = nextW;
+    record.pendingHeight = nextH;
+    this.pendingResizeRecords.add(record);
   }
 
   private flushPendingResizes(): void {
@@ -1482,46 +1581,31 @@ export class SvgGlassFilterEngine {
         record.width = w;
         record.height = h;
 
-        // O(1) short-circuit for offscreen viewport-culled surfaces (eliminates O(N^2) long-chat resize storms).
         if (record.culledByViewport) {
           record.diagnostics.width = w;
           record.diagnostics.height = h;
           continue;
         }
 
-        if (w < 2 || h < 2) {
-          this.cancelResizeSettle(record);
-          if (!record.externalLiveResizePinned) {
-            record.liveResizeProxyActive = false;
-          }
-          this.rebuildSurface(record);
-          continue;
-        }
-
-        // First non-zero appearance of an initially 0px element builds the full filter immediately.
-        if (!record.hasBuiltFullFilter && !record.externalLiveResizePinned) {
-          record.liveResizeProxyActive = false;
-          this.rebuildSurface(record);
-          continue;
-        }
-
-        // Active resize: immediately engage the shared zero-PNG objectBoundingBox proxy filter
-        // (0 toDataURL, 0 <defs> writes, 180 FPS) and schedule debounced settle upgrade.
-        record.liveResizeProxyActive = true;
         this.rebuildSurface(record);
-        this.scheduleResizeSettle(record);
       }
     } finally {
-      this.pointLight.endBatch();
+      this.pointLight.endBatch(true);
     }
   }
 
   private setupResizeObserver(record: SurfaceRecord): void {
-    const ro = this.ensureSharedResizeObserver();
-    if (!ro || record.observingResize) {
+    if (record.observingResize) {
       return;
     }
-    ro.observe(record.element);
+    this.ensurePostResizeBatchHook();
+    record.unobserveResize = observePostSmoothHeightResize(
+      this.doc,
+      record.element,
+      (entry) => {
+        this.handleObservedResize(record, entry);
+      }
+    );
     record.observingResize = true;
   }
 
@@ -1547,402 +1631,11 @@ export class SvgGlassFilterEngine {
     this.detachEntryIfUnused(prev);
     const targetScope = scope ?? this.scopes.get(record.treeScope);
     if (targetScope) {
+      if (prev.refCount <= 0 && prev.poolKey === '') {
+        targetScope.unpooledParametricEntries.delete(prev);
+      }
       this.evictWarmPoolEntries(targetScope, MAX_FILTER_POOL_ENTRIES);
     }
-  }
-
-  private releaseProxyEntry(record: SurfaceRecord, scope?: TreeScopeContainer): void {
-    const prev = record.activeProxyEntry;
-    if (!prev) {
-      return;
-    }
-    record.activeProxyEntry = null;
-    prev.refCount = Math.max(0, prev.refCount - 1);
-    this.detachEntryIfUnused(prev);
-    const targetScope = scope ?? this.scopes.get(record.treeScope);
-    if (targetScope) {
-      this.evictWarmProxyEntries(targetScope, MAX_RESIZE_PROXY_POOL_ENTRIES);
-    }
-  }
-
-  private releaseRimBoostEntry(record: SurfaceRecord, scope?: TreeScopeContainer): void {
-    const prev = record.activeRimBoostEntry;
-    if (!prev) {
-      return;
-    }
-    record.activeRimBoostEntry = null;
-    prev.refCount = Math.max(0, prev.refCount - 1);
-    this.detachEntryIfUnused(prev);
-    const targetScope = scope ?? this.scopes.get(record.treeScope);
-    if (targetScope) {
-      this.evictWarmRimBoostEntries(targetScope, MAX_RESIZE_PROXY_POOL_ENTRIES);
-    }
-  }
-
-  private evictWarmRimBoostEntries(scope: TreeScopeContainer, maxAllowed: number): void {
-    if (scope.rimBoostProxyPool.size <= maxAllowed) {
-      return;
-    }
-    for (const [key, entry] of scope.rimBoostProxyPool.entries()) {
-      if (scope.rimBoostProxyPool.size <= maxAllowed) {
-        break;
-      }
-      if (entry.refCount <= 0) {
-        scope.rimBoostProxyPool.delete(key);
-        if (entry.filterEl.parentNode) {
-          entry.filterEl.parentNode.removeChild(entry.filterEl);
-        }
-      }
-    }
-  }
-
-  private acquireRimBoostProxyEntry(
-    scope: TreeScopeContainer,
-    params: SoftGlassParams
-  ): { entry: FilterPoolEntry; poolHit: boolean } {
-    const boostKey = buildRimBoostProxyKey(params);
-    const existing = scope.rimBoostProxyPool.get(boostKey);
-    if (existing) {
-      if (scope.defsEl && existing.filterEl.parentNode !== scope.defsEl) {
-        scope.defsEl.appendChild(existing.filterEl);
-      }
-      scope.rimBoostProxyPool.delete(boostKey);
-      scope.rimBoostProxyPool.set(boostKey, existing);
-      existing.refCount += 1;
-      return { entry: existing, poolHit: true };
-    }
-
-    this.rimBoostProxySeq += 1;
-    const filterId = scope.isShadow
-      ? `${this.engineId}-${scope.scopeId}-rb${this.rimBoostProxySeq}`
-      : `${this.engineId}-rb${this.rimBoostProxySeq}`;
-
-    // Single-primitive (0 extra blur passes!) calibrated live rim boost transforming Branch-A
-    // frosted backdrop output directly into Soft Glass Branch-B background-adaptive luminous rim.
-    const filterEl = createSvgElement(this.doc, 'filter', {
-      id: filterId,
-      filterUnits: 'objectBoundingBox',
-      primitiveUnits: 'userSpaceOnUse',
-      x: '0',
-      y: '0',
-      width: '1',
-      height: '1',
-      'color-interpolation-filters': 'sRGB',
-    });
-    const rimExtraGain = params.rimIntensity > 1 ? params.rimIntensity : 1;
-    const relSat = clamp(1 + (params.rimSaturation - 1) * 0.28, 0.8, 1.4);
-    const relBrightness = clamp(params.rimBrightness * 1.18 * rimExtraGain, 0.8, 2.2);
-    const relLift = clamp(params.rimLift * 0.56 * rimExtraGain, 0, 0.16);
-    const alphaScale = clamp(params.rimIntensity, 0, 1);
-    filterEl.appendChild(
-      createSvgElement(this.doc, 'feColorMatrix', {
-        in: 'SourceGraphic',
-        type: 'matrix',
-        values: buildFusedRimColorMatrixValues(relSat, relBrightness, relLift, alphaScale),
-        result: 'rb_out',
-      })
-    );
-    if (scope.defsEl) {
-      scope.defsEl.appendChild(filterEl);
-    }
-
-    const created: FilterPoolEntry = {
-      poolKey: boostKey,
-      filterId,
-      filterEl,
-      meta: {
-        quantizedWidth: 0,
-        quantizedHeight: 0,
-        displacementActive: false,
-        chromaticDispersionActive: false,
-        rimActive: true,
-        bloomActive: false,
-        blueNoiseActive: false,
-        usedSdfMaps: false,
-        cacheHit: false,
-      },
-      refCount: 1,
-    };
-    scope.rimBoostProxyPool.set(boostKey, created);
-    this.evictWarmRimBoostEntries(scope, MAX_RESIZE_PROXY_POOL_ENTRIES);
-    return { entry: created, poolHit: false };
-  }
-
-  private teardownLiveRimProxyOverlay(
-    record: SurfaceRecord,
-    scope?: TreeScopeContainer
-  ): void {
-    record.liveRimProxyActive = false;
-    record.rimProxyMode = 'none';
-    record.rimProxyMaskKey = '';
-    record.element.removeAttribute('data-apogee-glass-rim-proxy-active');
-    if (record.rimProxyEl) {
-      record.rimProxyEl.remove();
-      record.rimProxyEl = null;
-    }
-    if (record.specProxyEl) {
-      record.specProxyEl.remove();
-      record.specProxyEl = null;
-    }
-    this.releaseRimBoostEntry(record, scope);
-  }
-
-  private syncLiveRimProxyOverlay(
-    record: SurfaceRecord,
-    scope: TreeScopeContainer,
-    params: SoftGlassParams,
-    width: number,
-    height: number
-  ): boolean {
-    const rimEnabled =
-      !record.options.disableRim &&
-      params.rimIntensity > 0.005 &&
-      params.rimWidth > 0.02;
-    const parent = record.element.parentNode;
-    if (!rimEnabled || !parent || width < 2 || height < 2) {
-      this.teardownLiveRimProxyOverlay(record, scope);
-      return false;
-    }
-
-    const shape = record.options.shape;
-    const oe = resolveOpenEdges(shape);
-    const isLeafPlate = record.element.getAttribute('data-apogee-glass-plate') === '1';
-    const isClosedRectLeaf = shape.kind === 'rect' && !oe.any && isLeafPlate;
-    const isOpenEdgeSurface =
-      shape.kind === 'l-panel' || (shape.kind === 'rect' && oe.any);
-
-    if (!isClosedRectLeaf && !isOpenEdgeSurface) {
-      this.teardownLiveRimProxyOverlay(record, scope);
-      return false;
-    }
-
-    if (isClosedRectLeaf) {
-      // Strictly cache-only lookup during live resize: guaranteed 0 toDataURL() encodes!
-      const masks = this.cache.getNineSliceRimProxyMasks(
-        {
-          cornerRadius: params.cornerRadius,
-          squircleExponent: params.squircleExponent,
-          rimWidth: params.rimWidth,
-          rimInnerHaloWidth: params.rimInnerHaloWidth,
-          rimDirectionalAngle: params.rimDirectionalAngle,
-          rimDirectionalBias: params.rimDirectionalBias,
-          dilateOuterEdge: record.options.applySquircleClip,
-        },
-        { cacheOnly: true }
-      );
-      if (!masks || !masks.rimUrl) {
-        this.teardownLiveRimProxyOverlay(record, scope);
-        return false;
-      }
-
-      const prevBoost = record.activeRimBoostEntry;
-      const acquired = this.acquireRimBoostProxyEntry(scope, params);
-      if (prevBoost && prevBoost !== acquired.entry) {
-        prevBoost.refCount = Math.max(0, prevBoost.refCount - 1);
-        this.detachEntryIfUnused(prevBoost);
-        this.evictWarmRimBoostEntries(scope, MAX_RESIZE_PROXY_POOL_ENTRIES);
-      } else if (prevBoost === acquired.entry) {
-        acquired.entry.refCount = Math.max(1, acquired.entry.refCount - 1);
-      }
-      record.activeRimBoostEntry = acquired.entry;
-
-      if (!record.rimProxyEl || record.rimProxyMode !== 'nine-slice') {
-        if (record.rimProxyEl) record.rimProxyEl.remove();
-        if (record.specProxyEl) {
-          record.specProxyEl.remove();
-          record.specProxyEl = null;
-        }
-        const rimEl = this.doc.createElement('div');
-        rimEl.setAttribute('data-apogee-owned', '1');
-        rimEl.setAttribute('data-apogee-glass-rim-proxy', '1');
-        rimEl.setAttribute('aria-hidden', 'true');
-        rimEl.style.setProperty('position', 'absolute');
-        rimEl.style.setProperty('inset', '0');
-        rimEl.style.setProperty('z-index', '-2');
-        rimEl.style.setProperty('pointer-events', 'none');
-        rimEl.style.setProperty('background-color', 'rgba(255, 255, 255, 0.002)');
-        record.rimProxyEl = rimEl;
-        record.rimProxyMode = 'nine-slice';
-        record.rimProxyMaskKey = '';
-      }
-
-      const rimEl = record.rimProxyEl;
-      const radiusVal = record.element.style.getPropertyValue('border-radius');
-      const clipVal = record.element.style.getPropertyValue('clip-path');
-      const boostUrl = `url(#${acquired.entry.filterId})`;
-      const maskKey = `${masks.rimUrl}|${masks.specUrl}|${masks.slicePx}|${radiusVal}|${clipVal}|${boostUrl}|${fmt(params.rimSpecularBoost, 3)}`;
-
-      if (record.rimProxyMaskKey !== maskKey) {
-        record.rimProxyMaskKey = maskKey;
-        if (radiusVal) rimEl.style.setProperty('border-radius', radiusVal);
-        else rimEl.style.removeProperty('border-radius');
-        if (clipVal) rimEl.style.setProperty('clip-path', clipVal);
-        else rimEl.style.removeProperty('clip-path');
-        rimEl.style.setProperty('backdrop-filter', boostUrl);
-        rimEl.style.setProperty('-webkit-backdrop-filter', boostUrl);
-        rimEl.style.setProperty('-webkit-mask-box-image-source', `url("${masks.rimUrl}")`);
-        rimEl.style.setProperty('-webkit-mask-box-image-slice', `${masks.slicePx} fill`);
-        rimEl.style.setProperty('-webkit-mask-box-image-width', `${masks.slicePx}px`);
-        rimEl.style.setProperty('-webkit-mask-box-image-repeat', 'stretch');
-      }
-
-      if (rimEl.parentNode !== parent || rimEl.previousSibling !== record.element) {
-        record.element.after(rimEl);
-      }
-
-      const specActive = params.rimSpecularBoost > 0.005 && Boolean(masks.specUrl);
-      if (specActive) {
-        if (!record.specProxyEl) {
-          const specEl = this.doc.createElement('div');
-          specEl.setAttribute('data-apogee-owned', '1');
-          specEl.setAttribute('data-apogee-glass-spec-proxy', '1');
-          specEl.setAttribute('aria-hidden', 'true');
-          specEl.style.setProperty('position', 'absolute');
-          specEl.style.setProperty('inset', '0');
-          specEl.style.setProperty('z-index', '-2');
-          specEl.style.setProperty('pointer-events', 'none');
-          record.specProxyEl = specEl;
-        }
-        const specEl = record.specProxyEl;
-        if (radiusVal) specEl.style.setProperty('border-radius', radiusVal);
-        else specEl.style.removeProperty('border-radius');
-        if (clipVal) specEl.style.setProperty('clip-path', clipVal);
-        else specEl.style.removeProperty('clip-path');
-        const specOpacity = clamp(params.rimSpecularBoost, 0, 1);
-        specEl.style.setProperty(
-          'background-color',
-          `rgba(255, 255, 255, ${fmt(specOpacity, 3)})`
-        );
-        specEl.style.setProperty('-webkit-mask-box-image-source', `url("${masks.specUrl}")`);
-        specEl.style.setProperty('-webkit-mask-box-image-slice', `${masks.slicePx} fill`);
-        specEl.style.setProperty('-webkit-mask-box-image-width', `${masks.slicePx}px`);
-        specEl.style.setProperty('-webkit-mask-box-image-repeat', 'stretch');
-        if (specEl.parentNode !== parent || specEl.previousSibling !== rimEl) {
-          rimEl.after(specEl);
-        }
-      } else if (record.specProxyEl) {
-        record.specProxyEl.remove();
-        record.specProxyEl = null;
-      }
-
-      record.liveRimProxyActive = true;
-      if (record.element.getAttribute('data-apogee-glass-rim-proxy-active') !== '1') {
-        record.element.setAttribute('data-apogee-glass-rim-proxy-active', '1');
-      }
-      return true;
-    }
-
-    // Open-edge L-panel / collapsed topbar / sidebar-only interior seam ribbon (0 PNGs, pure vector clip-path)
-    const rimRibbonPath = buildOpenEdgeRibbonPathData(
-      width,
-      height,
-      params.cornerRadius,
-      params.squircleExponent,
-      shape,
-      Math.max(1.8, params.rimWidth * 1.15)
-    );
-    if (!rimRibbonPath) {
-      this.teardownLiveRimProxyOverlay(record, scope);
-      return false;
-    }
-
-    const prevBoost = record.activeRimBoostEntry;
-    const acquired = this.acquireRimBoostProxyEntry(scope, params);
-    if (prevBoost && prevBoost !== acquired.entry) {
-      prevBoost.refCount = Math.max(0, prevBoost.refCount - 1);
-      this.detachEntryIfUnused(prevBoost);
-      this.evictWarmRimBoostEntries(scope, MAX_RESIZE_PROXY_POOL_ENTRIES);
-    } else if (prevBoost === acquired.entry) {
-      acquired.entry.refCount = Math.max(1, acquired.entry.refCount - 1);
-    }
-    record.activeRimBoostEntry = acquired.entry;
-
-    const syncBoxGeometry = (target: HTMLDivElement): void => {
-      const srcStyle = record.element.style;
-      target.style.setProperty('position', srcStyle.getPropertyValue('position') || 'fixed');
-      target.style.setProperty('top', srcStyle.getPropertyValue('top') || '0px');
-      target.style.setProperty('left', srcStyle.getPropertyValue('left') || '0px');
-      const rightVal = srcStyle.getPropertyValue('right');
-      const bottomVal = srcStyle.getPropertyValue('bottom');
-      if (rightVal) target.style.setProperty('right', rightVal);
-      else target.style.removeProperty('right');
-      if (bottomVal) target.style.setProperty('bottom', bottomVal);
-      else target.style.removeProperty('bottom');
-      target.style.setProperty('width', srcStyle.getPropertyValue('width') || `${fmt(width, 2)}px`);
-      target.style.setProperty('height', srcStyle.getPropertyValue('height') || `${fmt(height, 2)}px`);
-      target.style.setProperty('z-index', srcStyle.getPropertyValue('z-index') || '-1');
-    };
-
-    if (!record.rimProxyEl || record.rimProxyMode !== 'open-edge-ribbon') {
-      if (record.rimProxyEl) record.rimProxyEl.remove();
-      if (record.specProxyEl) {
-        record.specProxyEl.remove();
-        record.specProxyEl = null;
-      }
-      const rimEl = this.doc.createElement('div');
-      rimEl.setAttribute('data-apogee-owned', '1');
-      rimEl.setAttribute('data-apogee-glass-rim-proxy', '1');
-      rimEl.setAttribute('aria-hidden', 'true');
-      rimEl.style.setProperty('pointer-events', 'none');
-      rimEl.style.setProperty('background-color', 'rgba(255, 255, 255, 0.002)');
-      record.rimProxyEl = rimEl;
-      record.rimProxyMode = 'open-edge-ribbon';
-      record.rimProxyMaskKey = '';
-    }
-
-    const rimEl = record.rimProxyEl;
-    syncBoxGeometry(rimEl);
-    const boostUrl = `url(#${acquired.entry.filterId})`;
-    rimEl.style.setProperty('backdrop-filter', boostUrl);
-    rimEl.style.setProperty('-webkit-backdrop-filter', boostUrl);
-    rimEl.style.setProperty('clip-path', `path("${rimRibbonPath}")`);
-    if (rimEl.parentNode !== parent || rimEl.previousSibling !== record.element) {
-      record.element.after(rimEl);
-    }
-
-    const specActive = params.rimSpecularBoost > 0.005;
-    if (specActive) {
-      const specRibbonPath = buildOpenEdgeRibbonPathData(
-        width,
-        height,
-        params.cornerRadius,
-        params.squircleExponent,
-        shape,
-        Math.max(1.0, params.rimWidth * 0.65)
-      );
-      if (specRibbonPath) {
-        if (!record.specProxyEl) {
-          const specEl = this.doc.createElement('div');
-          specEl.setAttribute('data-apogee-owned', '1');
-          specEl.setAttribute('data-apogee-glass-spec-proxy', '1');
-          specEl.setAttribute('aria-hidden', 'true');
-          specEl.style.setProperty('pointer-events', 'none');
-          record.specProxyEl = specEl;
-        }
-        const specEl = record.specProxyEl;
-        syncBoxGeometry(specEl);
-        specEl.style.setProperty(
-          'background-color',
-          `rgba(255, 255, 255, ${fmt(clamp(params.rimSpecularBoost * 0.45, 0, 1), 3)})`
-        );
-        specEl.style.setProperty('clip-path', `path("${specRibbonPath}")`);
-        if (specEl.parentNode !== parent || specEl.previousSibling !== rimEl) {
-          rimEl.after(specEl);
-        }
-      } else if (record.specProxyEl) {
-        record.specProxyEl.remove();
-        record.specProxyEl = null;
-      }
-    } else if (record.specProxyEl) {
-      record.specProxyEl.remove();
-      record.specProxyEl = null;
-    }
-
-    record.liveRimProxyActive = true;
-    if (record.element.getAttribute('data-apogee-glass-rim-proxy-active') !== '1') {
-      record.element.setAttribute('data-apogee-glass-rim-proxy-active', '1');
-    }
-    return true;
   }
 
   private evictWarmPoolEntries(scope: TreeScopeContainer, maxAllowed: number): void {
@@ -1962,298 +1655,38 @@ export class SvgGlassFilterEngine {
     }
   }
 
-  private evictWarmProxyEntries(scope: TreeScopeContainer, maxAllowed: number): void {
-    if (scope.resizeProxyPool.size <= maxAllowed) {
+  private rekeyLiveParametricEntry(
+    scope: TreeScopeContainer,
+    entry: FilterPoolEntry,
+    nextPoolKey: string
+  ): void {
+    if (entry.poolKey === nextPoolKey) {
       return;
     }
-    for (const [key, entry] of scope.resizeProxyPool.entries()) {
-      if (scope.resizeProxyPool.size <= maxAllowed) {
-        break;
+    if (entry.poolKey !== '' && scope.filterPool.get(entry.poolKey) === entry) {
+      scope.filterPool.delete(entry.poolKey);
+    }
+    scope.unpooledParametricEntries.delete(entry);
+
+    const occupant = scope.filterPool.get(nextPoolKey);
+    if (!occupant || occupant === entry) {
+      entry.poolKey = nextPoolKey;
+      scope.filterPool.set(nextPoolKey, entry);
+      return;
+    }
+    if (occupant.refCount <= 0) {
+      scope.filterPool.delete(nextPoolKey);
+      if (occupant.filterEl.parentNode) {
+        occupant.filterEl.parentNode.removeChild(occupant.filterEl);
       }
-      if (entry.refCount <= 0) {
-        scope.resizeProxyPool.delete(key);
-        if (entry.filterEl.parentNode) {
-          entry.filterEl.parentNode.removeChild(entry.filterEl);
-        }
-      }
+      entry.poolKey = nextPoolKey;
+      scope.filterPool.set(nextPoolKey, entry);
+      return;
     }
-  }
-
-  private acquireResizeProxyEntry(
-    scope: TreeScopeContainer,
-    params: SoftGlassParams
-  ): { entry: FilterPoolEntry; poolHit: boolean } {
-    const proxyKey = buildResizeProxyKey(params);
-    const existing = scope.resizeProxyPool.get(proxyKey);
-    if (existing) {
-      if (scope.defsEl && existing.filterEl.parentNode !== scope.defsEl) {
-        scope.defsEl.appendChild(existing.filterEl);
-      }
-      scope.resizeProxyPool.delete(proxyKey);
-      scope.resizeProxyPool.set(proxyKey, existing);
-      existing.refCount += 1;
-      return { entry: existing, poolHit: true };
-    }
-
-    this.resizeProxySeq += 1;
-    const filterId = scope.isShadow
-      ? `${this.engineId}-${scope.scopeId}-rp${this.resizeProxySeq}`
-      : `${this.engineId}-rp${this.resizeProxySeq}`;
-
-    const built = this.buildResizeProxyFilterNode(filterId, params);
-    if (scope.defsEl) {
-      scope.defsEl.appendChild(built.filterEl);
-    }
-
-    const created: FilterPoolEntry = {
-      poolKey: proxyKey,
-      filterId,
-      filterEl: built.filterEl,
-      meta: built.meta,
-      refCount: 1,
-    };
-    scope.resizeProxyPool.set(proxyKey, created);
-    this.evictWarmProxyEntries(scope, MAX_RESIZE_PROXY_POOL_ENTRIES);
-    return { entry: created, poolHit: false };
-  }
-
-  /**
-   * Builds a shared, size-independent (`filterUnits="objectBoundingBox"`,
-   * `primitiveUnits="userSpaceOnUse"`) Soft Glass Branch A interior SVG `<filter>`
-   * (~8-11 primitives, 0 SDF `<feImage>` PNGs, 0 `toDataURL` calls) for 180 FPS dynamic resizing.
-   */
-  private buildResizeProxyFilterNode(
-    filterId: string,
-    params: SoftGlassParams
-  ): { filterEl: SVGElement; meta: BuiltFilterMetadata } {
-    const colorSpace = params.linearLight ? 'linearRGB' : 'sRGB';
-    const srgbChildSpace = params.linearLight ? 'sRGB' : undefined;
-
-    const filterEl = createSvgElement(this.doc, 'filter', {
-      id: filterId,
-      filterUnits: 'objectBoundingBox',
-      primitiveUnits: 'userSpaceOnUse',
-      x: '0',
-      y: '0',
-      width: '1',
-      height: '1',
-      'color-interpolation-filters': colorSpace,
-    });
-
-    const ambientActive =
-      params.ambientScatterMix > 0.005 && params.ambientScatterRadius > 0.5;
-    const bloomActive = params.bloomStrength > 0.01;
-    let currentRef = 'SourceGraphic';
-
-    if (params.blurRadius > 0.01) {
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feGaussianBlur', {
-          in: currentRef,
-          stdDeviation: fmt(params.blurRadius, 3),
-          edgeMode: 'duplicate',
-          result: 'a_blur',
-        })
-      );
-      currentRef = 'a_blur';
-    }
-
-    if (ambientActive) {
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feGaussianBlur', {
-          in: 'SourceGraphic',
-          stdDeviation: fmt(params.ambientScatterRadius, 3),
-          edgeMode: 'duplicate',
-          'color-interpolation-filters': 'linearRGB',
-          result: 'a_wide_lin',
-        })
-      );
-    }
-
-    const preFrostLift = clamp(params.frostLift * 0.44, 0, 0.25);
-    if (preFrostLift > 0.001) {
-      const frostLut = buildFrostLiftTableValues(preFrostLift, params.frostGamma);
-      const frostTransfer = createSvgElement(this.doc, 'feComponentTransfer', {
-        in: currentRef,
-        'color-interpolation-filters': srgbChildSpace,
-        result: 'a_frost_pre',
-      });
-      frostTransfer.appendChild(createSvgElement(this.doc, 'feFuncR', { type: 'table', tableValues: frostLut }));
-      frostTransfer.appendChild(createSvgElement(this.doc, 'feFuncG', { type: 'table', tableValues: frostLut }));
-      frostTransfer.appendChild(createSvgElement(this.doc, 'feFuncB', { type: 'table', tableValues: frostLut }));
-      frostTransfer.appendChild(createSvgElement(this.doc, 'feFuncA', { type: 'identity' }));
-      filterEl.appendChild(frostTransfer);
-      currentRef = 'a_frost_pre';
-    }
-
-    const m = ambientActive ? clamp(params.ambientScatterMix, 0, 0.92) : 0;
-    const wDepth = 0.77;
-    const mMul = m * wDepth;
-    const T = 0.7677 * params.brightness * params.contrast;
-    const c0 =
-      params.frostLift * 0.52 * params.brightness + 0.125 * (1 - params.contrast);
-
-    if (ambientActive) {
-      const packScale = 0.68;
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feColorMatrix', {
-          in: currentRef,
-          type: 'matrix',
-          values: buildScaledSaturateOffsetMatrixValues(params.saturation, packScale, 0),
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'a_packed',
-        })
-      );
-      const cPW = T * mMul;
-      const cP = T * (1 - mMul);
-      const cW = 0.165 * m * params.brightness;
-      const k1 = cPW / packScale;
-      const k2 = cP / packScale;
-      const k3 = cW;
-      const k4 = c0;
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feComposite', {
-          in: 'a_packed',
-          in2: 'a_wide_lin',
-          operator: 'arithmetic',
-          k1: fmt(k1, 4),
-          k2: fmt(k2, 4),
-          k3: fmt(k3, 4),
-          k4: fmt(k4, 4),
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'a_transmittance',
-        })
-      );
-      currentRef = 'a_transmittance';
-      if (k1 + k2 + k3 + k4 < 0.999) {
-        filterEl.appendChild(
-          createSvgElement(this.doc, 'feColorMatrix', {
-            in: currentRef,
-            type: 'matrix',
-            values: '1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0 1',
-            'color-interpolation-filters': srgbChildSpace,
-            result: 'a_transmittance_opaque',
-          })
-        );
-        currentRef = 'a_transmittance_opaque';
-      }
-    } else {
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feColorMatrix', {
-          in: currentRef,
-          type: 'matrix',
-          values: buildScaledSaturateOffsetMatrixValues(params.saturation, T, c0),
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'a_direct_tonal',
-        })
-      );
-      currentRef = 'a_direct_tonal';
-    }
-
-    if (bloomActive) {
-      const directBloomLut = buildSoftBloomLutTableValues(
-        params.bloomStrength,
-        params.bloomThreshold,
-        params.linearLight
-      );
-      const directBloom = createSvgElement(this.doc, 'feComponentTransfer', {
-        in: currentRef,
-        result: 'a_bloom',
-      });
-      directBloom.appendChild(createSvgElement(this.doc, 'feFuncR', { type: 'table', tableValues: directBloomLut }));
-      directBloom.appendChild(createSvgElement(this.doc, 'feFuncG', { type: 'table', tableValues: directBloomLut }));
-      directBloom.appendChild(createSvgElement(this.doc, 'feFuncB', { type: 'table', tableValues: directBloomLut }));
-      directBloom.appendChild(createSvgElement(this.doc, 'feFuncA', { type: 'identity' }));
-      filterEl.appendChild(directBloom);
-      currentRef = 'a_bloom';
-    }
-
-    if (params.tintOpacity > 0.001) {
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feFlood', {
-          'flood-color': params.tintColor,
-          'flood-opacity': fmt(clamp(params.tintOpacity, 0, 1), 4),
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'a_tint_flood',
-        })
-      );
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feComposite', {
-          in: 'a_tint_flood',
-          in2: currentRef,
-          operator: 'over',
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'a_tinted',
-        })
-      );
-      currentRef = 'a_tinted';
-    }
-
-    let blueNoiseActive = false;
-    if (params.blueNoiseStrength > 0.0005) {
-      const noiseUrl = getBlueNoiseDataUrl(this.doc);
-      if (noiseUrl) {
-        blueNoiseActive = true;
-        const s = params.blueNoiseStrength;
-        filterEl.appendChild(
-          createSvgElement(this.doc, 'feImage', {
-            href: noiseUrl,
-            x: '0',
-            y: '0',
-            width: '64',
-            height: '64',
-            preserveAspectRatio: 'none',
-            'color-interpolation-filters': srgbChildSpace,
-            result: 'd_noise_tile',
-          })
-        );
-        filterEl.appendChild(
-          createSvgElement(this.doc, 'feTile', {
-            in: 'd_noise_tile',
-            'color-interpolation-filters': srgbChildSpace,
-            result: 'd_noise_tiled',
-          })
-        );
-        filterEl.appendChild(
-          createSvgElement(this.doc, 'feComposite', {
-            in: currentRef,
-            in2: 'd_noise_tiled',
-            operator: 'arithmetic',
-            k1: '0',
-            k2: '1',
-            k3: fmt(s, 5),
-            k4: fmt(-0.5 * s, 5),
-            'color-interpolation-filters': srgbChildSpace,
-            result: 'final_out',
-          })
-        );
-        currentRef = 'final_out';
-      }
-    }
-
-    if (filterEl.childNodes.length === 0) {
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feOffset', {
-          in: 'SourceGraphic',
-          dx: '0',
-          dy: '0',
-        })
-      );
-    }
-
-    return {
-      filterEl,
-      meta: {
-        quantizedWidth: 0,
-        quantizedHeight: 0,
-        displacementActive: false,
-        chromaticDispersionActive: false,
-        rimActive: false,
-        bloomActive,
-        blueNoiseActive,
-        usedSdfMaps: false,
-        cacheHit: false,
-      },
-    };
+    // Another active surface currently owns nextPoolKey; keep this live parametric filter
+    // isolated so in-place mutations never collide or overwrite the pooled occupant.
+    entry.poolKey = '';
+    scope.unpooledParametricEntries.add(entry);
   }
 
   private acquirePoolEntry(
@@ -2261,8 +1694,9 @@ export class SvgGlassFilterEngine {
     width: number,
     height: number,
     params: SoftGlassParams,
-    options: ResolvedSurfaceOptions
-  ): { entry: FilterPoolEntry; poolHit: boolean } {
+    options: ResolvedSurfaceOptions,
+    prevOwnedEntry: FilterPoolEntry | null
+  ): { entry: FilterPoolEntry; poolHit: boolean; inPlaceUpdated: boolean } {
     const qW =
       width >= 2 ? quantizeDimension(width, options.sizeQuantization) : 0;
     const qH =
@@ -2278,32 +1712,65 @@ export class SvgGlassFilterEngine {
       params,
       options
     );
-    const existing = scope.filterPool.get(poolKey);
-    if (existing) {
-      if (scope.defsEl && existing.filterEl.parentNode !== scope.defsEl) {
-        scope.defsEl.appendChild(existing.filterEl);
-      }
-      // Refresh LRU recency without mutating <defs> DOM when already connected
-      scope.filterPool.delete(poolKey);
-      scope.filterPool.set(poolKey, existing);
-      existing.refCount += 1;
-      return { entry: existing, poolHit: true };
-    }
 
-    this.filterPoolSeq += 1;
-    const filterId = scope.isShadow
-      ? `${this.engineId}-${scope.scopeId}-p${this.filterPoolSeq}`
-      : `${this.engineId}-p${this.filterPoolSeq}`;
-
-    // When quantizeFilterPool is enabled, expand the filter primitive box by half the
-    // quantization step so every surface rounding into (qW, qH) is 100% covered with zero
-    // right/bottom transparent sliver while sharing a single cached <filter> subtree!
     const halfStep =
       options.quantizeFilterPool && options.sizeQuantization > 1
         ? Math.ceil(options.sizeQuantization * 0.5)
         : 0;
     const filterW = options.quantizeFilterPool && qW >= 2 ? qW + halfStep : width;
     const filterH = options.quantizeFilterPool && qH >= 2 ? qH + halfStep : height;
+
+    // 1. Zero-PNG in-place parametric mutation when this surface solely owns a structurally
+    //    compatible parametric full Soft Glass <filter> (0 toDataURL, 0 DOM nodes, ~0.1ms JS!).
+    if (
+      prevOwnedEntry &&
+      prevOwnedEntry.refCount === 1 &&
+      prevOwnedEntry.parametric &&
+      filterW >= 4 &&
+      filterH >= 4
+    ) {
+      const { packW, packH } = resolveParametricPackDims(
+        filterW,
+        filterH,
+        qW,
+        qH,
+        options.sizeQuantization
+      );
+      const nextStructuralKey = computeParametricStructuralKey(
+        packW,
+        packH,
+        params,
+        options
+      );
+      if (nextStructuralKey === prevOwnedEntry.parametric.structuralKey) {
+        if (scope.defsEl && prevOwnedEntry.filterEl.parentNode !== scope.defsEl) {
+          scope.defsEl.appendChild(prevOwnedEntry.filterEl);
+        }
+        prevOwnedEntry.parametric.update(filterW, filterH, options.shape, params);
+        prevOwnedEntry.meta.quantizedWidth = qW;
+        prevOwnedEntry.meta.quantizedHeight = qH;
+        this.rekeyLiveParametricEntry(scope, prevOwnedEntry, poolKey);
+        return { entry: prevOwnedEntry, poolHit: true, inPlaceUpdated: true };
+      }
+    }
+
+    // 2. Exact pool hit (preserves deduplicated refCount sharing across identical surfaces)
+    const existing = scope.filterPool.get(poolKey);
+    if (existing) {
+      if (scope.defsEl && existing.filterEl.parentNode !== scope.defsEl) {
+        scope.defsEl.appendChild(existing.filterEl);
+      }
+      scope.filterPool.delete(poolKey);
+      scope.filterPool.set(poolKey, existing);
+      existing.refCount += 1;
+      return { entry: existing, poolHit: true, inPlaceUpdated: false };
+    }
+
+    // 3. Allocate fresh <filter> (reusing cached invariant parametric PNG tile packs with 0 encodes when warm)
+    this.filterPoolSeq += 1;
+    const filterId = scope.isShadow
+      ? `${this.engineId}-${scope.scopeId}-p${this.filterPoolSeq}`
+      : `${this.engineId}-p${this.filterPoolSeq}`;
 
     const built = this.buildFilterNode(
       filterId,
@@ -2323,11 +1790,12 @@ export class SvgGlassFilterEngine {
       filterId,
       filterEl: built.filterEl,
       meta: built.meta,
+      parametric: built.parametric,
       refCount: 1,
     };
     scope.filterPool.set(poolKey, created);
     this.evictWarmPoolEntries(scope, MAX_FILTER_POOL_ENTRIES);
-    return { entry: created, poolHit: false };
+    return { entry: created, poolHit: false, inPlaceUpdated: false };
   }
 
   private rebuildSurface(record: SurfaceRecord): void {
@@ -2336,8 +1804,6 @@ export class SvgGlassFilterEngine {
       const oldScope = this.scopes.get(record.treeScope);
       if (oldScope) {
         this.releasePoolEntry(record, oldScope);
-        this.releaseProxyEntry(record, oldScope);
-        this.teardownLiveRimProxyOverlay(record, oldScope);
         oldScope.surfaceCount = Math.max(0, oldScope.surfaceCount - 1);
         this.cleanupScopeIfEmpty(oldScope);
       }
@@ -2460,10 +1926,9 @@ export class SvgGlassFilterEngine {
       }
     }
 
-    // 4. Viewport culling, live-resize proxy fast-path, or per-TreeScope full <filter> acquisition
+    // 4. Viewport culling or per-TreeScope full Soft Glass <filter> (zero-PNG parametric in-place update when eligible)
     let filterId = 'culled';
     let sharedRefCount = 0;
-    let proxyActive = false;
     let meta: BuiltFilterMetadata = {
       quantizedWidth: qW,
       quantizedHeight: qH,
@@ -2474,103 +1939,37 @@ export class SvgGlassFilterEngine {
       blueNoiseActive: false,
       usedSdfMaps: false,
       cacheHit: false,
+      parametricActive: false,
     };
 
     if (record.culledByViewport) {
-      this.cancelResizeSettle(record);
-      record.liveResizeProxyActive = false;
       this.releasePoolEntry(record, scope);
-      this.releaseProxyEntry(record, scope);
-      this.teardownLiveRimProxyOverlay(record, scope);
-      record.element.removeAttribute('data-apogee-glass-resizing');
       record.element.style.setProperty('backdrop-filter', 'none');
       record.element.style.setProperty('-webkit-backdrop-filter', 'none');
-    } else if (record.liveResizeProxyActive && width >= 2 && height >= 2) {
-      this.releasePoolEntry(record, scope);
-      const prevProxy = record.activeProxyEntry;
-      const acquired = this.acquireResizeProxyEntry(scope, params);
-      if (prevProxy && prevProxy !== acquired.entry) {
-        prevProxy.refCount = Math.max(0, prevProxy.refCount - 1);
-        this.detachEntryIfUnused(prevProxy);
-        this.evictWarmProxyEntries(scope, MAX_RESIZE_PROXY_POOL_ENTRIES);
-      } else if (prevProxy === acquired.entry) {
-        acquired.entry.refCount = Math.max(1, acquired.entry.refCount - 1);
-      }
-      record.activeProxyEntry = acquired.entry;
-
-      proxyActive = true;
-      filterId = acquired.entry.filterId;
-      sharedRefCount = acquired.entry.refCount;
-      meta = {
-        ...acquired.entry.meta,
-        quantizedWidth: qW,
-        quantizedHeight: qH,
-        cacheHit: acquired.poolHit,
-      };
-
-      if (record.element.getAttribute('data-apogee-glass-resizing') !== '1') {
-        record.element.setAttribute('data-apogee-glass-resizing', '1');
-      }
-      const filterUrl = `url(#${filterId})`;
-      if (record.element.style.getPropertyValue('backdrop-filter') !== filterUrl) {
-        record.element.style.setProperty('backdrop-filter', filterUrl);
-        record.element.style.setProperty('-webkit-backdrop-filter', filterUrl);
-      }
-      const liveRimMounted = this.syncLiveRimProxyOverlay(
-        record,
-        scope,
-        params,
-        width,
-        height
-      );
-      if (liveRimMounted) {
-        meta.rimActive = true;
-      }
     } else {
-      this.releaseProxyEntry(record, scope);
-      this.teardownLiveRimProxyOverlay(record, scope);
-      record.element.removeAttribute('data-apogee-glass-resizing');
-
       const prevEntry = record.activePoolEntry;
       const acquired = this.acquirePoolEntry(
         scope,
         width,
         height,
         params,
-        record.options
+        record.options,
+        prevEntry
       );
-      if (prevEntry && prevEntry !== acquired.entry) {
-        prevEntry.refCount = Math.max(0, prevEntry.refCount - 1);
-        this.detachEntryIfUnused(prevEntry);
-        this.evictWarmPoolEntries(scope, MAX_FILTER_POOL_ENTRIES);
-      } else if (prevEntry === acquired.entry) {
-        // Balance acquirePoolEntry increment when re-binding identical poolKey
-        acquired.entry.refCount = Math.max(1, acquired.entry.refCount - 1);
-      }
-      record.activePoolEntry = acquired.entry;
-      if (width >= 2 && height >= 2) {
-        record.hasBuiltFullFilter = true;
-        // Pre-warm the size-independent 9-slice SDF rim/spec mask pair once per unique
-        // cornerRadius at rest so live-resize frames stay strictly 0 toDataURL() encodes.
-        if (
-          !record.options.disableRim &&
-          params.rimIntensity > 0.005 &&
-          params.rimWidth > 0.02 &&
-          record.options.shape.kind === 'rect' &&
-          !resolveOpenEdges(record.options.shape).any &&
-          record.element.getAttribute('data-apogee-glass-plate') === '1'
-        ) {
-          this.cache.getNineSliceRimProxyMasks({
-            cornerRadius: params.cornerRadius,
-            squircleExponent: params.squircleExponent,
-            rimWidth: params.rimWidth,
-            rimInnerHaloWidth: params.rimInnerHaloWidth,
-            rimDirectionalAngle: params.rimDirectionalAngle,
-            rimDirectionalBias: params.rimDirectionalBias,
-            dilateOuterEdge: record.options.applySquircleClip,
-          });
+      if (!acquired.inPlaceUpdated) {
+        if (prevEntry && prevEntry !== acquired.entry) {
+          prevEntry.refCount = Math.max(0, prevEntry.refCount - 1);
+          this.detachEntryIfUnused(prevEntry);
+          if (prevEntry.refCount <= 0 && prevEntry.poolKey === '') {
+            scope.unpooledParametricEntries.delete(prevEntry);
+          }
+          this.evictWarmPoolEntries(scope, MAX_FILTER_POOL_ENTRIES);
+        } else if (prevEntry === acquired.entry) {
+          // Balance acquirePoolEntry increment when re-binding identical poolKey
+          acquired.entry.refCount = Math.max(1, acquired.entry.refCount - 1);
         }
       }
+      record.activePoolEntry = acquired.entry;
 
       filterId = acquired.entry.filterId;
       sharedRefCount = acquired.entry.refCount;
@@ -2613,8 +2012,7 @@ export class SvgGlassFilterEngine {
       shapeKind,
       refractionMode: record.options.refractionMode,
       culledByViewport: record.culledByViewport,
-      liveResizeProxyActive: proxyActive,
-      liveRimProxyActive: record.liveRimProxyActive,
+      parametricActive: meta.parametricActive,
       sharedFilterRefCount: sharedRefCount,
       linearRGB: params.linearLight,
       displacementActive: meta.displacementActive,
@@ -2640,6 +2038,7 @@ export class SvgGlassFilterEngine {
   ): {
     filterEl: SVGElement;
     meta: BuiltFilterMetadata;
+    parametric: ParametricFilterController | null;
   } {
     const colorSpace = params.linearLight ? 'linearRGB' : 'sRGB';
     // Only emit explicit sRGB override on child <fe*> nodes when parent <filter> is linearRGB
@@ -2685,7 +2084,9 @@ export class SvgGlassFilterEngine {
           blueNoiseActive: false,
           usedSdfMaps: false,
           cacheHit: false,
+          parametricActive: false,
         },
+        parametric: null,
       };
     }
 
@@ -2705,6 +2106,319 @@ export class SvgGlassFilterEngine {
     const exactHStr = fmt(height, 2);
     const maskScaleX = width / Math.max(1, qW);
     const maskScaleY = height / Math.max(1, qH);
+
+    // Parametric live-binding accumulators (populated ONLY when parametricActive === true)
+    const boxCropEls: SVGElement[] = [];
+    const paddedCropEls: Array<{ el: SVGElement; pad: number }> = [];
+    const rectImageBindings: Array<{ el: SVGElement; spec: ParametricRectSpec }> = [];
+    const clampedBboxBindings: Array<{
+      els: SVGElement[];
+      spec: ParametricRectSpec;
+      pad: number;
+    }> = [];
+    const gpuOffsetBindings: Array<{
+      el: SVGElement;
+      dirX: number;
+      dirY: number;
+      shiftRatio: number;
+    }> = [];
+    const rimLensOffsetBindings: Array<{
+      el: SVGElement;
+      dirX: number;
+      dirY: number;
+    }> = [];
+    let rimLensBlurEl: SVGElement | null = null;
+
+    const ambientActive =
+      params.ambientScatterMix > 0.005 && params.ambientScatterRadius > 0.5;
+    const bloomActive = params.bloomStrength > 0.01;
+    const rimActive =
+      !options.disableRim &&
+      params.rimIntensity > 0.005 &&
+      (params.rimWidth > 0.02 || params.rimInnerHaloWidth > 0.05);
+    const specActive =
+      !options.disableRim &&
+      params.rimSpecularBoost > 0.005 &&
+      params.rimWidth > 0.02;
+
+    const { packW, packH } = resolveParametricPackDims(
+      width,
+      height,
+      qW,
+      qH,
+      options.sizeQuantization
+    );
+    const structuralKey = computeParametricStructuralKey(packW, packH, params, options);
+    const dimWForPhysics = structuralKey !== null ? packW : qW;
+    const dimHForPhysics = structuralKey !== null ? packH : qH;
+
+    const rimLensGeom = computeEffectiveRimLensing(
+      dimWForPhysics,
+      dimHForPhysics,
+      params.rimInwardShift,
+      params.rimLensingBlur,
+      options.shape
+    );
+    const rimLensGeomLive =
+      structuralKey !== null
+        ? computeEffectiveRimLensing(
+            width,
+            height,
+            params.rimInwardShift,
+            params.rimLensingBlur,
+            options.shape
+          )
+        : rimLensGeom;
+    const rimLensingActive =
+      rimActive &&
+      params.rimLensingMix > 0.005 &&
+      rimLensGeom.effectiveShift > 0.5;
+    const wideLinNeeded =
+      ambientActive ||
+      (rimActive &&
+        params.rimAmbientMix > 0.005 &&
+        params.ambientScatterRadius > 0.5);
+
+    const effectiveScale = computeMaxSafeRefractionScale(
+      dimWForPhysics,
+      dimHForPhysics,
+      params.refractionStrength,
+      params.chromaticDispersion,
+      options.shape
+    );
+    const displacementActive =
+      !options.disableDisplacement &&
+      effectiveScale > 0.05 &&
+      params.bevelWidth > 0.25;
+    const isGpuRefract =
+      displacementActive && options.refractionMode === 'gpu';
+    const isDispRefract =
+      displacementActive && options.refractionMode === 'displacement';
+
+    // Opaque guard margin kept alive through post-blur feDisplacementMap ('displacement' mode).
+    // In 'gpu' mode, all feOffset taps execute upstream on 'SourceGraphic' BEFORE any blur
+    // so 0 feOffset nodes exist downstream of any feGaussianBlur (0 Skia CTM cache misses!).
+    const padRefract = isDispRefract
+      ? Math.min(
+          160,
+          Math.ceil(effectiveScale * 0.5 + params.chromaticDispersion * 1.5 + 8)
+        )
+      : 0;
+    const rawPadBlur =
+      params.blurRadius > 0.01
+        ? Math.min(
+            360,
+            Math.max(padRefract, Math.ceil(params.blurRadius * 2.5))
+          )
+        : padRefract;
+    const padBlur = isGpuRefract ? Math.max(16, rawPadBlur) : rawPadBlur;
+    // Chromium SkiaRenderer binds backdrop-filter SourceGraphic at (0, 0, W, H) with kMirror,
+    // so padAmbient = 0 is bit-exact while cutting linearRGB wide-blur area by 5.1x-6.65x!
+    const padAmbient = 0;
+    const padLocalRim =
+      rimActive && params.rimSampleBlur > 0.05
+        ? Math.min(360, Math.ceil(params.rimSampleBlur * 2.5))
+        : 0;
+    const padRim = Math.max(
+      padLocalRim,
+      rimLensingActive ? rimLensGeom.padRimLens : 0
+    );
+    const pad = Math.max(padBlur, padAmbient, padRim, padRefract);
+
+    // Precompute Branch B weights so we know whether rim lensing pack is needed
+    let wIn = rimLensingActive ? clamp(params.rimLensingMix, 0, 1) : 0;
+    let wWide = wideLinNeeded ? clamp(params.rimAmbientMix, 0, 1) : 0;
+    const sumInWide = wIn + wWide;
+    if (sumInWide > 1) {
+      const inv = 1 / sumInWide;
+      wIn *= inv;
+      wWide *= inv;
+    }
+    const wLoc = Math.max(0, 1 - wIn - wWide);
+
+    // Resolve size-invariant parametric tile packs upfront; falls back cleanly to static build
+    // if any active feature is ineligible (e.g. hollow-rect, displacement mode, or tiny <2*cap box).
+    let parametricGpuPack: ParametricGpuRefractionPackResult | null = null;
+    let parametricRimLensPack: ParametricRimLensingPackResult | null = null;
+    let parametricRimMaskPack: ParametricMaskPackResult | null = null;
+    let parametricSpecMaskPack: ParametricMaskPackResult | null = null;
+    let parametricActive = structuralKey !== null;
+
+    if (parametricActive && isGpuRefract) {
+      parametricGpuPack = this.cache.getParametricGpuRefractionPack({
+        width: packW,
+        height: packH,
+        guardPad: padBlur + 4,
+        cornerRadius: params.cornerRadius,
+        squircleExponent: params.squircleExponent,
+        bevelWidth: params.bevelWidth,
+        effectiveScale,
+        chromaticDispersion: params.chromaticDispersion,
+        shape: options.shape,
+      });
+      if (!parametricGpuPack) {
+        parametricActive = false;
+      }
+    }
+    if (parametricActive && rimActive && wIn > 0.005) {
+      parametricRimLensPack = this.cache.getParametricRimLensingPack({
+        width: packW,
+        height: packH,
+        cornerRadius: params.cornerRadius,
+        squircleExponent: params.squircleExponent,
+        rimInwardShift: params.rimInwardShift,
+        rimLensingBlur: params.rimLensingBlur,
+        shape: options.shape,
+      });
+      if (!parametricRimLensPack) {
+        parametricActive = false;
+      }
+    }
+    if (parametricActive && rimActive) {
+      parametricRimMaskPack = this.cache.getParametricRimMaskPack({
+        width: packW,
+        height: packH,
+        cornerRadius: params.cornerRadius,
+        squircleExponent: params.squircleExponent,
+        rimWidth: params.rimWidth,
+        rimInnerHaloWidth: params.rimInnerHaloWidth,
+        rimDirectionalAngle: params.rimDirectionalAngle,
+        rimDirectionalBias: params.rimDirectionalBias,
+        shape: options.shape,
+        dilateOuterEdge: options.applySquircleClip,
+      });
+      if (!parametricRimMaskPack) {
+        parametricActive = false;
+      }
+    }
+    if (parametricActive && specActive) {
+      parametricSpecMaskPack = this.cache.getParametricSpecularMaskPack({
+        width: packW,
+        height: packH,
+        cornerRadius: params.cornerRadius,
+        squircleExponent: params.squircleExponent,
+        rimWidth: params.rimWidth,
+        rimDirectionalAngle: params.rimDirectionalAngle,
+        rimDirectionalBias: params.rimDirectionalBias,
+        shape: options.shape,
+        dilateOuterEdge: options.applySquircleClip,
+      });
+      if (!parametricSpecMaskPack) {
+        parametricActive = false;
+      }
+    }
+
+    const { armX: initArmX, armY: initArmY } = resolveArmCoords(
+      width,
+      height,
+      params.cornerRadius,
+      params.squircleExponent,
+      options.shape
+    );
+
+    const trackBox = (el: SVGElement): SVGElement => {
+      if (parametricActive) {
+        boxCropEls.push(el);
+      }
+      return el;
+    };
+    const trackPadded = (el: SVGElement, padPx: number): SVGElement => {
+      if (parametricActive) {
+        paddedCropEls.push({ el, pad: padPx });
+      }
+      return el;
+    };
+
+    const appendParametricMaskTiles = (
+      targetFilter: SVGElement,
+      resultId: string,
+      tiles: ReadonlyArray<ParametricMaskTileResult>,
+      colorInterp?: string
+    ): void => {
+      if (tiles.length === 0) {
+        targetFilter.appendChild(
+          trackBox(
+            createSvgElement(this.doc, 'feFlood', {
+              x: '0',
+              y: '0',
+              width: ceilWStr,
+              height: ceilHStr,
+              'flood-color': '#000000',
+              'flood-opacity': '0',
+              'color-interpolation-filters': colorInterp,
+              result: resultId,
+            })
+          )
+        );
+        return;
+      }
+      if (tiles.length === 1) {
+        const t = tiles[0];
+        const r = resolveParametricRect(t.spec, width, height, initArmX, initArmY);
+        const imgEl = createSvgElement(this.doc, 'feImage', {
+          href: t.url,
+          x: fmt(r.x, 2),
+          y: fmt(r.y, 2),
+          width: fmt(r.width, 2),
+          height: fmt(r.height, 2),
+          preserveAspectRatio: 'none',
+          'color-interpolation-filters': colorInterp,
+          result: resultId,
+        });
+        if (isRectSpecDynamic(t.spec)) {
+          rectImageBindings.push({ el: imgEl, spec: t.spec });
+        }
+        targetFilter.appendChild(imgEl);
+        return;
+      }
+
+      let accRef = '';
+      for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        const tileId = `${resultId}_t${i}`;
+        const r = resolveParametricRect(t.spec, width, height, initArmX, initArmY);
+        const imgEl = createSvgElement(this.doc, 'feImage', {
+          href: t.url,
+          x: fmt(r.x, 2),
+          y: fmt(r.y, 2),
+          width: fmt(r.width, 2),
+          height: fmt(r.height, 2),
+          preserveAspectRatio: 'none',
+          'color-interpolation-filters': colorInterp,
+          result: tileId,
+        });
+        if (isRectSpecDynamic(t.spec)) {
+          rectImageBindings.push({ el: imgEl, spec: t.spec });
+        }
+        targetFilter.appendChild(imgEl);
+        if (i === 0) {
+          accRef = tileId;
+        } else {
+          const isLast = i === tiles.length - 1;
+          const outId = isLast ? resultId : `${resultId}_m${i}`;
+          targetFilter.appendChild(
+            trackBox(
+              createSvgElement(this.doc, 'feComposite', {
+                in: accRef,
+                in2: tileId,
+                x: '0',
+                y: '0',
+                width: ceilWStr,
+                height: ceilHStr,
+                operator: 'arithmetic',
+                k1: '0',
+                k2: '1',
+                k3: '1',
+                k4: '0',
+                'color-interpolation-filters': colorInterp,
+                result: outId,
+              })
+            )
+          );
+          accRef = outId;
+        }
+      }
+    };
 
     const appendMaskImageOrTiles = (
       targetFilter: SVGElement,
@@ -2799,87 +2513,19 @@ export class SvgGlassFilterEngine {
       }
     };
 
-    const ambientActive =
-      params.ambientScatterMix > 0.005 && params.ambientScatterRadius > 0.5;
-    const bloomActive = params.bloomStrength > 0.01;
-    const rimActive =
-      !options.disableRim &&
-      params.rimIntensity > 0.005 &&
-      (params.rimWidth > 0.02 || params.rimInnerHaloWidth > 0.05);
-
-    const rimLensGeom = computeEffectiveRimLensing(
-      qW,
-      qH,
-      params.rimInwardShift,
-      params.rimLensingBlur,
-      options.shape
+    const filterEl = trackPadded(
+      createSvgElement(this.doc, 'filter', {
+        id: filterId,
+        filterUnits: 'userSpaceOnUse',
+        primitiveUnits: 'userSpaceOnUse',
+        x: String(-pad),
+        y: String(-pad),
+        width: String(ceilW + pad * 2),
+        height: String(ceilH + pad * 2),
+        'color-interpolation-filters': colorSpace,
+      }),
+      pad
     );
-    const rimLensingActive =
-      rimActive &&
-      params.rimLensingMix > 0.005 &&
-      rimLensGeom.effectiveShift > 0.5;
-    const wideLinNeeded =
-      ambientActive ||
-      (rimActive &&
-        params.rimAmbientMix > 0.005 &&
-        params.ambientScatterRadius > 0.5);
-
-    const effectiveScale = computeMaxSafeRefractionScale(
-      qW,
-      qH,
-      params.refractionStrength,
-      params.chromaticDispersion,
-      options.shape
-    );
-    const displacementActive =
-      !options.disableDisplacement &&
-      effectiveScale > 0.05 &&
-      params.bevelWidth > 0.25;
-    const isGpuRefract =
-      displacementActive && options.refractionMode === 'gpu';
-    const isDispRefract =
-      displacementActive && options.refractionMode === 'displacement';
-
-    // Opaque guard margin kept alive through post-blur feDisplacementMap ('displacement' mode).
-    // In 'gpu' mode, all feOffset taps execute upstream on 'SourceGraphic' BEFORE any blur
-    // so 0 feOffset nodes exist downstream of any feGaussianBlur (0 Skia CTM cache misses!).
-    const padRefract = isDispRefract
-      ? Math.min(
-          160,
-          Math.ceil(effectiveScale * 0.5 + params.chromaticDispersion * 1.5 + 8)
-        )
-      : 0;
-    const rawPadBlur =
-      params.blurRadius > 0.01
-        ? Math.min(
-            360,
-            Math.max(padRefract, Math.ceil(params.blurRadius * 2.5))
-          )
-        : padRefract;
-    const padBlur = isGpuRefract ? Math.max(16, rawPadBlur) : rawPadBlur;
-    // Chromium SkiaRenderer binds backdrop-filter SourceGraphic at (0, 0, W, H) with kMirror,
-    // so padAmbient = 0 is bit-exact while cutting linearRGB wide-blur area by 5.1x-6.65x!
-    const padAmbient = 0;
-    const padLocalRim =
-      rimActive && params.rimSampleBlur > 0.05
-        ? Math.min(360, Math.ceil(params.rimSampleBlur * 2.5))
-        : 0;
-    const padRim = Math.max(
-      padLocalRim,
-      rimLensingActive ? rimLensGeom.padRimLens : 0
-    );
-    const pad = Math.max(padBlur, padAmbient, padRim, padRefract);
-
-    const filterEl = createSvgElement(this.doc, 'filter', {
-      id: filterId,
-      filterUnits: 'userSpaceOnUse',
-      primitiveUnits: 'userSpaceOnUse',
-      x: String(-pad),
-      y: String(-pad),
-      width: String(ceilW + pad * 2),
-      height: String(ceilH + pad * 2),
-      'color-interpolation-filters': colorSpace,
-    });
 
     let currentRef = 'SourceGraphic';
     let currentCroppedToBox = false;
@@ -2895,6 +2541,175 @@ export class SvgGlassFilterEngine {
       }
     };
 
+    const appendParametricOctantMerge = (
+      idPrefix: string,
+      taps: ReadonlyArray<ParametricOctantTapResult>,
+      shiftPx: number,
+      shiftRatioForGpu: number | null,
+      domainPad: number,
+      mergeId: string
+    ): string => {
+      const minDomX = -domainPad;
+      const minDomY = -domainPad;
+      const maxDomX = ceilW + domainPad;
+      const maxDomY = ceilH + domainPad;
+      const activeResultIds: string[] = [];
+
+      for (let i = 0; i < taps.length; i++) {
+        const tap = taps[i];
+        if (tap.maskTiles.length === 0) {
+          continue;
+        }
+        const br = resolveParametricRect(tap.bboxSpec, width, height, initArmX, initArmY);
+        const bx0 = Math.max(minDomX, Math.floor(br.x));
+        const by0 = Math.max(minDomY, Math.floor(br.y));
+        const bx1 = Math.min(maxDomX, Math.ceil(br.x + br.width));
+        const by1 = Math.min(maxDomY, Math.ceil(br.y + br.height));
+        const bw = Math.max(0, bx1 - bx0);
+        const bh = Math.max(0, by1 - by0);
+        const bxStr = String(bx0);
+        const byStr = String(by0);
+        const bwStr = String(bw);
+        const bhStr = String(bh);
+
+        const maskId = `${idPrefix}m_${i}`;
+        const offId = `${idPrefix}o_${i}`;
+        const tapId = `${idPrefix}t_${i}`;
+        const bboxBoundEls: SVGElement[] = [];
+
+        if (tap.maskTiles.length === 1) {
+          const mt = tap.maskTiles[0];
+          const mr = resolveParametricRect(mt.spec, width, height, initArmX, initArmY);
+          const imgEl = createSvgElement(this.doc, 'feImage', {
+            href: mt.url,
+            x: fmt(mr.x, 2),
+            y: fmt(mr.y, 2),
+            width: fmt(mr.width, 2),
+            height: fmt(mr.height, 2),
+            preserveAspectRatio: 'none',
+            result: maskId,
+          });
+          if (isRectSpecDynamic(mt.spec)) {
+            rectImageBindings.push({ el: imgEl, spec: mt.spec });
+          }
+          filterEl.appendChild(imgEl);
+        } else {
+          let accRef = '';
+          for (let j = 0; j < tap.maskTiles.length; j++) {
+            const mt = tap.maskTiles[j];
+            const partId = `${maskId}_p${j}`;
+            const mr = resolveParametricRect(mt.spec, width, height, initArmX, initArmY);
+            const imgEl = createSvgElement(this.doc, 'feImage', {
+              href: mt.url,
+              x: fmt(mr.x, 2),
+              y: fmt(mr.y, 2),
+              width: fmt(mr.width, 2),
+              height: fmt(mr.height, 2),
+              preserveAspectRatio: 'none',
+              result: partId,
+            });
+            if (isRectSpecDynamic(mt.spec)) {
+              rectImageBindings.push({ el: imgEl, spec: mt.spec });
+            }
+            filterEl.appendChild(imgEl);
+            if (j === 0) {
+              accRef = partId;
+            } else {
+              const outId = j === tap.maskTiles.length - 1 ? maskId : `${maskId}_c${j}`;
+              const compEl = createSvgElement(this.doc, 'feComposite', {
+                in: accRef,
+                in2: partId,
+                x: bxStr,
+                y: byStr,
+                width: bwStr,
+                height: bhStr,
+                operator: 'arithmetic',
+                k1: '0',
+                k2: '1',
+                k3: '1',
+                k4: '0',
+                result: outId,
+              });
+              filterEl.appendChild(compEl);
+              bboxBoundEls.push(compEl);
+              accRef = outId;
+            }
+          }
+        }
+
+        const offEl = createSvgElement(this.doc, 'feOffset', {
+          in: 'SourceGraphic',
+          x: bxStr,
+          y: byStr,
+          width: bwStr,
+          height: bhStr,
+          dx: fmt(tap.dirX * shiftPx, 3),
+          dy: fmt(tap.dirY * shiftPx, 3),
+          result: offId,
+        });
+        filterEl.appendChild(offEl);
+        bboxBoundEls.push(offEl);
+
+        if (shiftRatioForGpu !== null) {
+          gpuOffsetBindings.push({
+            el: offEl,
+            dirX: tap.dirX,
+            dirY: tap.dirY,
+            shiftRatio: shiftRatioForGpu,
+          });
+        } else {
+          rimLensOffsetBindings.push({
+            el: offEl,
+            dirX: tap.dirX,
+            dirY: tap.dirY,
+          });
+        }
+
+        const inCompEl = createSvgElement(this.doc, 'feComposite', {
+          in: offId,
+          in2: maskId,
+          x: bxStr,
+          y: byStr,
+          width: bwStr,
+          height: bhStr,
+          operator: 'in',
+          result: tapId,
+        });
+        filterEl.appendChild(inCompEl);
+        bboxBoundEls.push(inCompEl);
+
+        if (isRectSpecDynamic(tap.bboxSpec)) {
+          clampedBboxBindings.push({
+            els: bboxBoundEls,
+            spec: tap.bboxSpec,
+            pad: domainPad,
+          });
+        }
+        activeResultIds.push(tapId);
+      }
+
+      if (activeResultIds.length === 0) {
+        return 'SourceGraphic';
+      }
+
+      const mergeEl = trackPadded(
+        createSvgElement(this.doc, 'feMerge', {
+          x: String(minDomX),
+          y: String(minDomY),
+          width: String(ceilW + domainPad * 2),
+          height: String(ceilH + domainPad * 2),
+          result: mergeId,
+        }),
+        domainPad
+      );
+      mergeEl.appendChild(createSvgElement(this.doc, 'feMergeNode', { in: 'SourceGraphic' }));
+      for (let i = 0; i < activeResultIds.length; i++) {
+        mergeEl.appendChild(createSvgElement(this.doc, 'feMergeNode', { in: activeResultIds[i] }));
+      }
+      filterEl.appendChild(mergeEl);
+      return mergeId;
+    };
+
     // -------------------------------------------------------------------------
     // BRANCH A: Creamy Vibrancy Interior (with exact per-primitive subregion crops)
     // -------------------------------------------------------------------------
@@ -2905,225 +2720,323 @@ export class SvgGlassFilterEngine {
     //     isolated blur per shell so Shell 2 outer shift never smears into mid-bevel!)
     //     OR Standard Primary Creamy Blur ('displacement' / no-refraction mode).
     let chromaticDispersionActive = false;
+    let initialGpuMaxShift = 0;
 
     if (isGpuRefract) {
       chromaticDispersionActive = params.chromaticDispersion > 0.05;
-      const requestedGuardPad = padBlur + 4;
-      const gpuLookup = this.cache.getGpuRefractionMaps({
-        width: qW,
-        height: qH,
-        guardPad: requestedGuardPad,
-        cornerRadius: params.cornerRadius,
-        squircleExponent: params.squircleExponent,
-        bevelWidth: params.bevelWidth,
-        effectiveScale,
-        chromaticDispersion: params.chromaticDispersion,
-        shape: options.shape,
-      });
-      recordLookup(gpuLookup.cacheHit);
-
-      const scaleToExactX = width / Math.max(1, qW);
-      const scaleToExactY = height / Math.max(1, qH);
-      const minDomX = -padBlur;
-      const minDomY = -padBlur;
-      const maxDomX = ceilW + padBlur;
-      const maxDomY = ceilH + padBlur;
-      const pX = String(minDomX);
-      const pY = String(minDomY);
-      const pW = String(ceilW + padBlur * 2);
-      const pH = String(ceilH + padBlur * 2);
-
-      const appendOctantShellMerge = (
-        shellIdx: number,
-        taps: ReadonlyArray<GpuOctantTapResult>
-      ): string => {
-        const activeResultIds: string[] = [];
-        for (let i = 0; i < taps.length; i++) {
-          const tap = taps[i];
-          const fx = tap.qx * scaleToExactX;
-          const fy = tap.qy * scaleToExactY;
-          const fw = tap.qw * scaleToExactX;
-          const fh = tap.qh * scaleToExactY;
-
-          const bx0 = Math.max(minDomX, Math.floor(fx));
-          const by0 = Math.max(minDomY, Math.floor(fy));
-          const bx1 = Math.min(maxDomX, Math.ceil(fx + fw));
-          const by1 = Math.min(maxDomY, Math.ceil(fy + fh));
-          const bw = bx1 - bx0;
-          const bh = by1 - by0;
-          if (bw <= 0 || bh <= 0) {
-            continue;
-          }
-
-          const maskId = `gm_s${shellIdx}_${i}`;
-          const offId = `go_s${shellIdx}_${i}`;
-          const tapId = `gt_s${shellIdx}_${i}`;
-          const bxStr = String(bx0);
-          const byStr = String(by0);
-          const bwStr = String(bw);
-          const bhStr = String(bh);
-
-          filterEl.appendChild(
-            createSvgElement(this.doc, 'feImage', {
-              href: tap.url,
-              x: fmt(fx, 2),
-              y: fmt(fy, 2),
-              width: fmt(fw, 2),
-              height: fmt(fh, 2),
-              preserveAspectRatio: 'none',
-              result: maskId,
-            })
-          );
-          filterEl.appendChild(
-            createSvgElement(this.doc, 'feOffset', {
-              in: 'SourceGraphic',
-              x: bxStr,
-              y: byStr,
-              width: bwStr,
-              height: bhStr,
-              dx: fmt(tap.dx, 3),
-              dy: fmt(tap.dy, 3),
-              result: offId,
-            })
-          );
-          filterEl.appendChild(
-            createSvgElement(this.doc, 'feComposite', {
-              in: offId,
-              in2: maskId,
-              x: bxStr,
-              y: byStr,
-              width: bwStr,
-              height: bhStr,
-              operator: 'in',
-              result: tapId,
-            })
-          );
-          activeResultIds.push(tapId);
-        }
-
-        if (activeResultIds.length === 0) {
-          return 'SourceGraphic';
-        }
-
-        const mergeId = `gmrg_s${shellIdx}`;
-        const mergeEl = createSvgElement(this.doc, 'feMerge', {
-          x: pX,
-          y: pY,
-          width: pW,
-          height: pH,
-          result: mergeId,
-        });
-        mergeEl.appendChild(
-          createSvgElement(this.doc, 'feMergeNode', {
-            in: 'SourceGraphic',
-          })
-        );
-        for (let i = 0; i < activeResultIds.length; i++) {
-          mergeEl.appendChild(
-            createSvgElement(this.doc, 'feMergeNode', {
-              in: activeResultIds[i],
-            })
-          );
-        }
-        filterEl.appendChild(mergeEl);
-        return mergeId;
-      };
 
       // Interior unrefracted blur baseline (output cropped to card box; Skia reads kMirror surround)
       let intBlurRef = 'SourceGraphic';
       if (params.blurRadius > 0.01) {
         filterEl.appendChild(
-          createSvgElement(this.doc, 'feGaussianBlur', {
-            in: 'SourceGraphic',
-            x: '0',
-            y: '0',
-            width: ceilWStr,
-            height: ceilHStr,
-            stdDeviation: fmt(params.blurRadius, 3),
-            edgeMode: 'duplicate',
-            result: 'a_blur_int',
-          })
-        );
-        intBlurRef = 'a_blur_int';
-      }
-
-      // Cascade ascending undiluted GPU shells (1..4): leaf-octant feMerge -> isolated blur (cropped output) -> IN gpm_K OVER prev
-      currentRef = intBlurRef;
-      for (let sIdx = 0; sIdx < gpuLookup.shells.length; sIdx++) {
-        const shell = gpuLookup.shells[sIdx];
-        const shellNum = sIdx + 1;
-        if (shell.taps.length === 0) {
-          continue;
-        }
-        const mergedRef = appendOctantShellMerge(shellNum, shell.taps);
-        if (mergedRef === 'SourceGraphic') {
-          continue;
-        }
-        let blurredRef = mergedRef;
-        if (params.blurRadius > 0.01) {
-          const blurId = `gbl_s${shellNum}`;
-          filterEl.appendChild(
+          trackBox(
             createSvgElement(this.doc, 'feGaussianBlur', {
-              in: mergedRef,
+              in: 'SourceGraphic',
               x: '0',
               y: '0',
               width: ceilWStr,
               height: ceilHStr,
               stdDeviation: fmt(params.blurRadius, 3),
               edgeMode: 'duplicate',
-              result: blurId,
+              result: 'a_blur_int',
+            })
+          )
+        );
+        intBlurRef = 'a_blur_int';
+      }
+
+      currentRef = intBlurRef;
+
+      if (parametricActive && parametricGpuPack) {
+        recordLookup(parametricGpuPack.cacheHit);
+        const liveEffScale = computeMaxSafeRefractionScale(
+          width,
+          height,
+          params.refractionStrength,
+          params.chromaticDispersion,
+          options.shape
+        );
+        const rawBaseShift =
+          Math.max(0, liveEffScale * 0.5) +
+          Math.max(0, params.chromaticDispersion) * 0.75;
+        const oeLocal = resolveOpenEdges(options.shape);
+        const isClosedRectLocal = options.shape.kind === 'rect' && !oeLocal.any;
+        initialGpuMaxShift = isClosedRectLocal
+          ? Math.min(Math.min(width, height) * 0.47, rawBaseShift * 1.24)
+          : rawBaseShift * 1.24;
+
+        for (let sIdx = 0; sIdx < parametricGpuPack.shells.length; sIdx++) {
+          const shell = parametricGpuPack.shells[sIdx];
+          const shellNum = sIdx + 1;
+          if (shell.taps.length === 0) {
+            continue;
+          }
+          const mergedRef = appendParametricOctantMerge(
+            `g_s${shellNum}_`,
+            shell.taps,
+            shell.shiftRatio * initialGpuMaxShift,
+            shell.shiftRatio,
+            padBlur,
+            `gmrg_s${shellNum}`
+          );
+          if (mergedRef === 'SourceGraphic') {
+            continue;
+          }
+          let blurredRef = mergedRef;
+          if (params.blurRadius > 0.01) {
+            const blurId = `gbl_s${shellNum}`;
+            filterEl.appendChild(
+              trackBox(
+                createSvgElement(this.doc, 'feGaussianBlur', {
+                  in: mergedRef,
+                  x: '0',
+                  y: '0',
+                  width: ceilWStr,
+                  height: ceilHStr,
+                  stdDeviation: fmt(params.blurRadius, 3),
+                  edgeMode: 'duplicate',
+                  result: blurId,
+                })
+              )
+            );
+            blurredRef = blurId;
+          }
+          const postMaskId = `gpm_${shellNum}`;
+          const maskedId = `g_s${shellNum}_masked`;
+          const afterId = `g_after_s${shellNum}`;
+          appendParametricMaskTiles(filterEl, postMaskId, shell.postMaskTiles);
+          filterEl.appendChild(
+            trackBox(
+              createSvgElement(this.doc, 'feComposite', {
+                in: blurredRef,
+                in2: postMaskId,
+                x: '0',
+                y: '0',
+                width: ceilWStr,
+                height: ceilHStr,
+                operator: 'in',
+                result: maskedId,
+              })
+            )
+          );
+          filterEl.appendChild(
+            trackBox(
+              createSvgElement(this.doc, 'feComposite', {
+                in: maskedId,
+                in2: currentRef,
+                x: '0',
+                y: '0',
+                width: ceilWStr,
+                height: ceilHStr,
+                operator: 'over',
+                result: afterId,
+              })
+            )
+          );
+          currentRef = afterId;
+          currentCroppedToBox = true;
+        }
+      } else {
+        const requestedGuardPad = padBlur + 4;
+        const gpuLookup = this.cache.getGpuRefractionMaps({
+          width: qW,
+          height: qH,
+          guardPad: requestedGuardPad,
+          cornerRadius: params.cornerRadius,
+          squircleExponent: params.squircleExponent,
+          bevelWidth: params.bevelWidth,
+          effectiveScale,
+          chromaticDispersion: params.chromaticDispersion,
+          shape: options.shape,
+        });
+        recordLookup(gpuLookup.cacheHit);
+
+        const scaleToExactX = width / Math.max(1, qW);
+        const scaleToExactY = height / Math.max(1, qH);
+        const minDomX = -padBlur;
+        const minDomY = -padBlur;
+        const maxDomX = ceilW + padBlur;
+        const maxDomY = ceilH + padBlur;
+        const pX = String(minDomX);
+        const pY = String(minDomY);
+        const pW = String(ceilW + padBlur * 2);
+        const pH = String(ceilH + padBlur * 2);
+
+        const appendOctantShellMerge = (
+          shellIdx: number,
+          taps: ReadonlyArray<GpuOctantTapResult>
+        ): string => {
+          const activeResultIds: string[] = [];
+          for (let i = 0; i < taps.length; i++) {
+            const tap = taps[i];
+            const fx = tap.qx * scaleToExactX;
+            const fy = tap.qy * scaleToExactY;
+            const fw = tap.qw * scaleToExactX;
+            const fh = tap.qh * scaleToExactY;
+
+            const bx0 = Math.max(minDomX, Math.floor(fx));
+            const by0 = Math.max(minDomY, Math.floor(fy));
+            const bx1 = Math.min(maxDomX, Math.ceil(fx + fw));
+            const by1 = Math.min(maxDomY, Math.ceil(fy + fh));
+            const bw = bx1 - bx0;
+            const bh = by1 - by0;
+            if (bw <= 0 || bh <= 0) {
+              continue;
+            }
+
+            const maskId = `gm_s${shellIdx}_${i}`;
+            const offId = `go_s${shellIdx}_${i}`;
+            const tapId = `gt_s${shellIdx}_${i}`;
+            const bxStr = String(bx0);
+            const byStr = String(by0);
+            const bwStr = String(bw);
+            const bhStr = String(bh);
+
+            filterEl.appendChild(
+              createSvgElement(this.doc, 'feImage', {
+                href: tap.url,
+                x: fmt(fx, 2),
+                y: fmt(fy, 2),
+                width: fmt(fw, 2),
+                height: fmt(fh, 2),
+                preserveAspectRatio: 'none',
+                result: maskId,
+              })
+            );
+            filterEl.appendChild(
+              createSvgElement(this.doc, 'feOffset', {
+                in: 'SourceGraphic',
+                x: bxStr,
+                y: byStr,
+                width: bwStr,
+                height: bhStr,
+                dx: fmt(tap.dx, 3),
+                dy: fmt(tap.dy, 3),
+                result: offId,
+              })
+            );
+            filterEl.appendChild(
+              createSvgElement(this.doc, 'feComposite', {
+                in: offId,
+                in2: maskId,
+                x: bxStr,
+                y: byStr,
+                width: bwStr,
+                height: bhStr,
+                operator: 'in',
+                result: tapId,
+              })
+            );
+            activeResultIds.push(tapId);
+          }
+
+          if (activeResultIds.length === 0) {
+            return 'SourceGraphic';
+          }
+
+          const mergeId = `gmrg_s${shellIdx}`;
+          const mergeEl = createSvgElement(this.doc, 'feMerge', {
+            x: pX,
+            y: pY,
+            width: pW,
+            height: pH,
+            result: mergeId,
+          });
+          mergeEl.appendChild(
+            createSvgElement(this.doc, 'feMergeNode', {
+              in: 'SourceGraphic',
             })
           );
-          blurredRef = blurId;
+          for (let i = 0; i < activeResultIds.length; i++) {
+            mergeEl.appendChild(
+              createSvgElement(this.doc, 'feMergeNode', {
+                in: activeResultIds[i],
+              })
+            );
+          }
+          filterEl.appendChild(mergeEl);
+          return mergeId;
+        };
+
+        for (let sIdx = 0; sIdx < gpuLookup.shells.length; sIdx++) {
+          const shell = gpuLookup.shells[sIdx];
+          const shellNum = sIdx + 1;
+          if (shell.taps.length === 0) {
+            continue;
+          }
+          const mergedRef = appendOctantShellMerge(shellNum, shell.taps);
+          if (mergedRef === 'SourceGraphic') {
+            continue;
+          }
+          let blurredRef = mergedRef;
+          if (params.blurRadius > 0.01) {
+            const blurId = `gbl_s${shellNum}`;
+            filterEl.appendChild(
+              createSvgElement(this.doc, 'feGaussianBlur', {
+                in: mergedRef,
+                x: '0',
+                y: '0',
+                width: ceilWStr,
+                height: ceilHStr,
+                stdDeviation: fmt(params.blurRadius, 3),
+                edgeMode: 'duplicate',
+                result: blurId,
+              })
+            );
+            blurredRef = blurId;
+          }
+          const postMaskId = `gpm_${shellNum}`;
+          const maskedId = `g_s${shellNum}_masked`;
+          const afterId = `g_after_s${shellNum}`;
+          appendMaskImageOrTiles(
+            filterEl,
+            postMaskId,
+            shell.postMaskUrl,
+            shell.postMaskTiles
+          );
+          filterEl.appendChild(
+            createSvgElement(this.doc, 'feComposite', {
+              in: blurredRef,
+              in2: postMaskId,
+              x: '0',
+              y: '0',
+              width: ceilWStr,
+              height: ceilHStr,
+              operator: 'in',
+              result: maskedId,
+            })
+          );
+          filterEl.appendChild(
+            createSvgElement(this.doc, 'feComposite', {
+              in: maskedId,
+              in2: currentRef,
+              x: '0',
+              y: '0',
+              width: ceilWStr,
+              height: ceilHStr,
+              operator: 'over',
+              result: afterId,
+            })
+          );
+          currentRef = afterId;
+          currentCroppedToBox = true;
         }
-        const postMaskId = `gpm_${shellNum}`;
-        const maskedId = `g_s${shellNum}_masked`;
-        const afterId = `g_after_s${shellNum}`;
-        appendMaskImageOrTiles(
-          filterEl,
-          postMaskId,
-          shell.postMaskUrl,
-          shell.postMaskTiles
-        );
-        filterEl.appendChild(
-          createSvgElement(this.doc, 'feComposite', {
-            in: blurredRef,
-            in2: postMaskId,
-            x: '0',
-            y: '0',
-            width: ceilWStr,
-            height: ceilHStr,
-            operator: 'in',
-            result: maskedId,
-          })
-        );
-        filterEl.appendChild(
-          createSvgElement(this.doc, 'feComposite', {
-            in: maskedId,
-            in2: currentRef,
-            x: '0',
-            y: '0',
-            width: ceilWStr,
-            height: ceilHStr,
-            operator: 'over',
-            result: afterId,
-          })
-        );
-        currentRef = afterId;
-        currentCroppedToBox = true;
       }
     } else if (params.blurRadius > 0.01) {
       filterEl.appendChild(
-        createSvgElement(this.doc, 'feGaussianBlur', {
-          in: currentRef,
-          x: String(-padBlur),
-          y: String(-padBlur),
-          width: String(ceilW + padBlur * 2),
-          height: String(ceilH + padBlur * 2),
-          stdDeviation: fmt(params.blurRadius, 3),
-          edgeMode: 'duplicate',
-          result: 'a_blur',
-        })
+        trackPadded(
+          createSvgElement(this.doc, 'feGaussianBlur', {
+            in: currentRef,
+            x: String(-padBlur),
+            y: String(-padBlur),
+            width: String(ceilW + padBlur * 2),
+            height: String(ceilH + padBlur * 2),
+            stdDeviation: fmt(params.blurRadius, 3),
+            edgeMode: 'duplicate',
+            result: 'a_blur',
+          }),
+          padBlur
+        )
       );
       currentRef = 'a_blur';
     }
@@ -3347,17 +3260,19 @@ export class SvgGlassFilterEngine {
     // A2.5. Shared LinearRGB Wide Irradiance Field (`a_wide_lin`, reused by Branch A & Branch B!)
     if (wideLinNeeded) {
       filterEl.appendChild(
-        createSvgElement(this.doc, 'feGaussianBlur', {
-          in: 'SourceGraphic',
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          stdDeviation: fmt(params.ambientScatterRadius, 3),
-          edgeMode: 'duplicate',
-          'color-interpolation-filters': 'linearRGB',
-          result: 'a_wide_lin',
-        })
+        trackBox(
+          createSvgElement(this.doc, 'feGaussianBlur', {
+            in: 'SourceGraphic',
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            stdDeviation: fmt(params.ambientScatterRadius, 3),
+            edgeMode: 'duplicate',
+            'color-interpolation-filters': 'linearRGB',
+            result: 'a_wide_lin',
+          })
+        )
       );
     }
 
@@ -3367,15 +3282,17 @@ export class SvgGlassFilterEngine {
     const preFrostLift = clamp(params.frostLift * 0.44, 0, 0.25);
     if (preFrostLift > 0.001) {
       const frostLut = buildFrostLiftTableValues(preFrostLift, params.frostGamma);
-      const frostTransfer = createSvgElement(this.doc, 'feComponentTransfer', {
-        in: currentRef,
-        x: '0',
-        y: '0',
-        width: ceilWStr,
-        height: ceilHStr,
-        'color-interpolation-filters': srgbChildSpace,
-        result: 'a_frost_pre',
-      });
+      const frostTransfer = trackBox(
+        createSvgElement(this.doc, 'feComponentTransfer', {
+          in: currentRef,
+          x: '0',
+          y: '0',
+          width: ceilWStr,
+          height: ceilHStr,
+          'color-interpolation-filters': srgbChildSpace,
+          result: 'a_frost_pre',
+        })
+      );
       frostTransfer.appendChild(
         createSvgElement(this.doc, 'feFuncR', {
           type: 'table',
@@ -3422,17 +3339,19 @@ export class SvgGlassFilterEngine {
         0
       );
       filterEl.appendChild(
-        createSvgElement(this.doc, 'feColorMatrix', {
-          in: currentRef,
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          type: 'matrix',
-          values: packedMatrix,
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'a_packed',
-        })
+        trackBox(
+          createSvgElement(this.doc, 'feColorMatrix', {
+            in: currentRef,
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            type: 'matrix',
+            values: packedMatrix,
+            'color-interpolation-filters': srgbChildSpace,
+            result: 'a_packed',
+          })
+        )
       );
 
       const cPW = T * mMul;
@@ -3444,38 +3363,42 @@ export class SvgGlassFilterEngine {
       const k4 = c0;
 
       filterEl.appendChild(
-        createSvgElement(this.doc, 'feComposite', {
-          in: 'a_packed',
-          in2: 'a_wide_lin',
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          operator: 'arithmetic',
-          k1: fmt(k1, 4),
-          k2: fmt(k2, 4),
-          k3: fmt(k3, 4),
-          k4: fmt(k4, 4),
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'a_transmittance',
-        })
+        trackBox(
+          createSvgElement(this.doc, 'feComposite', {
+            in: 'a_packed',
+            in2: 'a_wide_lin',
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            operator: 'arithmetic',
+            k1: fmt(k1, 4),
+            k2: fmt(k2, 4),
+            k3: fmt(k3, 4),
+            k4: fmt(k4, 4),
+            'color-interpolation-filters': srgbChildSpace,
+            result: 'a_transmittance',
+          })
+        )
       );
       currentRef = 'a_transmittance';
       currentCroppedToBox = true;
 
       if (k1 + k2 + k3 + k4 < 0.999) {
         filterEl.appendChild(
-          createSvgElement(this.doc, 'feColorMatrix', {
-            in: currentRef,
-            x: '0',
-            y: '0',
-            width: ceilWStr,
-            height: ceilHStr,
-            type: 'matrix',
-            values: '1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0 1',
-            'color-interpolation-filters': srgbChildSpace,
-            result: 'a_transmittance_opaque',
-          })
+          trackBox(
+            createSvgElement(this.doc, 'feColorMatrix', {
+              in: currentRef,
+              x: '0',
+              y: '0',
+              width: ceilWStr,
+              height: ceilHStr,
+              type: 'matrix',
+              values: '1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0 1',
+              'color-interpolation-filters': srgbChildSpace,
+              result: 'a_transmittance_opaque',
+            })
+          )
         );
         currentRef = 'a_transmittance_opaque';
       }
@@ -3486,17 +3409,19 @@ export class SvgGlassFilterEngine {
         c0
       );
       filterEl.appendChild(
-        createSvgElement(this.doc, 'feColorMatrix', {
-          in: currentRef,
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          type: 'matrix',
-          values: directMatrix,
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'a_direct_tonal',
-        })
+        trackBox(
+          createSvgElement(this.doc, 'feColorMatrix', {
+            in: currentRef,
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            type: 'matrix',
+            values: directMatrix,
+            'color-interpolation-filters': srgbChildSpace,
+            result: 'a_direct_tonal',
+          })
+        )
       );
       currentRef = 'a_direct_tonal';
       currentCroppedToBox = true;
@@ -3513,14 +3438,16 @@ export class SvgGlassFilterEngine {
           params.bloomThreshold,
           params.linearLight
         );
-        const directBloom = createSvgElement(this.doc, 'feComponentTransfer', {
-          in: currentRef,
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          result: 'a_bloom',
-        });
+        const directBloom = trackBox(
+          createSvgElement(this.doc, 'feComponentTransfer', {
+            in: currentRef,
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            result: 'a_bloom',
+          })
+        );
         directBloom.appendChild(
           createSvgElement(this.doc, 'feFuncR', {
             type: 'table',
@@ -3550,14 +3477,16 @@ export class SvgGlassFilterEngine {
           params.bloomThreshold,
           params.linearLight
         );
-        const hiExtract = createSvgElement(this.doc, 'feComponentTransfer', {
-          in: currentRef,
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          result: 'a_bloom_hi',
-        });
+        const hiExtract = trackBox(
+          createSvgElement(this.doc, 'feComponentTransfer', {
+            in: currentRef,
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            result: 'a_bloom_hi',
+          })
+        );
         hiExtract.appendChild(
           createSvgElement(this.doc, 'feFuncR', {
             type: 'table',
@@ -3582,33 +3511,37 @@ export class SvgGlassFilterEngine {
         filterEl.appendChild(hiExtract);
 
         filterEl.appendChild(
-          createSvgElement(this.doc, 'feGaussianBlur', {
-            in: 'a_bloom_hi',
-            x: '0',
-            y: '0',
-            width: ceilWStr,
-            height: ceilHStr,
-            stdDeviation: fmt(params.bloomRadius, 3),
-            edgeMode: 'duplicate',
-            result: 'a_bloom_blur',
-          })
+          trackBox(
+            createSvgElement(this.doc, 'feGaussianBlur', {
+              in: 'a_bloom_hi',
+              x: '0',
+              y: '0',
+              width: ceilWStr,
+              height: ceilHStr,
+              stdDeviation: fmt(params.bloomRadius, 3),
+              edgeMode: 'duplicate',
+              result: 'a_bloom_blur',
+            })
+          )
         );
 
         filterEl.appendChild(
-          createSvgElement(this.doc, 'feComposite', {
-            in: currentRef,
-            in2: 'a_bloom_blur',
-            x: '0',
-            y: '0',
-            width: ceilWStr,
-            height: ceilHStr,
-            operator: 'arithmetic',
-            k1: fmt(-0.35 * params.bloomStrength, 4),
-            k2: '1',
-            k3: fmt(params.bloomStrength, 4),
-            k4: '0',
-            result: 'a_bloom',
-          })
+          trackBox(
+            createSvgElement(this.doc, 'feComposite', {
+              in: currentRef,
+              in2: 'a_bloom_blur',
+              x: '0',
+              y: '0',
+              width: ceilWStr,
+              height: ceilHStr,
+              operator: 'arithmetic',
+              k1: fmt(-0.35 * params.bloomStrength, 4),
+              k2: '1',
+              k3: fmt(params.bloomStrength, 4),
+              k4: '0',
+              result: 'a_bloom',
+            })
+          )
         );
         currentRef = 'a_bloom';
         currentCroppedToBox = true;
@@ -3618,29 +3551,33 @@ export class SvgGlassFilterEngine {
     // A6. Subtle Interior Tint (perceptual sRGB source-over)
     if (params.tintOpacity > 0.001) {
       filterEl.appendChild(
-        createSvgElement(this.doc, 'feFlood', {
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          'flood-color': params.tintColor,
-          'flood-opacity': fmt(clamp(params.tintOpacity, 0, 1), 4),
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'a_tint_flood',
-        })
+        trackBox(
+          createSvgElement(this.doc, 'feFlood', {
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            'flood-color': params.tintColor,
+            'flood-opacity': fmt(clamp(params.tintOpacity, 0, 1), 4),
+            'color-interpolation-filters': srgbChildSpace,
+            result: 'a_tint_flood',
+          })
+        )
       );
       filterEl.appendChild(
-        createSvgElement(this.doc, 'feComposite', {
-          in: 'a_tint_flood',
-          in2: currentRef,
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          operator: 'over',
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'a_tinted',
-        })
+        trackBox(
+          createSvgElement(this.doc, 'feComposite', {
+            in: 'a_tint_flood',
+            in2: currentRef,
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            operator: 'over',
+            'color-interpolation-filters': srgbChildSpace,
+            result: 'a_tinted',
+          })
+        )
       );
       currentRef = 'a_tinted';
       currentCroppedToBox = true;
@@ -3650,31 +3587,24 @@ export class SvgGlassFilterEngine {
     // BRANCH B: Background-Adaptive Grazing-Angle Caustic Lensed Luminous Rim
     // -------------------------------------------------------------------------
     if (rimActive) {
-      let wIn = rimLensingActive ? clamp(params.rimLensingMix, 0, 1) : 0;
-      let wWide = wideLinNeeded ? clamp(params.rimAmbientMix, 0, 1) : 0;
-      const sumInWide = wIn + wWide;
-      if (sumInWide > 1) {
-        const inv = 1 / sumInWide;
-        wIn *= inv;
-        wWide *= inv;
-      }
-      const wLoc = Math.max(0, 1 - wIn - wWide);
-
       // B1. Localized lightly-blurred live backdrop sample cropped to (-padLocalRim..+padLocalRim)
       let localRimRef = 'SourceGraphic';
       if (params.rimSampleBlur > 0.05 && (wLoc > 0.002 || wIn > 0.005)) {
         filterEl.appendChild(
-          createSvgElement(this.doc, 'feGaussianBlur', {
-            in: 'SourceGraphic',
-            x: String(-padLocalRim),
-            y: String(-padLocalRim),
-            width: String(ceilW + padLocalRim * 2),
-            height: String(ceilH + padLocalRim * 2),
-            stdDeviation: fmt(params.rimSampleBlur, 3),
-            edgeMode: 'duplicate',
-            'color-interpolation-filters': srgbChildSpace,
-            result: 'b_rim_blur',
-          })
+          trackPadded(
+            createSvgElement(this.doc, 'feGaussianBlur', {
+              in: 'SourceGraphic',
+              x: String(-padLocalRim),
+              y: String(-padLocalRim),
+              width: String(ceilW + padLocalRim * 2),
+              height: String(ceilH + padLocalRim * 2),
+              stdDeviation: fmt(params.rimSampleBlur, 3),
+              edgeMode: 'duplicate',
+              'color-interpolation-filters': srgbChildSpace,
+              result: 'b_rim_blur',
+            }),
+            padLocalRim
+          )
         );
         localRimRef = 'b_rim_blur';
       }
@@ -3683,144 +3613,165 @@ export class SvgGlassFilterEngine {
       //       (0 post-blur `feOffset`s: leaf `feOffset(SourceGraphic)` -> `feMerge` -> 1 `feGaussianBlur`!)
       let causticRef: string | null = null;
       if (wIn > 0.005) {
-        const lensLookup = this.cache.getRimLensingMaps({
-          width: qW,
-          height: qH,
-          cornerRadius: params.cornerRadius,
-          squircleExponent: params.squircleExponent,
-          rimInwardShift: params.rimInwardShift,
-          rimLensingBlur: params.rimLensingBlur,
-          shape: options.shape,
-        });
-        recordLookup(lensLookup.cacheHit);
-
-        const scaleToExactX = width / Math.max(1, qW);
-        const scaleToExactY = height / Math.max(1, qH);
         const pLens = rimLensGeom.padRimLens;
-        const minLensX = -pLens;
-        const minLensY = -pLens;
-        const maxLensX = ceilW + pLens;
-        const maxLensY = ceilH + pLens;
-        const lX = String(minLensX);
-        const lY = String(minLensY);
+        const lX = String(-pLens);
+        const lY = String(-pLens);
         const lW = String(ceilW + pLens * 2);
         const lH = String(ceilH + pLens * 2);
-
-        const activeLensTapIds: string[] = [];
-        for (let i = 0; i < lensLookup.taps.length; i++) {
-          const tap = lensLookup.taps[i];
-          const fx = tap.qx * scaleToExactX;
-          const fy = tap.qy * scaleToExactY;
-          const fw = tap.qw * scaleToExactX;
-          const fh = tap.qh * scaleToExactY;
-
-          const bx0 = Math.max(minLensX, Math.floor(fx));
-          const by0 = Math.max(minLensY, Math.floor(fy));
-          const bx1 = Math.min(maxLensX, Math.ceil(fx + fw));
-          const by1 = Math.min(maxLensY, Math.ceil(fy + fh));
-          const bw = bx1 - bx0;
-          const bh = by1 - by0;
-          if (bw <= 0 || bh <= 0) {
-            continue;
-          }
-
-          const maskId = `bm_rl_${i}`;
-          const offId = `bo_rl_${i}`;
-          const tapId = `bt_rl_${i}`;
-          const bxStr = String(bx0);
-          const byStr = String(by0);
-          const bwStr = String(bw);
-          const bhStr = String(bh);
-
-          filterEl.appendChild(
-            createSvgElement(this.doc, 'feImage', {
-              href: tap.url,
-              x: fmt(fx, 2),
-              y: fmt(fy, 2),
-              width: fmt(fw, 2),
-              height: fmt(fh, 2),
-              preserveAspectRatio: 'none',
-              result: maskId,
-            })
-          );
-          filterEl.appendChild(
-            createSvgElement(this.doc, 'feOffset', {
-              in: 'SourceGraphic',
-              x: bxStr,
-              y: byStr,
-              width: bwStr,
-              height: bhStr,
-              dx: fmt(tap.dx, 3),
-              dy: fmt(tap.dy, 3),
-              result: offId,
-            })
-          );
-          filterEl.appendChild(
-            createSvgElement(this.doc, 'feComposite', {
-              in: offId,
-              in2: maskId,
-              x: bxStr,
-              y: byStr,
-              width: bwStr,
-              height: bhStr,
-              operator: 'in',
-              result: tapId,
-            })
-          );
-          activeLensTapIds.push(tapId);
-        }
-
         let lensPreBlurRef = 'SourceGraphic';
-        if (activeLensTapIds.length > 0) {
-          const mergeEl = createSvgElement(this.doc, 'feMerge', {
-            x: lX,
-            y: lY,
-            width: lW,
-            height: lH,
-            result: 'bmrg_rl',
-          });
-          mergeEl.appendChild(
-            createSvgElement(this.doc, 'feMergeNode', {
-              in: 'SourceGraphic',
-            })
+
+        if (parametricActive && parametricRimLensPack) {
+          recordLookup(parametricRimLensPack.cacheHit);
+          lensPreBlurRef = appendParametricOctantMerge(
+            'b_rl_',
+            parametricRimLensPack.taps,
+            rimLensGeomLive.effectiveShift,
+            null,
+            pLens,
+            'bmrg_rl'
           );
-          for (let i = 0; i < activeLensTapIds.length; i++) {
-            mergeEl.appendChild(
-              createSvgElement(this.doc, 'feMergeNode', {
-                in: activeLensTapIds[i],
+        } else {
+          const lensLookup = this.cache.getRimLensingMaps({
+            width: qW,
+            height: qH,
+            cornerRadius: params.cornerRadius,
+            squircleExponent: params.squircleExponent,
+            rimInwardShift: params.rimInwardShift,
+            rimLensingBlur: params.rimLensingBlur,
+            shape: options.shape,
+          });
+          recordLookup(lensLookup.cacheHit);
+
+          const scaleToExactX = width / Math.max(1, qW);
+          const scaleToExactY = height / Math.max(1, qH);
+          const minLensX = -pLens;
+          const minLensY = -pLens;
+          const maxLensX = ceilW + pLens;
+          const maxLensY = ceilH + pLens;
+
+          const activeLensTapIds: string[] = [];
+          for (let i = 0; i < lensLookup.taps.length; i++) {
+            const tap = lensLookup.taps[i];
+            const fx = tap.qx * scaleToExactX;
+            const fy = tap.qy * scaleToExactY;
+            const fw = tap.qw * scaleToExactX;
+            const fh = tap.qh * scaleToExactY;
+
+            const bx0 = Math.max(minLensX, Math.floor(fx));
+            const by0 = Math.max(minLensY, Math.floor(fy));
+            const bx1 = Math.min(maxLensX, Math.ceil(fx + fw));
+            const by1 = Math.min(maxLensY, Math.ceil(fy + fh));
+            const bw = bx1 - bx0;
+            const bh = by1 - by0;
+            if (bw <= 0 || bh <= 0) {
+              continue;
+            }
+
+            const maskId = `bm_rl_${i}`;
+            const offId = `bo_rl_${i}`;
+            const tapId = `bt_rl_${i}`;
+            const bxStr = String(bx0);
+            const byStr = String(by0);
+            const bwStr = String(bw);
+            const bhStr = String(bh);
+
+            filterEl.appendChild(
+              createSvgElement(this.doc, 'feImage', {
+                href: tap.url,
+                x: fmt(fx, 2),
+                y: fmt(fy, 2),
+                width: fmt(fw, 2),
+                height: fmt(fh, 2),
+                preserveAspectRatio: 'none',
+                result: maskId,
               })
             );
+            filterEl.appendChild(
+              createSvgElement(this.doc, 'feOffset', {
+                in: 'SourceGraphic',
+                x: bxStr,
+                y: byStr,
+                width: bwStr,
+                height: bhStr,
+                dx: fmt(tap.dx, 3),
+                dy: fmt(tap.dy, 3),
+                result: offId,
+              })
+            );
+            filterEl.appendChild(
+              createSvgElement(this.doc, 'feComposite', {
+                in: offId,
+                in2: maskId,
+                x: bxStr,
+                y: byStr,
+                width: bwStr,
+                height: bhStr,
+                operator: 'in',
+                result: tapId,
+              })
+            );
+            activeLensTapIds.push(tapId);
           }
-          filterEl.appendChild(mergeEl);
-          lensPreBlurRef = 'bmrg_rl';
+
+          if (activeLensTapIds.length > 0) {
+            const mergeEl = createSvgElement(this.doc, 'feMerge', {
+              x: lX,
+              y: lY,
+              width: lW,
+              height: lH,
+              result: 'bmrg_rl',
+            });
+            mergeEl.appendChild(
+              createSvgElement(this.doc, 'feMergeNode', {
+                in: 'SourceGraphic',
+              })
+            );
+            for (let i = 0; i < activeLensTapIds.length; i++) {
+              mergeEl.appendChild(
+                createSvgElement(this.doc, 'feMergeNode', {
+                  in: activeLensTapIds[i],
+                })
+              );
+            }
+            filterEl.appendChild(mergeEl);
+            lensPreBlurRef = 'bmrg_rl';
+          }
         }
 
-        filterEl.appendChild(
+        const lensBlurNode = trackPadded(
           createSvgElement(this.doc, 'feGaussianBlur', {
             in: lensPreBlurRef,
             x: lX,
             y: lY,
             width: lW,
             height: lH,
-            stdDeviation: fmt(rimLensGeom.effectiveLensBlur, 3),
+            stdDeviation: fmt(
+              parametricActive ? rimLensGeomLive.effectiveLensBlur : rimLensGeom.effectiveLensBlur,
+              3
+            ),
             edgeMode: 'duplicate',
             'color-interpolation-filters': srgbChildSpace,
             result: 'b_rim_lensed',
-          })
+          }),
+          pLens
         );
+        rimLensBlurEl = lensBlurNode;
+        filterEl.appendChild(lensBlurNode);
 
         filterEl.appendChild(
-          createSvgElement(this.doc, 'feBlend', {
-            in: localRimRef,
-            in2: 'b_rim_lensed',
-            mode: 'lighten',
-            x: '0',
-            y: '0',
-            width: ceilWStr,
-            height: ceilHStr,
-            'color-interpolation-filters': srgbChildSpace,
-            result: 'b_rim_caustic',
-          })
+          trackBox(
+            createSvgElement(this.doc, 'feBlend', {
+              in: localRimRef,
+              in2: 'b_rim_lensed',
+              mode: 'lighten',
+              x: '0',
+              y: '0',
+              width: ceilWStr,
+              height: ceilHStr,
+              'color-interpolation-filters': srgbChildSpace,
+              result: 'b_rim_caustic',
+            })
+          )
         );
         causticRef = 'b_rim_caustic';
       }
@@ -3837,21 +3788,23 @@ export class SvgGlassFilterEngine {
           const kLoc = wLoc / sumLocIn;
           const kCaust = 1 - kLoc;
           filterEl.appendChild(
-            createSvgElement(this.doc, 'feComposite', {
-              in: localRimRef,
-              in2: causticRef,
-              x: '0',
-              y: '0',
-              width: ceilWStr,
-              height: ceilHStr,
-              operator: 'arithmetic',
-              k1: '0',
-              k2: fmt(kLoc, 4),
-              k3: fmt(kCaust, 4),
-              k4: '0',
-              'color-interpolation-filters': srgbChildSpace,
-              result: 'b_rim_loc_caust',
-            })
+            trackBox(
+              createSvgElement(this.doc, 'feComposite', {
+                in: localRimRef,
+                in2: causticRef,
+                x: '0',
+                y: '0',
+                width: ceilWStr,
+                height: ceilHStr,
+                operator: 'arithmetic',
+                k1: '0',
+                k2: fmt(kLoc, 4),
+                k3: fmt(kCaust, 4),
+                k4: '0',
+                'color-interpolation-filters': srgbChildSpace,
+                result: 'b_rim_loc_caust',
+              })
+            )
           );
           rimFeedRef = 'b_rim_loc_caust';
         }
@@ -3865,21 +3818,23 @@ export class SvgGlassFilterEngine {
           const kBase = sumLocIn / totalFeed;
           const kWide = 1 - kBase;
           filterEl.appendChild(
-            createSvgElement(this.doc, 'feComposite', {
-              in: rimFeedRef,
-              in2: 'a_wide_lin',
-              x: '0',
-              y: '0',
-              width: ceilWStr,
-              height: ceilHStr,
-              operator: 'arithmetic',
-              k1: '0',
-              k2: fmt(kBase, 4),
-              k3: fmt(kWide, 4),
-              k4: '0',
-              'color-interpolation-filters': srgbChildSpace,
-              result: 'b_rim_feed',
-            })
+            trackBox(
+              createSvgElement(this.doc, 'feComposite', {
+                in: rimFeedRef,
+                in2: 'a_wide_lin',
+                x: '0',
+                y: '0',
+                width: ceilWStr,
+                height: ceilHStr,
+                operator: 'arithmetic',
+                k1: '0',
+                k2: fmt(kBase, 4),
+                k3: fmt(kWide, 4),
+                k4: '0',
+                'color-interpolation-filters': srgbChildSpace,
+                result: 'b_rim_feed',
+              })
+            )
           );
           rimFeedRef = 'b_rim_feed';
         }
@@ -3896,144 +3851,172 @@ export class SvgGlassFilterEngine {
         rimAlphaScale
       );
       filterEl.appendChild(
-        createSvgElement(this.doc, 'feColorMatrix', {
-          in: rimFeedRef,
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          type: 'matrix',
-          values: fusedRimMatrix,
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'b_rim_color',
-        })
+        trackBox(
+          createSvgElement(this.doc, 'feColorMatrix', {
+            in: rimFeedRef,
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            type: 'matrix',
+            values: fusedRimMatrix,
+            'color-interpolation-filters': srgbChildSpace,
+            result: 'b_rim_color',
+          })
+        )
       );
 
-      // B3. Load precomputed SDF Rim Mask PNG (shape-aware) and clip lensed rim field
-      const rimLookup = this.cache.getRimMask({
-        width: qW,
-        height: qH,
-        cornerRadius: params.cornerRadius,
-        squircleExponent: params.squircleExponent,
-        rimWidth: params.rimWidth,
-        rimInnerHaloWidth: params.rimInnerHaloWidth,
-        rimDirectionalAngle: params.rimDirectionalAngle,
-        rimDirectionalBias: params.rimDirectionalBias,
-        shape: options.shape,
-        dilateOuterEdge: options.applySquircleClip,
-      });
-      recordLookup(rimLookup.cacheHit);
+      // B3. Load precomputed SDF Rim Mask PNG (parametric invariant tiles or exact static tiles)
+      if (parametricActive && parametricRimMaskPack) {
+        recordLookup(parametricRimMaskPack.cacheHit);
+        appendParametricMaskTiles(
+          filterEl,
+          'b_rim_mask',
+          parametricRimMaskPack.tiles,
+          srgbChildSpace
+        );
+      } else {
+        const rimLookup = this.cache.getRimMask({
+          width: qW,
+          height: qH,
+          cornerRadius: params.cornerRadius,
+          squircleExponent: params.squircleExponent,
+          rimWidth: params.rimWidth,
+          rimInnerHaloWidth: params.rimInnerHaloWidth,
+          rimDirectionalAngle: params.rimDirectionalAngle,
+          rimDirectionalBias: params.rimDirectionalBias,
+          shape: options.shape,
+          dilateOuterEdge: options.applySquircleClip,
+        });
+        recordLookup(rimLookup.cacheHit);
 
-      appendMaskImageOrTiles(
-        filterEl,
-        'b_rim_mask',
-        rimLookup.url,
-        rimLookup.tiles,
-        srgbChildSpace
-      );
+        appendMaskImageOrTiles(
+          filterEl,
+          'b_rim_mask',
+          rimLookup.url,
+          rimLookup.tiles,
+          srgbChildSpace
+        );
+      }
 
       filterEl.appendChild(
-        createSvgElement(this.doc, 'feComposite', {
-          in: 'b_rim_color',
-          in2: 'b_rim_mask',
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          operator: 'in',
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'b_rim_masked',
-        })
+        trackBox(
+          createSvgElement(this.doc, 'feComposite', {
+            in: 'b_rim_color',
+            in2: 'b_rim_mask',
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            operator: 'in',
+            'color-interpolation-filters': srgbChildSpace,
+            result: 'b_rim_masked',
+          })
+        )
       );
 
       // B4. True physical source-over rim composite onto Branch A
       filterEl.appendChild(
-        createSvgElement(this.doc, 'feComposite', {
-          in: 'b_rim_masked',
-          in2: currentRef,
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          operator: 'over',
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'ab_rim_merged',
-        })
+        trackBox(
+          createSvgElement(this.doc, 'feComposite', {
+            in: 'b_rim_masked',
+            in2: currentRef,
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            operator: 'over',
+            'color-interpolation-filters': srgbChildSpace,
+            result: 'ab_rim_merged',
+          })
+        )
       );
       currentRef = 'ab_rim_merged';
       currentCroppedToBox = true;
     }
 
     // B5. Optional razor-thin directional specular sheen on the outermost chamfer
-    if (
-      !options.disableRim &&
-      params.rimSpecularBoost > 0.005 &&
-      params.rimWidth > 0.02
-    ) {
-      const specLookup = this.cache.getSpecularMask({
-        width: qW,
-        height: qH,
-        cornerRadius: params.cornerRadius,
-        squircleExponent: params.squircleExponent,
-        rimWidth: params.rimWidth,
-        rimDirectionalAngle: params.rimDirectionalAngle,
-        rimDirectionalBias: params.rimDirectionalBias,
-        shape: options.shape,
-        dilateOuterEdge: options.applySquircleClip,
-      });
-      recordLookup(specLookup.cacheHit);
-
+    if (specActive) {
       const floodOpacity = clamp(params.rimSpecularBoost, 0, 1);
       const specScale = params.rimSpecularBoost > 1 ? params.rimSpecularBoost : 1;
 
-      appendMaskImageOrTiles(
-        filterEl,
-        'b_spec_mask',
-        specLookup.url,
-        specLookup.tiles,
-        srgbChildSpace
+      if (parametricActive && parametricSpecMaskPack) {
+        recordLookup(parametricSpecMaskPack.cacheHit);
+        appendParametricMaskTiles(
+          filterEl,
+          'b_spec_mask',
+          parametricSpecMaskPack.tiles,
+          srgbChildSpace
+        );
+      } else {
+        const specLookup = this.cache.getSpecularMask({
+          width: qW,
+          height: qH,
+          cornerRadius: params.cornerRadius,
+          squircleExponent: params.squircleExponent,
+          rimWidth: params.rimWidth,
+          rimDirectionalAngle: params.rimDirectionalAngle,
+          rimDirectionalBias: params.rimDirectionalBias,
+          shape: options.shape,
+          dilateOuterEdge: options.applySquircleClip,
+        });
+        recordLookup(specLookup.cacheHit);
+
+        appendMaskImageOrTiles(
+          filterEl,
+          'b_spec_mask',
+          specLookup.url,
+          specLookup.tiles,
+          srgbChildSpace
+        );
+      }
+      filterEl.appendChild(
+        trackBox(
+          createSvgElement(this.doc, 'feFlood', {
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            'flood-color': '#ffffff',
+            'flood-opacity': fmt(floodOpacity, 4),
+            'color-interpolation-filters': srgbChildSpace,
+            result: 'b_spec_flood',
+          })
+        )
       );
       filterEl.appendChild(
-        createSvgElement(this.doc, 'feFlood', {
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          'flood-color': '#ffffff',
-          'flood-opacity': fmt(floodOpacity, 4),
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'b_spec_flood',
-        })
+        trackBox(
+          createSvgElement(this.doc, 'feComposite', {
+            in: 'b_spec_flood',
+            in2: 'b_spec_mask',
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            operator: 'in',
+            'color-interpolation-filters': srgbChildSpace,
+            result: 'b_spec_masked',
+          })
+        )
       );
       filterEl.appendChild(
-        createSvgElement(this.doc, 'feComposite', {
-          in: 'b_spec_flood',
-          in2: 'b_spec_mask',
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          operator: 'in',
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'b_spec_masked',
-        })
-      );
-      filterEl.appendChild(
-        createSvgElement(this.doc, 'feComposite', {
-          in: currentRef,
-          in2: 'b_spec_masked',
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          operator: 'arithmetic',
-          k1: fmt(-0.65 * specScale, 4),
-          k2: '1',
-          k3: fmt(specScale, 4),
-          k4: '0',
-          'color-interpolation-filters': srgbChildSpace,
-          result: 'ab_spec_merged',
-        })
+        trackBox(
+          createSvgElement(this.doc, 'feComposite', {
+            in: currentRef,
+            in2: 'b_spec_masked',
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            operator: 'arithmetic',
+            k1: fmt(-0.65 * specScale, 4),
+            k2: '1',
+            k3: fmt(specScale, 4),
+            k4: '0',
+            'color-interpolation-filters': srgbChildSpace,
+            result: 'ab_spec_merged',
+          })
+        )
       );
       currentRef = 'ab_spec_merged';
       currentCroppedToBox = true;
@@ -4061,32 +4044,36 @@ export class SvgGlassFilterEngine {
           })
         );
         filterEl.appendChild(
-          createSvgElement(this.doc, 'feTile', {
-            in: 'd_noise_tile',
-            x: '0',
-            y: '0',
-            width: ceilWStr,
-            height: ceilHStr,
-            'color-interpolation-filters': srgbChildSpace,
-            result: 'd_noise_tiled',
-          })
+          trackBox(
+            createSvgElement(this.doc, 'feTile', {
+              in: 'd_noise_tile',
+              x: '0',
+              y: '0',
+              width: ceilWStr,
+              height: ceilHStr,
+              'color-interpolation-filters': srgbChildSpace,
+              result: 'd_noise_tiled',
+            })
+          )
         );
         filterEl.appendChild(
-          createSvgElement(this.doc, 'feComposite', {
-            in: currentRef,
-            in2: 'd_noise_tiled',
-            x: '0',
-            y: '0',
-            width: ceilWStr,
-            height: ceilHStr,
-            operator: 'arithmetic',
-            k1: '0',
-            k2: '1',
-            k3: fmt(s, 5),
-            k4: fmt(-0.5 * s, 5),
-            'color-interpolation-filters': srgbChildSpace,
-            result: 'final_out',
-          })
+          trackBox(
+            createSvgElement(this.doc, 'feComposite', {
+              in: currentRef,
+              in2: 'd_noise_tiled',
+              x: '0',
+              y: '0',
+              width: ceilWStr,
+              height: ceilHStr,
+              operator: 'arithmetic',
+              k1: '0',
+              k2: '1',
+              k3: fmt(s, 5),
+              k4: fmt(-0.5 * s, 5),
+              'color-interpolation-filters': srgbChildSpace,
+              result: 'final_out',
+            })
+          )
         );
         currentRef = 'final_out';
         currentCroppedToBox = true;
@@ -4165,29 +4152,163 @@ export class SvgGlassFilterEngine {
 
     if (filterEl.childNodes.length === 0) {
       filterEl.appendChild(
-        createSvgElement(this.doc, 'feOffset', {
-          in: 'SourceGraphic',
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          dx: '0',
-          dy: '0',
-        })
+        trackBox(
+          createSvgElement(this.doc, 'feOffset', {
+            in: 'SourceGraphic',
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            dx: '0',
+            dy: '0',
+          })
+        )
       );
     } else if (!currentCroppedToBox && pad > 0) {
       filterEl.appendChild(
-        createSvgElement(this.doc, 'feColorMatrix', {
-          in: currentRef,
-          x: '0',
-          y: '0',
-          width: ceilWStr,
-          height: ceilHStr,
-          type: 'saturate',
-          values: '1',
-          result: 'final_crop',
-        })
+        trackBox(
+          createSvgElement(this.doc, 'feColorMatrix', {
+            in: currentRef,
+            x: '0',
+            y: '0',
+            width: ceilWStr,
+            height: ceilHStr,
+            type: 'saturate',
+            values: '1',
+            result: 'final_crop',
+          })
+        )
       );
+    }
+
+    let parametricController: ParametricFilterController | null = null;
+    if (parametricActive && structuralKey !== null) {
+      let lastCeilW = ceilW;
+      let lastCeilH = ceilH;
+      let lastMaxShift = initialGpuMaxShift;
+      let lastRimShift = rimLensGeomLive.effectiveShift;
+      let lastRimBlur = rimLensGeomLive.effectiveLensBlur;
+
+      parametricController = {
+        structuralKey,
+        update: (
+          nextW: number,
+          nextH: number,
+          nextShape: SoftGlassShape,
+          nextParams: SoftGlassParams
+        ) => {
+          const nextCeilW = Math.ceil(nextW);
+          const nextCeilH = Math.ceil(nextH);
+          const wChanged = nextCeilW !== lastCeilW;
+          const hChanged = nextCeilH !== lastCeilH;
+          if (wChanged || hChanged) {
+            const nextCeilWStr = String(nextCeilW);
+            const nextCeilHStr = String(nextCeilH);
+            for (let i = 0; i < boxCropEls.length; i++) {
+              const el = boxCropEls[i];
+              if (wChanged) el.setAttribute('width', nextCeilWStr);
+              if (hChanged) el.setAttribute('height', nextCeilHStr);
+            }
+            for (let i = 0; i < paddedCropEls.length; i++) {
+              const item = paddedCropEls[i];
+              if (wChanged) item.el.setAttribute('width', String(nextCeilW + item.pad * 2));
+              if (hChanged) item.el.setAttribute('height', String(nextCeilH + item.pad * 2));
+            }
+            lastCeilW = nextCeilW;
+            lastCeilH = nextCeilH;
+          }
+
+          const { armX, armY } = resolveArmCoords(
+            nextW,
+            nextH,
+            nextParams.cornerRadius,
+            nextParams.squircleExponent,
+            nextShape
+          );
+
+          for (let i = 0; i < rectImageBindings.length; i++) {
+            const b = rectImageBindings[i];
+            const r = resolveParametricRect(b.spec, nextW, nextH, armX, armY);
+            const xStr = fmt(r.x, 2);
+            const yStr = fmt(r.y, 2);
+            const wStr = fmt(r.width, 2);
+            const hStr = fmt(r.height, 2);
+            if (b.el.getAttribute('x') !== xStr) b.el.setAttribute('x', xStr);
+            if (b.el.getAttribute('y') !== yStr) b.el.setAttribute('y', yStr);
+            if (b.el.getAttribute('width') !== wStr) b.el.setAttribute('width', wStr);
+            if (b.el.getAttribute('height') !== hStr) b.el.setAttribute('height', hStr);
+          }
+
+          for (let i = 0; i < clampedBboxBindings.length; i++) {
+            const b = clampedBboxBindings[i];
+            const r = resolveParametricRect(b.spec, nextW, nextH, armX, armY);
+            const bx0 = Math.max(-b.pad, Math.floor(r.x));
+            const by0 = Math.max(-b.pad, Math.floor(r.y));
+            const bx1 = Math.min(nextCeilW + b.pad, Math.ceil(r.x + r.width));
+            const by1 = Math.min(nextCeilH + b.pad, Math.ceil(r.y + r.height));
+            const bxStr = String(bx0);
+            const byStr = String(by0);
+            const bwStr = String(Math.max(0, bx1 - bx0));
+            const bhStr = String(Math.max(0, by1 - by0));
+            for (let j = 0; j < b.els.length; j++) {
+              const el = b.els[j];
+              if (el.getAttribute('x') !== bxStr) el.setAttribute('x', bxStr);
+              if (el.getAttribute('y') !== byStr) el.setAttribute('y', byStr);
+              if (el.getAttribute('width') !== bwStr) el.setAttribute('width', bwStr);
+              if (el.getAttribute('height') !== bhStr) el.setAttribute('height', bhStr);
+            }
+          }
+
+          if (gpuOffsetBindings.length > 0) {
+            const nextEffScale = computeMaxSafeRefractionScale(
+              nextW,
+              nextH,
+              nextParams.refractionStrength,
+              nextParams.chromaticDispersion,
+              nextShape
+            );
+            const nextRawBase =
+              Math.max(0, nextEffScale * 0.5) +
+              Math.max(0, nextParams.chromaticDispersion) * 0.75;
+            const nextOe = resolveOpenEdges(nextShape);
+            const nextIsClosedRect = nextShape.kind === 'rect' && !nextOe.any;
+            const nextMaxShift = nextIsClosedRect
+              ? Math.min(Math.min(nextW, nextH) * 0.47, nextRawBase * 1.24)
+              : nextRawBase * 1.24;
+            if (Math.abs(nextMaxShift - lastMaxShift) > 1e-4) {
+              lastMaxShift = nextMaxShift;
+              for (let i = 0; i < gpuOffsetBindings.length; i++) {
+                const o = gpuOffsetBindings[i];
+                const sPx = o.shiftRatio * nextMaxShift;
+                o.el.setAttribute('dx', fmt(o.dirX * sPx, 3));
+                o.el.setAttribute('dy', fmt(o.dirY * sPx, 3));
+              }
+            }
+          }
+
+          if (rimLensOffsetBindings.length > 0 || rimLensBlurEl) {
+            const nextLens = computeEffectiveRimLensing(
+              nextW,
+              nextH,
+              nextParams.rimInwardShift,
+              nextParams.rimLensingBlur,
+              nextShape
+            );
+            if (Math.abs(nextLens.effectiveShift - lastRimShift) > 1e-4) {
+              lastRimShift = nextLens.effectiveShift;
+              for (let i = 0; i < rimLensOffsetBindings.length; i++) {
+                const o = rimLensOffsetBindings[i];
+                o.el.setAttribute('dx', fmt(o.dirX * nextLens.effectiveShift, 3));
+                o.el.setAttribute('dy', fmt(o.dirY * nextLens.effectiveShift, 3));
+              }
+            }
+            if (rimLensBlurEl && Math.abs(nextLens.effectiveLensBlur - lastRimBlur) > 1e-4) {
+              lastRimBlur = nextLens.effectiveLensBlur;
+              rimLensBlurEl.setAttribute('stdDeviation', fmt(nextLens.effectiveLensBlur, 3));
+            }
+          }
+        },
+      };
     }
 
     return {
@@ -4202,7 +4323,9 @@ export class SvgGlassFilterEngine {
         blueNoiseActive,
         usedSdfMaps,
         cacheHit: anyLookupDone && allLookupsHit,
+        parametricActive,
       },
+      parametric: parametricController,
     };
   }
 
@@ -4212,16 +4335,10 @@ export class SvgGlassFilterEngine {
     }
     record.disposed = true;
     this.cancelPendingResize(record);
-    this.cancelResizeSettle(record);
-    record.liveResizeProxyActive = false;
-    record.externalLiveResizePinned = false;
 
-    if (record.observingResize && this.sharedResizeObserver) {
-      try {
-        this.sharedResizeObserver.unobserve(record.element);
-      } catch {
-        // Ignore already-detached element unobserve errors.
-      }
+    if (record.observingResize) {
+      record.unobserveResize?.();
+      record.unobserveResize = null;
       record.observingResize = false;
     }
 
@@ -4232,11 +4349,8 @@ export class SvgGlassFilterEngine {
 
     const scope = this.scopes.get(record.treeScope);
     this.releasePoolEntry(record, scope);
-    this.releaseProxyEntry(record, scope);
-    this.teardownLiveRimProxyOverlay(record, scope);
     this.pointLight.detachSurface(record.element);
 
-    record.element.removeAttribute('data-apogee-glass-resizing');
     const style = record.element.style;
     restoreInlineProperty(style, 'backdrop-filter', record.savedStyles.backdropFilter);
     restoreInlineProperty(
