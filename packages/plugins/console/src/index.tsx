@@ -420,9 +420,8 @@ const consolePlugin: ApogeePlugin = {
     const [wpStatus, setWpStatus] = createSignal(ctx.getWallpaperStatus());
     const [telemetry, setTelemetry] = createSignal(ctx.getTelemetry());
     const [diag, setDiag] = createSignal(ctx.getDiagnostics());
-    const [regionAFrame, setRegionAFrame] = createSignal<RegionAFrame | null>(
-      ctx.host.measureRegionAFrame()
-    );
+    const initialRegionAFrame = ctx.host.measureRegionAFrame();
+    const [regionAFrame, setRegionAFrame] = createSignal<RegionAFrame | null>(initialRegionAFrame);
     const [softGlassDiag, setSoftGlassDiag] = createSignal<SoftGlassDiagnosticView>({
       surfaces: 0,
       uniqueFilters: 0,
@@ -666,6 +665,22 @@ const consolePlugin: ApogeePlugin = {
       });
     };
 
+    let lastTitlebarHeightPx =
+      initialRegionAFrame && Number.isFinite(initialRegionAFrame.titlebarHeight)
+        ? Math.max(0, Math.round(initialRegionAFrame.titlebarHeight))
+        : 46;
+
+    const applyTitlebarHeightVar = (el: HTMLElement, frame: RegionAFrame | null): boolean => {
+      const nextPx =
+        frame && Number.isFinite(frame.titlebarHeight)
+          ? Math.max(0, Math.round(frame.titlebarHeight))
+          : 46;
+      const changed = nextPx !== lastTitlebarHeightPx;
+      lastTitlebarHeightPx = nextPx;
+      el.style.setProperty('--ap-titlebar-height', `${nextPx}px`);
+      return changed;
+    };
+
     const syncGeometry = () => {
       if (!hostEl || signal.aborted || geometrySyncQueued) return;
       geometrySyncQueued = true;
@@ -679,12 +694,16 @@ const consolePlugin: ApogeePlugin = {
           if (signal.aborted || !hostEl) return;
           applyHostGeometry(hostEl, geom);
           hostEl.style.setProperty('--ap-trigger-right', '176px');
+          const titlebarChanged = applyTitlebarHeightVar(hostEl, frame);
           setRegionAFrame(frame);
           if (Math.abs(nextRadius - panelRadiusPx) >= 0.5) {
             panelRadiusPx = nextRadius;
             if (railHandle) {
               railHandle.updateParams({ cornerRadius: panelRadiusPx });
             }
+          }
+          if (titlebarChanged && railEngine && !railEngine.isDisposed()) {
+            railEngine.notifySurfacePositionChanged();
           }
           readSoftGlassDiagnostics();
         });
@@ -1716,6 +1735,7 @@ const consolePlugin: ApogeePlugin = {
       ctx.host.sampleHostGeometry()
     );
 
+    applyTitlebarHeightVar(hostEl, initialRegionAFrame);
     syncPaletteAttr(ctx.getConfig());
     syncGeometry();
     syncEmbeddedTrigger();
