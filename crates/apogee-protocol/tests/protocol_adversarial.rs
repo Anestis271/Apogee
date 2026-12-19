@@ -1,9 +1,9 @@
 use apogee_protocol::{
-    ActivityState, AdaptivePalette, ApogeeConfig, ApogeeConfigPatch, CURRENT_SCHEMA_VERSION,
-    ClientMessage, I18nConfig, LightGradientPreset, MascotConfig, MotionTier, PaletteId,
-    PaletteTokenSet, ServerMessage, SoftGlassConfig, StageSource, TelemetryConfig, ThemeConfig,
-    TypographyConfig, WallpaperConfig, WallpaperSource, WallpaperStatus, WorkbenchConfig,
-    migrate_config_json,
+    ActivityState, AdaptivePalette, ApogeeConfig, ApogeeConfigPatch, AuroraPalettePreset,
+    AuroraRippleConfig, CURRENT_SCHEMA_VERSION, ClientMessage, I18nConfig, LightGradientPreset,
+    MascotConfig, MotionTier, PaletteId, PaletteTokenSet, ServerMessage, SoftGlassConfig,
+    StageSource, TelemetryConfig, ThemeConfig, TypographyConfig, WallpaperConfig, WallpaperSource,
+    WallpaperStatus, WorkbenchConfig, migrate_config_json,
 };
 
 fn sample_token_set(seed: &str) -> PaletteTokenSet {
@@ -53,6 +53,27 @@ fn assert_config_invariants(cfg: &ApogeeConfig) {
         (1..=60).contains(&cfg.wallpaper.max_fps),
         "wallpaper.max_fps out of [1, 60]: {}",
         cfg.wallpaper.max_fps
+    );
+    let ar = &cfg.wallpaper.aurora_ripple;
+    assert!(
+        ar.aurora_intensity.is_finite() && (0.0..=1.5).contains(&ar.aurora_intensity),
+        "aurora_ripple.aurora_intensity out of [0.0, 1.5]: {}",
+        ar.aurora_intensity
+    );
+    assert!(
+        ar.dot_wave_intensity.is_finite() && (0.0..=1.5).contains(&ar.dot_wave_intensity),
+        "aurora_ripple.dot_wave_intensity out of [0.0, 1.5]: {}",
+        ar.dot_wave_intensity
+    );
+    assert!(
+        ar.matrix_opacity.is_finite() && (0.0..=1.0).contains(&ar.matrix_opacity),
+        "aurora_ripple.matrix_opacity out of [0.0, 1.0]: {}",
+        ar.matrix_opacity
+    );
+    assert!(
+        ar.motion_speed.is_finite() && (0.0..=2.0).contains(&ar.motion_speed),
+        "aurora_ripple.motion_speed out of [0.0, 2.0]: {}",
+        ar.motion_speed
     );
 }
 
@@ -426,7 +447,7 @@ fn migrate_ignores_unknown_extra_fields_at_root_and_nested_sections() {
         LightGradientPreset::WarmGoldSolid
     );
     assert_eq!(cfg.typography.mono_family, "Cascadia Code");
-    assert_eq!(cfg.wallpaper.source, WallpaperSource::OnboardingAmbientGlow);
+    assert_eq!(cfg.wallpaper.source, WallpaperSource::AuroraRipple);
     assert!(cfg.mascot.enabled);
     assert!(cfg.i18n.enabled);
     assert!(!cfg.telemetry.enabled);
@@ -586,11 +607,7 @@ fn serde_roundtrips_for_v3_enums_unions_and_adaptive_palette_message() {
             },
             "wallpaper-engine-live",
         ),
-        (
-            WallpaperSource::OnboardingAmbientGlow,
-            "onboarding-ambient-glow",
-        ),
-        (WallpaperSource::CharacterSeaRipple, "character-sea-ripple"),
+        (WallpaperSource::AuroraRipple, "aurora-ripple"),
     ];
 
     for (src, expected_kind) in sources {
@@ -1023,4 +1040,379 @@ fn apply_patch_with_removed_horizon_aura_applies_valid_fields_without_corrupting
     cfg.apply_patch(only_removed_patch);
     assert_config_invariants(&cfg);
     assert_eq!(cfg.theme, ThemeConfig::default());
+}
+
+#[test]
+fn aurora_ripple_presets_config_defaults_and_camel_case_serde_roundtrip() {
+    for (variant, expected_json) in [
+        (AuroraPalettePreset::FollowTheme, "\"follow-theme\""),
+        (AuroraPalettePreset::Cobalt, "\"cobalt\""),
+        (AuroraPalettePreset::Aurora, "\"aurora\""),
+        (AuroraPalettePreset::Nebula, "\"nebula\""),
+        (AuroraPalettePreset::Amber, "\"amber\""),
+        (AuroraPalettePreset::Monochrome, "\"monochrome\""),
+    ] {
+        let json = serde_json::to_string(&variant).expect("serialize AuroraPalettePreset");
+        assert_eq!(json, expected_json);
+        let decoded: AuroraPalettePreset =
+            serde_json::from_str(&json).expect("deserialize AuroraPalettePreset");
+        assert_eq!(decoded, variant);
+    }
+
+    let def = AuroraRippleConfig::default();
+    assert_eq!(def.palette, AuroraPalettePreset::FollowTheme);
+    assert!((def.aurora_intensity - 1.0).abs() < 1e-6);
+    assert!((def.dot_wave_intensity - 0.9).abs() < 1e-6);
+    assert!((def.matrix_opacity - 0.38).abs() < 1e-6);
+    assert!((def.motion_speed - 1.0).abs() < 1e-6);
+    assert!(def.click_ripple);
+    assert!(def.interactive_hover);
+
+    let val = serde_json::to_value(&def).expect("serialize AuroraRippleConfig");
+    let obj = val
+        .as_object()
+        .expect("AuroraRippleConfig must serialize as JSON object");
+    let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec![
+            "auroraIntensity",
+            "clickRipple",
+            "dotWaveIntensity",
+            "interactiveHover",
+            "matrixOpacity",
+            "motionSpeed",
+            "palette",
+        ]
+    );
+
+    // Partial AuroraRippleConfig JSON inherits omitted defaults
+    let partial: AuroraRippleConfig = serde_json::from_str(r#"{"palette":"nebula","motionSpeed":0.25}"#)
+        .expect("deserialize partial AuroraRippleConfig");
+    assert_eq!(partial.palette, AuroraPalettePreset::Nebula);
+    assert!((partial.motion_speed - 0.25).abs() < 1e-6);
+    assert!((partial.aurora_intensity - 1.0).abs() < 1e-6);
+    assert!((partial.dot_wave_intensity - 0.9).abs() < 1e-6);
+    assert!((partial.matrix_opacity - 0.38).abs() < 1e-6);
+    assert!(partial.click_ripple);
+    assert!(partial.interactive_hover);
+
+    // WallpaperConfig omitting auroraRipple defaults cleanly via #[serde(default)]
+    let wp: WallpaperConfig = serde_json::from_str(r#"{"enabled":true,"source":{"kind":"aurora-ripple"}}"#)
+        .expect("deserialize WallpaperConfig without auroraRipple");
+    assert!(wp.enabled);
+    assert_eq!(wp.source, WallpaperSource::AuroraRipple);
+    assert_eq!(wp.aurora_ripple, AuroraRippleConfig::default());
+}
+
+#[test]
+fn aurora_ripple_sanitize_and_apply_patch_clamp_nan_infinity_and_out_of_bounds_floats() {
+    let def = AuroraRippleConfig::default();
+
+    // 1. All 4 floats poisoned with NaN -> revert to exact defaults
+    let mut cfg = ApogeeConfig::default();
+    cfg.apply_patch(ApogeeConfigPatch {
+        wallpaper: Some(WallpaperConfig {
+            enabled: true,
+            source: WallpaperSource::AuroraRipple,
+            aurora_ripple: AuroraRippleConfig {
+                palette: AuroraPalettePreset::Nebula,
+                aurora_intensity: f32::NAN,
+                dot_wave_intensity: f32::NAN,
+                matrix_opacity: f32::NAN,
+                motion_speed: f32::NAN,
+                click_ripple: false,
+                interactive_hover: false,
+            },
+            ..WallpaperConfig::default()
+        }),
+        ..Default::default()
+    });
+    assert_config_invariants(&cfg);
+    assert_eq!(cfg.wallpaper.aurora_ripple.palette, AuroraPalettePreset::Nebula);
+    assert!((cfg.wallpaper.aurora_ripple.aurora_intensity - def.aurora_intensity).abs() < 1e-6);
+    assert!((cfg.wallpaper.aurora_ripple.dot_wave_intensity - def.dot_wave_intensity).abs() < 1e-6);
+    assert!((cfg.wallpaper.aurora_ripple.matrix_opacity - def.matrix_opacity).abs() < 1e-6);
+    assert!((cfg.wallpaper.aurora_ripple.motion_speed - def.motion_speed).abs() < 1e-6);
+    assert!(!cfg.wallpaper.aurora_ripple.click_ripple);
+    assert!(!cfg.wallpaper.aurora_ripple.interactive_hover);
+
+    // 2. All 4 floats poisoned with +INFINITY -> clamp to exact upper bounds
+    cfg.apply_patch(ApogeeConfigPatch {
+        wallpaper: Some(WallpaperConfig {
+            enabled: true,
+            source: WallpaperSource::AuroraRipple,
+            aurora_ripple: AuroraRippleConfig {
+                palette: AuroraPalettePreset::Amber,
+                aurora_intensity: f32::INFINITY,
+                dot_wave_intensity: f32::INFINITY,
+                matrix_opacity: f32::INFINITY,
+                motion_speed: f32::INFINITY,
+                click_ripple: true,
+                interactive_hover: true,
+            },
+            ..WallpaperConfig::default()
+        }),
+        ..Default::default()
+    });
+    assert_config_invariants(&cfg);
+    assert_eq!(cfg.wallpaper.aurora_ripple.aurora_intensity, 1.5);
+    assert_eq!(cfg.wallpaper.aurora_ripple.dot_wave_intensity, 1.5);
+    assert_eq!(cfg.wallpaper.aurora_ripple.matrix_opacity, 1.0);
+    assert_eq!(cfg.wallpaper.aurora_ripple.motion_speed, 2.0);
+
+    // 3. All 4 floats poisoned with -INFINITY -> clamp to exact lower bounds (0.0)
+    cfg.apply_patch(ApogeeConfigPatch {
+        wallpaper: Some(WallpaperConfig {
+            enabled: true,
+            source: WallpaperSource::AuroraRipple,
+            aurora_ripple: AuroraRippleConfig {
+                palette: AuroraPalettePreset::Monochrome,
+                aurora_intensity: f32::NEG_INFINITY,
+                dot_wave_intensity: f32::NEG_INFINITY,
+                matrix_opacity: f32::NEG_INFINITY,
+                motion_speed: f32::NEG_INFINITY,
+                click_ripple: true,
+                interactive_hover: false,
+            },
+            ..WallpaperConfig::default()
+        }),
+        ..Default::default()
+    });
+    assert_config_invariants(&cfg);
+    assert_eq!(cfg.wallpaper.aurora_ripple.aurora_intensity, 0.0);
+    assert_eq!(cfg.wallpaper.aurora_ripple.dot_wave_intensity, 0.0);
+    assert_eq!(cfg.wallpaper.aurora_ripple.matrix_opacity, 0.0);
+    assert_eq!(cfg.wallpaper.aurora_ripple.motion_speed, 0.0);
+
+    // 4. Finite negative and oversized bounds via direct sanitize() and migrate_config_json()
+    let mut cfg_bounds = ApogeeConfig::default();
+    cfg_bounds.wallpaper.aurora_ripple = AuroraRippleConfig {
+        palette: AuroraPalettePreset::Cobalt,
+        aurora_intensity: 1.5001,
+        dot_wave_intensity: -0.0001,
+        matrix_opacity: 42.0,
+        motion_speed: -999.0,
+        click_ripple: true,
+        interactive_hover: true,
+    };
+    cfg_bounds.sanitize();
+    assert_config_invariants(&cfg_bounds);
+    assert_eq!(cfg_bounds.wallpaper.aurora_ripple.aurora_intensity, 1.5);
+    assert_eq!(cfg_bounds.wallpaper.aurora_ripple.dot_wave_intensity, 0.0);
+    assert_eq!(cfg_bounds.wallpaper.aurora_ripple.matrix_opacity, 1.0);
+    assert_eq!(cfg_bounds.wallpaper.aurora_ripple.motion_speed, 0.0);
+
+    let json_extremes_high = r#"{
+        "schemaVersion": 3,
+        "wallpaper": {
+            "enabled": true,
+            "source": { "kind": "aurora-ripple" },
+            "auroraRipple": {
+                "palette": "aurora",
+                "auroraIntensity": 1e308,
+                "dotWaveIntensity": 999.5,
+                "matrixOpacity": 1e308,
+                "motionSpeed": 1e308
+            }
+        }
+    }"#;
+    let migrated_high = migrate_config_json(json_extremes_high);
+    assert_config_invariants(&migrated_high);
+    assert_eq!(migrated_high.wallpaper.aurora_ripple.palette, AuroraPalettePreset::Aurora);
+    assert_eq!(migrated_high.wallpaper.aurora_ripple.aurora_intensity, 1.5);
+    assert_eq!(migrated_high.wallpaper.aurora_ripple.dot_wave_intensity, 1.5);
+    assert_eq!(migrated_high.wallpaper.aurora_ripple.matrix_opacity, 1.0);
+    assert_eq!(migrated_high.wallpaper.aurora_ripple.motion_speed, 2.0);
+
+    let json_extremes_low = r#"{
+        "schemaVersion": 3,
+        "wallpaper": {
+            "enabled": true,
+            "source": { "kind": "aurora-ripple" },
+            "auroraRipple": {
+                "palette": "cobalt",
+                "auroraIntensity": -1e308,
+                "dotWaveIntensity": -5.0,
+                "matrixOpacity": -1e308,
+                "motionSpeed": -0.5
+            }
+        }
+    }"#;
+    let migrated_low = migrate_config_json(json_extremes_low);
+    assert_config_invariants(&migrated_low);
+    assert_eq!(migrated_low.wallpaper.aurora_ripple.palette, AuroraPalettePreset::Cobalt);
+    assert_eq!(migrated_low.wallpaper.aurora_ripple.aurora_intensity, 0.0);
+    assert_eq!(migrated_low.wallpaper.aurora_ripple.dot_wave_intensity, 0.0);
+    assert_eq!(migrated_low.wallpaper.aurora_ripple.matrix_opacity, 0.0);
+    assert_eq!(migrated_low.wallpaper.aurora_ripple.motion_speed, 0.0);
+}
+
+#[test]
+fn migrate_legacy_procedural_sources_and_recover_malformed_nested_aurora_ripple() {
+    // 1. Both legacy procedural source kinds (bare and with arbitrary stray keys) upgrade to AuroraRipple
+    let legacy_sources = [
+        serde_json::json!({ "kind": "onboarding-ambient-glow" }),
+        serde_json::json!({
+            "kind": "onboarding-ambient-glow",
+            "intensity": 0.9,
+            "path": "/stray/ignored.png",
+            "nested": { "legacy": [1, 2, 3] }
+        }),
+        serde_json::json!({ "kind": "character-sea-ripple" }),
+        serde_json::json!({
+            "kind": "character-sea-ripple",
+            "density": 42,
+            "speed": 99.5,
+            "extraFlag": true
+        }),
+    ];
+
+    for version in [None, Some(1u32), Some(2u32), Some(3u32)] {
+        for raw_source in &legacy_sources {
+            let mut root = serde_json::json!({
+                "theme": { "palette": "graphite-warm", "followHostScheme": false },
+                "wallpaper": {
+                    "enabled": true,
+                    "source": raw_source,
+                    "opacity": 0.82,
+                    "maxFps": 45,
+                    "pauseOnBlur": false,
+                    "pauseOnStreaming": false
+                }
+            });
+            if let Some(v) = version {
+                root["schemaVersion"] = serde_json::json!(v);
+            }
+            let raw = serde_json::to_string(&root).expect("serialize legacy stage fixture");
+            let cfg = migrate_config_json(&raw);
+            assert_config_invariants(&cfg);
+            assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
+            assert_eq!(cfg.theme.palette, PaletteId::GraphiteWarm);
+            assert!(cfg.wallpaper.enabled);
+            assert_eq!(cfg.wallpaper.source, WallpaperSource::AuroraRipple);
+            assert!((cfg.wallpaper.opacity - 0.82).abs() < 1e-6);
+            assert_eq!(cfg.wallpaper.max_fps, 45);
+            assert!(!cfg.wallpaper.pause_on_blur);
+            assert!(!cfg.wallpaper.pause_on_streaming);
+            assert_eq!(cfg.wallpaper.aurora_ripple, AuroraRippleConfig::default());
+        }
+    }
+
+    // 2. Malformed nested wallpaper.auroraRipple recovers default AuroraRippleConfig while preserving
+    //    valid wallpaper fields (including migrated source) AND sibling sections
+    let malformed_aurora_blocks = [
+        serde_json::json!("not-an-object"),
+        serde_json::json!(12345),
+        serde_json::json!(true),
+        serde_json::json!(null),
+        serde_json::json!([1, 2, 3]),
+        serde_json::json!({ "palette": "nonexistent-mood" }),
+        serde_json::json!({ "auroraIntensity": "very-bright" }),
+        serde_json::json!({ "dotWaveIntensity": null }),
+        serde_json::json!({ "matrixOpacity": {} }),
+        serde_json::json!({ "motionSpeed": [] }),
+        serde_json::json!({ "clickRipple": "yes" }),
+        serde_json::json!({ "interactiveHover": 1 }),
+    ];
+
+    for bad_ar in &malformed_aurora_blocks {
+        let raw_doc = serde_json::json!({
+            "schemaVersion": 3,
+            "theme": { "palette": "porcelain-cool", "motion": "reduced" },
+            "softGlass": { "masterIntensity": 1.65, "lightPalette": "auto-stage" },
+            "typography": { "monoFamily": "JetBrains Mono", "preferVfCjk": false },
+            "wallpaper": {
+                "enabled": true,
+                "source": { "kind": "character-sea-ripple", "stray": "drop-me" },
+                "opacity": 0.77,
+                "maxFps": 24,
+                "pauseOnBlur": false,
+                "pauseOnStreaming": true,
+                "auroraRipple": bad_ar
+            },
+            "mascot": { "enabled": true, "variant": "kestrel" },
+            "i18n": { "enabled": true, "locale": "ja-JP" }
+        });
+        let raw = serde_json::to_string(&raw_doc).expect("serialize malformed auroraRipple fixture");
+        let cfg = migrate_config_json(&raw);
+        assert_config_invariants(&cfg);
+
+        // Nested auroraRipple recovers cleanly to defaults
+        assert_eq!(
+            cfg.wallpaper.aurora_ripple,
+            AuroraRippleConfig::default(),
+            "malformed auroraRipple={bad_ar} must recover defaults"
+        );
+        // Valid wallpaper sibling fields survive intact
+        assert!(cfg.wallpaper.enabled);
+        assert_eq!(cfg.wallpaper.source, WallpaperSource::AuroraRipple);
+        assert!((cfg.wallpaper.opacity - 0.77).abs() < 1e-6);
+        assert_eq!(cfg.wallpaper.max_fps, 24);
+        assert!(!cfg.wallpaper.pause_on_blur);
+        assert!(cfg.wallpaper.pause_on_streaming);
+
+        // Valid root sibling sections survive intact
+        assert_eq!(cfg.theme.palette, PaletteId::PorcelainCool);
+        assert_eq!(cfg.theme.motion, MotionTier::Reduced);
+        assert!((cfg.soft_glass.master_intensity - 1.65).abs() < 1e-6);
+        assert_eq!(cfg.soft_glass.light_palette, LightGradientPreset::AutoStage);
+        assert_eq!(cfg.typography.mono_family, "JetBrains Mono");
+        assert!(!cfg.typography.prefer_vf_cjk);
+        assert!(cfg.mascot.enabled);
+        assert_eq!(cfg.mascot.variant, "kestrel");
+        assert!(cfg.i18n.enabled);
+        assert_eq!(cfg.i18n.locale, "ja-JP");
+    }
+
+    // 3. Removed legacy procedural variants must NOT deserialize directly into WallpaperSource
+    //    and must be permanently absent from generated TS types
+    assert!(
+        serde_json::from_str::<WallpaperSource>(r#"{"kind":"onboarding-ambient-glow"}"#).is_err()
+    );
+    assert!(
+        serde_json::from_str::<WallpaperSource>(r#"{"kind":"character-sea-ripple"}"#).is_err()
+    );
+
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let gen_dir = manifest_dir.join("../../packages/generated-types/src");
+    assert!(gen_dir.is_dir(), "generated-types/src must exist");
+
+    let ws_ts = std::fs::read_to_string(gen_dir.join("WallpaperSource.ts"))
+        .expect("read packages/generated-types/src/WallpaperSource.ts");
+    assert!(
+        ws_ts.contains("\"aurora-ripple\""),
+        "WallpaperSource.ts must include \"aurora-ripple\""
+    );
+    for removed in [
+        "onboarding-ambient-glow",
+        "OnboardingAmbientGlow",
+        "character-sea-ripple",
+        "CharacterSeaRipple",
+    ] {
+        assert!(
+            !ws_ts.contains(removed),
+            "removed variant '{removed}' must be permanently absent from WallpaperSource.ts"
+        );
+    }
+
+    for entry in std::fs::read_dir(&gen_dir).expect("read generated-types/src") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) == Some("ts") {
+            let text = std::fs::read_to_string(&path).expect("read generated .ts");
+            for removed in [
+                "onboarding-ambient-glow",
+                "OnboardingAmbientGlow",
+                "character-sea-ripple",
+                "CharacterSeaRipple",
+            ] {
+                assert!(
+                    !text.contains(removed),
+                    "removed variant '{removed}' leaked into {}",
+                    path.display()
+                );
+            }
+        }
+    }
 }

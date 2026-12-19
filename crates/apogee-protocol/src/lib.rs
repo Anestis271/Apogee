@@ -193,14 +193,60 @@ pub enum WallpaperSource {
         workshop_id: String,
         scene_title: String,
     },
-    /// Clean-room atmospheric light & anti-banded tonal wave stage.
-    OnboardingAmbientGlow,
-    /// Clean-room `OffscreenCanvas` typographic/ASCII wave-ripple stage.
-    CharacterSeaRipple,
+    /// Clean-room unified volumetric horizon aurora, 3D perspective dot wave,
+    /// and 2D damped-wave alphanumeric character matrix stage.
+    AuroraRipple,
 }
 
 /// Milestone 1+ alias for `WallpaperSource` covering both media and procedural Plane-0 stages.
 pub type StageSource = WallpaperSource;
+
+/// Curated color mood presets for the unified `AuroraRipple` Plane-0 stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuroraPalettePreset {
+    #[default]
+    FollowTheme,
+    Cobalt,
+    Aurora,
+    Nebula,
+    Amber,
+    Monochrome,
+}
+
+/// Tuning parameters for the unified `AuroraRipple` Plane-0 procedural stage.
+/// Stored on `WallpaperConfig` so switching temporarily to media stages preserves settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AuroraRippleConfig {
+    pub palette: AuroraPalettePreset,
+    /// Volumetric bottom-horizon aurora glow intensity (`0.0..=1.5`, default `1.0`).
+    pub aurora_intensity: f32,
+    /// 3D perspective dotted particle ocean intensity (`0.0..=1.5`, default `0.9`).
+    pub dot_wave_intensity: f32,
+    /// Alphanumeric character matrix base opacity (`0.0..=1.0`, default `0.38`).
+    pub matrix_opacity: f32,
+    /// Ambient aurora drift, dot-wave undulation & idle glyph tick speed (`0.0..=2.0`, default `1.0`).
+    pub motion_speed: f32,
+    /// Launch 2D physical character ripples & synchronized 3D dot-wave rings on primary clicks.
+    pub click_ripple: bool,
+    /// Subtle damped cursor parallax on the horizon aurora & gentle 3D dot-wave wake.
+    pub interactive_hover: bool,
+}
+
+impl Default for AuroraRippleConfig {
+    fn default() -> Self {
+        Self {
+            palette: AuroraPalettePreset::FollowTheme,
+            aurora_intensity: 1.0,
+            dot_wave_intensity: 0.9,
+            matrix_opacity: 0.38,
+            motion_speed: 1.0,
+            click_ripple: true,
+            interactive_hover: true,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(default, rename_all = "camelCase")]
@@ -211,6 +257,7 @@ pub struct WallpaperConfig {
     pub max_fps: u8,
     pub pause_on_blur: bool,
     pub pause_on_streaming: bool,
+    pub aurora_ripple: AuroraRippleConfig,
 }
 
 impl Default for WallpaperConfig {
@@ -222,6 +269,7 @@ impl Default for WallpaperConfig {
             max_fps: 30,
             pause_on_blur: true,
             pause_on_streaming: true,
+            aurora_ripple: AuroraRippleConfig::default(),
         }
     }
 }
@@ -401,6 +449,30 @@ impl ApogeeConfig {
 
         self.wallpaper.opacity = clamp_unit(self.wallpaper.opacity, default_wallpaper.opacity);
         self.wallpaper.max_fps = self.wallpaper.max_fps.clamp(1, 60);
+
+        let default_aurora = AuroraRippleConfig::default();
+        self.wallpaper.aurora_ripple.aurora_intensity = clamp_range(
+            self.wallpaper.aurora_ripple.aurora_intensity,
+            0.0,
+            1.5,
+            default_aurora.aurora_intensity,
+        );
+        self.wallpaper.aurora_ripple.dot_wave_intensity = clamp_range(
+            self.wallpaper.aurora_ripple.dot_wave_intensity,
+            0.0,
+            1.5,
+            default_aurora.dot_wave_intensity,
+        );
+        self.wallpaper.aurora_ripple.matrix_opacity = clamp_unit(
+            self.wallpaper.aurora_ripple.matrix_opacity,
+            default_aurora.matrix_opacity,
+        );
+        self.wallpaper.aurora_ripple.motion_speed = clamp_range(
+            self.wallpaper.aurora_ripple.motion_speed,
+            0.0,
+            2.0,
+            default_aurora.motion_speed,
+        );
     }
 
     pub fn apply_patch(&mut self, patch: ApogeeConfigPatch) {
@@ -464,6 +536,21 @@ pub fn migrate_config_json(raw: &str) -> ApogeeConfig {
 
     if let Some(serde_json::Value::Object(wallpaper_map)) = map.get_mut("wallpaper") {
         clamp_json_u8_field(wallpaper_map, "maxFps");
+        if let Some(serde_json::Value::Object(source_map)) = wallpaper_map.get_mut("source")
+            && let Some(kind) = source_map.get("kind").and_then(|v| v.as_str())
+            && matches!(kind, "onboarding-ambient-glow" | "character-sea-ripple")
+        {
+            source_map.clear();
+            source_map.insert(
+                "kind".to_string(),
+                serde_json::Value::String("aurora-ripple".to_string()),
+            );
+        }
+        if let Some(ar_val) = wallpaper_map.get("auroraRipple")
+            && serde_json::from_value::<AuroraRippleConfig>(ar_val.clone()).is_err()
+        {
+            wallpaper_map.remove("auroraRipple");
+        }
     }
 
     let raw_version = map.get("schemaVersion").and_then(|v| v.as_u64());
@@ -849,6 +936,8 @@ mod tests {
         MotionTier::export_all_to(&out_dir).expect("export MotionTier");
         ThemeConfig::export_all_to(&out_dir).expect("export ThemeConfig");
         WallpaperSource::export_all_to(&out_dir).expect("export WallpaperSource");
+        AuroraPalettePreset::export_all_to(&out_dir).expect("export AuroraPalettePreset");
+        AuroraRippleConfig::export_all_to(&out_dir).expect("export AuroraRippleConfig");
         WallpaperConfig::export_all_to(&out_dir).expect("export WallpaperConfig");
         MascotConfig::export_all_to(&out_dir).expect("export MascotConfig");
         I18nConfig::export_all_to(&out_dir).expect("export I18nConfig");

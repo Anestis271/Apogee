@@ -431,11 +431,20 @@ function makeDefaultConfig(overrides?: {
     },
     wallpaper: {
       enabled: true,
-      source: { kind: 'onboarding-ambient-glow' },
+      source: { kind: 'aurora-ripple' },
       opacity: 1,
       maxFps: 30,
       pauseOnBlur: true,
       pauseOnStreaming: true,
+      auroraRipple: {
+        palette: 'follow-theme',
+        auroraIntensity: 1.0,
+        dotWaveIntensity: 0.9,
+        matrixOpacity: 0.38,
+        motionSpeed: 1.0,
+        clickRipple: true,
+        interactiveHover: true,
+      },
       ...overrides?.wallpaper,
     },
     mascot: {

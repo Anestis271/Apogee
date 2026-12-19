@@ -25,10 +25,12 @@ import {
   setGlobalSpringClockSuspended,
 } from '@apogee/motion';
 import {
+  AURORA_PRESET_LIGHT_STOPS,
   POINT_LIGHT_PRESETS,
   attachSmoothHeight,
   getSharedSoftGlassEngine,
   releaseSharedSoftGlassEngine,
+  type AuroraStageMoodPreset,
   type PointLightColorStop,
   type PointLightPresetName,
   type SmoothHeightHandle,
@@ -180,6 +182,7 @@ function resolvePalette(
 }
 
 function buildAutoStageStops(
+  cfg: ApogeeConfig,
   adaptive: AdaptivePalette | null,
   resolved: ResolvedPalette
 ): PointLightColorStop[] {
@@ -190,6 +193,18 @@ function buildAutoStageStops(
   let paletteStops: readonly string[];
   if (rawStops.length >= 2) {
     paletteStops = rawStops;
+  } else if (
+    cfg.wallpaper?.enabled &&
+    cfg.wallpaper?.source?.kind === 'aurora-ripple' &&
+    cfg.wallpaper?.auroraRipple?.palette &&
+    cfg.wallpaper.auroraRipple.palette !== 'follow-theme'
+  ) {
+    const mood = cfg.wallpaper.auroraRipple.palette as AuroraStageMoodPreset;
+    paletteStops =
+      AURORA_PRESET_LIGHT_STOPS[mood] ??
+      CURATED_AUTO_LIGHT_FALLBACKS[
+        resolved.scheme === 'light' ? 'porcelain-cool' : 'zenith-dark'
+      ];
   } else if (resolved.kind === 'adaptive') {
     const t = resolved.tokens;
     const derived = [
@@ -244,7 +259,7 @@ function buildPointLightPatch(
       enabled,
       intensity,
       colorMode: 'sectoral',
-      sectorStops: buildAutoStageStops(adaptive, resolved),
+      sectorStops: buildAutoStageStops(cfg, adaptive, resolved),
     };
   }
 

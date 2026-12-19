@@ -34,7 +34,7 @@
 
 | 光学平面 | 承载节点 / 归属 | 视觉职责与几何形态 | 性能与反嵌套契约 |
 | :--- | :--- | :--- | :--- |
-| **Plane 0 — 全窗背景舞台** | `#apogee-bg-stage`（`wallpaper`） | 贯穿全窗 `100vw × 100vh` 的媒体或程序化背景舞台（`StaticImage`、`VideoLoop`、`WallpaperEngine`、`OnboardingAmbientGlow`、`CharacterSeaRipple`） | `contain: strict; isolation: isolate`；`PerfGovernor` 在 `streaming`/`scrolling`/`blurred`/`hidden` 时硬停帧至 `0 FPS` |
+| **Plane 0 — 全窗背景舞台** | `#apogee-bg-stage`（`wallpaper`） | 贯穿全窗 `100vw × 100vh` 的媒体或统一程序化背景舞台（`StaticImage`、`VideoLoop`、`WallpaperEngine`、`AuroraRipple`） | `contain: strict; isolation: isolate`；`PerfGovernor` 在 `streaming`/`scrolling`/`blurred`/`hidden` 时硬停帧至 `0 FPS` |
 | **Plane 1 — Region A L 形柔光玻璃** | `#apogee-region-a-glass`（`theme-optics` + `@apogee/soft-glass`） | 覆盖顶部标题栏 + 左侧导航栏的单一 L 形柔光玻璃外框（`shape: 'l-panel'`、`orientation: 'top-left'`、`innerCornerRadius: 12`、`cornerRadius: 0`、`skipFilterSdfClip: true`，窗口贴边外缘启用 `openEdges: { top, right, bottom, left }`） | 严格锚定在 **Region B 之下**（对话画布通过 `--card-gap: 0px` 紧贴右/底边且移除原生 `0.5px` `--card-edge` 发丝边框）；`1:1` 三瓦片内界掩膜 + 局部高精折射使玻璃边缘仅作用于 Region A/B 内交界；对话滚动与流式输出永不使 Plane 1 失效 |
 | **Plane 2 — 原生 DOM 与控制台柔光玻璃** | 原生 Antigravity 组件 + Shadow DOM 控制台 `.ap-rail` | 统一叶级背板（`z-index: -2`）完整保留原生几何：扁平化 Prompt 输入框、新建对话设备/项目胶囊、用户消息气泡、Overview 面板、Model Picker（+ 子菜单）、权限选择器、Context Viewer、Console `.ap-rail` | **严格禁止嵌套**（结构约束 + 运行时祖先守卫）；宿主 `isolation: auto; overflow: visible` 保障 `backdrop-filter` 畅通与外扩微光不裁切；宽/高矩形采用 `1:1` 三瓦片/八瓦片环形不相交边缘掩膜（`arithmetic k2=1, k3=1`）；Console 在 ShadowRoot 内按 `TreeScope` 挂载 SVG `<defs>` |
 | **Plane 3 — 下沉原生层叠指针点光源** | `GlassPointLightEngine`（Region A 根级 `root-underlay` `z-index: -1` + 全局单离屏 WebGL2 → 逐表面 `local-underlay` `z-index: -1`） | 4× RGSS 抗锯齿倒角高光、6px 纯色外扩微光与柔和内部体积散射严格渲染在**玻璃之上、文字与上层控件之下**（默认 `prism-sectoral`；零顶层 `2147483009/10` 覆层） | **Plane 1 Region A 与 Plane 2 / Console 全平面统一采用单遍 `uRenderRole=3` 预乘硬件叠加（`mix-blend-mode: normal`）** —— 纯黑与亮色背景下各面板亮度响应 100% 一致（无 `color-dodge` 明暗反转）、零 Backdrop Root 阻断、全局仅 2 个 WebGL2 上下文、100% Chromium 原生 DOM 层叠遮挡，具备中轴线准直投影、内部 TIR 导光、`uOpenEdges` 与 `0 FPS` 静止休眠 |
@@ -78,16 +78,19 @@
 
 ---
 
-## 3. 全窗 Stage 背景源 `[静态/视频/光效/波纹已实现；WE 规划于 M2]`
+## 3. 全窗 Stage 背景源 `[静态/视频/极光波纹已实现；WE 规划于 M2]`
 
 所有 Stage 背景源均隔离运行在 **Plane 0（`#apogee-bg-stage`）**，默认在 `PerfGovernor` 进入 `streaming`、`scrolling`、`blurred` 或 `hidden` 状态时硬停帧至 `0 FPS`：
 
 1. **None（无背景）**：纯净色板表面（零舞台开销）。
-2. **Static Image（静态壁纸）**：通过恒定内存流式 `/media/file` 展示本地图片。
-3. **Video Loop（本地视频循环）**：基于 HTTP `206 Range` 硬件解码播放本地 MP4/WebM/AV1。
-4. **Wallpaper Engine（视频直通 / 场景捕获烘焙 / 实时捕获）`[规划于 M2]`**：扫描 Steam 创意工坊（`431960`）；WE Video 壁纸直接流式播放或无损封装；WE Scene（`.pkg`）经由系统捕获（`windows-rs` WGC / `linux-wallpaperengine`）录帧，再调用用户 `PATH` 中的 `ffmpeg` 或 OS 原生硬件编码器烘焙交叉淡化循环（严禁打包 GPL `ffmpeg`）。macOS 无原生 WE 支持（使用本地静态/视频/程序化 Stage）。
-5. **原生引导页光效（Onboarding Ambient Glow）**：100% 净室实现的氛围光效与抗色彩断层渐变场，灵感源自 **Google Antigravity 原生引导页光效**（严禁抄袭任何 GPL 代码或资产），在轻量画布/Worker 中运行并在繁忙时冻结至 `0 FPS`。
-6. **字符海波纹（Character Sea Ripple）**：100% 净室实现的 `OffscreenCanvas` 字符波纹场，灵感源自 MIT 开源项目 **`Nwflower/dsh-claude-style`**，以跟随当前色板强调色的低对比细腻字符呈现，繁忙或失焦时即刻停帧。
+2. **Aurora Ripple（极光 + 3D 点阵波浪 + 字符矩阵波纹）**：100% 净室单上下文 WebGL2 多遍程序化舞台（含 Canvas 2D 回退），将三层耦合光学融为一体：
+   - *底部地平线体积极光*：线性光多瓣地平线辉光 + 流动焦散光带，配备 3 通道 TPDF 抖动消除深色 8-bit 色彩断层、深浅色自适应映射与 6 档配色预设（`Follow Theme`、`Cobalt`、`Aurora`、`Nebula`、`Amber`、`Mono`）。
+   - *3D 透视粒子点阵波浪海*：`128×56` 透视点阵波浪在底部地平线柔和起伏，带远景雾化、两侧羽化衰减、4 槽同步点击涟漪扩散环与可选阻尼指针微澜。
+   - *字符矩阵与 2D 阻尼波动方程*：高分 HiDPI 等宽字母数字矩阵（`0-9a-zA-Z`，`7×15 px` 网格），叠加漂移分形云层掩膜与底部极光耦合照亮；在控制台抽屉外点击窗口任意位置即可触发物理 2D 阻尼水波（$\partial^2 h/\partial t^2 = c^2 \nabla^2 h - \gamma \partial h/\partial t$），衰减落地后自动归零 `0 CPU`。
+   - *克制参数面板（`WallpaperConfig.auroraRipple`）*：`palette`、`auroraIntensity`（`0–150%`）、`dotWaveIntensity`（`0–150%`）、`matrixOpacity`（`0–100%`）、`motionSpeed`（`0–200%`）、`clickRipple`、`interactiveHover`，以及通用 `wallpaper.opacity`。
+3. **Static Image（静态壁纸）**：通过恒定内存流式 `/media/file` 展示本地图片。
+4. **Video Loop（本地视频循环）**：基于 HTTP `206 Range` 硬件解码播放本地 MP4/WebM/AV1。
+5. **Wallpaper Engine（视频直通 / 场景捕获烘焙 / 实时捕获）`[规划于 M2]`**：扫描 Steam 创意工坊（`431960`）；WE Video 壁纸直接流式播放或无损封装；WE Scene（`.pkg`）经由系统捕获（`windows-rs` WGC / `linux-wallpaperengine`）录帧，再调用用户 `PATH` 中的 `ffmpeg` 或 OS 原生硬件编码器烘焙交叉淡化循环（严禁打包 GPL `ffmpeg`）。macOS 无原生 WE 支持（使用本地静态/视频/程序化 Stage）。
 
 ---
 
@@ -109,7 +112,7 @@
 - **渲染线程零像素读取**：全部采样与量化均在独立进程 `apogee-wallpaper` 中通过净室**纯 Rust Oklab/OKLCH** 算法完成（Björn Ottosson 精确矩阵，零重型外部色彩库依赖）：
   - *静态图 / 视频首帧 `[Implemented]`*：进程外解码 `64×36` RGB24 单帧（调用用户 `PATH` `ffmpeg`，缺失时优雅降级不崩溃）→ 纯 Rust OKLab/OKLCH 提取（`< 1 ms`），经 `apogee-daemon` 缓存并通过 `ServerMessage::AdaptivePaletteUpdated` 向所有客户端广播与新连接重放。
   - *WE 实时场景 `[Planned M2]`*：仅在 `PerfGovernor === 'active'` 时以 `2–3 s` 低频采样，并受感知色差 ΔE 滞回阈值门控。
-  - *程序化 Stage（#5 引导页光效 / #6 字符海波纹）*：跳过像素采样以避免色彩循环依赖，直接沿用用户所选预设或该 Stage 的确定性种子色标。
+  - *程序化 Stage（`AuroraRipple`）*：跳过像素采样以避免色彩循环依赖；当 `softGlass.lightPalette === 'auto-stage'` 时，固定极光预设（`Cobalt`、`Aurora`、`Nebula`、`Amber`、`Monochrome`）输出确定性 6 色标 `AURORA_PRESET_LIGHT_STOPS`，`Follow Theme` 则跟随当前主题色标。
 - **双路输出 — 工作台色板 + `AutoStage` 6 色标点光源渐变**：
   - 在 Oklab 空间提取按彩度加权的显著色簇，过滤极暗、过曝与无彩噪点。若遇到纯黑白/灰度壁纸（无有效彩色簇），确定性退化为中性灰阶（$C = 0$）并沿用当前基线预设的强调色相。
   - **双套深/浅工作台 Token**：`apogee-wallpaper` 在单次 `AdaptivePalette` 载荷中同时产出已校验的 `dark` 与 `light` 两套 `PaletteTokenSet`，使前端 `followHostScheme` 切换零延迟（`0 ms`）。
@@ -184,7 +187,7 @@ Apogee 在全部宿主弹出层、柔光玻璃形变、Shadow DOM 控件及 Mile
 以下开源项目仅作理念与算法级参考，Apogee 坚持 100% 净室独立实现（严禁复制任何 GPL-3.0/GPLv2 或专有代码/资源）：
 - **动效物理与编排参考**：Apple WWDC18 Fluid Interfaces（`UISpringTimingParameters` 感知时长 + `bounce = 0` 模型）、CSS `linear()` 临界阻尼编译方案（MIT `kvin.me/css-springs` / Motion 理念）、Emil Kowalski（`animations.dev` / Vaul / Sonner 非对称退场与克制交互理念）、`uiarc.dev`（因果动效原则、磁吸档位与共享滑动指示器概念参考 —— 100% 净室 MIT 独立实现）。
 - **色彩科学**：Oklab/OKLCH 感知色彩空间（Björn Ottosson，公共领域/MIT）、Google Material Color Utilities 色阶分离理念（Apache-2.0）、`wallust` (MIT)、Radix Colors 12 级语义色阶（MIT）。
-- **克制色板与字符海波纹**：`Nwflower/dsh-claude-style`（MIT —— 暖炭黑/纸感克制调色与字符海波纹概念）、`0DNANCY/agy-claude-style`（MIT）、Flexoki / Vesper / Catppuccin / Rosé Pine（MIT）。
+- **克制色板、字符海波纹与极光氛围**：`Nwflower/dsh-claude-style`（MIT —— 暖炭黑/纸感克制调色、2D 阻尼波动方程与 WebGL2 字符图集波纹概念）、`0DNANCY/agy-claude-style`（MIT —— 暗调分形云底噪与点击波纹调优）、`hippone/dsh-aurora-background`（MIT —— 多套深浅极光氛围预设与漂移控制概念）、Flexoki / Vesper / Catppuccin / Rosé Pine（MIT）。
 - **光效参考**：Google Antigravity 原生引导页氛围光效与抗断层渐变（100% 净室实现）。
 - **字体生态**：Maple Mono（OFL-1.1）、Noto Sans/Serif CJK（OFL-1.1）、Instrument Serif（OFL-1.1）、Crimson Pro（OFL-1.1）。
 - **交互微惊喜与工作台参考**：`LLYSH-HANNARI/antigravity-Codex-Claude-effort-slider`、`Microqian2th/dsh-codex-effort-slider`、`mobius/dsh-performance-slider`、`ATtacK030130/antigrative-dashboard`、`yiheng8023/antigravity-chinese`、`wp3171216237/dsh-TUI`、`claudenoshujin/claude-web`。

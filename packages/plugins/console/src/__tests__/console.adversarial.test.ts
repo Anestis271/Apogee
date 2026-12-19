@@ -10,13 +10,15 @@ import {
   type PluginContext,
   type RpcClient,
 } from '@apogee/kernel';
-import type { ApogeeConfig, WallpaperStatus } from '@apogee/protocol';
+import type { AdaptivePalette, ApogeeConfig, AuroraPalettePreset, WallpaperStatus } from '@apogee/protocol';
 import {
+  AURORA_PRESET_LIGHT_STOPS,
   SoftGlassEngine,
   clearSoftGlassModuleCaches,
   getSharedSoftGlassEngine,
   getSharedSoftGlassRefCount,
   releaseSharedSoftGlassEngine,
+  type AuroraStageMoodPreset,
 } from '@apogee/soft-glass';
 import consolePlugin, { inferMediaSourceKind, normalizeMediaPathInput } from '../index';
 
@@ -44,11 +46,20 @@ function makeDefaultConfig(): ApogeeConfig {
     },
     wallpaper: {
       enabled: true,
-      source: { kind: 'onboarding-ambient-glow' },
+      source: { kind: 'aurora-ripple' },
       opacity: 1,
       maxFps: 30,
       pauseOnBlur: true,
       pauseOnStreaming: true,
+      auroraRipple: {
+        palette: 'follow-theme',
+        auroraIntensity: 1.0,
+        dotWaveIntensity: 0.9,
+        matrixOpacity: 0.38,
+        motionSpeed: 1.0,
+        clickRipple: true,
+        interactiveHover: true,
+      },
     },
     mascot: {
       enabled: false,
@@ -82,6 +93,7 @@ function makeDefaultConfig(): ApogeeConfig {
 
 function createHarness(initialConfig = makeDefaultConfig()) {
   let config = initialConfig;
+  let adaptivePalette: AdaptivePalette | null = null;
   let wallpaperStatus: WallpaperStatus = {
     workerRunning: false,
     paused: true,
@@ -114,7 +126,7 @@ function createHarness(initialConfig = makeDefaultConfig()) {
     patchConfig,
     getCapabilities: () => null,
     getWallpaperStatus: () => wallpaperStatus,
-    getAdaptivePalette: () => null,
+    getAdaptivePalette: () => adaptivePalette,
     getTelemetry: () => null,
     getActivePlugins: () => ['console'],
     getDiagnostics: () => host.inspectDiagnostics('primary'),
@@ -131,6 +143,9 @@ function createHarness(initialConfig = makeDefaultConfig()) {
     patchConfig,
     setConfig(next: ApogeeConfig) {
       config = next;
+    },
+    setAdaptivePalette(next: AdaptivePalette | null) {
+      adaptivePalette = next;
     },
     setWallpaperStatus(next: WallpaperStatus) {
       wallpaperStatus = next;
@@ -1515,6 +1530,312 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       expect(rail.textContent, `tab '${tabLabel}' must not mention Horizon Aura`).not.toMatch(
         /horizon\s*aura|horizonAura|horizon_aura/i
       );
+    }
+  });
+
+  it('renders exactly 4 Stage Source chips, toggles contextual Aurora Ripple tuning & Stage Opacity cleanly, dispatches exact patchConfig payloads, and preserves auroraRipple across source switches', () => {
+    const initial = makeDefaultConfig();
+    initial.wallpaper.source = { kind: 'aurora-ripple' };
+    initial.wallpaper.opacity = 0.85;
+    const h = createHarness(initial);
+    harnesses.push(h);
+    const ac = new AbortController();
+    controllers.push(ac);
+
+    // Helper that mirrors daemon round-trip by applying patched wallpaper config back into harness
+    const applyLatestPatchToHarness = () => {
+      const lastCall = h.patchConfig.mock.calls.at(-1);
+      expect(lastCall).toBeDefined();
+      const patch = lastCall![0] as Partial<ApogeeConfig>;
+      const nextCfg: ApogeeConfig = {
+        ...h.ctx.getConfig(),
+        ...(patch.wallpaper ? { wallpaper: patch.wallpaper } : {}),
+        ...(patch.softGlass ? { softGlass: patch.softGlass } : {}),
+        ...(patch.theme ? { theme: patch.theme } : {}),
+      };
+      h.setConfig(nextCfg);
+      h.emitStateChange();
+      return patch;
+    };
+
+    consolePlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // Open Console and switch to Stage tab
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+    );
+    raf!.flushAll();
+    const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+    const stageTab = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (t) => t.textContent === 'Stage'
+    )!;
+    stageTab.click();
+
+    // 1. Exactly 4 Stage Source chips & zero removed legacy procedural source labels
+    const sourceGroup = shadow.querySelector<HTMLElement>('[role="group"][aria-label="Stage Source"]');
+    expect(sourceGroup).not.toBeNull();
+    const sourceChips = Array.from(sourceGroup!.querySelectorAll<HTMLButtonElement>('button.ap-source-chip'));
+    expect(sourceChips.map((b) => b.textContent?.trim())).toEqual([
+      'None (Solid)',
+      'Aurora Ripple',
+      'Static Image',
+      'Video Loop',
+    ]);
+    expect(sourceChips[1].getAttribute('aria-pressed')).toBe('true');
+    expect(shadow.textContent).not.toMatch(/Onboarding Ambient Glow|Character Sea Ripple/i);
+
+    const findSectionByTitle = (title: string) =>
+      Array.from(shadow.querySelectorAll<HTMLElement>('section.ap-section')).find(
+        (s) => s.querySelector('.ap-eyebrow')?.textContent?.trim() === title
+      );
+
+    const findRangeInSection = (section: HTMLElement, rowTitle: string): HTMLInputElement => {
+      const titles = Array.from(section.querySelectorAll<HTMLElement>('.ap-row-title'));
+      const titleEl = titles.find((t) => t.textContent?.trim() === rowTitle);
+      expect(titleEl, `missing range row "${rowTitle}"`).toBeDefined();
+      const row = titleEl!.closest('.ap-range-row, .ap-field-row, div')!.parentElement ?? titleEl!.parentElement!;
+      const input =
+        titleEl!.closest('div')?.parentElement?.querySelector<HTMLInputElement>('input[type="range"]') ??
+        row.querySelector<HTMLInputElement>('input[type="range"]');
+      expect(input, `missing range input for "${rowTitle}"`).not.toBeNull();
+      return input!;
+    };
+
+    const findSwitchInSection = (section: HTMLElement, rowTitle: string): HTMLButtonElement => {
+      const titles = Array.from(section.querySelectorAll<HTMLElement>('.ap-row-title'));
+      const titleEl = titles.find((t) => t.textContent?.trim() === rowTitle);
+      expect(titleEl, `missing toggle row "${rowTitle}"`).toBeDefined();
+      const row = titleEl!.closest('.ap-toggle-row, .ap-row') ?? titleEl!.parentElement!.parentElement!;
+      const sw = row.querySelector<HTMLButtonElement>('button[role="switch"]');
+      expect(sw, `missing switch button for "${rowTitle}"`).not.toBeNull();
+      return sw!;
+    };
+
+    // 2. When source === 'aurora-ripple': Stage Opacity is visible, Aurora Ripple section has 6 palettes + 4 sliders + 2 toggles
+    const stageSection = findSectionByTitle('Full-Bleed Stage')!;
+    expect(stageSection).toBeDefined();
+    const opacitySlider = findRangeInSection(stageSection, 'Stage Opacity');
+    expect(opacitySlider.min).toBe('0.1');
+    expect(opacitySlider.max).toBe('1');
+    expect(opacitySlider.step).toBe('0.05');
+
+    opacitySlider.value = '0.65';
+    opacitySlider.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    const opPatch = applyLatestPatchToHarness();
+    expect(opPatch.wallpaper?.opacity).toBeCloseTo(0.65, 4);
+
+    const auroraSection = findSectionByTitle('Aurora Ripple')!;
+    expect(auroraSection).toBeDefined();
+
+    // 2a. All 6 Aurora Palette chips dispatch accurate payloads
+    const paletteGroup = auroraSection.querySelector<HTMLElement>('[role="group"][aria-label="Aurora Palette"]')!;
+    expect(paletteGroup).not.toBeNull();
+    const paletteChips = Array.from(paletteGroup.querySelectorAll<HTMLButtonElement>('button.ap-light-chip'));
+    const expectedPalettes: Array<[string, AuroraPalettePreset]> = [
+      ['Follow Theme', 'follow-theme'],
+      ['Cobalt', 'cobalt'],
+      ['Aurora', 'aurora'],
+      ['Nebula', 'nebula'],
+      ['Amber', 'amber'],
+      ['Mono', 'monochrome'],
+    ];
+    expect(paletteChips.map((b) => b.textContent?.trim())).toEqual(expectedPalettes.map(([label]) => label));
+
+    for (let i = 0; i < expectedPalettes.length; i += 1) {
+      const [, expectedPreset] = expectedPalettes[i];
+      paletteChips[i].click();
+      const p = applyLatestPatchToHarness();
+      expect(p.wallpaper?.auroraRipple.palette).toBe(expectedPreset);
+      expect(paletteChips[i].getAttribute('aria-pressed')).toBe('true');
+    }
+
+    // Leave on 'nebula' to test preservation across source switches
+    paletteChips[3].click();
+    applyLatestPatchToHarness();
+    expect(h.ctx.getConfig().wallpaper.auroraRipple.palette).toBe('nebula');
+
+    // 2b. Exactly 4 sliders inside Aurora Ripple section dispatch exact fields
+    const auroraRanges = auroraSection.querySelectorAll<HTMLInputElement>('input[type="range"]');
+    expect(auroraRanges).toHaveLength(4);
+
+    const glowSlider = findRangeInSection(auroraSection, 'Aurora Glow');
+    glowSlider.value = '1.35';
+    glowSlider.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    expect(applyLatestPatchToHarness().wallpaper?.auroraRipple.auroraIntensity).toBeCloseTo(1.35, 4);
+
+    const dotSlider = findRangeInSection(auroraSection, 'Dot Wave');
+    dotSlider.value = '0.45';
+    dotSlider.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    expect(applyLatestPatchToHarness().wallpaper?.auroraRipple.dotWaveIntensity).toBeCloseTo(0.45, 4);
+
+    const matrixSlider = findRangeInSection(auroraSection, 'Matrix Opacity');
+    matrixSlider.value = '0.72';
+    matrixSlider.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    expect(applyLatestPatchToHarness().wallpaper?.auroraRipple.matrixOpacity).toBeCloseTo(0.72, 4);
+
+    const speedSlider = findRangeInSection(auroraSection, 'Motion Speed');
+    speedSlider.value = '1.6';
+    speedSlider.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    expect(applyLatestPatchToHarness().wallpaper?.auroraRipple.motionSpeed).toBeCloseTo(1.6, 4);
+
+    // 2c. Exactly 2 toggles inside Aurora Ripple section dispatch exact boolean flips
+    const auroraSwitches = auroraSection.querySelectorAll<HTMLButtonElement>('button[role="switch"]');
+    expect(auroraSwitches).toHaveLength(2);
+
+    const clickRippleSw = findSwitchInSection(auroraSection, 'Click Ripples');
+    clickRippleSw.click();
+    expect(applyLatestPatchToHarness().wallpaper?.auroraRipple.clickRipple).toBe(false);
+
+    const hoverParallaxSw = findSwitchInSection(auroraSection, 'Hover Parallax');
+    hoverParallaxSw.click();
+    expect(applyLatestPatchToHarness().wallpaper?.auroraRipple.interactiveHover).toBe(false);
+
+    const customizedAurora = { ...h.ctx.getConfig().wallpaper.auroraRipple };
+    expect(customizedAurora).toEqual({
+      palette: 'nebula',
+      auroraIntensity: 1.35,
+      dotWaveIntensity: 0.45,
+      matrixOpacity: 0.72,
+      motionSpeed: 1.6,
+      clickRipple: false,
+      interactiveHover: false,
+    });
+
+    // 3. Switch to Static Image -> Aurora Ripple section hides, Stage Opacity remains visible, auroraRipple preserved
+    sourceChips[2].click();
+    const staticPatch = applyLatestPatchToHarness();
+    expect(staticPatch.wallpaper?.source).toEqual({ kind: 'static-image', path: '' });
+    expect(staticPatch.wallpaper?.auroraRipple).toEqual(customizedAurora);
+    expect(findSectionByTitle('Aurora Ripple')).toBeUndefined();
+    expect(findSectionByTitle('Full-Bleed Stage')!.querySelector('input[type="range"]')).not.toBeNull();
+    expect(shadow.querySelector('input[aria-label="Local media path"]')).not.toBeNull();
+
+    // 4. Switch to None (Solid) -> BOTH Stage Opacity and Aurora Ripple section hide, auroraRipple preserved
+    sourceChips[0].click();
+    const nonePatch = applyLatestPatchToHarness();
+    expect(nonePatch.wallpaper?.source).toEqual({ kind: 'none' });
+    expect(nonePatch.wallpaper?.auroraRipple).toEqual(customizedAurora);
+    expect(findSectionByTitle('Aurora Ripple')).toBeUndefined();
+    expect(findSectionByTitle('Full-Bleed Stage')!.querySelector('input[type="range"]')).toBeNull();
+    expect(shadow.querySelector('input[aria-label="Local media path"]')).toBeNull();
+
+    // 5. Switch back to Aurora Ripple -> section reappears with ALL custom auroraRipple settings intact
+    sourceChips[1].click();
+    const backPatch = applyLatestPatchToHarness();
+    expect(backPatch.wallpaper?.source).toEqual({ kind: 'aurora-ripple' });
+    expect(backPatch.wallpaper?.auroraRipple).toEqual(customizedAurora);
+
+    const restoredAuroraSection = findSectionByTitle('Aurora Ripple')!;
+    expect(restoredAuroraSection).toBeDefined();
+    const restoredPaletteChips = Array.from(
+      restoredAuroraSection.querySelectorAll<HTMLButtonElement>('[aria-label="Aurora Palette"] button.ap-light-chip')
+    );
+    expect(restoredPaletteChips[3].getAttribute('aria-pressed')).toBe('true');
+    expect(Number(findRangeInSection(restoredAuroraSection, 'Aurora Glow').value)).toBeCloseTo(1.35, 4);
+    expect(Number(findRangeInSection(restoredAuroraSection, 'Dot Wave').value)).toBeCloseTo(0.45, 4);
+    expect(Number(findRangeInSection(restoredAuroraSection, 'Matrix Opacity').value)).toBeCloseTo(0.72, 4);
+    expect(Number(findRangeInSection(restoredAuroraSection, 'Motion Speed').value)).toBeCloseTo(1.6, 4);
+    expect(findSwitchInSection(restoredAuroraSection, 'Click Ripples').getAttribute('aria-checked')).toBe('false');
+    expect(findSwitchInSection(restoredAuroraSection, 'Hover Parallax').getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('syncs Console AutoStage point-light stops with AURORA_PRESET_LIGHT_STOPS for fixed aurora moods while prioritizing media adaptive.lightStops', () => {
+    const initial = makeDefaultConfig();
+    initial.softGlass = { masterIntensity: 1.25, lightPalette: 'auto-stage' };
+    initial.wallpaper.enabled = true;
+    initial.wallpaper.source = { kind: 'aurora-ripple' };
+    initial.wallpaper.auroraRipple.palette = 'amber';
+
+    const h = createHarness(initial);
+    harnesses.push(h);
+    const ac = new AbortController();
+    controllers.push(ac);
+
+    consolePlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // Open Console so rail acquires shared SoftGlassEngine and syncs point-light stops
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+    );
+    raf!.flushAll();
+
+    const engine = getSharedSoftGlassEngine(document);
+    try {
+      const fixedMoods: AuroraStageMoodPreset[] = ['cobalt', 'aurora', 'nebula', 'amber', 'monochrome'];
+      for (const mood of fixedMoods) {
+        const nextCfg: ApogeeConfig = {
+          ...h.ctx.getConfig(),
+          wallpaper: {
+            ...h.ctx.getConfig().wallpaper,
+            enabled: true,
+            source: { kind: 'aurora-ripple' },
+            auroraRipple: { ...h.ctx.getConfig().wallpaper.auroraRipple, palette: mood },
+          },
+        };
+        h.setConfig(nextCfg);
+        h.emitStateChange();
+
+        const pl = engine.getPointLightConfig();
+        expect(pl.colorMode).toBe('sectoral');
+        expect(pl.sectorStops.map((s) => s.color)).toEqual(AURORA_PRESET_LIGHT_STOPS[mood]);
+      }
+
+      // Media adaptive.lightStops takes priority over fixed Aurora preset stops
+      const mediaStops = ['#112233', '#223344', '#334455', '#445566', '#556677', '#667788'];
+      const adaptive: AdaptivePalette = {
+        dark: {
+          zoneA: '#090a0d',
+          zoneB: '#12141a',
+          elevated: '#1b1e28',
+          ink: '#eef1f6',
+          inkMuted: '#9aa3b5',
+          accent: '#5b8cff',
+          onAccent: '#090a0d',
+          accentSoft: 'rgba(91,140,255,0.16)',
+          hairline: 'rgba(255,255,255,0.08)',
+          hairlineStrong: 'rgba(255,255,255,0.16)',
+          gradientStart: '#5b8cff',
+          gradientEnd: '#7dd8ff',
+        },
+        light: {
+          zoneA: '#faf9f5',
+          zoneB: '#eeece6',
+          elevated: '#ffffff',
+          ink: '#141923',
+          inkMuted: '#586274',
+          accent: '#2d5bff',
+          onAccent: '#ffffff',
+          accentSoft: 'rgba(45,91,255,0.12)',
+          hairline: 'rgba(18,20,24,0.09)',
+          hairlineStrong: 'rgba(18,20,24,0.16)',
+          gradientStart: '#2d5bff',
+          gradientEnd: '#5b8cff',
+        },
+        lightStops: mediaStops,
+      };
+      h.setAdaptivePalette(adaptive);
+      consolePlugin.onAdaptivePalette?.(adaptive);
+      expect(engine.getPointLightConfig().sectorStops.map((s) => s.color)).toEqual(mediaStops);
+
+      // Clearing media adaptive palette and switching to 'follow-theme' falls back to non-fixed curated/default stops
+      h.setAdaptivePalette(null);
+      const followCfg: ApogeeConfig = {
+        ...h.ctx.getConfig(),
+        wallpaper: {
+          ...h.ctx.getConfig().wallpaper,
+          auroraRipple: { ...h.ctx.getConfig().wallpaper.auroraRipple, palette: 'follow-theme' },
+        },
+      };
+      h.setConfig(followCfg);
+      h.emitStateChange();
+      const followStops = engine.getPointLightConfig().sectorStops.map((s) => s.color);
+      expect(followStops).toHaveLength(6);
+      expect(followStops).not.toEqual(mediaStops);
+      expect(followStops).not.toEqual(AURORA_PRESET_LIGHT_STOPS.monochrome);
+    } finally {
+      releaseSharedSoftGlassEngine(document);
     }
   });
 });

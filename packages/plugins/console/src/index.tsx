@@ -2,6 +2,8 @@ import type { ApogeePlugin, PluginContext, RegionAFrame } from '@apogee/kernel';
 import type {
   AdaptivePalette,
   ApogeeConfig,
+  AuroraPalettePreset,
+  AuroraRippleConfig,
   LightGradientPreset,
   MotionTier,
   PaletteId,
@@ -17,9 +19,11 @@ import {
   type GlidingIndicatorHandle,
 } from '@apogee/motion';
 import {
+  AURORA_PRESET_LIGHT_STOPS,
   POINT_LIGHT_PRESETS,
   getSharedSoftGlassEngine,
   releaseSharedSoftGlassEngine,
+  type AuroraStageMoodPreset,
   type PointLightColorStop,
   type PointLightPresetName,
   type SoftGlassEngine,
@@ -95,20 +99,37 @@ const TAB_ITEMS: readonly (readonly [TabId, string])[] = [
   ['system', 'Core'],
 ];
 
-type SelectableStageKind =
-  | 'none'
-  | 'onboarding-ambient-glow'
-  | 'character-sea-ripple'
-  | 'static-image'
-  | 'video-loop';
+type SelectableStageKind = 'none' | 'aurora-ripple' | 'static-image' | 'video-loop';
 
 const STAGE_SOURCES: readonly { value: SelectableStageKind; label: string; fullWidth?: boolean }[] = [
   { value: 'none', label: 'None (Solid)' },
-  { value: 'onboarding-ambient-glow', label: 'Onboarding Glow' },
-  { value: 'character-sea-ripple', label: 'Char Sea Ripple' },
+  { value: 'aurora-ripple', label: 'Aurora Ripple' },
   { value: 'static-image', label: 'Static Image' },
-  { value: 'video-loop', label: 'Video Loop', fullWidth: true },
+  { value: 'video-loop', label: 'Video Loop' },
 ];
+
+const AURORA_PALETTES: readonly { value: AuroraPalettePreset; label: string }[] = [
+  { value: 'follow-theme', label: 'Follow Theme' },
+  { value: 'cobalt', label: 'Cobalt' },
+  { value: 'aurora', label: 'Aurora' },
+  { value: 'nebula', label: 'Nebula' },
+  { value: 'amber', label: 'Amber' },
+  { value: 'monochrome', label: 'Mono' },
+];
+
+const DEFAULT_AURORA_RIPPLE: AuroraRippleConfig = {
+  palette: 'follow-theme',
+  auroraIntensity: 1.0,
+  dotWaveIntensity: 0.9,
+  matrixOpacity: 0.38,
+  motionSpeed: 1.0,
+  clickRipple: true,
+  interactiveHover: true,
+};
+
+function readAuroraRippleConfig(cfg: ApogeeConfig): AuroraRippleConfig {
+  return cfg.wallpaper.auroraRipple ?? DEFAULT_AURORA_RIPPLE;
+}
 
 const ADAPTIVE_HOST_PROPS: readonly string[] = [
   '--ap-surface-0',
@@ -212,10 +233,8 @@ function buildSourceForKind(kind: SelectableStageKind, current: WallpaperSource)
   switch (kind) {
     case 'none':
       return { kind: 'none' };
-    case 'onboarding-ambient-glow':
-      return { kind: 'onboarding-ambient-glow' };
-    case 'character-sea-ripple':
-      return { kind: 'character-sea-ripple' };
+    case 'aurora-ripple':
+      return { kind: 'aurora-ripple' };
     case 'static-image':
       return { kind: 'static-image', path: existingPath };
     case 'video-loop':
@@ -239,7 +258,20 @@ function buildConsolePointLightPatch(
     const valid = (adaptive?.lightStops ?? [])
       .map((s) => (typeof s === 'string' ? s.trim().toLowerCase() : ''))
       .filter((s) => HEX_COLOR_RE.test(s));
-    const list = valid.length >= 2 ? valid : FALLBACK_AUTO_STOPS;
+    let list: readonly string[];
+    if (valid.length >= 2) {
+      list = valid;
+    } else if (
+      cfg.wallpaper?.enabled &&
+      cfg.wallpaper?.source?.kind === 'aurora-ripple' &&
+      cfg.wallpaper?.auroraRipple?.palette &&
+      cfg.wallpaper.auroraRipple.palette !== 'follow-theme'
+    ) {
+      const mood = cfg.wallpaper.auroraRipple.palette as AuroraStageMoodPreset;
+      list = AURORA_PRESET_LIGHT_STOPS[mood] ?? FALLBACK_AUTO_STOPS;
+    } else {
+      list = FALLBACK_AUTO_STOPS;
+    }
     const count = Math.min(6, list.length);
     const step = 360 / count;
     const sectorStops: PointLightColorStop[] = [];
@@ -1278,6 +1310,20 @@ const consolePlugin: ApogeePlugin = {
                           </For>
                         </div>
 
+                        <Show when={c().wallpaper.source.kind !== 'none'}>
+                          <RangeRow
+                            title="Stage Opacity"
+                            valueLabel={`${Math.round(c().wallpaper.opacity * 100)}%`}
+                            min={0.1}
+                            max={1.0}
+                            step={0.05}
+                            value={c().wallpaper.opacity}
+                            onChange={(opacity) =>
+                              ctx.patchConfig({ wallpaper: { ...c().wallpaper, opacity } })
+                            }
+                          />
+                        </Show>
+
                         <Show
                           when={
                             c().wallpaper.source.kind === 'static-image' ||
@@ -1358,6 +1404,134 @@ const consolePlugin: ApogeePlugin = {
                           }
                         />
                       </HairlineSection>
+
+                      <Show when={c().wallpaper.source.kind === 'aurora-ripple'}>
+                        <HairlineSection title="Aurora Ripple">
+                          <div class="ap-subhead">Horizon Palette</div>
+                          <div class="ap-light-grid" role="group" aria-label="Aurora Palette">
+                            <For each={AURORA_PALETTES}>
+                              {(opt) => (
+                                <button
+                                  type="button"
+                                  class="ap-light-chip"
+                                  aria-pressed={
+                                    readAuroraRippleConfig(c()).palette === opt.value
+                                      ? 'true'
+                                      : 'false'
+                                  }
+                                  onClick={() => {
+                                    const ar = readAuroraRippleConfig(c());
+                                    ctx.patchConfig({
+                                      wallpaper: {
+                                        ...c().wallpaper,
+                                        auroraRipple: { ...ar, palette: opt.value },
+                                      },
+                                    });
+                                  }}
+                                >
+                                  {opt.label}
+                                </button>
+                              )}
+                            </For>
+                          </div>
+                          <RangeRow
+                            title="Aurora Glow"
+                            valueLabel={`${Math.round(readAuroraRippleConfig(c()).auroraIntensity * 100)}%`}
+                            min={0}
+                            max={1.5}
+                            step={0.05}
+                            value={readAuroraRippleConfig(c()).auroraIntensity}
+                            onChange={(auroraIntensity) => {
+                              const ar = readAuroraRippleConfig(c());
+                              ctx.patchConfig({
+                                wallpaper: {
+                                  ...c().wallpaper,
+                                  auroraRipple: { ...ar, auroraIntensity },
+                                },
+                              });
+                            }}
+                          />
+                          <RangeRow
+                            title="Dot Wave"
+                            valueLabel={`${Math.round(readAuroraRippleConfig(c()).dotWaveIntensity * 100)}%`}
+                            min={0}
+                            max={1.5}
+                            step={0.05}
+                            value={readAuroraRippleConfig(c()).dotWaveIntensity}
+                            onChange={(dotWaveIntensity) => {
+                              const ar = readAuroraRippleConfig(c());
+                              ctx.patchConfig({
+                                wallpaper: {
+                                  ...c().wallpaper,
+                                  auroraRipple: { ...ar, dotWaveIntensity },
+                                },
+                              });
+                            }}
+                          />
+                          <RangeRow
+                            title="Matrix Opacity"
+                            valueLabel={`${Math.round(readAuroraRippleConfig(c()).matrixOpacity * 100)}%`}
+                            min={0}
+                            max={1.0}
+                            step={0.02}
+                            value={readAuroraRippleConfig(c()).matrixOpacity}
+                            onChange={(matrixOpacity) => {
+                              const ar = readAuroraRippleConfig(c());
+                              ctx.patchConfig({
+                                wallpaper: {
+                                  ...c().wallpaper,
+                                  auroraRipple: { ...ar, matrixOpacity },
+                                },
+                              });
+                            }}
+                          />
+                          <RangeRow
+                            title="Motion Speed"
+                            valueLabel={`${Math.round(readAuroraRippleConfig(c()).motionSpeed * 100)}%`}
+                            min={0}
+                            max={2.0}
+                            step={0.1}
+                            value={readAuroraRippleConfig(c()).motionSpeed}
+                            onChange={(motionSpeed) => {
+                              const ar = readAuroraRippleConfig(c());
+                              ctx.patchConfig({
+                                wallpaper: {
+                                  ...c().wallpaper,
+                                  auroraRipple: { ...ar, motionSpeed },
+                                },
+                              });
+                            }}
+                          />
+                          <ToggleRow
+                            title="Click Ripples"
+                            description="2D matrix wave & 3D dot ocean rings on click"
+                            checked={readAuroraRippleConfig(c()).clickRipple}
+                            onChange={(clickRipple) => {
+                              const ar = readAuroraRippleConfig(c());
+                              ctx.patchConfig({
+                                wallpaper: {
+                                  ...c().wallpaper,
+                                  auroraRipple: { ...ar, clickRipple },
+                                },
+                              });
+                            }}
+                          />
+                          <ToggleRow
+                            title="Hover Parallax"
+                            description="Subtle damped horizon & dot-wave cursor wake"
+                            checked={readAuroraRippleConfig(c()).interactiveHover}
+                            onChange={(interactiveHover) => {
+                              const ar = readAuroraRippleConfig(c());
+                              ctx.patchConfig({
+                                wallpaper: {
+                                  ...c().wallpaper,
+                                  auroraRipple: { ...ar, interactiveHover },
+                                },
+                              });
+                            }}
+                          />
+                        </HairlineSection>
+                      </Show>
 
                       <HairlineSection title="Companion Rig">
                         <ToggleRow

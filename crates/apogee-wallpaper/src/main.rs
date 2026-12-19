@@ -88,12 +88,7 @@ impl UnifiedWallpaperProvider {
                     Some(format!("/media/live-scene/{workshop_id}")),
                 )
             }
-            WallpaperSource::OnboardingAmbientGlow => {
-                ("procedural-onboarding-glow".to_string(), None)
-            }
-            WallpaperSource::CharacterSeaRipple => {
-                ("procedural-char-sea-ripple".to_string(), None)
-            }
+            WallpaperSource::AuroraRipple => ("procedural-aurora-ripple".to_string(), None),
         };
 
         let active_fps = if !self.config.enabled
@@ -102,8 +97,7 @@ impl UnifiedWallpaperProvider {
                 self.config.source,
                 WallpaperSource::None
                     | WallpaperSource::StaticImage { .. }
-                    | WallpaperSource::OnboardingAmbientGlow
-                    | WallpaperSource::CharacterSeaRipple
+                    | WallpaperSource::AuroraRipple
             ) {
             0
         } else {
@@ -159,8 +153,7 @@ fn extractable_media_path(cfg: &WallpaperConfig) -> Option<&str> {
         } => Some(baked_video_path.as_str()),
         WallpaperSource::None
         | WallpaperSource::WallpaperEngineLive { .. }
-        | WallpaperSource::OnboardingAmbientGlow
-        | WallpaperSource::CharacterSeaRipple => None,
+        | WallpaperSource::AuroraRipple => None,
     }
 }
 
