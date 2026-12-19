@@ -4760,3 +4760,836 @@ describe('Adversarial: Multi-Instance HostAdapter, Stage Scrims, Region B & Zero
     expect(fast.stageClear).not.toContain(hoistedRim);
   });
 });
+
+describe('Adversarial: Browser-Hole HostAdapter Collectors, Protection & Zero-Reflow Fast Path', () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+    document.documentElement.removeAttribute('style');
+    document.body.removeAttribute('style');
+    document.body.removeAttribute('data-has-browser-hole');
+    document.documentElement.removeAttribute('data-has-browser-hole');
+    setViewportSize(1911, 1002);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.removeAttribute('data-has-browser-hole');
+    document.documentElement.removeAttribute('data-has-browser-hole');
+    document.body.replaceChildren();
+  });
+
+  function makeChildListRecord(
+    target: Node,
+    addedNodes: Node[],
+    removedNodes: Node[] = []
+  ): MutationRecord {
+    return {
+      type: 'childList',
+      target,
+      addedNodes: addedNodes as unknown as NodeList,
+      removedNodes: removedNodes as unknown as NodeList,
+      previousSibling: null,
+      nextSibling: null,
+      attributeName: null,
+      attributeNamespace: null,
+      oldValue: null,
+    } as MutationRecord;
+  }
+
+  function makeAttrRecord(target: Node, attributeName: string): MutationRecord {
+    return {
+      type: 'attributes',
+      target,
+      addedNodes: [] as unknown as NodeList,
+      removedNodes: [] as unknown as NodeList,
+      previousSibling: null,
+      nextSibling: null,
+      attributeName,
+      attributeNamespace: null,
+      oldValue: null,
+    } as MutationRecord;
+  }
+
+  function makeScrim(width = 500, height = 36): HTMLDivElement {
+    const s = document.createElement('div');
+    s.style.pointerEvents = 'none';
+    s.style.position = 'absolute';
+    s.style.backgroundImage = 'linear-gradient(transparent, #090a0d)';
+    mockRect(s, { top: 700, left: 200, width, height });
+    return s;
+  }
+
+  it('1. collectCanvasBackdropClearTargets("primary"), collectRegionBBorderTargets(), and collectSidebarAccentHighlights() cover browser-hole/split/workbench chrome & row masks while protecting overlays/controls/owned nodes', () => {
+    document.body.setAttribute('data-has-browser-hole', 'true');
+
+    const insetShell = document.createElement('div');
+    insetShell.className = 'agy-inset-shell';
+    const sheet = document.createElement('div');
+    sheet.className = 'agy-sheet';
+
+    // Active .browser-hole-ancestor[data-has-browser-hole="true"]
+    const holeAncestor = document.createElement('div');
+    holeAncestor.className = 'browser-hole-ancestor';
+    holeAncestor.setAttribute('data-has-browser-hole', 'true');
+
+    const browserToolbarStatic = document.createElement('div');
+    const browserToolbarRelative = document.createElement('div');
+    browserToolbarRelative.style.position = 'relative';
+    const browserOpaque = document.createElement('div');
+    browserOpaque.className = 'browser-hole-opaque';
+
+    // Non-matching direct children of active .browser-hole-ancestor:
+    // absolute/fixed positioned, or having data-has-browser-hole="true"
+    const absFloatingChild = document.createElement('div');
+    absFloatingChild.style.position = 'absolute';
+    const fixedFloatingChild = document.createElement('div');
+    fixedFloatingChild.style.position = 'fixed';
+    const holeWrapperChild = document.createElement('div');
+    holeWrapperChild.setAttribute('data-has-browser-hole', 'true');
+    const liveHole = document.createElement('div');
+    liveHole.setAttribute('data-browser-hole', 'true');
+    holeWrapperChild.appendChild(liveHole);
+
+    // Direct protected children inside active .browser-hole-ancestor[data-has-browser-hole="true"]
+    const surfaceOpaque = document.createElement('div');
+    surfaceOpaque.className = 'surface-opaque';
+    const opaqueNestedChrome = document.createElement('div');
+    opaqueNestedChrome.className = 'browser-hole-opaque bg-background';
+    surfaceOpaque.appendChild(opaqueNestedChrome);
+
+    const dialogEl = document.createElement('div');
+    dialogEl.setAttribute('role', 'dialog');
+    const alertDialogEl = document.createElement('div');
+    alertDialogEl.setAttribute('role', 'alertdialog');
+    const menuEl = document.createElement('div');
+    menuEl.setAttribute('role', 'menu');
+    const listboxEl = document.createElement('div');
+    listboxEl.setAttribute('role', 'listbox');
+    const popoverEl = document.createElement('div');
+    popoverEl.setAttribute('data-popover-popup', '');
+    const tooltipEl = document.createElement('div');
+    tooltipEl.setAttribute('role', 'tooltip');
+    const buttonEl = document.createElement('button');
+    const inputEl = document.createElement('input');
+    const iframeEl = document.createElement('iframe');
+    const ownedEl = document.createElement('div');
+    ownedEl.setAttribute('data-apogee-owned', '1');
+    const ownedNestedOpaque = document.createElement('div');
+    ownedNestedOpaque.className = 'browser-hole-opaque';
+    const ownedNestedStrip = document.createElement('div');
+    ownedNestedStrip.setAttribute('data-side-panel-strip', '');
+    ownedEl.append(ownedNestedOpaque, ownedNestedStrip);
+    const composerEl = document.createElement('div');
+    composerEl.className = 'surface-composer';
+    const composerCardEl = document.createElement('div');
+    composerCardEl.className = 'surface-composer-card';
+    composerEl.appendChild(composerCardEl);
+    const userBubbleEl = document.createElement('div');
+    userBubbleEl.setAttribute('data-testid', 'user-message-bubble');
+    const overviewHostEl = document.createElement('div');
+    overviewHostEl.setAttribute('data-testid', 'overview-panel-host-sibling');
+
+    holeAncestor.append(
+      browserToolbarStatic,
+      browserToolbarRelative,
+      browserOpaque,
+      absFloatingChild,
+      fixedFloatingChild,
+      holeWrapperChild,
+      surfaceOpaque,
+      dialogEl,
+      alertDialogEl,
+      menuEl,
+      listboxEl,
+      popoverEl,
+      tooltipEl,
+      buttonEl,
+      inputEl,
+      iframeEl,
+      ownedEl,
+      composerEl,
+      userBubbleEl,
+      overviewHostEl
+    );
+
+    // Inactive .browser-hole-ancestor (missing or ="false") -> plain direct children MUST NOT be cleared
+    const inactiveAncestorMissing = document.createElement('div');
+    inactiveAncestorMissing.className = 'browser-hole-ancestor';
+    const inactivePlainChild1 = document.createElement('div');
+    inactiveAncestorMissing.appendChild(inactivePlainChild1);
+
+    const inactiveAncestorFalse = document.createElement('div');
+    inactiveAncestorFalse.className = 'browser-hole-ancestor';
+    inactiveAncestorFalse.setAttribute('data-has-browser-hole', 'false');
+    const inactivePlainChild2 = document.createElement('div');
+    inactiveAncestorFalse.appendChild(inactivePlainChild2);
+
+    // Split / workbench / tiling / status / terminal structural chrome
+    const paneEl = document.createElement('div');
+    paneEl.setAttribute('data-pane-id', 'pane-main');
+    const sidePanelStrip = document.createElement('div');
+    sidePanelStrip.setAttribute('data-side-panel-strip', '');
+    const splitSash = document.createElement('div');
+    splitSash.setAttribute('data-split-sash', '');
+
+    const tilingPane = document.createElement('div');
+    tilingPane.setAttribute('data-tiling-pane', '');
+    const tiledPaneId = document.createElement('div');
+    tiledPaneId.setAttribute('data-pane-id', 'pane-tiled-1');
+    const tiledFirstChild = document.createElement('div');
+    const tiledSecondChild = document.createElement('div');
+    tiledPaneId.append(tiledFirstChild, tiledSecondChild);
+    tilingPane.appendChild(tiledPaneId);
+
+    const tilingSplitter = document.createElement('div');
+    tilingSplitter.setAttribute('data-testid', 'tiling-splitter');
+    const splitterBand = document.createElement('div');
+    splitterBand.setAttribute('data-splitter-band', '');
+    tilingSplitter.appendChild(splitterBand);
+
+    const statusBar = document.createElement('div');
+    statusBar.setAttribute('data-testid', 'layout-status-bar');
+    const bottomTerminal = document.createElement('div');
+    bottomTerminal.setAttribute('data-testid', 'bottom-terminal-panel');
+    const bottomTerminalSidebar = document.createElement('div');
+    bottomTerminalSidebar.setAttribute('data-testid', 'bottom-terminal-panel-sidebar');
+
+    const ownedDirectStrip = document.createElement('div');
+    ownedDirectStrip.setAttribute('data-apogee-owned', '1');
+    ownedDirectStrip.setAttribute('data-side-panel-strip', '');
+
+    // Sidebar status overflow row masks
+    const sidebarRow = document.createElement('div');
+    sidebarRow.className = 'agy-sidebar-row';
+    const sidebarOverflow = document.createElement('span');
+    sidebarOverflow.className = 'agy-status-overflow';
+    sidebarRow.appendChild(sidebarOverflow);
+
+    const historyRow = document.createElement('div');
+    historyRow.setAttribute('data-testid', 'conversation-row-history');
+    const historyOverflow = document.createElement('span');
+    historyOverflow.className = 'agy-status-overflow';
+    historyRow.appendChild(historyOverflow);
+
+    const dualRow = document.createElement('div');
+    dualRow.className = 'agy-sidebar-row';
+    dualRow.setAttribute('data-testid', 'conversation-row-history');
+    const dualOverflow = document.createElement('span');
+    dualOverflow.className = 'agy-status-overflow';
+    dualRow.appendChild(dualOverflow);
+
+    const ownedSidebarWrap = document.createElement('div');
+    ownedSidebarWrap.setAttribute('data-apogee-owned', '1');
+    const ownedSidebarRow = document.createElement('div');
+    ownedSidebarRow.className = 'agy-sidebar-row';
+    const ownedOverflow = document.createElement('span');
+    ownedOverflow.className = 'agy-status-overflow';
+    ownedSidebarRow.appendChild(ownedOverflow);
+    ownedSidebarWrap.appendChild(ownedSidebarRow);
+
+    sheet.append(
+      holeAncestor,
+      inactiveAncestorMissing,
+      inactiveAncestorFalse,
+      paneEl,
+      sidePanelStrip,
+      splitSash,
+      tilingPane,
+      tilingSplitter,
+      statusBar,
+      bottomTerminal,
+      bottomTerminalSidebar
+    );
+    insetShell.appendChild(sheet);
+    document.body.append(
+      insetShell,
+      ownedDirectStrip,
+      sidebarRow,
+      historyRow,
+      dualRow,
+      ownedSidebarWrap
+    );
+
+    const adapter = new HostAdapter(document);
+    const clears = adapter.collectCanvasBackdropClearTargets('primary');
+
+    for (const expected of [
+      browserToolbarStatic,
+      browserToolbarRelative,
+      browserOpaque,
+      paneEl,
+      sidePanelStrip,
+      splitSash,
+      tilingPane,
+      tiledPaneId,
+      tiledFirstChild,
+      splitterBand,
+      statusBar,
+      bottomTerminal,
+      bottomTerminalSidebar,
+    ]) {
+      expect(clears, `expected clear target ${expected.tagName}.${expected.className}`).toContain(expected);
+    }
+
+    const forbiddenPairs: Array<[string, HTMLElement]> = [
+      ['absFloatingChild', absFloatingChild],
+      ['fixedFloatingChild', fixedFloatingChild],
+      ['holeWrapperChild', holeWrapperChild],
+      ['liveHole', liveHole],
+      ['surfaceOpaque', surfaceOpaque],
+      ['opaqueNestedChrome', opaqueNestedChrome],
+      ['dialogEl', dialogEl],
+      ['alertDialogEl', alertDialogEl],
+      ['menuEl', menuEl],
+      ['listboxEl', listboxEl],
+      ['popoverEl', popoverEl],
+      ['tooltipEl', tooltipEl],
+      ['buttonEl', buttonEl],
+      ['inputEl', inputEl],
+      ['iframeEl', iframeEl],
+      ['ownedEl', ownedEl],
+      ['ownedNestedOpaque', ownedNestedOpaque],
+      ['ownedNestedStrip', ownedNestedStrip],
+      ['ownedDirectStrip', ownedDirectStrip],
+      ['composerEl', composerEl],
+      ['composerCardEl', composerCardEl],
+      ['userBubbleEl', userBubbleEl],
+      ['overviewHostEl', overviewHostEl],
+      ['inactivePlainChild1', inactivePlainChild1],
+      ['inactivePlainChild2', inactivePlainChild2],
+      ['tiledSecondChild', tiledSecondChild],
+    ];
+    const leakedClears = forbiddenPairs
+      .filter(([, el]) => clears.includes(el))
+      .map(([name]) => name);
+    expect(leakedClears, 'forbidden elements leaked into collectCanvasBackdropClearTargets').toEqual([]);
+
+    const regionB = adapter.collectRegionBBorderTargets();
+    expect(regionB.bodies).toContain(sidePanelStrip);
+    expect(regionB.bodies).toContain(tilingPane);
+    expect(regionB.bodies).not.toContain(ownedDirectStrip);
+    expect(regionB.bodies).not.toContain(ownedNestedStrip);
+    expect(regionB.bodies).not.toContain(liveHole);
+
+    const sidebarHighlights = adapter.collectSidebarAccentHighlights();
+    expect(sidebarHighlights.rowMasks).toContain(sidebarOverflow);
+    expect(sidebarHighlights.rowMasks).toContain(historyOverflow);
+    expect(sidebarHighlights.rowMasks).toContain(dualOverflow);
+    expect(sidebarHighlights.rowMasks.filter((el) => el === dualOverflow)).toHaveLength(1);
+    expect(sidebarHighlights.rowMasks).not.toContain(ownedOverflow);
+  });
+
+  it('2. strictly protects active [data-browser-hole]:not([data-browser-hole="false"]) (both ="true" and bare ="") and ALL descendants across every collector, while treating [data-browser-hole="false"] as inactive', () => {
+    const makeHoleSubtree = (attrVal: string) => {
+      const hole = document.createElement('div');
+      hole.setAttribute('data-browser-hole', attrVal);
+      // Poison the hole itself with matching chrome attributes/classes
+      hole.className = 'browser-hole-opaque bg-background';
+      hole.setAttribute('data-pane-id', `hole-self-${attrVal}`);
+      hole.setAttribute('data-side-panel-strip', '');
+      mockRect(hole, { top: 50, left: 400, width: 900, height: 800 });
+
+      const innerInset = document.createElement('div');
+      innerInset.className = 'agy-inset-shell';
+      const innerSheet = document.createElement('div');
+      innerSheet.className = 'agy-sheet';
+
+      const innerOpaque = document.createElement('div');
+      innerOpaque.className = 'browser-hole-opaque';
+      const innerPane = document.createElement('div');
+      innerPane.setAttribute('data-pane-id', `inner-pane-${attrVal}`);
+      const innerStrip = document.createElement('div');
+      innerStrip.setAttribute('data-side-panel-strip', '');
+      const innerRim = document.createElement('div');
+      innerRim.setAttribute('data-hoisted-slot-rim', 'side');
+      const innerSidecar = document.createElement('div');
+      innerSidecar.setAttribute('data-testid', 'sidecar-iframe-slot');
+
+      const innerMain = document.createElement('div');
+      innerMain.setAttribute('data-main-content-body', 'true');
+      mockRect(innerMain, { top: 50, left: 400, width: 900, height: 800 });
+      const innerConv = document.createElement('div');
+      innerConv.setAttribute('data-testid', 'conversation-view');
+      mockRect(innerConv, { top: 50, left: 400, width: 900, height: 700 });
+      const innerScroll = document.createElement('div');
+      innerScroll.setAttribute('data-testid', 'autoscroll-viewport');
+      const innerBg = document.createElement('div');
+      innerBg.className = 'w-full bg-background transition-colors';
+      const innerDeletedBanner = document.createElement('div');
+      innerDeletedBanner.setAttribute('data-testid', 'fork-banner-deleted-parent');
+      const innerConvScrim = makeScrim(700, 40);
+      innerConv.append(innerScroll, innerBg, innerDeletedBanner, innerConvScrim);
+      const innerComposer = document.createElement('div');
+      innerComposer.className = 'surface-composer';
+      innerMain.append(innerConv, innerComposer);
+
+      const innerSideBody = document.createElement('div');
+      innerSideBody.setAttribute('data-side-panel-body', 'true');
+      mockRect(innerSideBody, { top: 50, left: 1000, width: 300, height: 800 });
+      const innerSideBg = document.createElement('div');
+      innerSideBg.className = 'bg-background transition-colors';
+      const innerSideScrim = makeScrim(280, 32);
+      innerSideBody.append(innerSideBg, innerSideScrim);
+
+      const innerTiling = document.createElement('div');
+      innerTiling.setAttribute('data-tiling-pane', '');
+      mockRect(innerTiling, { top: 50, left: 400, width: 400, height: 800 });
+      const innerTilingPaneId = document.createElement('div');
+      innerTilingPaneId.setAttribute('data-pane-id', `inner-tiling-${attrVal}`);
+      const innerTilingFirst = document.createElement('div');
+      innerTilingPaneId.appendChild(innerTilingFirst);
+      const innerTilingScrim = makeScrim(380, 30);
+      innerTiling.append(innerTilingPaneId, innerTilingScrim);
+
+      innerSheet.append(
+        innerOpaque,
+        innerPane,
+        innerStrip,
+        innerRim,
+        innerSidecar,
+        innerMain,
+        innerSideBody,
+        innerTiling
+      );
+      innerInset.appendChild(innerSheet);
+      hole.appendChild(innerInset);
+
+      const allNodes: HTMLElement[] = [
+        hole,
+        innerInset,
+        innerSheet,
+        innerOpaque,
+        innerPane,
+        innerStrip,
+        innerRim,
+        innerSidecar,
+        innerMain,
+        innerConv,
+        innerScroll,
+        innerBg,
+        innerDeletedBanner,
+        innerConvScrim,
+        innerComposer,
+        innerSideBody,
+        innerSideBg,
+        innerSideScrim,
+        innerTiling,
+        innerTilingPaneId,
+        innerTilingFirst,
+        innerTilingScrim,
+      ];
+
+      return {
+        hole,
+        innerOpaque,
+        innerPane,
+        innerStrip,
+        innerSideBody,
+        innerSideBg,
+        innerSideScrim,
+        innerConvScrim,
+        innerBg,
+        allNodes,
+      };
+    };
+
+    const holeTrue = makeHoleSubtree('true');
+    const holeBare = makeHoleSubtree('');
+    const holeTruthy = makeHoleSubtree('1');
+    const holeFalse = makeHoleSubtree('false');
+
+    document.body.append(holeTrue.hole, holeBare.hole, holeTruthy.hole, holeFalse.hole);
+
+    const adapter = new HostAdapter(document);
+    const clears = new Set(adapter.collectCanvasBackdropClearTargets('primary'));
+    const regionB = adapter.collectRegionBBorderTargets();
+    const noBgTrans = new Set(adapter.collectStageNoBgTransitionTargets());
+    const scrims = new Set(adapter.collectStageScrimOverlays());
+
+    const records: MutationRecord[] = [
+      makeChildListRecord(document.body, [
+        holeTrue.hole,
+        holeBare.hole,
+        holeTruthy.hole,
+        holeFalse.hole,
+      ]),
+      makeAttrRecord(holeTrue.hole, 'data-browser-hole'),
+      makeAttrRecord(holeBare.hole, 'data-browser-hole'),
+      makeAttrRecord(holeTruthy.hole, 'data-browser-hole'),
+      makeAttrRecord(holeFalse.hole, 'data-browser-hole'),
+      makeAttrRecord(holeTrue.innerBg, 'class'),
+      makeAttrRecord(holeBare.innerSideBg, 'class'),
+      makeAttrRecord(holeFalse.innerSideBg, 'class'),
+    ];
+    const fast = adapter.collectImmediateStageFastTargets(records);
+    const fastAll = new Set([
+      ...fast.stageClear,
+      ...fast.backdropUnlock,
+      ...fast.regionBBodies,
+      ...fast.composerOuters,
+    ]);
+
+    // Active holes ("true", "", "1") and EVERY single descendant MUST NEVER appear in any collector
+    const activeLeaks: string[] = [];
+    for (const [holeLabel, active] of [
+      ['holeTrue', holeTrue],
+      ['holeBare', holeBare],
+      ['holeTruthy', holeTruthy],
+    ] as const) {
+      for (const node of active.allNodes) {
+        const desc = `${holeLabel}:${node.tagName}.${node.className || node.getAttribute('data-testid') || node.getAttribute('data-pane-id') || Array.from(node.attributes).map((a) => a.name).join(',')}`;
+        if (clears.has(node)) activeLeaks.push(`clears:${desc}`);
+        if (regionB.insetShells.includes(node)) activeLeaks.push(`regionB.insetShells:${desc}`);
+        if (regionB.bodies.includes(node)) activeLeaks.push(`regionB.bodies:${desc}`);
+        if (noBgTrans.has(node)) activeLeaks.push(`noBgTrans:${desc}`);
+        if (scrims.has(node)) activeLeaks.push(`scrims:${desc}`);
+        if (fastAll.has(node)) activeLeaks.push(`fast:${desc}`);
+      }
+    }
+    expect(activeLeaks, 'active browser hole nodes leaked into collectors').toEqual([]);
+
+    // Conversely, [data-browser-hole="false"] is NOT an active browser hole -> its chrome & scrims ARE collected
+    expect(clears.has(holeFalse.innerOpaque)).toBe(true);
+    expect(clears.has(holeFalse.innerPane)).toBe(true);
+    expect(clears.has(holeFalse.innerStrip)).toBe(true);
+    expect(clears.has(holeFalse.innerSideBody)).toBe(true);
+    expect(clears.has(holeFalse.innerSideBg)).toBe(true);
+    expect(regionB.bodies).toContain(holeFalse.innerStrip);
+    expect(regionB.bodies).toContain(holeFalse.innerSideBody);
+    expect(noBgTrans.has(holeFalse.innerBg)).toBe(true);
+    expect(noBgTrans.has(holeFalse.innerSideBg)).toBe(true);
+    expect(scrims.has(holeFalse.innerConvScrim)).toBe(true);
+    expect(scrims.has(holeFalse.innerSideScrim)).toBe(true);
+    expect(fast.stageClear).toContain(holeFalse.innerOpaque);
+    expect(fast.stageClear).toContain(holeFalse.innerStrip);
+    expect(fast.regionBBodies).toContain(holeFalse.innerStrip);
+  });
+
+  it('3. collectImmediateStageFastTargets() handles data-has-browser-hole (including document.body) and data-browser-hole attribute mutations strictly zero-reflow without leaking body/html/owned/protected/active holes', () => {
+    document.body.setAttribute('data-has-browser-hole', 'true');
+
+    const ancestor = document.createElement('div');
+    ancestor.className = 'browser-hole-ancestor';
+    ancestor.setAttribute('data-has-browser-hole', 'true');
+
+    const toolbar = document.createElement('div');
+    const opaqueSibling = document.createElement('div');
+    opaqueSibling.className = 'browser-hole-opaque';
+    const paneSibling = document.createElement('div');
+    paneSibling.setAttribute('data-pane-id', 'browser-pane');
+    const stripSibling = document.createElement('div');
+    stripSibling.setAttribute('data-side-panel-strip', '');
+    const sashSibling = document.createElement('div');
+    sashSibling.setAttribute('data-split-sash', '');
+
+    const holeWrapper = document.createElement('div');
+    holeWrapper.setAttribute('data-has-browser-hole', 'true');
+    const activeHole = document.createElement('div');
+    activeHole.setAttribute('data-browser-hole', 'true');
+    activeHole.className = 'browser-hole-opaque';
+    const holeInnerBg = document.createElement('div');
+    holeInnerBg.className = 'bg-background';
+    const holeInnerStrip = document.createElement('div');
+    holeInnerStrip.setAttribute('data-side-panel-strip', '');
+    activeHole.append(holeInnerBg, holeInnerStrip);
+    holeWrapper.appendChild(activeHole);
+
+    const protectedBtn = document.createElement('button');
+    const protectedDialog = document.createElement('div');
+    protectedDialog.setAttribute('role', 'dialog');
+    const protectedOpaque = document.createElement('div');
+    protectedOpaque.className = 'surface-opaque';
+    const protectedOwned = document.createElement('div');
+    protectedOwned.setAttribute('data-apogee-owned', '1');
+    const ownedInnerStrip = document.createElement('div');
+    ownedInnerStrip.setAttribute('data-side-panel-strip', '');
+    protectedOwned.appendChild(ownedInnerStrip);
+
+    ancestor.append(
+      toolbar,
+      opaqueSibling,
+      paneSibling,
+      stripSibling,
+      sashSibling,
+      holeWrapper,
+      protectedBtn,
+      protectedDialog,
+      protectedOpaque,
+      protectedOwned
+    );
+
+    const detachedHole = document.createElement('div');
+    detachedHole.setAttribute('data-browser-hole', 'false');
+    detachedHole.className = 'browser-hole-opaque';
+
+    document.body.appendChild(ancestor);
+
+    const adapter = new HostAdapter(document);
+    const gcsSpy = vi.spyOn(window, 'getComputedStyle');
+    const htmlGbcrSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
+    const elGbcrSpy = vi.spyOn(Element.prototype, 'getBoundingClientRect');
+
+    const assertForbiddenAbsent = (
+      caseName: string,
+      fast: ReturnType<HostAdapter['collectImmediateStageFastTargets']>
+    ) => {
+      const all = new Set([
+        ...fast.stageClear,
+        ...fast.backdropUnlock,
+        ...fast.regionBBodies,
+        ...fast.composerOuters,
+      ]);
+      const forbiddenEntries: Array<[string, HTMLElement]> = [
+        ['document.body', document.body],
+        ['document.documentElement', document.documentElement],
+        ['holeWrapper', holeWrapper],
+        ['activeHole', activeHole],
+        ['holeInnerBg', holeInnerBg],
+        ['holeInnerStrip', holeInnerStrip],
+        ['protectedBtn', protectedBtn],
+        ['protectedDialog', protectedDialog],
+        ['protectedOpaque', protectedOpaque],
+        ['protectedOwned', protectedOwned],
+        ['ownedInnerStrip', ownedInnerStrip],
+        ['detachedHole', detachedHole],
+      ];
+      const leaked = forbiddenEntries.filter(([, el]) => all.has(el)).map(([name]) => name);
+      expect(leaked, `${caseName}: forbidden nodes leaked into fast targets`).toEqual([]);
+    };
+
+    // Case A: data-has-browser-hole mutated on document.body
+    const bodyFast = adapter.collectImmediateStageFastTargets([
+      makeAttrRecord(document.body, 'data-has-browser-hole'),
+    ]);
+    expect(bodyFast.stageClear).toEqual(
+      expect.arrayContaining([toolbar, opaqueSibling, paneSibling, stripSibling, sashSibling])
+    );
+    expect(bodyFast.regionBBodies).toContain(stripSibling);
+    assertForbiddenAbsent('Case A (body data-has-browser-hole)', bodyFast);
+
+    // Case B: data-has-browser-hole mutated on .browser-hole-ancestor directly
+    const ancestorFast = adapter.collectImmediateStageFastTargets([
+      makeAttrRecord(ancestor, 'data-has-browser-hole'),
+    ]);
+    expect(ancestorFast.stageClear).toEqual(
+      expect.arrayContaining([toolbar, opaqueSibling, paneSibling, stripSibling, sashSibling])
+    );
+    expect(ancestorFast.regionBBodies).toContain(stripSibling);
+    assertForbiddenAbsent('Case B (ancestor data-has-browser-hole)', ancestorFast);
+
+    // Case C: data-browser-hole mutated on the active hole + documentElement attr + detached node
+    const holeAttrFast = adapter.collectImmediateStageFastTargets([
+      makeAttrRecord(activeHole, 'data-browser-hole'),
+      makeAttrRecord(document.documentElement, 'data-has-browser-hole'),
+      makeAttrRecord(detachedHole, 'data-browser-hole'),
+    ]);
+    assertForbiddenAbsent('Case C (activeHole/html/detached)', holeAttrFast);
+
+    // STRICT ZERO-REFLOW INVARIANT across all fast-path invocations
+    expect(gcsSpy).not.toHaveBeenCalled();
+    expect(htmlGbcrSpy).not.toHaveBeenCalled();
+    expect(elGbcrSpy).not.toHaveBeenCalled();
+  });
+
+  it('4. collectBrowserHoleElements(), collectBrowserHoleRects(), and hasActiveBrowserHole() filter visibility, owned, nested holes, degenerate/non-finite rects, and body attr states', () => {
+    const adapter = new HostAdapter(document);
+
+    // Clean baseline
+    expect(adapter.collectBrowserHoleElements()).toEqual([]);
+    expect(adapter.collectBrowserHoleRects()).toEqual([]);
+    expect(adapter.hasActiveBrowserHole()).toBe(false);
+
+    // Body attribute edge cases with zero hole elements
+    document.body.setAttribute('data-has-browser-hole', 'false');
+    expect(adapter.hasActiveBrowserHole()).toBe(false);
+    document.body.setAttribute('data-has-browser-hole', '');
+    expect(adapter.hasActiveBrowserHole()).toBe(false);
+    document.body.setAttribute('data-has-browser-hole', 'true');
+    expect(adapter.hasActiveBrowserHole()).toBe(true);
+    document.body.removeAttribute('data-has-browser-hole');
+    expect(adapter.hasActiveBrowserHole()).toBe(false);
+
+    // Valid outermost active holes
+    const holeTrue = document.createElement('div');
+    holeTrue.setAttribute('data-browser-hole', 'true');
+    mockRect(holeTrue, { top: 88, left: 1000, width: 900, height: 860 });
+
+    // Nested active hole inside outer visible active hole -> MUST be excluded
+    const nestedInTrue = document.createElement('div');
+    nestedInTrue.setAttribute('data-browser-hole', 'true');
+    mockRect(nestedInTrue, { top: 100, left: 1020, width: 400, height: 400 });
+    holeTrue.appendChild(nestedInTrue);
+
+    const holeBare = document.createElement('div');
+    holeBare.setAttribute('data-browser-hole', '');
+    mockRect(holeBare, { top: 88, left: 320, width: 640, height: 860 });
+
+    const deepNestedWrapper = document.createElement('div');
+    const deepNestedInBare = document.createElement('div');
+    deepNestedInBare.setAttribute('data-browser-hole', '');
+    mockRect(deepNestedInBare, { top: 120, left: 340, width: 200, height: 200 });
+    deepNestedWrapper.appendChild(deepNestedInBare);
+    holeBare.appendChild(deepNestedWrapper);
+
+    // Exact minimum valid rect 8x8 -> included
+    const holeExact8 = document.createElement('div');
+    holeExact8.setAttribute('data-browser-hole', '1');
+    mockRect(holeExact8, { top: 10, left: 10, width: 8, height: 8 });
+
+    // Outer data-browser-hole="false" enclosing an inner active hole -> outer excluded, inner INCLUDED!
+    const holeFalseOuter = document.createElement('div');
+    holeFalseOuter.setAttribute('data-browser-hole', 'false');
+    mockRect(holeFalseOuter, { top: 0, left: 0, width: 1200, height: 900 });
+    const innerActiveOfFalse = document.createElement('div');
+    innerActiveOfFalse.setAttribute('data-browser-hole', 'true');
+    mockRect(innerActiveOfFalse, { top: 120, left: 600, width: 400, height: 300 });
+    holeFalseOuter.appendChild(innerActiveOfFalse);
+
+    // Excluded by attribute / visibility / display / hidden / owned / detached
+    const hiddenHole = document.createElement('div');
+    hiddenHole.setAttribute('data-browser-hole', 'true');
+    hiddenHole.hidden = true;
+    mockRect(hiddenHole, { top: 50, left: 50, width: 500, height: 500 });
+
+    const displayNoneHole = document.createElement('div');
+    displayNoneHole.setAttribute('data-browser-hole', 'true');
+    displayNoneHole.style.display = 'none';
+    mockRect(displayNoneHole, { top: 50, left: 50, width: 500, height: 500 });
+
+    const displayNoneParent = document.createElement('div');
+    displayNoneParent.style.display = 'none';
+    const childOfDisplayNone = document.createElement('div');
+    childOfDisplayNone.setAttribute('data-browser-hole', 'true');
+    mockRect(childOfDisplayNone, { top: 50, left: 50, width: 500, height: 500 });
+    displayNoneParent.appendChild(childOfDisplayNone);
+
+    const visHiddenHole = document.createElement('div');
+    visHiddenHole.setAttribute('data-browser-hole', 'true');
+    visHiddenHole.style.visibility = 'hidden';
+    mockRect(visHiddenHole, { top: 50, left: 50, width: 500, height: 500 });
+
+    const visHiddenParent = document.createElement('div');
+    visHiddenParent.style.visibility = 'hidden';
+    const childOfVisHidden = document.createElement('div');
+    childOfVisHidden.setAttribute('data-browser-hole', 'true');
+    mockRect(childOfVisHidden, { top: 50, left: 50, width: 500, height: 500 });
+    visHiddenParent.appendChild(childOfVisHidden);
+
+    const ownedDirectHole = document.createElement('div');
+    ownedDirectHole.setAttribute('data-apogee-owned', '1');
+    ownedDirectHole.setAttribute('data-browser-hole', 'true');
+    mockRect(ownedDirectHole, { top: 50, left: 50, width: 500, height: 500 });
+
+    const ownedWrap = document.createElement('div');
+    ownedWrap.setAttribute('data-apogee-owned', '1');
+    const childOfOwned = document.createElement('div');
+    childOfOwned.setAttribute('data-browser-hole', 'true');
+    mockRect(childOfOwned, { top: 50, left: 50, width: 500, height: 500 });
+    ownedWrap.appendChild(childOfOwned);
+
+    const detachedHole = document.createElement('div');
+    detachedHole.setAttribute('data-browser-hole', 'true');
+    mockRect(detachedHole, { top: 50, left: 50, width: 500, height: 500 });
+
+    // Degenerate (< 8x8) and non-finite bounding boxes (visible elements, filtered in collectBrowserHoleRects)
+    const zeroHole = document.createElement('div');
+    zeroHole.setAttribute('data-browser-hole', 'true');
+    mockRect(zeroHole, { top: 0, left: 0, width: 0, height: 0 });
+
+    const sub8WideHole = document.createElement('div');
+    sub8WideHole.setAttribute('data-browser-hole', 'true');
+    mockRect(sub8WideHole, { top: 20, left: 20, width: 7.9, height: 400 });
+
+    const sub8TallHole = document.createElement('div');
+    sub8TallHole.setAttribute('data-browser-hole', 'true');
+    mockRect(sub8TallHole, { top: 20, left: 20, width: 400, height: 7.9 });
+
+    const nanHole = document.createElement('div');
+    nanHole.setAttribute('data-browser-hole', 'true');
+    mockRect(nanHole, { top: Number.NaN, left: 100, width: 300, height: 300 });
+
+    const infHole = document.createElement('div');
+    infHole.setAttribute('data-browser-hole', 'true');
+    mockRect(infHole, { top: 100, left: Number.POSITIVE_INFINITY, width: 300, height: 300 });
+
+    const negDimHole = document.createElement('div');
+    negDimHole.setAttribute('data-browser-hole', 'true');
+    mockRect(negDimHole, { top: 100, left: 100, width: -50, height: 300 });
+
+    document.body.append(
+      holeTrue,
+      holeBare,
+      holeExact8,
+      holeFalseOuter,
+      hiddenHole,
+      displayNoneHole,
+      displayNoneParent,
+      visHiddenHole,
+      visHiddenParent,
+      ownedDirectHole,
+      ownedWrap,
+      zeroHole,
+      sub8WideHole,
+      sub8TallHole,
+      nanHole,
+      infHole,
+      negDimHole
+    );
+
+    const els = adapter.collectBrowserHoleElements();
+    expect(els).toContain(holeTrue);
+    expect(els).toContain(holeBare);
+    expect(els).toContain(holeExact8);
+    expect(els).toContain(innerActiveOfFalse);
+
+    for (const excluded of [
+      nestedInTrue,
+      deepNestedInBare,
+      holeFalseOuter,
+      hiddenHole,
+      displayNoneHole,
+      childOfDisplayNone,
+      visHiddenHole,
+      childOfVisHidden,
+      ownedDirectHole,
+      childOfOwned,
+      detachedHole,
+    ]) {
+      expect(els, `excluded hole leaked: ${excluded.tagName}.${excluded.className}`).not.toContain(excluded);
+    }
+
+    // Active holes present even without document.body[data-has-browser-hole="true"]
+    expect(adapter.hasActiveBrowserHole()).toBe(true);
+
+    // Rect filtering excludes 0x0, < 8x8, negative, NaN, Infinity
+    const rects = adapter.collectBrowserHoleRects();
+    expect(rects).toHaveLength(4);
+    expect(rects).toEqual(
+      expect.arrayContaining([
+        { top: 88, left: 1000, width: 900, height: 860 },
+        { top: 88, left: 320, width: 640, height: 860 },
+        { top: 10, left: 10, width: 8, height: 8 },
+        { top: 120, left: 600, width: 400, height: 300 },
+      ])
+    );
+
+    // Remove all active visible holes (leaving only false/hidden/display:none/visibility:hidden/owned) -> inactive
+    for (const el of [
+      holeTrue,
+      holeBare,
+      holeExact8,
+      innerActiveOfFalse,
+      zeroHole,
+      sub8WideHole,
+      sub8TallHole,
+      nanHole,
+      infHole,
+      negDimHole,
+    ]) {
+      el.remove();
+    }
+    expect(adapter.collectBrowserHoleElements()).toEqual([]);
+    expect(adapter.collectBrowserHoleRects()).toEqual([]);
+    expect(adapter.hasActiveBrowserHole()).toBe(false);
+  });
+});

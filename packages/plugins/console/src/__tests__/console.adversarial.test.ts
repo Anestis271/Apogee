@@ -2083,4 +2083,46 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     }
     expect(h.patchConfig).not.toHaveBeenCalled();
   });
+
+  it('toggles data-browser-occluder="true" on #apogee-console-host strictly while the Console rail is mounted so native browser WebContentsView lowers beneath open Console and restores on close/abort', () => {
+    const initial = makeDefaultConfig();
+    initial.theme.motion = 'off';
+    const h = createHarness(initial);
+    harnesses.push(h);
+    const ac = new AbortController();
+    controllers.push(ac);
+
+    consolePlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    const host = document.getElementById(CONSOLE_HOST_ID)!;
+    expect(host).not.toBeNull();
+    // Closed by default -> MUST NOT occlude interactive built-in browser WebContentsView
+    expect(host.hasAttribute('data-browser-occluder')).toBe(false);
+
+    // Open Console via Alt+Shift+A -> sets data-browser-occluder="true" immediately
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+    );
+    raf!.flushAll();
+    expect(host.shadowRoot!.querySelector('.ap-rail')).not.toBeNull();
+    expect(host.getAttribute('data-browser-occluder')).toBe('true');
+
+    // Close via Escape -> removes data-browser-occluder cleanly once unmounted
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    raf!.flushAll();
+    expect(host.shadowRoot!.querySelector('.ap-rail')).toBeNull();
+    expect(host.hasAttribute('data-browser-occluder')).toBe(false);
+
+    // Re-open and abort mid-open -> host unmounts cleanly with zero occluder residue
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+    );
+    raf!.flushAll();
+    expect(host.getAttribute('data-browser-occluder')).toBe('true');
+
+    ac.abort();
+    expect(host.hasAttribute('data-browser-occluder')).toBe(false);
+    expect(document.getElementById(CONSOLE_HOST_ID)).toBeNull();
+  });
 });

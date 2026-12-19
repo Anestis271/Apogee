@@ -204,6 +204,10 @@
   background-color: var(--apogee-zone-b);
 }
 
+:root[data-apogee-active='1'][data-apogee-surface-role='primary'][data-apogee-stage-active='1'][data-apogee-browser-hole-active='1'] {
+  background-color: transparent !important;
+}
+
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] body {
   background-color: transparent !important;
   background-image: none !important;
@@ -255,6 +259,7 @@
 
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-region-b-body='1'] {
   box-shadow: none !important;
+  clip-path: none !important;
 }
 
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-region-b-body='1']::after {

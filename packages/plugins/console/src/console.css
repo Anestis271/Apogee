@@ -2,6 +2,24 @@
  * Apogee Console (远地点控制中心) — Native Geometry Inherited Shadow DOM Soft Glass Rail
  */
 
+:host([data-browser-occluder='true']) {
+  --ap-rail-inset: 16px;
+  position: fixed;
+  top: calc(var(--ap-titlebar-height, 46px) + var(--ap-rail-inset));
+  right: var(--ap-rail-inset);
+  bottom: var(--ap-rail-inset);
+  width: 376px;
+  max-width: calc(100vw - var(--ap-rail-inset) * 2);
+  z-index: 2147483001;
+  pointer-events: auto;
+}
+
+@media (max-height: 760px) {
+  :host([data-browser-occluder='true']) {
+    --ap-rail-inset: 12px;
+  }
+}
+
 .ap-trigger {
   position: fixed;
   top: 11px;

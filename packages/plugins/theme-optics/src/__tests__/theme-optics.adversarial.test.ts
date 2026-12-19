@@ -7,6 +7,7 @@ import {
   HostAdapter,
   LocalFontLoader,
   PerfGovernor,
+  type BoxRect,
   type PluginContext,
   type RpcClient,
 } from '@apogee/kernel';
@@ -29,7 +30,7 @@ import {
   type AuroraStageMoodPreset,
   type SurfaceHandle,
 } from '@apogee/soft-glass';
-import themeOpticsPlugin from '../index';
+import themeOpticsPlugin, { buildBrowserHoleCutoutClipPath } from '../index';
 import wallpaperPlugin from '../../../wallpaper/src/index';
 
 const STYLE_ID = 'apogee-theme-optics-css';
@@ -9104,6 +9105,825 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     } finally {
       globalThis.requestAnimationFrame = prevRaf;
       globalThis.cancelAnimationFrame = prevCaf;
+    }
+  });
+
+  function parseEvenOddCutoutSubpaths(clipPath: string): Array<Array<{ x: number; y: number }>> {
+    const match = clipPath.match(/^path\(\s*evenodd\s*,\s*"([^"]+)"\s*\)$/);
+    expect(match, `expected CSS path(evenodd, "..."), got: ${clipPath}`).not.toBeNull();
+    const d = match![1];
+    expect(d).not.toMatch(/NaN|Infinity/i);
+
+    const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/g) ?? [];
+    expect(tokens.length).toBeGreaterThan(0);
+
+    const polygons: Array<Array<{ x: number; y: number }>> = [];
+    let current: Array<{ x: number; y: number }> | null = null;
+    let cx = 0;
+    let cy = 0;
+    let sx = 0;
+    let sy = 0;
+    let idx = 0;
+    let cmd = '';
+
+    const readNum = (): number => {
+      const raw = tokens[idx++];
+      const n = Number(raw);
+      expect(Number.isFinite(n), `invalid numeric token "${raw}" in "${d}"`).toBe(true);
+      return n;
+    };
+
+    while (idx < tokens.length) {
+      const tok = tokens[idx];
+      if (/^[a-zA-Z]$/.test(tok)) {
+        cmd = tok;
+        idx += 1;
+        if (cmd === 'Z' || cmd === 'z') {
+          expect(current, `unexpected Z without open subpath in "${d}"`).not.toBeNull();
+          expect(current!.length).toBeGreaterThanOrEqual(3);
+          polygons.push(current!);
+          current = null;
+          cx = sx;
+          cy = sy;
+          continue;
+        }
+      }
+      if (cmd === 'M' || cmd === 'm') {
+        if (current !== null && current.length >= 3) {
+          polygons.push(current);
+        }
+        const x = readNum();
+        const y = readNum();
+        cx = cmd === 'm' ? cx + x : x;
+        cy = cmd === 'm' ? cy + y : y;
+        sx = cx;
+        sy = cy;
+        current = [{ x: cx, y: cy }];
+        cmd = cmd === 'm' ? 'l' : 'L';
+      } else if (cmd === 'L' || cmd === 'l') {
+        const x = readNum();
+        const y = readNum();
+        cx = cmd === 'l' ? cx + x : x;
+        cy = cmd === 'l' ? cy + y : y;
+        current!.push({ x: cx, y: cy });
+      } else if (cmd === 'H' || cmd === 'h') {
+        const x = readNum();
+        cx = cmd === 'h' ? cx + x : x;
+        current!.push({ x: cx, y: cy });
+      } else if (cmd === 'V' || cmd === 'v') {
+        const y = readNum();
+        cy = cmd === 'v' ? cy + y : y;
+        current!.push({ x: cx, y: cy });
+      } else {
+        throw new Error(`Unsupported SVG path command "${cmd}" in "${d}"`);
+      }
+    }
+
+    expect(current, `unclosed subpath in "${d}"`).toBeNull();
+    expect(polygons.length).toBeGreaterThanOrEqual(1);
+    return polygons;
+  }
+
+  function isPointVisibleEvenOdd(
+    polygons: ReadonlyArray<ReadonlyArray<{ x: number; y: number }>>,
+    px: number,
+    py: number
+  ): boolean {
+    let crossings = 0;
+    for (const poly of polygons) {
+      for (let i = 0; i < poly.length; i += 1) {
+        const a = poly[i];
+        const b = poly[(i + 1) % poly.length];
+        if ((a.y > py) !== (b.y > py)) {
+          const xIntersect = a.x + ((py - a.y) * (b.x - a.x)) / (b.y - a.y);
+          if (px < xIntersect) {
+            crossings += 1;
+          }
+        }
+      }
+    }
+    return crossings % 2 === 1;
+  }
+
+  function assertExactEvenOddCutout(
+    label: string,
+    vw: number,
+    vh: number,
+    clipPath: string,
+    clampedHoles: ReadonlyArray<BoxRect>
+  ): void {
+    const polygons = parseEvenOddCutoutSubpaths(clipPath);
+    const xSet = new Set<number>([0, vw]);
+    const ySet = new Set<number>([0, vh]);
+    for (const h of clampedHoles) {
+      xSet.add(h.left);
+      xSet.add(h.left + h.width);
+      ySet.add(h.top);
+      ySet.add(h.top + h.height);
+    }
+    for (const poly of polygons) {
+      for (const pt of poly) {
+        xSet.add(pt.x);
+        ySet.add(pt.y);
+      }
+    }
+    const xs = Array.from(xSet).sort((a, b) => a - b);
+    const ys = Array.from(ySet).sort((a, b) => a - b);
+
+    let holeCellsChecked = 0;
+    let visibleCellsChecked = 0;
+    for (let i = 0; i < xs.length - 1; i += 1) {
+      const dx = xs[i + 1] - xs[i];
+      if (dx <= 1e-6) continue;
+      const mx = (xs[i] + xs[i + 1]) / 2;
+      for (let j = 0; j < ys.length - 1; j += 1) {
+        const dy = ys[j + 1] - ys[j];
+        if (dy <= 1e-6) continue;
+        const my = (ys[j] + ys[j + 1]) / 2;
+        const insideViewport = mx > 0 && mx < vw && my > 0 && my < vh;
+        const insideAnyHole =
+          insideViewport &&
+          clampedHoles.some(
+            (h) => mx > h.left && mx < h.left + h.width && my > h.top && my < h.top + h.height
+          );
+        const expectedVisible = insideViewport && !insideAnyHole;
+        const actualVisible = isPointVisibleEvenOdd(polygons, mx, my);
+        if (insideAnyHole) holeCellsChecked += 1;
+        else if (insideViewport) visibleCellsChecked += 1;
+        expect(
+          actualVisible,
+          `${label}: cell midpoint (${mx.toFixed(2)}, ${my.toFixed(2)}) expected evenodd visible=${expectedVisible} (insideAnyHole=${insideAnyHole}) in ${clipPath}`
+        ).toBe(expectedVisible);
+      }
+    }
+    expect(holeCellsChecked, `${label}: must cover at least one hole cell`).toBeGreaterThan(0);
+    // Exterior points outside viewport must always be even parity (not visible)
+    for (const [ox, oy] of [
+      [-10, vh / 2],
+      [vw + 10, vh / 2],
+      [vw / 2, -10],
+      [vw / 2, vh + 10],
+    ]) {
+      expect(
+        isPointVisibleEvenOdd(polygons, ox, oy),
+        `${label}: exterior point (${ox}, ${oy}) leaked outside viewport`
+      ).toBe(false);
+    }
+    void visibleCellsChecked;
+  }
+
+  it('52. buildBrowserHoleCutoutClipPath() rejects invalid/degenerate inputs, clamps off-screen rects, and preserves exact evenodd parity under duplicate, nested, T-junction, cross, staggered, touching, and split-pane hole unions', () => {
+    const validHole: BoxRect = { left: 400, top: 80, width: 600, height: 500 };
+
+    // 1. Invalid viewports & empty holes -> ''
+    expect(buildBrowserHoleCutoutClipPath(0, 900, [validHole])).toBe('');
+    expect(buildBrowserHoleCutoutClipPath(1600, 0, [validHole])).toBe('');
+    expect(buildBrowserHoleCutoutClipPath(-100, 900, [validHole])).toBe('');
+    expect(buildBrowserHoleCutoutClipPath(Number.NaN, 900, [validHole])).toBe('');
+    expect(buildBrowserHoleCutoutClipPath(Number.POSITIVE_INFINITY, 900, [validHole])).toBe('');
+    expect(buildBrowserHoleCutoutClipPath(1600, Number.NEGATIVE_INFINITY, [validHole])).toBe('');
+    expect(buildBrowserHoleCutoutClipPath(1600, 900, [])).toBe('');
+
+    // 2. All invalid / off-screen / overflow / < 4x4 (raw & post-clamp) -> ''
+    expect(
+      buildBrowserHoleCutoutClipPath(1600, 900, [
+        { left: Number.NaN, top: 100, width: 200, height: 200 },
+        { left: 100, top: Number.POSITIVE_INFINITY, width: 200, height: 200 },
+        { left: 100, top: 100, width: Number.NEGATIVE_INFINITY, height: 200 },
+        { left: Number.MAX_VALUE, top: 100, width: Number.MAX_VALUE, height: 200 }, // left + width = Infinity
+        { left: 100, top: 1e308, width: 200, height: 1e308 }, // top + height = Infinity
+        { left: -500, top: 100, width: 400, height: 200 }, // fully off-screen left
+        { left: 1600, top: 100, width: 300, height: 200 }, // fully off-screen right
+        { left: 100, top: -300, width: 300, height: 300 }, // fully off-screen top
+        { left: 100, top: 900, width: 300, height: 200 }, // fully off-screen bottom
+        { left: 100, top: 100, width: 0, height: 200 },
+        { left: 100, top: 100, width: 200, height: -20 },
+        { left: 100, top: 100, width: 3.9, height: 200 }, // raw < 4px wide
+        { left: 100, top: 100, width: 200, height: 3.9 }, // raw < 4px tall
+        { left: -96.5, top: 100, width: 100, height: 200 }, // clamped width = 3.5 < 4
+        { left: 1596.5, top: 100, width: 100, height: 200 }, // clamped width = 3.5 < 4
+        { left: 100, top: 896.5, width: 200, height: 100 }, // clamped height = 3.5 < 4
+      ])
+    ).toBe('');
+
+    // 3. Exact 4x4 boundary (both raw and post-clamp) -> valid exact cutout
+    const exact4Raw = buildBrowserHoleCutoutClipPath(1600, 900, [
+      { left: 100, top: 200, width: 4, height: 4 },
+    ]);
+    assertExactEvenOddCutout('exact-4x4-raw', 1600, 900, exact4Raw, [
+      { left: 100, top: 200, width: 4, height: 4 },
+    ]);
+
+    const exact4Clamped = buildBrowserHoleCutoutClipPath(1600, 900, [
+      { left: -6, top: -6, width: 10, height: 10 },
+    ]);
+    assertExactEvenOddCutout('exact-4x4-clamped', 1600, 900, exact4Clamped, [
+      { left: 0, top: 0, width: 4, height: 4 },
+    ]);
+
+    // 4. Partially off-screen & negative-origin clamping mixed with invalid holes
+    const clampedMix = buildBrowserHoleCutoutClipPath(1600, 900, [
+      { left: -120, top: -40, width: 420, height: 340 }, // -> [0, 300] x [0, 300]
+      { left: 1200, top: 700, width: 600, height: 400 }, // -> [1200, 1600] x [700, 900]
+      { left: Number.NaN, top: 0, width: 500, height: 500 },
+      { left: Number.MAX_VALUE, top: 0, width: Number.MAX_VALUE, height: 500 },
+      { left: 500, top: 500, width: 2, height: 2 },
+    ]);
+    assertExactEvenOddCutout('clamped-offscreen-mix', 1600, 900, clampedMix, [
+      { left: 0, top: 0, width: 300, height: 300 },
+      { left: 1200, top: 700, width: 400, height: 200 },
+    ]);
+
+    // Full-viewport hole -> every interior point punched out (even parity)
+    const fullViewportClip = buildBrowserHoleCutoutClipPath(1600, 900, [
+      { left: -50, top: -50, width: 1800, height: 1100 },
+    ]);
+    assertExactEvenOddCutout('full-viewport-cover', 1600, 900, fullViewportClip, [
+      { left: 0, top: 0, width: 1600, height: 900 },
+    ]);
+
+    // 5. Duplicate identical holes (2x and 3x — naive evenodd inverts 2x back to odd!)
+    const dup2Clip = buildBrowserHoleCutoutClipPath(1600, 900, [validHole, { ...validHole }]);
+    assertExactEvenOddCutout('duplicate-2x', 1600, 900, dup2Clip, [validHole]);
+
+    const dup3Clip = buildBrowserHoleCutoutClipPath(1600, 900, [
+      validHole,
+      { ...validHole },
+      { ...validHole },
+    ]);
+    assertExactEvenOddCutout('duplicate-3x', 1600, 900, dup3Clip, [validHole]);
+
+    // 6. Nested holes (2-level & 3-level concentric — naive evenodd inverts inner hole back to odd!)
+    const nestedHoles: BoxRect[] = [
+      { left: 200, top: 100, width: 1000, height: 700 },
+      { left: 350, top: 200, width: 700, height: 500 },
+      { left: 500, top: 300, width: 400, height: 300 },
+    ];
+    assertExactEvenOddCutout(
+      'nested-3-level',
+      1600,
+      900,
+      buildBrowserHoleCutoutClipPath(1600, 900, nestedHoles),
+      nestedHoles
+    );
+
+    // 7. T-junction overlapping holes (overlapping stem + flush T)
+    const tOverlap: BoxRect[] = [
+      { left: 200, top: 100, width: 800, height: 160 },
+      { left: 500, top: 180, width: 200, height: 520 },
+    ];
+    assertExactEvenOddCutout(
+      't-junction-overlap',
+      1600,
+      900,
+      buildBrowserHoleCutoutClipPath(1600, 900, tOverlap),
+      tOverlap
+    );
+
+    const tFlush: BoxRect[] = [
+      { left: 200, top: 100, width: 800, height: 160 },
+      { left: 500, top: 260, width: 200, height: 440 },
+    ];
+    assertExactEvenOddCutout(
+      't-junction-flush',
+      1600,
+      900,
+      buildBrowserHoleCutoutClipPath(1600, 900, tFlush),
+      tFlush
+    );
+
+    // 8. Cross (+) overlapping holes (center overlap must stay even!)
+    const crossHoles: BoxRect[] = [
+      { left: 200, top: 350, width: 1000, height: 200 },
+      { left: 600, top: 100, width: 200, height: 700 },
+    ];
+    assertExactEvenOddCutout(
+      'cross-overlap',
+      1600,
+      900,
+      buildBrowserHoleCutoutClipPath(1600, 900, crossHoles),
+      crossHoles
+    );
+
+    // 9. Partially overlapping staggered holes (1x, 2x, and 3x overlap regions)
+    const staggeredHoles: BoxRect[] = [
+      { left: 200, top: 120, width: 420, height: 360 },
+      { left: 420, top: 240, width: 420, height: 360 },
+      { left: 520, top: 320, width: 420, height: 360 },
+    ];
+    assertExactEvenOddCutout(
+      'staggered-3-overlap',
+      1600,
+      900,
+      buildBrowserHoleCutoutClipPath(1600, 900, staggeredHoles),
+      staggeredHoles
+    );
+
+    // 10. Multiple disjoint split-pane holes + adjacent edge-touching holes
+    const splitPaneHoles: BoxRect[] = [
+      { left: 320, top: 88, width: 520, height: 500 },
+      { left: 860, top: 88, width: 520, height: 500 },
+      { left: 320, top: 620, width: 1060, height: 240 },
+    ];
+    assertExactEvenOddCutout(
+      'disjoint-split-panes',
+      1600,
+      900,
+      buildBrowserHoleCutoutClipPath(1600, 900, splitPaneHoles),
+      splitPaneHoles
+    );
+
+    const touchingHoles: BoxRect[] = [
+      { left: 200, top: 100, width: 400, height: 400 },
+      { left: 600, top: 100, width: 400, height: 400 },
+    ];
+    assertExactEvenOddCutout(
+      'adjacent-touching',
+      1600,
+      900,
+      buildBrowserHoleCutoutClipPath(1600, 900, touchingHoles),
+      touchingHoles
+    );
+
+    // 11. Fractional sub-pixel hole coordinates -> safe interior points punched out, exterior points visible
+    const fracClip = buildBrowserHoleCutoutClipPath(1600, 900, [
+      { left: 315.4, top: 46.7, width: 640.8, height: 500.6 },
+    ]);
+    const fracPolys = parseEvenOddCutoutSubpaths(fracClip);
+    expect(isPointVisibleEvenOdd(fracPolys, 600, 300)).toBe(false);
+    expect(isPointVisibleEvenOdd(fracPolys, 318, 49)).toBe(false);
+    expect(isPointVisibleEvenOdd(fracPolys, 954, 545)).toBe(false);
+    expect(isPointVisibleEvenOdd(fracPolys, 150, 300)).toBe(true);
+    expect(isPointVisibleEvenOdd(fracPolys, 1200, 300)).toBe(true);
+    expect(isPointVisibleEvenOdd(fracPolys, 600, 20)).toBe(true);
+    expect(isPointVisibleEvenOdd(fracPolys, 600, 700)).toBe(true);
+  });
+
+  it('53. theme.css enforces transparent :root under browser-hole-active & clip-path/box-shadow:none on region-b-body; opening browser pre-stamps chrome synchronously in microtask while protecting [data-browser-hole] and cuts out #apogee-bg-stage after flush', async () => {
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+      const stage = document.createElement('div');
+      stage.id = STAGE_ID;
+      stage.setAttribute('data-apogee-owned', '1');
+      document.body.prepend(stage);
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+      expect(raf!.pendingCount()).toBe(0);
+
+      // Baseline: browser closed
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBeNull();
+      expect(stage.style.clipPath).toBe('');
+
+      // Verify theme.css rules in both raw and LightningCSS-minified output
+      const minifiedCss = Buffer.from(
+        lightningTransform({
+          filename: 'theme.css',
+          code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+          minify: true,
+        }).code
+      ).toString('utf8');
+
+      for (const [label, css] of [
+        ['raw', stripCssComments(REAL_THEME_CSS)],
+        ['minified', minifiedCss],
+      ] as const) {
+        expect(
+          css,
+          `${label} theme.css must set transparent background on :root/html[data-apogee-browser-hole-active="1"]`
+        ).toMatch(
+          /(?::root|html)(?:\[[^\]]+\])*\[data-apogee-browser-hole-active=(['"]?)1\1\][^{]*\{[^}]*background(?:-color)?:\s*(?:transparent|#0000|rgba\(0,\s*0,\s*0,\s*0\))\s*!important/i
+        );
+        expect(
+          css,
+          `${label} theme.css must clear clip-path: none !important on [data-apogee-region-b-body="1"]`
+        ).toMatch(
+          /\[data-apogee-region-b-body=(['"]?)1\1\][^{]*\{[^}]*clip-path:\s*none\s*!important/i
+        );
+        expect(
+          css,
+          `${label} theme.css must clear box-shadow: none !important on [data-apogee-region-b-body="1"]`
+        ).toMatch(
+          /\[data-apogee-region-b-body=(['"]?)1\1\][^{]*\{[^}]*box-shadow:\s*none\s*!important/i
+        );
+      }
+
+      // Open Antigravity's built-in Browser (do NOT flush rAF yet!)
+      const holeAncestor = document.createElement('div');
+      holeAncestor.className = 'browser-hole-ancestor';
+      holeAncestor.setAttribute('data-has-browser-hole', 'true');
+
+      const browserToolbar = document.createElement('div');
+      browserToolbar.textContent = 'https://example.com';
+      const opaqueChrome = document.createElement('div');
+      opaqueChrome.className = 'browser-hole-opaque';
+      const paneEl = document.createElement('div');
+      paneEl.setAttribute('data-pane-id', 'browser-pane-1');
+      const sideStrip = document.createElement('div');
+      sideStrip.setAttribute('data-side-panel-strip', '');
+      const protectedBtn = document.createElement('button');
+      const protectedOpaque = document.createElement('div');
+      protectedOpaque.className = 'surface-opaque';
+
+      const holeWrapper = document.createElement('div');
+      holeWrapper.setAttribute('data-has-browser-hole', 'true');
+      const holeEl = document.createElement('div');
+      holeEl.setAttribute('data-browser-hole', 'true');
+      const holeRect: BoxRect = { top: 88, left: 1020, width: 880, height: 900 };
+      mockRect(holeEl, holeRect);
+
+      // Poison descendants inside [data-browser-hole="true"]
+      const holeBaitBg = document.createElement('div');
+      holeBaitBg.className = 'bg-background transition-colors';
+      const holeBaitPane = document.createElement('div');
+      holeBaitPane.setAttribute('data-pane-id', 'inner-bait');
+      const holeBaitStrip = document.createElement('div');
+      holeBaitStrip.setAttribute('data-side-panel-strip', '');
+      const holeBaitSideBody = document.createElement('div');
+      holeBaitSideBody.setAttribute('data-side-panel-body', 'true');
+      holeEl.append(holeBaitBg, holeBaitPane, holeBaitStrip, holeBaitSideBody);
+      holeWrapper.appendChild(holeEl);
+
+      holeAncestor.append(
+        browserToolbar,
+        opaqueChrome,
+        paneEl,
+        sideStrip,
+        protectedBtn,
+        protectedOpaque,
+        holeWrapper
+      );
+      document.body.setAttribute('data-has-browser-hole', 'true');
+      dom.sheet.appendChild(holeAncestor);
+
+      // Flush ONLY microtasks — ZERO requestAnimationFrame callbacks have executed!
+      await flushMicrotasks();
+
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBe('1');
+      expect(browserToolbar.getAttribute('data-apogee-stage-clear')).toBe('1');
+      expect(opaqueChrome.getAttribute('data-apogee-stage-clear')).toBe('1');
+      expect(paneEl.getAttribute('data-apogee-stage-clear')).toBe('1');
+      expect(sideStrip.getAttribute('data-apogee-stage-clear')).toBe('1');
+      expect(sideStrip.getAttribute('data-apogee-region-b-body')).toBe('1');
+      expect(protectedBtn.getAttribute('data-apogee-stage-clear')).toBeNull();
+      expect(protectedOpaque.getAttribute('data-apogee-stage-clear')).toBeNull();
+
+      const sacredEntries: Array<[string, HTMLElement]> = [
+        ['holeEl', holeEl],
+        ['holeBaitBg', holeBaitBg],
+        ['holeBaitPane', holeBaitPane],
+        ['holeBaitStrip', holeBaitStrip],
+        ['holeBaitSideBody', holeBaitSideBody],
+      ];
+      for (const [name, sacred] of sacredEntries) {
+        expect(sacred.getAttribute('data-apogee-stage-clear'), `${name} stage-clear (microtask)`).toBeNull();
+        expect(sacred.getAttribute('data-apogee-region-b-body'), `${name} region-b-body (microtask)`).toBeNull();
+        expect(sacred.getAttribute('data-apogee-no-bg-transition'), `${name} no-bg-transition (microtask)`).toBeNull();
+        expect(sacred.getAttribute('data-apogee-backdrop-unlock'), `${name} backdrop-unlock (microtask)`).toBeNull();
+      }
+
+      // Now flush rAF -> exact path(evenodd, ...) clip-path applied to #apogee-bg-stage
+      raf!.flushAll(20);
+      expect(stage.style.clipPath).toBe(
+        buildBrowserHoleCutoutClipPath(1911, 1002, [holeRect])
+      );
+      assertExactEvenOddCutout('live-open-browser', 1911, 1002, stage.style.clipPath, [holeRect]);
+
+      // Sacred browser-hole subtree stays 100% untouched even after full reconcile flush
+      for (const sacred of [holeEl, holeBaitBg, holeBaitPane, holeBaitStrip, holeBaitSideBody]) {
+        expect(sacred.getAttribute('data-apogee-stage-clear')).toBeNull();
+        expect(sacred.getAttribute('data-apogee-region-b-body')).toBeNull();
+        expect(sacred.getAttribute('data-apogee-no-bg-transition')).toBeNull();
+      }
+
+      // Computed style sanity for region-b-body & transparent :root
+      const styleEl = document.getElementById(STYLE_ID) as HTMLStyleElement;
+      expect(styleEl).not.toBeNull();
+      styleEl.textContent = REAL_THEME_CSS;
+      expect(getComputedStyle(sideStrip).clipPath).toBe('none');
+      expect(getComputedStyle(sideStrip).boxShadow).toBe('none');
+
+      ac.abort();
+    } finally {
+      document.body.removeAttribute('data-has-browser-hole');
+    }
+  });
+
+  it('54. updates #apogee-bg-stage clip-path dynamically on browser-hole ResizeObserver, sidebar/aux-split resize, window resize, and #apogee-bg-stage removal/re-insertion', async () => {
+    const ro = installScopedResizeObserver();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+
+      // Wire realistic [data-testid="sidebar-split"] and [data-testid="aux-pane-split"]
+      const sidebarSplit = document.createElement('div');
+      sidebarSplit.setAttribute('data-testid', 'sidebar-split');
+      const leftPane = document.createElement('div');
+      leftPane.appendChild(dom.sidebarNav);
+      mockRect(leftPane, { top: 0, left: 0, width: 315, height: 1002 });
+
+      const auxSplit = document.createElement('div');
+      auxSplit.setAttribute('data-testid', 'aux-pane-split');
+      const auxMain = document.createElement('div');
+      const auxPane = document.createElement('aside');
+      mockRect(auxMain, { top: 46, left: 316, width: 684, height: 956 });
+      mockRect(auxPane, { top: 46, left: 1000, width: 911, height: 956 });
+
+      const holeEl = document.createElement('div');
+      holeEl.setAttribute('data-browser-hole', 'true');
+      const rect1: BoxRect = { top: 88, left: 1000, width: 900, height: 900 };
+      mockRect(holeEl, rect1);
+      auxPane.appendChild(holeEl);
+
+      auxMain.append(dom.convView, dom.composerOuter);
+      auxSplit.append(auxMain, auxPane);
+      dom.mainBody.replaceChildren(auxSplit);
+      dom.insetShell.replaceChildren(sidebarSplit);
+      sidebarSplit.append(leftPane, dom.sheet);
+
+      document.body.setAttribute('data-has-browser-hole', 'true');
+
+      const stage1 = document.createElement('div');
+      stage1.id = STAGE_ID;
+      stage1.setAttribute('data-apogee-owned', '1');
+      document.body.prepend(stage1);
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBe('1');
+      assertExactEvenOddCutout('initial-cutout', 1911, 1002, stage1.style.clipPath, [rect1]);
+      expect(ro.isObserved(holeEl)).toBe(true);
+
+      // 1. ResizeObserver on [data-browser-hole="true"] itself
+      const rect2: BoxRect = { top: 88, left: 820, width: 1080, height: 860 };
+      mockRect(holeEl, rect2);
+      ro.trigger(holeEl, rect2.width, rect2.height);
+      raf!.flushAll(20);
+      assertExactEvenOddCutout('hole-ro-resize', 1911, 1002, stage1.style.clipPath, [rect2]);
+
+      // 2. Aux-split resize shifts browser pane rect
+      const rect3: BoxRect = { top: 88, left: 1120, width: 780, height: 860 };
+      mockRect(auxPane, { top: 46, left: 1120, width: 791, height: 956 });
+      mockRect(holeEl, rect3);
+      ro.trigger(auxPane, 791, 956);
+      raf!.flushAll(20);
+      assertExactEvenOddCutout('aux-split-resize', 1911, 1002, stage1.style.clipPath, [rect3]);
+
+      // 3. Sidebar-split resize shifts browser pane rect
+      const rect4: BoxRect = { top: 88, left: 1060, width: 840, height: 860 };
+      mockRect(leftPane, { top: 0, left: 0, width: 255, height: 1002 });
+      mockRect(dom.sheet, { top: 0, left: 256, width: 1655, height: 1002 });
+      mockRect(holeEl, rect4);
+      ro.trigger(leftPane, 255, 1002);
+      raf!.flushAll(20);
+      assertExactEvenOddCutout('sidebar-split-resize', 1911, 1002, stage1.style.clipPath, [rect4]);
+
+      // 4. Window resize updates viewport dimensions & hole cutout
+      setViewportSize(1440, 820);
+      const rect5: BoxRect = { top: 88, left: 720, width: 710, height: 720 };
+      mockRect(holeEl, rect5);
+      window.dispatchEvent(new Event('resize'));
+      raf!.flushAll(20);
+      assertExactEvenOddCutout('window-resize', 1440, 820, stage1.style.clipPath, [rect5]);
+
+      // 5. Removing and re-inserting #apogee-bg-stage while browser hole is active reapplies exact clip-path
+      stage1.remove();
+      await flushMicrotasks();
+      const stage2 = document.createElement('div');
+      stage2.id = STAGE_ID;
+      stage2.setAttribute('data-apogee-owned', '1');
+      expect(stage2.style.clipPath).toBe('');
+      document.body.prepend(stage2);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+      assertExactEvenOddCutout('stage-reinserted', 1440, 820, stage2.style.clipPath, [rect5]);
+
+      ac.abort();
+      expect(stage2.style.clipPath).toBe('');
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBeNull();
+    } finally {
+      document.body.removeAttribute('data-has-browser-hole');
+      ro.restore();
+    }
+  });
+
+  it('55. browser close (removal or data-browser-hole="false"), wallpaper.enabled=false, and AbortSignal teardown leave ZERO residue and zero post-abort re-stamping', async () => {
+    const ro = installScopedResizeObserver();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+      const stage = document.createElement('div');
+      stage.id = STAGE_ID;
+      stage.setAttribute('data-apogee-owned', '1');
+      document.body.prepend(stage);
+
+      const enabledCfg = makeDefaultConfig({
+        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      });
+      const disabledCfg = makeDefaultConfig({
+        wallpaper: { enabled: false, source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: enabledCfg });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      const holeAncestor = document.createElement('div');
+      holeAncestor.className = 'browser-hole-ancestor';
+      holeAncestor.setAttribute('data-has-browser-hole', 'true');
+      const opaqueChrome = document.createElement('div');
+      opaqueChrome.className = 'browser-hole-opaque';
+      const sideStrip = document.createElement('div');
+      sideStrip.setAttribute('data-side-panel-strip', '');
+      const holeEl = document.createElement('div');
+      holeEl.setAttribute('data-browser-hole', 'true');
+      const rect: BoxRect = { top: 88, left: 1000, width: 880, height: 860 };
+      mockRect(holeEl, rect);
+      holeAncestor.append(opaqueChrome, sideStrip, holeEl);
+
+      document.body.setAttribute('data-has-browser-hole', 'true');
+      dom.sheet.appendChild(holeAncestor);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBe('1');
+      assertExactEvenOddCutout('before-close', 1911, 1002, stage.style.clipPath, [rect]);
+
+      // Case A: Close browser by removing data-has-browser-hole & [data-browser-hole]
+      document.body.removeAttribute('data-has-browser-hole');
+      holeEl.remove();
+      await flushMicrotasks();
+      expect(
+        document.documentElement.getAttribute('data-apogee-browser-hole-active'),
+        'close via removal must immediately clear data-apogee-browser-hole-active'
+      ).toBeNull();
+      expect(
+        stage.style.clipPath,
+        'close via removal must immediately clear #apogee-bg-stage clip-path'
+      ).toBe('');
+      raf!.flushAll(20);
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBeNull();
+      expect(stage.style.clipPath).toBe('');
+
+      // Case B: Re-open, then close by flipping data-browser-hole="false" & body attr="false"
+      document.body.setAttribute('data-has-browser-hole', 'true');
+      holeEl.setAttribute('data-browser-hole', 'true');
+      holeAncestor.appendChild(holeEl);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBe('1');
+      assertExactEvenOddCutout('reopened-before-false', 1911, 1002, stage.style.clipPath, [rect]);
+
+      document.body.setAttribute('data-has-browser-hole', 'false');
+      holeEl.setAttribute('data-browser-hole', 'false');
+      await flushMicrotasks();
+      expect(
+        document.documentElement.getAttribute('data-apogee-browser-hole-active'),
+        'close via data-browser-hole="false" must immediately clear data-apogee-browser-hole-active'
+      ).toBeNull();
+      expect(
+        stage.style.clipPath,
+        'close via data-browser-hole="false" must immediately clear #apogee-bg-stage clip-path'
+      ).toBe('');
+      raf!.flushAll(20);
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBeNull();
+      expect(stage.style.clipPath).toBe('');
+
+      // Case C: Switching wallpaper.enabled = false while browser is open clears active attr & clip-path
+      document.body.setAttribute('data-has-browser-hole', 'true');
+      holeEl.setAttribute('data-browser-hole', 'true');
+      await flushMicrotasks();
+      raf!.flushAll(20);
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBe('1');
+      expect(stage.style.clipPath).not.toBe('');
+
+      h.setConfig(disabledCfg);
+      themeOpticsPlugin.onConfig?.(disabledCfg);
+      raf!.flushAll(20);
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBeNull();
+      expect(stage.style.clipPath).toBe('');
+      expect(opaqueChrome.getAttribute('data-apogee-stage-clear')).toBeNull();
+      expect(sideStrip.getAttribute('data-apogee-region-b-body')).toBeNull();
+
+      // Re-enable wallpaper while browser is STILL open -> restores browser-hole state cleanly
+      h.setConfig(enabledCfg);
+      themeOpticsPlugin.onConfig?.(enabledCfg);
+      raf!.flushAll(20);
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBe('1');
+      assertExactEvenOddCutout('restored-after-reenable', 1911, 1002, stage.style.clipPath, [rect]);
+
+      // Case D: Abort while browser is open -> ZERO residue & post-abort mutations/resizes do nothing
+      ac.abort();
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBeNull();
+      expect(stage.style.clipPath).toBe('');
+      expect(document.querySelectorAll('[data-apogee-stage-clear]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-region-b-body]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-owned="1"]:not(#apogee-bg-stage)')).toHaveLength(0);
+      expect(ro.isObserved(holeEl)).toBe(false);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+      // Post-abort storm must not re-stamp anything
+      const lateOpaque = document.createElement('div');
+      lateOpaque.className = 'browser-hole-opaque';
+      const lateHole = document.createElement('div');
+      lateHole.setAttribute('data-browser-hole', 'true');
+      mockRect(lateHole, { top: 100, left: 500, width: 600, height: 600 });
+      holeAncestor.append(lateOpaque, lateHole);
+      document.body.setAttribute('data-has-browser-hole', 'true');
+      ro.trigger(holeEl, 600, 600);
+      window.dispatchEvent(new Event('resize'));
+      stage.remove();
+      document.body.prepend(stage);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBeNull();
+      expect(stage.style.clipPath).toBe('');
+      expect(document.querySelectorAll('[data-apogee-stage-clear]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-region-b-body]')).toHaveLength(0);
+      expect(lateOpaque.getAttribute('data-apogee-stage-clear')).toBeNull();
+    } finally {
+      document.body.removeAttribute('data-has-browser-hole');
+      ro.restore();
+    }
+  });
+
+  it('56. sub-panel role NEVER sets data-apogee-browser-hole-active or touches #apogee-bg-stage clip-path', async () => {
+    try {
+      const stage = document.createElement('div');
+      stage.id = STAGE_ID;
+      stage.setAttribute('data-apogee-owned', '1');
+      stage.style.clipPath = 'inset(1px)';
+      document.body.prepend(stage);
+      expect(stage.style.clipPath, 'pre-mount sentinel clipPath sanity check').toBe('inset(1px)');
+
+      const holeEl = document.createElement('div');
+      holeEl.setAttribute('data-browser-hole', 'true');
+      mockRect(holeEl, { top: 50, left: 50, width: 700, height: 500 });
+      document.body.setAttribute('data-has-browser-hole', 'true');
+      document.body.appendChild(holeEl);
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBeNull();
+      expect(stage.style.clipPath).toBe('inset(1px)');
+
+      // Dynamic browser-hole mutations, window resize, and config toggle in sub-panel still never touch active attr or stage clip-path
+      const hole2 = document.createElement('div');
+      hole2.setAttribute('data-browser-hole', 'true');
+      mockRect(hole2, { top: 100, left: 200, width: 400, height: 400 });
+      document.body.appendChild(hole2);
+      document.body.setAttribute('data-has-browser-hole', 'false');
+      document.body.setAttribute('data-has-browser-hole', 'true');
+      window.dispatchEvent(new Event('resize'));
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBeNull();
+      expect(stage.style.clipPath).toBe('inset(1px)');
+
+      const disabledCfg = makeDefaultConfig({
+        wallpaper: { enabled: false, source: { kind: 'aurora-ripple' } },
+      });
+      h.setConfig(disabledCfg);
+      themeOpticsPlugin.onConfig?.(disabledCfg);
+      raf!.flushAll(20);
+
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBeNull();
+      expect(stage.style.clipPath).toBe('inset(1px)');
+
+      ac.abort();
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBeNull();
+      expect(stage.style.clipPath).toBe('inset(1px)');
+    } finally {
+      document.body.removeAttribute('data-has-browser-hole');
     }
   });
 });

@@ -155,9 +155,15 @@ const INSET_SHELL_SEL = '.agy-inset-shell';
 const MAIN_HEADER_SEL = '[data-main-content-header="true"],[data-main-content-header]';
 const MAIN_BODY_SEL = '[data-main-content-body="true"],[data-main-content-body]';
 const SIDE_PANEL_BODY_SEL = '[data-side-panel-body]';
+const SIDE_PANEL_STRIP_SEL = '[data-side-panel-strip]';
 const TILING_PANE_SEL = '[data-tiling-pane]';
+const PANE_ID_SEL = '[data-pane-id]';
+const SPLIT_SASH_SEL = '[data-split-sash]';
 const HOISTED_SLOT_RIM_SEL = '[data-hoisted-slot-rim="side"]';
-const REGION_B_BODY_SEL = `${MAIN_BODY_SEL},${SIDE_PANEL_BODY_SEL},${TILING_PANE_SEL},${HOISTED_SLOT_RIM_SEL}`;
+const BROWSER_HOLE_ACTIVE_SEL = '[data-browser-hole]:not([data-browser-hole="false"])';
+const BROWSER_HOLE_ANCESTOR_SIBLING_SEL =
+  '.browser-hole-ancestor[data-has-browser-hole="true"] > :not([data-has-browser-hole="true"]):not(.absolute):not(.fixed)';
+const REGION_B_BODY_SEL = `${MAIN_BODY_SEL},${SIDE_PANEL_BODY_SEL},${TILING_PANE_SEL},${HOISTED_SLOT_RIM_SEL},${SIDE_PANEL_STRIP_SEL}`;
 const SIDEBAR_NAV_SEL = 'div[role="navigation"].bg-sidebar,nav.bg-sidebar,[role="navigation"].bg-sidebar';
 const SIDEBAR_SPLIT_SEL = tid('sidebar-split');
 const AUX_SPLIT_SEL = tid('aux-pane-split');
@@ -216,18 +222,29 @@ const ROW_MASK_OVERLAY_SEL = [
   `${tid('conversation-row-sidebar')} .agy-row-actions`,
   `${tid('conversation-row-sidebar')} .agy-row-shortcut-badge`,
   `${tid('conversation-row-sidebar')} ${tid('sidebar-row-shortcut-badge')}`,
+  '.agy-sidebar-row .agy-status-overflow',
   `${tid('conversation-row-history')} .agy-row-actions`,
+  `${tid('conversation-row-history')} .agy-status-overflow`,
 ].join(',');
 const CANVAS_BACKDROP_STATIC_SEL = [
   '.agy-shell',
   '.agy-inset-shell',
   '.agy-sheet',
+  '.browser-hole-opaque',
   MAIN_BODY_SEL,
   SIDE_PANEL_BODY_SEL,
+  SIDE_PANEL_STRIP_SEL,
   TILING_PANE_SEL,
+  PANE_ID_SEL,
+  `${TILING_PANE_SEL} > ${PANE_ID_SEL} > :first-child`,
+  `${tid('tiling-splitter')} > [data-splitter-band]`,
+  SPLIT_SASH_SEL,
   MAIN_HEADER_SEL,
   SIDEBAR_NAV_SEL,
   tid('sidecar-iframe-slot'),
+  tid('layout-status-bar'),
+  tid('bottom-terminal-panel'),
+  tid('bottom-terminal-panel-sidebar'),
   tid('conversation-view'),
   `${tid('conversation-view')} .bg-background`,
   `${SIDE_PANEL_BODY_SEL} .bg-background`,
@@ -1112,6 +1129,7 @@ export class HostAdapter {
       const isStructurallyProtected = (el: HTMLElement): boolean => {
         if (el === body || el === docEl) return true;
         if (el.closest(OWNED) !== null) return true;
+        if (el.closest(BROWSER_HOLE_ACTIVE_SEL) !== null) return true;
         if (el.closest(STAGE_PROTECTED_OVERLAY_SEL) !== null) {
           return true;
         }
@@ -1156,6 +1174,15 @@ export class HostAdapter {
 
       // 1. Primary static structural canvas & Region A chrome selectors
       for (const el of this.doc.querySelectorAll<HTMLElement>(CANVAS_BACKDROP_STATIC_SEL)) {
+        addSafe(el);
+      }
+
+      // 1b. Non-absolute/non-fixed direct siblings inside active `.browser-hole-ancestor` (e.g. URL toolbar)
+      for (const el of this.doc.querySelectorAll<HTMLElement>(BROWSER_HOLE_ANCESTOR_SIBLING_SEL)) {
+        const inlinePos = el.style.position;
+        if (inlinePos === 'absolute' || inlinePos === 'fixed') continue;
+        const st = this.safeComputedStyle(el);
+        if (st && (st.position === 'absolute' || st.position === 'fixed')) continue;
         addSafe(el);
       }
 
@@ -1227,10 +1254,10 @@ export class HostAdapter {
     const bodies = new Set<HTMLElement>();
     try {
       for (const el of this.doc.querySelectorAll<HTMLElement>(`${INSET_SHELL_SEL},${SHEET_SEL}`)) {
-        if (!el.closest(OWNED)) insetShells.add(el);
+        if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) insetShells.add(el);
       }
       for (const el of this.doc.querySelectorAll<HTMLElement>(REGION_B_BODY_SEL)) {
-        if (!el.closest(OWNED)) bodies.add(el);
+        if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) bodies.add(el);
       }
     } catch {
       // Ignore DOM query errors on detached docs.
@@ -1272,6 +1299,7 @@ export class HostAdapter {
     const isProtected = (el: HTMLElement): boolean => {
       if (el === body || el === docEl) return true;
       if (el.closest(OWNED) !== null) return true;
+      if (el.closest(BROWSER_HOLE_ACTIVE_SEL) !== null) return true;
       if (el.closest(STAGE_PROTECTED_OVERLAY_SEL) !== null) return true;
       if (
         el.closest(
@@ -1330,6 +1358,7 @@ export class HostAdapter {
     const isStructurallyProtected = (el: HTMLElement): boolean => {
       if (el === body || el === docEl) return true;
       if (el.closest(OWNED) !== null) return true;
+      if (el.closest(BROWSER_HOLE_ACTIVE_SEL) !== null) return true;
       if (el.closest(STAGE_PROTECTED_OVERLAY_SEL) !== null) return true;
       if (
         el.closest(
@@ -1343,6 +1372,7 @@ export class HostAdapter {
 
     const inspectElement = (root: HTMLElement) => {
       if (!root.isConnected || root.closest(OWNED) !== null) return;
+      if (root.closest(BROWSER_HOLE_ACTIVE_SEL) !== null) return;
       if (this.isStreamingTextMutationTarget(root)) return;
 
       const addStaticClear = (el: HTMLElement) => {
@@ -1352,6 +1382,12 @@ export class HostAdapter {
             noBgTransition.add(el);
           }
         }
+      };
+
+      const addBrowserHoleSibling = (el: HTMLElement) => {
+        const inlinePos = el.style.position;
+        if (inlinePos === 'absolute' || inlinePos === 'fixed') return;
+        addStaticClear(el);
       };
 
       const addSidebarPatch = (el: HTMLElement) => {
@@ -1372,24 +1408,35 @@ export class HostAdapter {
         addStaticClear(el);
       }
 
+      if (root.matches(BROWSER_HOLE_ANCESTOR_SIBLING_SEL)) addBrowserHoleSibling(root);
+      for (const el of root.querySelectorAll<HTMLElement>(BROWSER_HOLE_ANCESTOR_SIBLING_SEL)) {
+        addBrowserHoleSibling(el);
+      }
+
       if (root.matches(SIDEBAR_BG_PATCH_SEL)) addSidebarPatch(root);
       for (const el of root.querySelectorAll<HTMLElement>(SIDEBAR_BG_PATCH_SEL)) {
         addSidebarPatch(el);
       }
 
-      if (root.matches(BACKDROP_UNLOCK_SCROLLER_SEL)) backdropUnlock.add(root);
+      if (root.matches(BACKDROP_UNLOCK_SCROLLER_SEL) && !root.closest(BROWSER_HOLE_ACTIVE_SEL)) {
+        backdropUnlock.add(root);
+      }
       for (const el of root.querySelectorAll<HTMLElement>(BACKDROP_UNLOCK_SCROLLER_SEL)) {
-        if (!el.closest(OWNED)) backdropUnlock.add(el);
+        if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) backdropUnlock.add(el);
       }
 
-      if (root.matches(REGION_B_BODY_SEL)) regionBBodies.add(root);
+      if (root.matches(REGION_B_BODY_SEL) && !root.closest(BROWSER_HOLE_ACTIVE_SEL)) {
+        regionBBodies.add(root);
+      }
       for (const el of root.querySelectorAll<HTMLElement>(REGION_B_BODY_SEL)) {
-        if (!el.closest(OWNED)) regionBBodies.add(el);
+        if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) regionBBodies.add(el);
       }
 
-      if (root.matches(COMPOSER_OUTER_SEL)) composerOuters.add(root);
+      if (root.matches(COMPOSER_OUTER_SEL) && !root.closest(BROWSER_HOLE_ACTIVE_SEL)) {
+        composerOuters.add(root);
+      }
       for (const el of root.querySelectorAll<HTMLElement>(COMPOSER_OUTER_SEL)) {
-        if (!el.closest(OWNED)) composerOuters.add(el);
+        if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) composerOuters.add(el);
       }
     };
 
@@ -1404,13 +1451,19 @@ export class HostAdapter {
             }
           }
         } else if (rec.type === 'attributes' && rec.target instanceof HTMLElement) {
-          if (
-            rec.target.isConnected &&
-            !rec.target.closest(OWNED) &&
-            (rec.target.matches(CANVAS_BACKDROP_STATIC_SEL) ||
-              rec.target.matches(REGION_B_BODY_SEL))
-          ) {
-            inspectElement(rec.target);
+          if (rec.target.isConnected && !rec.target.closest(OWNED)) {
+            if (
+              rec.attributeName === 'data-has-browser-hole' ||
+              rec.attributeName === 'data-browser-hole'
+            ) {
+              inspectElement(rec.target);
+            } else if (
+              rec.target.matches(CANVAS_BACKDROP_STATIC_SEL) ||
+              rec.target.matches(BROWSER_HOLE_ANCESTOR_SIBLING_SEL) ||
+              rec.target.matches(REGION_B_BODY_SEL)
+            ) {
+              inspectElement(rec.target);
+            }
           }
         }
       }
@@ -1451,7 +1504,7 @@ export class HostAdapter {
       for (const root of roots) {
         const rootRect = safeRect(root);
         for (const el of root.querySelectorAll<HTMLElement>('div, span')) {
-          if (el.closest(OWNED)) continue;
+          if (el.closest(OWNED) || el.closest(BROWSER_HOLE_ACTIVE_SEL) !== null) continue;
           if (el.children.length > 0) continue;
           if (el.textContent && el.textContent.trim().length > 0) continue;
           if (el.closest(COMPOSER_OUTER_SEL) !== null) continue;
@@ -2135,6 +2188,54 @@ export class HostAdapter {
       accents: Array.from(accents),
       rowMasks: Array.from(rowMasks),
     };
+  }
+
+  /**
+   * Collects all active, visible native browser-hole elements (`[data-browser-hole]`
+   * excluding `"false"`) where Electron composites a native `WebContentsView` behind or
+   * over the renderer window.
+   */
+  collectBrowserHoleElements(): HTMLElement[] {
+    const candidates: HTMLElement[] = [];
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(BROWSER_HOLE_ACTIVE_SEL)) {
+        if (el.closest(OWNED)) continue;
+        if (!this.isVisibleInTree(el)) continue;
+        candidates.push(el);
+      }
+    } catch {
+      // Ignore query errors on detached documents.
+    }
+    if (candidates.length <= 1) return candidates;
+    return candidates.filter(
+      (el) => !candidates.some((other) => other !== el && other.contains(el))
+    );
+  }
+
+  /**
+   * Returns viewport bounding rectangles of all active visible browser-hole regions so
+   * Plane 0 (`#apogee-bg-stage`) can punch exact `evenodd` cutouts allowing native Electron
+   * `WebContentsView` pages to remain visible even when overlays drop them to `zOrder === 0`.
+   */
+  collectBrowserHoleRects(): BoxRect[] {
+    const rects: BoxRect[] = [];
+    for (const el of this.collectBrowserHoleElements()) {
+      const rect = safeRect(el);
+      if (rect && rect.width >= 8 && rect.height >= 8) {
+        rects.push(rect);
+      }
+    }
+    return rects;
+  }
+
+  /**
+   * Returns `true` whenever a native Electron browser hole is active in the document.
+   */
+  hasActiveBrowserHole(): boolean {
+    if (this.doc.body?.getAttribute('data-has-browser-hole') === 'true') {
+      return true;
+    }
+    return this.collectBrowserHoleElements().length > 0;
   }
 
   /**

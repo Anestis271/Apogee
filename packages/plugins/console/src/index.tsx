@@ -955,6 +955,11 @@ const consolePlugin: ApogeePlugin = {
         createEffect(() => {
           const isMounted = railPresence.mounted();
           railMounted = isMounted;
+          if (isMounted) {
+            hostEl?.setAttribute('data-browser-occluder', 'true');
+          } else {
+            hostEl?.removeAttribute('data-browser-occluder');
+          }
           // Track cfg changes so point-light updates immediately while rail is mounted (including exit)
           void cfg();
           if (isMounted && railEl) {
@@ -1801,6 +1806,7 @@ const consolePlugin: ApogeePlugin = {
         stopDiagPoll();
         detachRailGlass();
         detachTriggerObservers();
+        hostEl?.removeAttribute('data-browser-occluder');
         embeddedBtn.remove();
         triggerStyleEl.remove();
         hostEl = null;

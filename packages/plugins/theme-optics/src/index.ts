@@ -1,5 +1,6 @@
 import type {
   ApogeePlugin,
+  BoxRect,
   ComposerParts,
   HostSlotId,
   PluginContext,
@@ -416,6 +417,138 @@ function isOwnedOnlyChildListMutation(rec: MutationRecord): boolean {
 }
 
 const AGY_NATIVE_CIRCULAR_SQUIRCLE = 2.0;
+const MIN_BROWSER_HOLE_CUTOUT_PX = 4;
+
+interface ClampedCutoutRect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function roundCutoutPx(n: number): number {
+  return Number(n.toFixed(2));
+}
+
+/**
+ * Computes a CSS `clip-path: path(evenodd, ...)` string for Plane 0 (`#apogee-bg-stage`) that
+ * covers `[0, vw] × [0, vh]` while punching out the exact union of all active browser-hole
+ * rectangles. Uses an exact Y-sweep horizontal-strip decomposition so duplicate, nested, or
+ * partially overlapping rectangles NEVER invert `evenodd` fill parity.
+ *
+ * Returns `''` when the viewport is invalid or no non-degenerate (`>= 4×4`) clamped hole exists.
+ */
+export function buildBrowserHoleCutoutClipPath(
+  viewportWidth: number,
+  viewportHeight: number,
+  holes: readonly BoxRect[]
+): string {
+  if (
+    !Number.isFinite(viewportWidth) ||
+    !Number.isFinite(viewportHeight) ||
+    viewportWidth <= 0 ||
+    viewportHeight <= 0 ||
+    holes.length === 0
+  ) {
+    return '';
+  }
+
+  const vw = roundCutoutPx(viewportWidth);
+  const vh = roundCutoutPx(viewportHeight);
+  const clamped: ClampedCutoutRect[] = [];
+
+  for (let i = 0; i < holes.length; i += 1) {
+    const h = holes[i];
+    if (
+      !h ||
+      !Number.isFinite(h.left) ||
+      !Number.isFinite(h.top) ||
+      !Number.isFinite(h.width) ||
+      !Number.isFinite(h.height) ||
+      h.width <= 0 ||
+      h.height <= 0
+    ) {
+      continue;
+    }
+    const right = h.left + h.width;
+    const bottom = h.top + h.height;
+    if (!Number.isFinite(right) || !Number.isFinite(bottom)) continue;
+
+    const x1 = roundCutoutPx(Math.max(0, Math.min(vw, h.left)));
+    const y1 = roundCutoutPx(Math.max(0, Math.min(vh, h.top)));
+    const x2 = roundCutoutPx(Math.max(0, Math.min(vw, right)));
+    const y2 = roundCutoutPx(Math.max(0, Math.min(vh, bottom)));
+    if (x2 - x1 < MIN_BROWSER_HOLE_CUTOUT_PX || y2 - y1 < MIN_BROWSER_HOLE_CUTOUT_PX) continue;
+    clamped.push({ x1, y1, x2, y2 });
+  }
+
+  if (clamped.length === 0) return '';
+
+  if (clamped.length === 1) {
+    const r = clamped[0];
+    return `path(evenodd, "M 0 0 H ${vw} V ${vh} H 0 Z M ${r.x1} ${r.y1} H ${r.x2} V ${r.y2} H ${r.x1} Z")`;
+  }
+
+  const ySet = new Set<number>();
+  for (const r of clamped) {
+    ySet.add(r.y1);
+    ySet.add(r.y2);
+  }
+  const ys = Array.from(ySet).sort((a, b) => a - b);
+
+  const strips: ClampedCutoutRect[] = [];
+  let prevBand: ClampedCutoutRect[] = [];
+
+  for (let i = 0; i < ys.length - 1; i += 1) {
+    const by1 = ys[i];
+    const by2 = ys[i + 1];
+    if (by2 <= by1) continue;
+
+    const xIntervals: Array<[number, number]> = [];
+    for (const r of clamped) {
+      if (r.y1 <= by1 && r.y2 >= by2) {
+        xIntervals.push([r.x1, r.x2]);
+      }
+    }
+    if (xIntervals.length === 0) {
+      prevBand = [];
+      continue;
+    }
+
+    xIntervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const mergedX: Array<[number, number]> = [];
+    for (const [ix1, ix2] of xIntervals) {
+      const last = mergedX[mergedX.length - 1];
+      if (last && ix1 <= last[1]) {
+        if (ix2 > last[1]) last[1] = ix2;
+      } else {
+        mergedX.push([ix1, ix2]);
+      }
+    }
+
+    const nextBand: ClampedCutoutRect[] = [];
+    for (const [mx1, mx2] of mergedX) {
+      const match = prevBand.find((p) => p.x1 === mx1 && p.x2 === mx2 && p.y2 === by1);
+      if (match) {
+        match.y2 = by2;
+        nextBand.push(match);
+      } else {
+        const rect: ClampedCutoutRect = { x1: mx1, y1: by1, x2: mx2, y2: by2 };
+        strips.push(rect);
+        nextBand.push(rect);
+      }
+    }
+    prevBand = nextBand;
+  }
+
+  if (strips.length === 0) return '';
+
+  const parts: string[] = [`M 0 0 H ${vw} V ${vh} H 0 Z`];
+  for (const r of strips) {
+    parts.push(`M ${r.x1} ${r.y1} H ${r.x2} V ${r.y2} H ${r.x1} Z`);
+  }
+  return `path(evenodd, "${parts.join(' ')}")`;
+}
 
 /**
  * Tier-0 Core Theme, Soft Glass Four-Plane Engine & VF Typography Plugin (Schema v3).
@@ -482,10 +615,16 @@ const themeOpticsPlugin: ApogeePlugin = {
     let auxSplitResizeAc: AbortController | null = null;
     let observedComposerResizeEls: HTMLElement[] = [];
     let composerResizeAc: AbortController | null = null;
+    let observedBrowserHoleResizeEls: HTMLElement[] = [];
+    let browserHoleResizeAc: AbortController | null = null;
+    let lastBrowserHoleStageEl: HTMLElement | null = null;
+    let lastBrowserHoleClipPath: string | null = null;
+    let browserHoleActive = false;
 
     let primarySyncQueued = false;
     let regionAGeomSyncQueued = false;
     let auxPosSyncQueued = false;
+    let browserHoleSyncQueued = false;
     let portalSyncQueued = false;
     let subPanelSyncQueued = false;
     let subPanelResizeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -585,6 +724,136 @@ const themeOpticsPlugin: ApogeePlugin = {
       portalObserverAc?.abort();
       portalObserverAc = null;
       observedPortalRoots = [];
+    };
+
+    const detachBrowserHoleResizeObservers = () => {
+      browserHoleResizeAc?.abort();
+      browserHoleResizeAc = null;
+      observedBrowserHoleResizeEls = [];
+    };
+
+    const clearBrowserHoleCutout = () => {
+      detachBrowserHoleResizeObservers();
+      const hadManagedCutout =
+        browserHoleActive || lastBrowserHoleStageEl !== null || lastBrowserHoleClipPath !== null;
+      browserHoleActive = false;
+      if (ctx.surfaceRole !== 'primary') {
+        lastBrowserHoleStageEl = null;
+        lastBrowserHoleClipPath = null;
+        return;
+      }
+      if (html.hasAttribute('data-apogee-browser-hole-active')) {
+        html.removeAttribute('data-apogee-browser-hole-active');
+      }
+      if (hadManagedCutout) {
+        const stageEl = doc.getElementById(STAGE_ID) ?? lastBrowserHoleStageEl;
+        if (stageEl) {
+          stageEl.style.removeProperty('clip-path');
+        }
+      }
+      lastBrowserHoleStageEl = null;
+      lastBrowserHoleClipPath = null;
+    };
+
+    const applyBrowserHoleCutout = (
+      hasHole: boolean,
+      holeEls: readonly HTMLElement[],
+      holeRects: readonly BoxRect[]
+    ) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
+        clearBrowserHoleCutout();
+        return;
+      }
+
+      const active = hasHole || holeRects.length > 0;
+      browserHoleActive = active;
+
+      if (active) {
+        if (html.getAttribute('data-apogee-browser-hole-active') !== '1') {
+          html.setAttribute('data-apogee-browser-hole-active', '1');
+        }
+      } else if (html.hasAttribute('data-apogee-browser-hole-active')) {
+        html.removeAttribute('data-apogee-browser-hole-active');
+      }
+
+      const stageEl = doc.getElementById(STAGE_ID);
+      if (stageEl) {
+        const vw = Math.max(doc.defaultView?.innerWidth || 0, html.clientWidth || 0);
+        const vh = Math.max(doc.defaultView?.innerHeight || 0, html.clientHeight || 0);
+        const nextClip = active ? buildBrowserHoleCutoutClipPath(vw, vh, holeRects) : '';
+        if (stageEl !== lastBrowserHoleStageEl || nextClip !== lastBrowserHoleClipPath) {
+          if (nextClip) {
+            stageEl.style.clipPath = nextClip;
+          } else {
+            stageEl.style.removeProperty('clip-path');
+          }
+          lastBrowserHoleStageEl = stageEl;
+          lastBrowserHoleClipPath = nextClip;
+        }
+      } else if (!active) {
+        lastBrowserHoleStageEl = null;
+        lastBrowserHoleClipPath = null;
+      }
+
+      const connectedHoleEls = active
+        ? holeEls.filter((el): el is HTMLElement => el.isConnected)
+        : [];
+      if (!sameElementList(observedBrowserHoleResizeEls, connectedHoleEls)) {
+        detachBrowserHoleResizeObservers();
+        if (connectedHoleEls.length > 0 && !signal.aborted) {
+          const ac = new AbortController();
+          browserHoleResizeAc = ac;
+          observedBrowserHoleResizeEls = [...connectedHoleEls];
+          for (const el of connectedHoleEls) {
+            ctx.domHub.observeResize(
+              el,
+              () => {
+                if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+                scheduleBrowserHoleCutoutSync();
+              },
+              ac.signal
+            );
+          }
+        }
+      }
+    };
+
+    const scheduleBrowserHoleCutoutSync = () => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) return;
+      if (browserHoleSyncQueued) return;
+      browserHoleSyncQueued = true;
+
+      ctx.domHub.scheduleRead(() => {
+        browserHoleSyncQueued = false;
+        if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+        const hasHole = ctx.host.hasActiveBrowserHole();
+        const holeEls = ctx.host.collectBrowserHoleElements();
+        const holeRects = ctx.host.collectBrowserHoleRects();
+        ctx.domHub.scheduleWrite(() => {
+          if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+          applyBrowserHoleCutout(hasHole, holeEls, holeRects);
+        });
+      });
+    };
+
+    const syncBrowserHoleActiveAttrImmediate = () => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) return;
+      const active = ctx.host.hasActiveBrowserHole();
+      browserHoleActive = active;
+      if (active) {
+        if (html.getAttribute('data-apogee-browser-hole-active') !== '1') {
+          html.setAttribute('data-apogee-browser-hole-active', '1');
+        }
+      } else {
+        if (html.hasAttribute('data-apogee-browser-hole-active')) {
+          html.removeAttribute('data-apogee-browser-hole-active');
+        }
+        const stageEl = doc.getElementById(STAGE_ID) ?? lastBrowserHoleStageEl;
+        if (stageEl) {
+          stageEl.style.removeProperty('clip-path');
+        }
+        lastBrowserHoleClipPath = '';
+      }
     };
 
     const applyImmediateFastTargets = (records: readonly MutationRecord[]) => {
@@ -1337,6 +1606,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       detachAuxSplitResizeObservers();
       detachComposerResizeObservers();
       detachPortalObservers();
+      clearBrowserHoleCutout();
       clearComposerAdaptation();
       detachAllPopupFadeHosts();
       detachAllPlane2Surfaces();
@@ -1371,9 +1641,16 @@ const themeOpticsPlugin: ApogeePlugin = {
         regionAGeomSyncQueued = false;
         if (signal.aborted || !latestCfg.wallpaper.enabled) return;
         const regionAFrame = ctx.host.measureRegionAFrame();
+        const syncHole = browserHoleActive;
+        const hasHole = syncHole ? ctx.host.hasActiveBrowserHole() : false;
+        const holeEls = syncHole ? ctx.host.collectBrowserHoleElements() : [];
+        const holeRects = syncHole ? ctx.host.collectBrowserHoleRects() : [];
         ctx.domHub.scheduleWrite(() => {
           if (signal.aborted || !latestCfg.wallpaper.enabled) return;
           syncRegionAGlass(regionAFrame);
+          if (syncHole) {
+            applyBrowserHoleCutout(hasHole, holeEls, holeRects);
+          }
           softGlassEngine?.notifySurfacePositionChanged();
         });
       });
@@ -1438,6 +1715,9 @@ const themeOpticsPlugin: ApogeePlugin = {
               auxPosSyncQueued = false;
               if (signal.aborted || !latestCfg.wallpaper.enabled) return;
               softGlassEngine?.notifySurfacePositionChanged();
+              if (browserHoleActive) {
+                scheduleBrowserHoleCutoutSync();
+              }
             });
           };
           for (const el of auxCandidates) {
@@ -1558,6 +1838,8 @@ const themeOpticsPlugin: ApogeePlugin = {
             attributes: true,
             attributeFilter: [
               'data-sidebar-closed',
+              'data-has-browser-hole',
+              'data-browser-hole',
               'data-layout',
               'data-cards-overlay',
               'data-starting-style',
@@ -1578,6 +1860,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             if (signal.aborted || !latestCfg.wallpaper.enabled) return;
             const relevantRecords: MutationRecord[] = [];
             let hasChildList = false;
+            let hasBrowserHoleAttr = false;
             for (const rec of records) {
               if (rec.target instanceof HTMLElement && rec.target.closest('[data-apogee-owned="1"]')) {
                 continue;
@@ -1586,13 +1869,25 @@ const themeOpticsPlugin: ApogeePlugin = {
               if (ctx.host.isStreamingTextMutationTarget(rec.target)) continue;
               relevantRecords.push(rec);
               if (rec.type === 'childList') hasChildList = true;
+              if (
+                rec.type === 'attributes' &&
+                (rec.attributeName === 'data-has-browser-hole' ||
+                  rec.attributeName === 'data-browser-hole')
+              ) {
+                hasBrowserHoleAttr = true;
+              }
             }
             if (relevantRecords.length === 0) return;
             if (hasChildList) ctx.host.invalidateCache();
             // Zero-reflow synchronous microtask pre-stamp BEFORE Chromium First Paint:
             // prevents 1-2 frame opaque black flashes & 150ms `transition-colors` black fades
-            // on newly mounted conversation views, Forked banners, sidecar slots, and composers.
+            // on newly mounted conversation views, Forked banners, sidecar slots, browser panes,
+            // and composers.
             applyImmediateFastTargets(relevantRecords);
+            if (hasBrowserHoleAttr) {
+              syncBrowserHoleActiveAttrImmediate();
+              scheduleBrowserHoleCutoutSync();
+            }
             if (ctx.host.hasPopupMutation(relevantRecords)) {
               syncPopupsNow();
             }
@@ -1664,6 +1959,9 @@ const themeOpticsPlugin: ApogeePlugin = {
         const softGlassTargets = ctx.host.collectSoftGlassTargets();
         const popupFadeHosts = ctx.host.collectPopupFadeHosts();
         const occluders = ctx.host.collectNonGlassModalOccluders();
+        const hasBrowserHole = ctx.host.hasActiveBrowserHole();
+        const browserHoleEls = ctx.host.collectBrowserHoleElements();
+        const browserHoleRects = ctx.host.collectBrowserHoleRects();
 
         bindRegionAResizeObservers();
         bindLayoutObservers();
@@ -1681,6 +1979,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           syncAttrSet(stampedBackdropUnlock, unlockScrollers, 'data-apogee-backdrop-unlock', true);
           syncAttrSet(stampedSidebarAccents, sidebarTargets.accents, 'data-apogee-sidebar-accent', true);
           syncAttrSet(stampedRowMaskClear, sidebarTargets.rowMasks, 'data-apogee-row-mask-clear', true);
+          applyBrowserHoleCutout(hasBrowserHole, browserHoleEls, browserHoleRects);
           applyComposerAdaptation(composerPartsList);
           syncRegionAGlass(regionAFrame);
           reconcilePlane2SoftGlass(softGlassTargets);
@@ -1786,6 +2085,9 @@ const themeOpticsPlugin: ApogeePlugin = {
       root.removeAttribute('data-apogee-motion');
       root.removeAttribute('data-apogee-stage-active');
       root.removeAttribute('data-apogee-stage-passthrough');
+      if (ctx.surfaceRole === 'primary') {
+        root.removeAttribute('data-apogee-browser-hole-active');
+      }
       for (const prop of ADAPTIVE_CSS_PROPS) {
         root.style.removeProperty(prop);
       }
@@ -1881,11 +2183,14 @@ const themeOpticsPlugin: ApogeePlugin = {
           );
           if (!hasStageMount && records.every(isOwnedOnlyChildListMutation)) return;
           bindPortalObservers();
-          if (hasStageMount && regionAEl) {
-            ctx.domHub.scheduleWrite(() => {
-              if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-              ensureRegionAElement();
-            });
+          if (hasStageMount) {
+            if (regionAEl) {
+              ctx.domHub.scheduleWrite(() => {
+                if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+                ensureRegionAElement();
+              });
+            }
+            scheduleBrowserHoleCutoutSync();
           }
           if (ctx.host.hasPopupMutation(records)) {
             syncPopupsNow();
@@ -1919,10 +2224,23 @@ const themeOpticsPlugin: ApogeePlugin = {
     if (doc.body) {
       ctx.domHub.observeMutations(
         doc.body,
-        { attributes: true, attributeFilter: ['class'] },
+        { attributes: true, attributeFilter: ['class', 'data-has-browser-hole'] },
         (records) => {
-          if (records.some((r) => r.type === 'attributes' && r.attributeName === 'class')) {
+          let classChanged = false;
+          let browserHoleChanged = false;
+          for (const r of records) {
+            if (r.type !== 'attributes') continue;
+            if (r.attributeName === 'class') classChanged = true;
+            if (r.attributeName === 'data-has-browser-hole') browserHoleChanged = true;
+          }
+          if (classChanged) {
             applyVisualTargets(latestCfg, latestActivity);
+          }
+          if (browserHoleChanged && ctx.surfaceRole === 'primary' && latestCfg.wallpaper.enabled) {
+            applyImmediateFastTargets(records);
+            syncBrowserHoleActiveAttrImmediate();
+            scheduleBrowserHoleCutoutSync();
+            schedulePrimarySync();
           }
         },
         signal
