@@ -37,6 +37,32 @@ import {
   type SoftGlassTargetDescriptor,
   type SoftGlassTargetRole,
 } from './host-adapter';
+import {
+  DEFAULT_SUPPORTED_HOST_LOCALES,
+  HOST_LOCALE_API,
+  discoverOfficialHostI18n,
+  filterSupportedLocales,
+  formatChromeI18nMessage,
+  isRtlLocale,
+  isValidLocaleTag,
+  normalizeHostLocale,
+  readOriginalHostI18nSnapshot,
+  resolveApogeeUiLocale,
+  resolveEffectiveLocale,
+  resolveHostI18nCatalogUrl,
+  type ApogeeUiLocale,
+  type BridgeableControllerProp,
+  type ChromeI18nFormatOptions,
+  type ChromeI18nMessageEntry,
+  type ChromeI18nPlaceholder,
+  type HostI18nMode,
+  type HostI18nSnapshot,
+  type HostLocaleApi,
+  type HostLocaleState,
+  type OfficialHostI18nController,
+  type OfficialHostI18nDiscovery,
+  type OriginalHostI18nCapture,
+} from './host-locale';
 import { GatewayModuleLoader } from './module-loader';
 import { PerfGovernor, matchesHostWindowTitle } from './perf-governor';
 import { PluginRegistry, type ApogeePlugin, type PluginContext } from './plugin-registry';
@@ -44,17 +70,29 @@ import { RpcClient, type GatewayConfig } from './rpc-client';
 
 export type {
   ApogeePlugin,
+  ApogeeUiLocale,
   BoxRect,
+  BridgeableControllerProp,
+  ChromeI18nFormatOptions,
+  ChromeI18nMessageEntry,
+  ChromeI18nPlaceholder,
   ComposerParts,
   FontManifestItem,
   GatewayConfig,
   HostDiagnostics,
   HostGeometryTokens,
+  HostI18nMode,
+  HostI18nSnapshot,
+  HostLocaleApi,
+  HostLocaleState,
   HostRoleQuery,
   HostSlotId,
   ImmediateStageFastTargets,
   LoadedFontRecord,
   LocalFontLoaderOptions,
+  OfficialHostI18nController,
+  OfficialHostI18nDiscovery,
+  OriginalHostI18nCapture,
   PluginContext,
   PopupFadeHostDescriptor,
   PopupFadeHostMode,
@@ -69,15 +107,27 @@ export type {
   SoftGlassTargetRole,
 };
 export {
+  DEFAULT_SUPPORTED_HOST_LOCALES,
   DomEventHub,
   GatewayModuleLoader,
+  HOST_LOCALE_API,
   HostAdapter,
   LocalFontLoader,
   PerfGovernor,
   PluginRegistry,
   RpcClient,
+  discoverOfficialHostI18n,
+  filterSupportedLocales,
+  formatChromeI18nMessage,
   isMacPlatform,
+  isRtlLocale,
+  isValidLocaleTag,
   matchesHostWindowTitle,
+  normalizeHostLocale,
+  readOriginalHostI18nSnapshot,
+  resolveApogeeUiLocale,
+  resolveEffectiveLocale,
+  resolveHostI18nCatalogUrl,
 };
 
 const DEFAULT_WALLPAPER_STATUS: WallpaperStatus = {
@@ -129,11 +179,115 @@ export function bootApogee(gateway: GatewayConfig): void {
   let adaptivePalette: AdaptivePalette | null = null;
   let telemetry: TelemetrySnapshot | null = null;
   let tornDown = false;
+  const kernelAc = new AbortController();
   const stateListeners = new Set<() => void>();
+
+  let officialUnsub: (() => void) | null = null;
+  let officialCapture: OriginalHostI18nCapture | null = null;
+  let reportedHostLocale: Partial<HostLocaleState> | null = null;
+  let hostLocaleState: HostLocaleState = {
+    effectiveLocale: 'en',
+    uiLocale: 'en',
+    officialEnabled: false,
+    mode: 'off',
+    supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+  };
 
   const notifyState = () => {
     for (const fn of stateListeners) fn();
   };
+
+  const recomputeHostLocale = (shouldNotify = true) => {
+    if (surfaceRole === 'primary' && !officialCapture) {
+      const discovery = discoverOfficialHostI18n(document);
+      if (discovery) {
+        officialCapture = discovery.capture;
+        try {
+          officialUnsub = discovery.capture.origSubscribe(() => {
+            if (!tornDown) recomputeHostLocale(true);
+          });
+        } catch {
+          officialUnsub = null;
+        }
+      }
+    }
+
+    const supported = officialCapture?.supportedLocales ?? DEFAULT_SUPPORTED_HOST_LOCALES;
+    const origSnap = officialCapture ? readOriginalHostI18nSnapshot(officialCapture) : null;
+    const officialEnabled = Boolean(origSnap?.enabled);
+    let effectiveLocale: string;
+    let mode: HostI18nMode;
+
+    if (surfaceRole === 'primary' && officialEnabled) {
+      effectiveLocale = origSnap?.locale ?? 'en';
+      mode = 'official-native';
+    } else if (
+      reportedHostLocale &&
+      reportedHostLocale.mode &&
+      reportedHostLocale.mode !== 'off' &&
+      currentConfig?.i18n.enabled
+    ) {
+      effectiveLocale =
+        reportedHostLocale.effectiveLocale ??
+        resolveEffectiveLocale(currentConfig.i18n.locale, supported);
+      mode = reportedHostLocale.mode;
+    } else if (currentConfig?.i18n.enabled) {
+      effectiveLocale = resolveEffectiveLocale(currentConfig.i18n.locale, supported);
+      mode = 'off';
+    } else {
+      const docLang = normalizeHostLocale(document.documentElement?.lang, supported);
+      effectiveLocale = docLang ?? 'en';
+      mode = 'off';
+    }
+
+    const uiLocale = resolveApogeeUiLocale(effectiveLocale);
+    const changed =
+      hostLocaleState.effectiveLocale !== effectiveLocale ||
+      hostLocaleState.uiLocale !== uiLocale ||
+      hostLocaleState.officialEnabled !== officialEnabled ||
+      hostLocaleState.mode !== mode ||
+      hostLocaleState.supportedLocales.length !== supported.length;
+
+    if (changed) {
+      hostLocaleState = {
+        effectiveLocale,
+        uiLocale,
+        officialEnabled,
+        mode,
+        supportedLocales: supported,
+      };
+      if (shouldNotify) notifyState();
+    }
+  };
+
+  if (surfaceRole === 'primary') {
+    recomputeHostLocale(false);
+    domHub.observeMutations(
+      document.documentElement,
+      { attributes: true, attributeFilter: ['lang'] },
+      () => {
+        if (!tornDown) recomputeHostLocale(true);
+      },
+      kernelAc.signal
+    );
+    const appRoot = host.getAppRoot();
+    if (!officialCapture && appRoot) {
+      const rootDiscoverAc = new AbortController();
+      kernelAc.signal.addEventListener('abort', () => rootDiscoverAc.abort(), { once: true });
+      domHub.observeMutations(
+        appRoot,
+        { childList: true, subtree: false },
+        () => {
+          if (tornDown) return;
+          recomputeHostLocale(true);
+          if (officialCapture) {
+            rootDiscoverAc.abort();
+          }
+        },
+        rootDiscoverAc.signal
+      );
+    }
+  }
 
   const ctx: PluginContext = {
     host,
@@ -142,6 +296,7 @@ export function bootApogee(gateway: GatewayConfig): void {
     perf,
     rpc,
     surfaceRole,
+    locale: HOST_LOCALE_API,
     getConfig: () => {
       if (!currentConfig) throw new Error('Apogee config not yet hydrated');
       return currentConfig;
@@ -153,6 +308,15 @@ export function bootApogee(gateway: GatewayConfig): void {
     getWallpaperStatus: () => wallpaperStatus,
     getAdaptivePalette: () => adaptivePalette,
     getTelemetry: () => telemetry,
+    getHostLocale: () => hostLocaleState,
+    reportHostLocale: (patch: Partial<HostLocaleState>) => {
+      if (patch.mode === 'off') {
+        reportedHostLocale = null;
+      } else {
+        reportedHostLocale = { ...(reportedHostLocale ?? {}), ...patch };
+      }
+      recomputeHostLocale(true);
+    },
     getActivePlugins: () => registry.activeIds(),
     getDiagnostics: () => host.inspectDiagnostics(surfaceRole),
     onStateChange: (fn, signal) => {
@@ -177,6 +341,15 @@ export function bootApogee(gateway: GatewayConfig): void {
   const teardown = () => {
     if (tornDown) return;
     tornDown = true;
+    kernelAc.abort();
+    try {
+      officialUnsub?.();
+    } catch {
+      // Ignore unsubscribe failure on teardown.
+    }
+    officialUnsub = null;
+    officialCapture = null;
+    reportedHostLocale = null;
     registry.disposeAll();
     fontLoader.dispose();
     perf.dispose();
@@ -204,15 +377,23 @@ export function bootApogee(gateway: GatewayConfig): void {
         currentConfig = msg.config;
         capabilities = msg.capabilities;
         wallpaperStatus = msg.wallpaper;
+        recomputeHostLocale(false);
         void registry
           .reconcile(resolveEnabledPlugins(msg.config, surfaceRole), msg.config)
-          .then(notifyState);
+          .then(() => {
+            recomputeHostLocale(false);
+            notifyState();
+          });
         break;
       case 'config_updated':
         currentConfig = msg.config;
+        recomputeHostLocale(false);
         void registry
           .reconcile(resolveEnabledPlugins(msg.config, surfaceRole), msg.config)
-          .then(notifyState);
+          .then(() => {
+            recomputeHostLocale(false);
+            notifyState();
+          });
         break;
       case 'wallpaper_state':
         wallpaperStatus = msg.status;

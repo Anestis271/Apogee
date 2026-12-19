@@ -2154,19 +2154,39 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     // Observe shell layout changes to re-stamp slots and refresh Soft Glass topology.
-    const shell = ctx.host.getSlot('shell');
-    if (shell) {
+    // Rebindable so React locale remounts (`<Fragment key={locale}>`) never leave an orphaned observer.
+    let observedShellEl: HTMLElement | null = null;
+    let shellObserverAc: AbortController | null = null;
+    let localeRemountTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const detachShellObserver = () => {
+      shellObserverAc?.abort();
+      shellObserverAc = null;
+      observedShellEl = null;
+    };
+
+    const bindShellObserver = () => {
+      if (signal.aborted) return;
+      const nextShell = ctx.host.getSlot('shell');
+      if (nextShell && nextShell === observedShellEl && nextShell.isConnected) return;
+      detachShellObserver();
+      if (!nextShell) return;
+      const ac = new AbortController();
+      shellObserverAc = ac;
+      observedShellEl = nextShell;
       ctx.domHub.observeMutations(
-        shell,
+        nextShell,
         { childList: true, subtree: false },
         (records) => {
           if (records.every(isOwnedOnlyChildListMutation)) return;
           ctx.host.invalidateCache();
           applyVisualTargets(latestCfg, latestActivity);
         },
-        signal
+        ac.signal
       );
-    }
+    };
+
+    bindShellObserver();
 
     // Observe document.body childList to keep Plane 1 right after #apogee-bg-stage and
     // immediately bind scoped portal observers when Base UI / Radix portals mount.
@@ -2202,20 +2222,55 @@ const themeOpticsPlugin: ApogeePlugin = {
       );
     }
 
-    // Observe host theme class/attribute changes on <html> and <body> for instant dark/light flip.
+    // Observe host theme class/attribute and locale (`lang`) changes on <html> and <body>.
     // Filter explicitly against merged DomEventHub MutationObserver records so Apogee's own
     // `data-apogee-palette`/`data-apogee-scheme` or `body` childList mutations never re-trigger loops.
+    const handleHostLocaleRemount = () => {
+      if (signal.aborted) return;
+      const rebindAll = () => {
+        if (signal.aborted) return;
+        ctx.host.invalidateCache();
+        bindShellObserver();
+        if (ctx.surfaceRole === 'primary') {
+          bindLayoutObservers();
+          bindPortalObservers();
+        }
+        applyVisualTargets(latestCfg, latestActivity);
+        if (ctx.surfaceRole === 'primary' && latestCfg.wallpaper.enabled) {
+          schedulePrimarySync();
+        }
+      };
+
+      rebindAll();
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => rebindAll());
+      }
+      if (localeRemountTimer !== null) {
+        clearTimeout(localeRemountTimer);
+      }
+      localeRemountTimer = setTimeout(() => {
+        localeRemountTimer = null;
+        rebindAll();
+      }, 80);
+    };
+
     ctx.domHub.observeMutations(
       html,
-      { attributes: true, attributeFilter: ['class', 'data-theme'] },
+      { attributes: true, attributeFilter: ['class', 'data-theme', 'lang'] },
       (records) => {
-        if (
-          records.some(
-            (r) =>
-              r.type === 'attributes' &&
-              (r.attributeName === 'class' || r.attributeName === 'data-theme')
-          )
-        ) {
+        let themeChanged = false;
+        let langChanged = false;
+        for (const r of records) {
+          if (r.type !== 'attributes') continue;
+          if (r.attributeName === 'class' || r.attributeName === 'data-theme') {
+            themeChanged = true;
+          } else if (r.attributeName === 'lang') {
+            langChanged = true;
+          }
+        }
+        if (langChanged) {
+          handleHostLocaleRemount();
+        } else if (themeChanged) {
           applyVisualTargets(latestCfg, latestActivity);
         }
       },
@@ -2340,6 +2395,11 @@ const themeOpticsPlugin: ApogeePlugin = {
           clearTimeout(subPanelResizeTimer);
           subPanelResizeTimer = null;
         }
+        if (localeRemountTimer !== null) {
+          clearTimeout(localeRemountTimer);
+          localeRemountTimer = null;
+        }
+        detachShellObserver();
         detachLayoutObservers();
         teardownSoftGlassPipeline();
         clearRootTokens(doc);

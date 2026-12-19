@@ -3,10 +3,13 @@ import path from 'node:path';
 import { transform as lightningTransform } from 'lightningcss';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_SUPPORTED_HOST_LOCALES,
   DomEventHub,
+  HOST_LOCALE_API,
   HostAdapter,
   LocalFontLoader,
   PerfGovernor,
+  type HostLocaleState,
   type PluginContext,
   type RpcClient,
 } from '@apogee/kernel';
@@ -21,6 +24,7 @@ import {
   type AuroraStageMoodPreset,
 } from '@apogee/soft-glass';
 import consolePlugin, { inferMediaSourceKind, normalizeMediaPathInput } from '../index';
+import { formatHostI18nDiagnostic, formatLocaleNativeName, getConsoleMessages } from '../i18n';
 
 const TRIGGER_STYLE_ID = 'apogee-console-trigger-css';
 const CONSOLE_HOST_ID = 'apogee-console-host';
@@ -92,8 +96,12 @@ function makeDefaultConfig(): ApogeeConfig {
   };
 }
 
-function createHarness(initialConfig = makeDefaultConfig()) {
+function createHarness(
+  initialConfig = makeDefaultConfig(),
+  initialHostLocale?: HostLocaleState
+) {
   let config = initialConfig;
+  let hostLocaleState: HostLocaleState | undefined = initialHostLocale;
   let adaptivePalette: AdaptivePalette | null = null;
   let wallpaperStatus: WallpaperStatus = {
     workerRunning: false,
@@ -123,12 +131,14 @@ function createHarness(initialConfig = makeDefaultConfig()) {
     perf,
     rpc,
     surfaceRole: 'primary',
+    locale: HOST_LOCALE_API,
     getConfig: () => config,
     patchConfig,
     getCapabilities: () => null,
     getWallpaperStatus: () => wallpaperStatus,
     getAdaptivePalette: () => adaptivePalette,
     getTelemetry: () => null,
+    ...(initialHostLocale ? { getHostLocale: () => hostLocaleState! } : {}),
     getActivePlugins: () => ['console'],
     getDiagnostics: () => host.inspectDiagnostics('primary'),
     onStateChange: (fn, signal) => {
@@ -144,6 +154,9 @@ function createHarness(initialConfig = makeDefaultConfig()) {
     patchConfig,
     setConfig(next: ApogeeConfig) {
       config = next;
+    },
+    setHostLocale(next: HostLocaleState) {
+      hostLocaleState = next;
     },
     setAdaptivePalette(next: AdaptivePalette | null) {
       adaptivePalette = next;
@@ -2124,5 +2137,364 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     ac.abort();
     expect(host.hasAttribute('data-browser-occluder')).toBe(false);
     expect(document.getElementById(CONSOLE_HOST_ID)).toBeNull();
+  });
+
+  it('localizes Console tabs, labels, sections, and aria-labels across zh-CN, zh-TW, and en, falling back cleanly to en for unsupported plugin locales (ja, fr, de)', () => {
+    // Direct helper verification
+    expect(formatLocaleNativeName('auto', 'en')).toBe('System Default');
+    expect(formatLocaleNativeName('auto', 'zh-CN')).toBe('跟随系统');
+    expect(formatLocaleNativeName('auto', 'zh-TW')).toBe('跟隨系統');
+    expect(formatLocaleNativeName('zh-CN', 'en')).toBe('简体中文');
+    expect(formatLocaleNativeName('zh-TW', 'en')).toBe('繁體中文');
+    expect(formatLocaleNativeName('ja', 'zh-CN')).toBe('日本語');
+    expect(formatHostI18nDiagnostic('official-bridge', 'zh-CN', 'zh-CN')).toBe('official-bridge · zh-CN');
+    expect(formatHostI18nDiagnostic('official-native', 'ja', 'en')).toBe('official-native · ja');
+    expect(formatHostI18nDiagnostic('off', 'en', 'en')).toBe('off');
+    expect(formatHostI18nDiagnostic('off', 'zh-CN', 'zh-CN')).toBe('关闭');
+    expect(formatHostI18nDiagnostic('off', 'zh-TW', 'zh-TW')).toBe('關閉');
+
+    const toolbar = document.createElement('div');
+    toolbar.setAttribute('data-testid', 'pane-titlebar-toolbar');
+    const moreBtn = document.createElement('button');
+    moreBtn.setAttribute('data-testid', 'titlebar-more-actions');
+    moreBtn.textContent = '⋮';
+    toolbar.appendChild(moreBtn);
+    document.body.appendChild(toolbar);
+
+    const cfg = makeDefaultConfig();
+    cfg.theme.motion = 'off';
+    cfg.i18n = { enabled: true, locale: 'zh-CN', localizeSwarm: true };
+
+    const h = createHarness(cfg, {
+      effectiveLocale: 'zh-CN',
+      uiLocale: 'zh-CN',
+      officialEnabled: false,
+      mode: 'official-bridge',
+      supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+    });
+    harnesses.push(h);
+    const ac = new AbortController();
+    controllers.push(ac);
+
+    consolePlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    const triggerBtn = toolbar.querySelector<HTMLButtonElement>('[data-apogee-trigger="1"]')!;
+    expect(triggerBtn.getAttribute('aria-label')).toBe(getConsoleMessages('zh-CN').triggerAria);
+    expect(triggerBtn.title).toBe(getConsoleMessages('zh-CN').triggerTitle);
+
+    // Open Console -> verify zh-CN tabs, brand, sections, and dialog aria-label
+    triggerBtn.click();
+    raf!.flushAll();
+
+    const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+    const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
+    const getTabLabels = () =>
+      Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]')).map((t) =>
+        t.textContent?.trim()
+      );
+
+    expect(rail.getAttribute('aria-label')).toBe('Apogee 控制台');
+    expect(shadow.querySelector('.ap-brand-cn')?.textContent).toBe('远地点');
+    expect(getTabLabels()).toEqual(['光学', '舞台', '工具', '核心']);
+    expect(rail.textContent).toContain('调色板');
+    expect(rail.textContent).toContain('柔光玻璃');
+
+    // Switch hostLocale to zh-TW -> Traditional Chinese labels & brand subtitle
+    h.setHostLocale({
+      effectiveLocale: 'zh-TW',
+      uiLocale: 'zh-TW',
+      officialEnabled: false,
+      mode: 'official-bridge',
+      supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+    });
+    h.emitStateChange();
+    expect(triggerBtn.getAttribute('aria-label')).toBe('Apogee 控制台');
+    expect(shadow.querySelector('.ap-brand-cn')?.textContent).toBe('遠地點');
+    expect(getTabLabels()).toEqual(['光學', '舞台', '工具', '核心']);
+    expect(rail.textContent).toContain('調色板');
+    expect(rail.textContent).toContain('排版字體');
+
+    // Switch to unsupported plugin locales (`ja`, `fr`, `de`) -> clean fallback to English (`en`)
+    for (const loc of ['ja', 'fr', 'de']) {
+      h.setHostLocale({
+        effectiveLocale: loc,
+        uiLocale: 'en',
+        officialEnabled: false,
+        mode: 'official-bridge',
+        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+      });
+      h.emitStateChange();
+
+      expect(triggerBtn.getAttribute('aria-label'), `trigger aria for ${loc}`).toBe('Apogee Console');
+      expect(triggerBtn.title, `trigger title for ${loc}`).toBe('Apogee Console (Alt+Shift+A)');
+      expect(rail.getAttribute('aria-label'), `rail aria for ${loc}`).toBe('Apogee Console');
+      expect(getTabLabels(), `tabs for ${loc}`).toEqual(['Optics', 'Stage', 'Tools', 'Core']);
+      expect(rail.textContent, `section for ${loc}`).toContain('Palette');
+      expect(rail.textContent, `section for ${loc}`).toContain('Typography');
+    }
+  });
+
+  it('Tools tab renders language quick-chips + full select with exact i18n patches when officialEnabled=false, hides ALL host language controls when officialEnabled=true, and Core tab reports Host i18n diagnostics', () => {
+    const initial = makeDefaultConfig();
+    initial.theme.motion = 'off';
+    initial.i18n = { enabled: true, locale: 'zh-TW', localizeSwarm: true };
+
+    const supported = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'fr', 'de', 'es-419'];
+    const h = createHarness(initial, {
+      effectiveLocale: 'zh-TW',
+      uiLocale: 'zh-TW',
+      officialEnabled: false,
+      mode: 'official-bridge',
+      supportedLocales: supported,
+    });
+    harnesses.push(h);
+    const ac = new AbortController();
+    controllers.push(ac);
+
+    consolePlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // Open Console and switch to Tools tab (index 2)
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+    );
+    raf!.flushAll();
+
+    const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+    const tabs = () => Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    tabs()[2].click(); // Tools
+
+    // 1. officialEnabled === false & i18n.enabled === true -> renders quick-chips + full <select> + Localize Swarm
+    const controlsBlock = shadow.querySelector<HTMLElement>('[data-apogee-i18n-controls="1"]');
+    expect(controlsBlock).not.toBeNull();
+
+    const quickChips = Array.from(controlsBlock!.querySelectorAll<HTMLButtonElement>('button.ap-light-chip'));
+    expect(quickChips.map((b) => b.textContent?.trim())).toEqual([
+      '跟隨系統',
+      '简体中文',
+      '繁體中文',
+      'English',
+      '日本語',
+      '한국어',
+    ]);
+    // zh-TW chip must be pressed
+    expect(quickChips[2].getAttribute('aria-pressed')).toBe('true');
+
+    const langSelect = controlsBlock!.querySelector<HTMLSelectElement>('select.ap-select');
+    expect(langSelect).not.toBeNull();
+    expect(Array.from(langSelect!.options).map((o) => o.value)).toEqual(['auto', ...supported]);
+    expect(langSelect!.value).toBe('zh-TW');
+
+    // Click quick-chip `日本語` -> dispatches exact i18n patch with enabled: true, locale: 'ja'
+    h.patchConfig.mockClear();
+    quickChips[4].click();
+    expect(h.patchConfig).toHaveBeenCalledTimes(1);
+    expect(h.patchConfig).toHaveBeenCalledWith({
+      i18n: { enabled: true, locale: 'ja', localizeSwarm: true },
+    });
+
+    // Regression: when daemon confirms locale='ja' and uiLocale flips zh-TW -> en (rebuilding option labels),
+    // `<select>.value` MUST stay synchronized to 'ja' instead of resetting to 'auto'.
+    const jaCfg = makeDefaultConfig();
+    jaCfg.theme.motion = 'off';
+    jaCfg.i18n = { enabled: true, locale: 'ja', localizeSwarm: true };
+    h.setConfig(jaCfg);
+    h.setHostLocale({
+      effectiveLocale: 'ja',
+      uiLocale: 'en',
+      officialEnabled: false,
+      mode: 'official-bridge',
+      supportedLocales: supported,
+    });
+    h.emitStateChange();
+    expect(langSelect!.value).toBe('ja');
+
+    // Restore zh-TW state before continuing checks
+    h.setConfig(initial);
+    h.setHostLocale({
+      effectiveLocale: 'zh-TW',
+      uiLocale: 'zh-TW',
+      officialEnabled: false,
+      mode: 'official-bridge',
+      supportedLocales: supported,
+    });
+    h.emitStateChange();
+    expect(langSelect!.value).toBe('zh-TW');
+
+    // Change <select> to `es-419` -> dispatches exact i18n patch with enabled: true, locale: 'es-419'
+    h.patchConfig.mockClear();
+    langSelect!.value = 'es-419';
+    langSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(h.patchConfig).toHaveBeenCalledTimes(1);
+    expect(h.patchConfig).toHaveBeenCalledWith({
+      i18n: { enabled: true, locale: 'es-419', localizeSwarm: true },
+    });
+
+    // Click quick-chip `System Default` -> dispatches exact i18n patch with enabled: true, locale: 'auto'
+    h.patchConfig.mockClear();
+    quickChips[0].click();
+    expect(h.patchConfig).toHaveBeenCalledWith({
+      i18n: { enabled: true, locale: 'auto', localizeSwarm: true },
+    });
+
+    // 2. Core tab displays exact `Host i18n` diagnostics across official-bridge / official-native / off
+    tabs()[3].click(); // Core
+    const findHostI18nDiagValue = () => {
+      const kvs = Array.from(shadow.querySelectorAll<HTMLElement>('.ap-kv'));
+      const row = kvs.find((kv) => {
+        const k = kv.querySelector('.ap-kv-k')?.textContent?.trim();
+        return k === 'Host i18n' || k === '宿主多语言' || k === '宿主多語系';
+      });
+      return row?.querySelector('.ap-kv-v')?.textContent?.trim();
+    };
+
+    expect(findHostI18nDiagValue()).toBe('official-bridge · zh-TW');
+
+    h.setHostLocale({
+      effectiveLocale: 'zh-CN',
+      uiLocale: 'zh-CN',
+      officialEnabled: false,
+      mode: 'official-bridge',
+      supportedLocales: supported,
+    });
+    h.emitStateChange();
+    expect(findHostI18nDiagValue()).toBe('official-bridge · zh-CN');
+
+    h.setHostLocale({
+      effectiveLocale: 'en',
+      uiLocale: 'en',
+      officialEnabled: false,
+      mode: 'off',
+      supportedLocales: supported,
+    });
+    h.emitStateChange();
+    expect(findHostI18nDiagValue()).toBe('off');
+
+    // 3. Flip officialEnabled === true -> Core shows `official-native · ja`, Tools COMPLETELY HIDES all host language controls,
+    //    and Console continues translating in lockstep with hostLocale.uiLocale!
+    h.setHostLocale({
+      effectiveLocale: 'ja',
+      uiLocale: 'en',
+      officialEnabled: true,
+      mode: 'official-native',
+      supportedLocales: supported,
+    });
+    h.emitStateChange();
+    expect(findHostI18nDiagValue()).toBe('official-native · ja');
+
+    tabs()[2].click(); // Tools
+    const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
+    expect(shadow.querySelector('[data-apogee-i18n-controls="1"]')).toBeNull();
+    expect(shadow.querySelector('select.ap-select')).toBeNull();
+    expect(rail.textContent).not.toContain('Host Localization');
+    expect(rail.textContent).not.toContain('Interface Language');
+    expect(rail.textContent).not.toContain('Localize Swarm Panel');
+    // Unrelated Tools controls MUST remain visible
+    expect(rail.textContent).toContain('Quota & Context Telemetry HUD');
+    expect(rail.textContent).toContain('Workbench Modules');
+
+    // Official host switches to zh-CN while officialEnabled === true -> Console translates in lockstep while controls STAY hidden
+    h.setHostLocale({
+      effectiveLocale: 'zh-CN',
+      uiLocale: 'zh-CN',
+      officialEnabled: true,
+      mode: 'official-native',
+      supportedLocales: supported,
+    });
+    h.emitStateChange();
+    expect(tabs().map((t) => t.textContent?.trim())).toEqual(['光学', '舞台', '工具', '核心']);
+    expect(shadow.querySelector('[data-apogee-i18n-controls="1"]')).toBeNull();
+    expect(shadow.querySelector('select.ap-select')).toBeNull();
+    expect(rail.textContent).not.toContain('宿主界面本地化');
+    expect(rail.textContent).not.toContain('汉化 Swarm 协作面板');
+    expect(rail.textContent).toContain('配额与上下文遥测栏');
+  });
+
+  it('re-attaches embedded titlebar A trigger and updates localization when html[lang] mutates and #root replaces the titlebar DOM (React locale remount)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    try {
+      const root = document.createElement('div');
+      root.id = 'root';
+      const buildShellWithToolbar = (tag: string) => {
+        const shell = document.createElement('div');
+        shell.setAttribute('data-testid', 'workbench-shell');
+        shell.dataset.mount = tag;
+        const titleBar = document.createElement('header');
+        titleBar.setAttribute('data-testid', 'title-menu-bar');
+        const toolbar = document.createElement('div');
+        toolbar.setAttribute('data-testid', 'pane-titlebar-toolbar');
+        const more = document.createElement('button');
+        more.setAttribute('data-testid', 'titlebar-more-actions');
+        more.textContent = '⋮';
+        toolbar.appendChild(more);
+        titleBar.appendChild(toolbar);
+        shell.appendChild(titleBar);
+        return { shell, titleBar, toolbar, more };
+      };
+
+      const mount1 = buildShellWithToolbar('v1');
+      root.appendChild(mount1.shell);
+      document.body.appendChild(root);
+      document.documentElement.setAttribute('lang', 'en');
+
+      const cfg = makeDefaultConfig();
+      cfg.i18n = { enabled: true, locale: 'auto', localizeSwarm: true };
+      const h = createHarness(cfg, {
+        effectiveLocale: 'en',
+        uiLocale: 'en',
+        officialEnabled: false,
+        mode: 'official-bridge',
+        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+      });
+      harnesses.push(h);
+      const ac = new AbortController();
+      controllers.push(ac);
+
+      consolePlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll();
+
+      const btn1 = mount1.toolbar.querySelector<HTMLButtonElement>('[data-apogee-trigger="1"]');
+      expect(btn1).not.toBeNull();
+      expect(btn1!.getAttribute('aria-label')).toBe('Apogee Console');
+
+      // Simulate React `<Fragment key={locale}>` full subtree replacement inside `#root`
+      // (document.body childList does NOT mutate; old shell/titleBar/toolbar are detached)
+      const mount2 = buildShellWithToolbar('v2');
+      root.replaceChildren(mount2.shell);
+      h.setHostLocale({
+        effectiveLocale: 'zh-CN',
+        uiLocale: 'zh-CN',
+        officialEnabled: false,
+        mode: 'official-bridge',
+        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+      });
+      document.documentElement.setAttribute('lang', 'zh-CN');
+
+      await Promise.resolve();
+      raf!.flushAll();
+      vi.advanceTimersByTime(100);
+      raf!.flushAll();
+
+      const btn2 = mount2.toolbar.querySelector<HTMLButtonElement>('[data-apogee-trigger="1"]');
+      expect(btn2).not.toBeNull();
+      expect(Array.from(mount2.toolbar.children)).toEqual([mount2.more, btn2]);
+      expect(btn2!.getAttribute('aria-label')).toBe('Apogee 控制台');
+      expect(btn2!.title).toBe('Apogee 控制台 (Alt+Shift+A)');
+
+      // Trigger another html[lang] mutation and abort BEFORE the 80ms remount timer fires -> zero residue/re-attach!
+      document.documentElement.setAttribute('lang', 'zh-TW');
+      await Promise.resolve();
+      ac.abort();
+      vi.advanceTimersByTime(200);
+      raf!.flushAll();
+
+      expect(mount2.toolbar.querySelector('[data-apogee-trigger="1"]')).toBeNull();
+      expect(document.getElementById(CONSOLE_HOST_ID)).toBeNull();
+      expect(document.getElementById(TRIGGER_STYLE_ID)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      document.documentElement.removeAttribute('lang');
+    }
   });
 });

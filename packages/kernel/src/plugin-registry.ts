@@ -13,6 +13,7 @@ import type {
 import type { DomEventHub } from './dom-hub';
 import type { LocalFontLoader } from './font-loader';
 import type { HostAdapter, HostDiagnostics } from './host-adapter';
+import type { HostLocaleApi, HostLocaleState } from './host-locale';
 import type { PerfGovernor } from './perf-governor';
 import type { RpcClient } from './rpc-client';
 
@@ -23,12 +24,15 @@ export interface PluginContext {
   readonly perf: PerfGovernor;
   readonly rpc: RpcClient;
   readonly surfaceRole: SurfaceRole;
+  readonly locale?: HostLocaleApi;
   getConfig(): ApogeeConfig;
   patchConfig(patch: ApogeeConfigPatch): void;
   getCapabilities(): DaemonCapabilities | null;
   getWallpaperStatus(): WallpaperStatus;
   getAdaptivePalette(): AdaptivePalette | null;
   getTelemetry(): TelemetrySnapshot | null;
+  getHostLocale?(): HostLocaleState;
+  reportHostLocale?(patch: Partial<HostLocaleState>): void;
   getActivePlugins(): readonly PluginId[];
   getDiagnostics(): HostDiagnostics;
   onStateChange(fn: () => void, signal: AbortSignal): void;

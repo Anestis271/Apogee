@@ -266,7 +266,7 @@ const MODAL_OCCLUDER_SEL = '[role="dialog"],[role="alertdialog"]';
 const STREAMING_TEXT_SEL = `${tid('planner-response-text')},.rendered-markdown,.prose,pre,code`;
 const STREAM_SEL = `${tid('input-cancel-button')},${tid('status-loading-spinner')},${tid('stop-generation-button')}`;
 const PROTECTED_SEL =
-  'pre,code,textarea,input,[contenteditable]:not([contenteditable="false"]),.monaco-editor,.rendered-markdown,.prose';
+  'pre,code,textarea,input,[contenteditable]:not([contenteditable="false"]),.monaco-editor,.rendered-markdown,.prose,.msg-body,.md';
 const PROTECTED_CONTROL_TAGS = new Set([
   'BUTTON',
   'INPUT',
@@ -572,6 +572,10 @@ export class HostAdapter {
       // Ignore query failures on detached documents.
     }
     return Array.from(out);
+  }
+
+  getAppRoot(): HTMLElement | null {
+    return this.doc.getElementById('root');
   }
 
   invalidateCache(): void {

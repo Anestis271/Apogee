@@ -1,4 +1,10 @@
-import type { ApogeePlugin, PluginContext, RegionAFrame } from '@apogee/kernel';
+import type {
+  ApogeePlugin,
+  ApogeeUiLocale,
+  HostLocaleState,
+  PluginContext,
+  RegionAFrame,
+} from '@apogee/kernel';
 import type {
   AdaptivePalette,
   ApogeeConfig,
@@ -41,27 +47,73 @@ import {
   createPresence,
   mountShadowSolid,
 } from '@apogee/ui-kit';
-import { For, Match, Show, Switch, createEffect, createSignal, onCleanup } from 'solid-js';
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import consoleCss from './console.css?inline';
+import {
+  QUICK_LOCALE_OPTIONS,
+  formatHostI18nDiagnostic,
+  formatLocaleNativeName,
+  getConsoleMessages,
+} from './i18n';
 
 type TabId = 'appearance' | 'background' | 'workbench' | 'system';
 
-const PALETTES: readonly { value: PaletteId; label: string }[] = [
-  { value: 'zenith-dark', label: 'Zenith' },
-  { value: 'graphite-warm', label: 'Graphite' },
-  { value: 'alabaster-light', label: 'Alabaster' },
-  { value: 'porcelain-cool', label: 'Porcelain' },
-  { value: 'auto', label: 'Auto' },
-];
+const TAB_ORDER: readonly TabId[] = ['appearance', 'background', 'workbench', 'system'];
 
-const LIGHT_PALETTES: readonly { value: LightGradientPreset; label: string }[] = [
-  { value: 'prism-sectoral', label: 'Prism' },
-  { value: 'aurora-sectoral', label: 'Aurora' },
-  { value: 'warm-gold-solid', label: 'Warm Gold' },
-  { value: 'ice-cyan-solid', label: 'Ice Cyan' },
-  { value: 'pure-white-soft-light', label: 'Soft Light' },
-  { value: 'auto-stage', label: 'Auto' },
-];
+const FALLBACK_SUPPORTED_LOCALES: readonly string[] = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko'];
+
+function fallbackResolveUiLocale(locale: string | null | undefined): ApogeeUiLocale {
+  if (!locale) return 'en';
+  const trimmed = locale.trim();
+  if (!trimmed || trimmed.length > 64 || !/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(trimmed)) {
+    return 'en';
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower === 'zh' || lower.startsWith('zh-')) {
+    return /-(?:tw|hk|mo|hant)(?:$|-)/.test(lower) ? 'zh-TW' : 'zh-CN';
+  }
+  return 'en';
+}
+
+function readHostLocaleState(ctx: PluginContext, cfg: ApogeeConfig): HostLocaleState {
+  if (typeof ctx.getHostLocale === 'function') {
+    return ctx.getHostLocale();
+  }
+  const localeApi = ctx.locale;
+  const supported = localeApi?.defaultSupportedLocales ?? FALLBACK_SUPPORTED_LOCALES;
+  const effectiveLocale = cfg.i18n.enabled
+    ? (localeApi
+        ? localeApi.resolveEffectiveLocale(cfg.i18n.locale, supported)
+        : cfg.i18n.locale && cfg.i18n.locale.toLowerCase() !== 'auto'
+          ? cfg.i18n.locale
+          : 'en')
+    : ((localeApi
+        ? localeApi.normalizeHostLocale(document.documentElement?.lang, supported)
+        : document.documentElement?.lang) || 'en');
+  return {
+    effectiveLocale,
+    uiLocale: localeApi
+      ? localeApi.resolveApogeeUiLocale(effectiveLocale)
+      : fallbackResolveUiLocale(effectiveLocale),
+    officialEnabled: false,
+    mode: cfg.i18n.enabled ? 'official-bridge' : 'off',
+    supportedLocales: supported,
+  };
+}
+
+function normalizeSelectedLocaleValue(
+  ctx: PluginContext,
+  rawLocale: string | undefined,
+  supported: readonly string[]
+): string {
+  const trimmed = (rawLocale ?? '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'auto') return 'auto';
+  if (ctx.locale) {
+    return ctx.locale.normalizeHostLocale(trimmed, supported) ?? 'auto';
+  }
+  const exact = supported.find((s) => s.toLowerCase() === trimmed.toLowerCase());
+  return exact ?? 'auto';
+}
 
 const LIGHT_PRESET_MAP: Record<Exclude<LightGradientPreset, 'auto-stage'>, PointLightPresetName> = {
   'prism-sectoral': 'prism-sectoral',
@@ -87,42 +139,7 @@ const MONO_PRESETS: readonly { value: string; label: string }[] = [
   { value: 'Cascadia Code', label: 'Cascadia' },
 ];
 
-const MOTION_TIERS: readonly { value: MotionTier; label: string }[] = [
-  { value: 'precision', label: 'Precision' },
-  { value: 'reduced', label: 'Reduced' },
-  { value: 'off', label: 'Off' },
-];
-
-const TAB_ITEMS: readonly (readonly [TabId, string])[] = [
-  ['appearance', 'Optics'],
-  ['background', 'Stage'],
-  ['workbench', 'Tools'],
-  ['system', 'Core'],
-];
-
 type SelectableStageKind = 'none' | 'aurora-ripple' | 'static-image' | 'video-loop';
-
-const STAGE_SOURCES: readonly { value: SelectableStageKind; label: string; fullWidth?: boolean }[] = [
-  { value: 'none', label: 'None (Solid)' },
-  { value: 'aurora-ripple', label: 'Aurora Ripple' },
-  { value: 'static-image', label: 'Static Image' },
-  { value: 'video-loop', label: 'Video Loop' },
-];
-
-const AURORA_PALETTES: readonly { value: AuroraPalettePreset; label: string }[] = [
-  { value: 'follow-theme', label: 'Follow Theme' },
-  { value: 'cobalt', label: 'Cobalt' },
-  { value: 'aurora', label: 'Aurora' },
-  { value: 'nebula', label: 'Nebula' },
-  { value: 'amber', label: 'Amber' },
-  { value: 'monochrome', label: 'Mono' },
-];
-
-const AURORA_FRAME_RATES: readonly { value: AuroraFrameRate; label: string }[] = [
-  { value: 'native', label: 'Native' },
-  { value: '60', label: '60 FPS' },
-  { value: '30', label: '30 FPS' },
-];
 
 const DEFAULT_AURORA_RIPPLE: AuroraRippleConfig = {
   palette: 'follow-theme',
@@ -411,6 +428,9 @@ const consolePlugin: ApogeePlugin = {
     const [embeddedTriggerActive, setEmbeddedTriggerActive] = createSignal(false);
     const [tab, setTab] = createSignal<TabId>('appearance');
     const [cfg, setCfg] = createSignal<ApogeeConfig>(initialCfg);
+    const [hostLocale, setHostLocale] = createSignal<HostLocaleState>(
+      readHostLocaleState(ctx, initialCfg)
+    );
     const [motionTier, setMotionTier] = createSignal<MotionTier>(
       resolveEffectiveMotionTier(initialCfg.theme.motion, window)
     );
@@ -428,15 +448,22 @@ const consolePlugin: ApogeePlugin = {
       pointLight: 'off',
     });
 
+    const initialMsg = getConsoleMessages(hostLocale().uiLocale);
     const triggerStyleEl = ensureTriggerStyle();
     const embeddedBtn = document.createElement('button');
     embeddedBtn.type = 'button';
     embeddedBtn.setAttribute('data-apogee-owned', '1');
     embeddedBtn.setAttribute('data-apogee-trigger', '1');
-    embeddedBtn.setAttribute('aria-label', 'Apogee Console');
+    embeddedBtn.setAttribute('aria-label', initialMsg.triggerAria);
     embeddedBtn.setAttribute('aria-expanded', 'false');
-    embeddedBtn.title = 'Apogee Console (Alt+Shift+A)';
+    embeddedBtn.title = initialMsg.triggerTitle;
     embeddedBtn.textContent = 'A';
+
+    const syncTriggerLocalization = (nextLocale: HostLocaleState) => {
+      const m = getConsoleMessages(nextLocale.uiLocale);
+      embeddedBtn.setAttribute('aria-label', m.triggerAria);
+      embeddedBtn.title = m.triggerTitle;
+    };
 
     let hostEl: HTMLElement | null = null;
     let railEl: HTMLElement | null = null;
@@ -451,20 +478,22 @@ const consolePlugin: ApogeePlugin = {
     let observedTriggerRoots: HTMLElement[] = [];
     let triggerObserverAc: AbortController | null = null;
     let diagPollId: ReturnType<typeof setInterval> | null = null;
+    let localeRemountTimer: ReturnType<typeof setTimeout> | null = null;
     let geometrySyncQueued = false;
 
     const readSoftGlassDiagnostics = () => {
+      const m = getConsoleMessages(hostLocale().uiLocale);
       if (!railEngine || railEngine.isDisposed()) {
-        setSoftGlassDiag({ surfaces: 0, uniqueFilters: 0, pointLight: 'off' });
+        setSoftGlassDiag({ surfaces: 0, uniqueFilters: 0, pointLight: m.system.off });
         return;
       }
       const pool = railEngine.getFilterPoolStats();
       const pl = railEngine.getPointLightStats();
       let plLabel: string;
       if (railEngine.isSuspended()) {
-        plLabel = `${pl.backend} · suspended (0 fps)`;
+        plLabel = `${pl.backend} · ${m.system.pointLightSuspended}`;
       } else if (!pl.active && pl.fps <= 0.1) {
-        plLabel = `${pl.backend} · 0 fps (idle)`;
+        plLabel = `${pl.backend} · ${m.system.pointLightIdle}`;
       } else {
         plLabel = `${pl.backend} · ${Math.round(pl.fps)} fps`;
       }
@@ -773,8 +802,11 @@ const consolePlugin: ApogeePlugin = {
 
     const syncAll = () => {
       const nextCfg = ctx.getConfig();
+      const nextLocale = readHostLocaleState(ctx, nextCfg);
       latestAdaptive = ctx.getAdaptivePalette();
       setCfg(nextCfg);
+      setHostLocale(nextLocale);
+      syncTriggerLocalization(nextLocale);
       syncDraftsFromConfig(nextCfg);
       setActivity(ctx.perf.state);
       setWpStatus(ctx.getWallpaperStatus());
@@ -796,7 +828,10 @@ const consolePlugin: ApogeePlugin = {
         setConsoleOpen((v) => !v);
       } else if (e.key === 'Escape' && open()) {
         const activeInShadow = hostEl?.shadowRoot?.activeElement;
-        if (activeInShadow instanceof HTMLInputElement) {
+        if (
+          activeInShadow instanceof HTMLInputElement ||
+          activeInShadow instanceof HTMLSelectElement
+        ) {
           e.preventDefault();
           activeInShadow.blur();
           return;
@@ -821,8 +856,117 @@ const consolePlugin: ApogeePlugin = {
       consoleCss,
       () => {
         const c = cfg;
+        const msg = createMemo(() => getConsoleMessages(hostLocale().uiLocale));
+        const paletteOptions = createMemo((): readonly { value: PaletteId; label: string }[] => {
+          const m = msg().palettes;
+          return [
+            { value: 'zenith-dark', label: m.zenithDark },
+            { value: 'graphite-warm', label: m.graphiteWarm },
+            { value: 'alabaster-light', label: m.alabasterLight },
+            { value: 'porcelain-cool', label: m.porcelainCool },
+            { value: 'auto', label: m.auto },
+          ];
+        });
+        const lightPaletteOptions = createMemo(
+          (): readonly { value: LightGradientPreset; label: string }[] => {
+            const m = msg().lightPalettes;
+            return [
+              { value: 'prism-sectoral', label: m.prismSectoral },
+              { value: 'aurora-sectoral', label: m.auroraSectoral },
+              { value: 'warm-gold-solid', label: m.warmGoldSolid },
+              { value: 'ice-cyan-solid', label: m.iceCyanSolid },
+              { value: 'pure-white-soft-light', label: m.pureWhiteSoftLight },
+              { value: 'auto-stage', label: m.autoStage },
+            ];
+          }
+        );
+        const motionTierOptions = createMemo(
+          (): readonly { value: MotionTier; label: string }[] => {
+            const m = msg().motionTiers;
+            return [
+              { value: 'precision', label: m.precision },
+              { value: 'reduced', label: m.reduced },
+              { value: 'off', label: m.off },
+            ];
+          }
+        );
+        const stageSourceOptions = createMemo(
+          (): readonly { value: SelectableStageKind; label: string; fullWidth?: boolean }[] => {
+            const m = msg().stageSources;
+            return [
+              { value: 'none', label: m.none },
+              { value: 'aurora-ripple', label: m.auroraRipple },
+              { value: 'static-image', label: m.staticImage },
+              { value: 'video-loop', label: m.videoLoop },
+            ];
+          }
+        );
+        const auroraPaletteOptions = createMemo(
+          (): readonly { value: AuroraPalettePreset; label: string }[] => {
+            const m = msg().auroraPalettes;
+            return [
+              { value: 'follow-theme', label: m.followTheme },
+              { value: 'cobalt', label: m.cobalt },
+              { value: 'aurora', label: m.aurora },
+              { value: 'nebula', label: m.nebula },
+              { value: 'amber', label: m.amber },
+              { value: 'monochrome', label: m.monochrome },
+            ];
+          }
+        );
+        const auroraFrameRateOptions = createMemo(
+          (): readonly { value: AuroraFrameRate; label: string }[] => {
+            const m = msg().frameRates;
+            return [
+              { value: 'native', label: m.native },
+              { value: '60', label: m.fps60 },
+              { value: '30', label: m.fps30 },
+            ];
+          }
+        );
+        const tabItems = createMemo((): readonly (readonly [TabId, string])[] => {
+          const t = msg().tabs;
+          return [
+            ['appearance', t.appearance],
+            ['background', t.background],
+            ['workbench', t.workbench],
+            ['system', t.system],
+          ];
+        });
+        const allLocaleCodes = createMemo((): readonly string[] => [
+          'auto',
+          ...hostLocale().supportedLocales,
+        ]);
+        const quickLocaleCodes = createMemo((): readonly string[] => {
+          const supported = new Set(hostLocale().supportedLocales.map((s) => s.toLowerCase()));
+          return QUICK_LOCALE_OPTIONS.filter(
+            (code) => code === 'auto' || supported.has(code.toLowerCase())
+          );
+        });
+        const selectedLocaleValue = createMemo(() =>
+          normalizeSelectedLocaleValue(ctx, c().i18n.locale, hostLocale().supportedLocales)
+        );
+        const applyLocaleSelection = (nextLocale: string) => {
+          ctx.patchConfig({
+            i18n: {
+              ...c().i18n,
+              enabled: true,
+              locale: nextLocale,
+            },
+          });
+        };
+
         let mediaInputEl: HTMLInputElement | null = null;
         let monoInputEl: HTMLInputElement | null = null;
+        let localeSelectEl: HTMLSelectElement | null = null;
+
+        createEffect(() => {
+          const targetVal = selectedLocaleValue();
+          void allLocaleCodes();
+          if (localeSelectEl && localeSelectEl.value !== targetVal) {
+            localeSelectEl.value = targetVal;
+          }
+        });
         const stopInputEvent = (e: Event) => {
           e.stopPropagation();
         };
@@ -858,7 +1002,7 @@ const consolePlugin: ApogeePlugin = {
         };
         const regionALabel = () => {
           const f = regionAFrame();
-          if (!f || (f.sidebarWidth <= 0 && f.titlebarHeight <= 0)) return 'none';
+          if (!f || (f.sidebarWidth <= 0 && f.titlebarHeight <= 0)) return msg().system.regionANone;
           if (f.sidebarWidth > 0 && f.titlebarHeight > 0) {
             return `L-panel ${f.sidebarWidth}×${f.titlebarHeight} (r=${f.innerCornerRadius})`;
           }
@@ -886,7 +1030,7 @@ const consolePlugin: ApogeePlugin = {
 
         let bodyContentEl: HTMLDivElement | null = null;
         let bodyAnim: Animation | null = null;
-        let lastTabIdx = TAB_ITEMS.findIndex(([id]) => id === tab());
+        let lastTabIdx = TAB_ORDER.indexOf(tab());
 
         const syncTabsIndicator = (instant: boolean) => {
           if (!tabsNavEl || !tabsIndicatorEl) return;
@@ -914,7 +1058,7 @@ const consolePlugin: ApogeePlugin = {
         };
 
         const playTabBodyTransition = (nextTab: TabId) => {
-          const nextIdx = TAB_ITEMS.findIndex(([id]) => id === nextTab);
+          const nextIdx = TAB_ORDER.indexOf(nextTab);
           const direction = nextIdx >= lastTabIdx ? 1 : -1;
           lastTabIdx = nextIdx;
           if (!bodyContentEl || typeof bodyContentEl.animate !== 'function') return;
@@ -982,6 +1126,14 @@ const consolePlugin: ApogeePlugin = {
           }
         });
 
+        createEffect(() => {
+          void hostLocale().uiLocale;
+          const isMounted = railPresence.mounted();
+          if (isMounted && tabsIndicatorHandle) {
+            queueMicrotask(() => syncTabsIndicator(true));
+          }
+        });
+
         onCleanup(() => {
           tabsIndicatorHandle?.dispose();
           tabsIndicatorHandle = null;
@@ -1000,9 +1152,9 @@ const consolePlugin: ApogeePlugin = {
               <button
                 type="button"
                 class="ap-trigger"
-                aria-label="Apogee Console"
+                aria-label={msg().triggerAria}
                 onClick={() => setConsoleOpen(true)}
-                title="Apogee Console (Alt+Shift+A)"
+                title={msg().triggerTitle}
               >
                 <span>A</span>
               </button>
@@ -1024,7 +1176,7 @@ const consolePlugin: ApogeePlugin = {
                 }}
                 class="ap-rail"
                 role="dialog"
-                aria-label="Apogee Console"
+                aria-label={msg().triggerAria}
               >
                 <div
                   ref={(el) => {
@@ -1044,10 +1196,10 @@ const consolePlugin: ApogeePlugin = {
                 <header class="ap-header">
                   <div class="ap-brand">
                     <span class="ap-brand-title">Apogee</span>
-                    <span class="ap-brand-cn">远地点</span>
+                    <span class="ap-brand-cn">{msg().brandSub}</span>
                   </div>
                   <button type="button" class="ap-close" onClick={() => setConsoleOpen(false)}>
-                    ESC
+                    {msg().closeEsc}
                   </button>
                 </header>
 
@@ -1079,29 +1231,31 @@ const consolePlugin: ApogeePlugin = {
                     class="ap-tabs-indicator"
                     aria-hidden="true"
                   />
-                  {TAB_ITEMS.map(([id, label]) => (
-                    <button
-                      ref={(el) => {
-                        tabBtnById.set(id, el);
-                        onCleanup(() => {
-                          if (tabBtnById.get(id) === el) tabBtnById.delete(id);
-                        });
-                      }}
-                      type="button"
-                      role="tab"
-                      class="ap-tab"
-                      aria-selected={tab() === id ? 'true' : 'false'}
-                      onClick={() => {
-                        if (tab() === id) return;
-                        setTab(id);
-                        playTabBodyTransition(id);
-                        if (id === 'system') syncGeometry();
-                        syncDiagPoll();
-                      }}
-                    >
-                      {label}
-                    </button>
-                  ))}
+                  <For each={tabItems()}>
+                    {([id, label]) => (
+                      <button
+                        ref={(el) => {
+                          tabBtnById.set(id, el);
+                          onCleanup(() => {
+                            if (tabBtnById.get(id) === el) tabBtnById.delete(id);
+                          });
+                        }}
+                        type="button"
+                        role="tab"
+                        class="ap-tab"
+                        aria-selected={tab() === id ? 'true' : 'false'}
+                        onClick={() => {
+                          if (tab() === id) return;
+                          setTab(id);
+                          playTabBodyTransition(id);
+                          if (id === 'system') syncGeometry();
+                          syncDiagPoll();
+                        }}
+                      >
+                        {label}
+                      </button>
+                    )}
+                  </For>
                 </nav>
 
                 <div class="ap-body">
@@ -1116,10 +1270,10 @@ const consolePlugin: ApogeePlugin = {
                   >
                   <Switch>
                     <Match when={tab() === 'appearance'}>
-                      <HairlineSection title="Palette">
+                      <HairlineSection title={msg().sections.palette}>
                         <div class="ap-seg-wrap">
                           <Segmented
-                            options={PALETTES}
+                            options={paletteOptions()}
                             value={c().theme.palette}
                             motionTier={motionTier()}
                             onChange={(palette) =>
@@ -1128,8 +1282,8 @@ const consolePlugin: ApogeePlugin = {
                           />
                         </div>
                         <ToggleRow
-                          title="Follow Host Scheme"
-                          description="Auto-pair curated dark/light preset with Antigravity"
+                          title={msg().optics.followHostScheme}
+                          description={msg().optics.followHostSchemeDesc}
                           checked={c().theme.followHostScheme}
                           onChange={(followHostScheme) =>
                             ctx.patchConfig({ theme: { ...c().theme, followHostScheme } })
@@ -1137,9 +1291,9 @@ const consolePlugin: ApogeePlugin = {
                         />
                       </HairlineSection>
 
-                      <HairlineSection title="Soft Glass">
+                      <HairlineSection title={msg().sections.softGlass}>
                         <RangeRow
-                          title="Master Intensity"
+                          title={msg().optics.masterIntensity}
                           valueLabel={c().softGlass.masterIntensity.toFixed(2)}
                           min={0}
                           max={3}
@@ -1152,13 +1306,13 @@ const consolePlugin: ApogeePlugin = {
                           }
                         />
 
-                        <div class="ap-subhead">Light Gradient Palette</div>
+                        <div class="ap-subhead">{msg().optics.lightGradientPalette}</div>
                         <div
                           class="ap-light-grid"
                           role="group"
-                          aria-label="Light Gradient Palette"
+                          aria-label={msg().optics.lightGradientPalette}
                         >
-                          <For each={LIGHT_PALETTES}>
+                          <For each={lightPaletteOptions()}>
                             {(opt) => (
                               <button
                                 type="button"
@@ -1179,9 +1333,9 @@ const consolePlugin: ApogeePlugin = {
                         </div>
                       </HairlineSection>
 
-                      <HairlineSection title="Typography">
+                      <HairlineSection title={msg().sections.typography}>
                         <div class="ap-field-row">
-                          <span class="ap-row-title">Monospace Family</span>
+                          <span class="ap-row-title">{msg().optics.monospaceFamily}</span>
                           <div class="ap-seg-wrap">
                             <Segmented
                               options={MONO_PRESETS}
@@ -1206,7 +1360,7 @@ const consolePlugin: ApogeePlugin = {
                             }}
                             type="text"
                             class="ap-input"
-                            aria-label="Custom monospace font family"
+                            aria-label={msg().optics.customMonoAria}
                             placeholder="Maple Mono"
                             value={monoFamilyDraft()}
                             on:focus={() => {
@@ -1244,8 +1398,8 @@ const consolePlugin: ApogeePlugin = {
                           />
                         </div>
                         <ToggleRow
-                          title="Prefer VF CJK"
-                          description="Noto Sans SC VF on Win/Linux; preserves PingFang SC on macOS"
+                          title={msg().optics.preferVfCjk}
+                          description={msg().optics.preferVfCjkDesc}
                           checked={c().typography.preferVfCjk}
                           onChange={(preferVfCjk) =>
                             ctx.patchConfig({
@@ -1254,8 +1408,8 @@ const consolePlugin: ApogeePlugin = {
                           }
                         />
                         <ToggleRow
-                          title="Local Fonts"
-                          description="Load offline WOFF2 bundles from daemon /fonts/*"
+                          title={msg().optics.localFonts}
+                          description={msg().optics.localFontsDesc}
                           checked={c().typography.useLocalFonts}
                           onChange={(useLocalFonts) =>
                             ctx.patchConfig({
@@ -1265,12 +1419,12 @@ const consolePlugin: ApogeePlugin = {
                         />
                       </HairlineSection>
 
-                      <HairlineSection title="Optical Pipeline">
+                      <HairlineSection title={msg().sections.opticalPipeline}>
                         <div class="ap-field-row">
-                          <span class="ap-row-title">Motion</span>
+                          <span class="ap-row-title">{msg().optics.motion}</span>
                           <div class="ap-seg-wrap">
                             <Segmented
-                              options={MOTION_TIERS}
+                              options={motionTierOptions()}
                               value={c().theme.motion}
                               motionTier={motionTier()}
                               onChange={(motion) =>
@@ -1280,16 +1434,16 @@ const consolePlugin: ApogeePlugin = {
                           </div>
                         </div>
                         <ToggleRow
-                          title="Smooth Caret"
-                          description="GPU transform caret tracking"
+                          title={msg().optics.smoothCaret}
+                          description={msg().optics.smoothCaretDesc}
                           checked={c().theme.smoothCaret}
                           onChange={(smoothCaret) =>
                             ctx.patchConfig({ theme: { ...c().theme, smoothCaret } })
                           }
                         />
                         <ToggleRow
-                          title="Streaming Ink Fade"
-                          description="CSS.highlights zero-DOM-mutation text fade"
+                          title={msg().optics.streamingInkFade}
+                          description={msg().optics.streamingInkFadeDesc}
                           checked={c().theme.streamingInkFade}
                           onChange={(streamingInkFade) =>
                             ctx.patchConfig({ theme: { ...c().theme, streamingInkFade } })
@@ -1299,18 +1453,22 @@ const consolePlugin: ApogeePlugin = {
                     </Match>
 
                     <Match when={tab() === 'background'}>
-                      <HairlineSection title="Full-Bleed Stage">
+                      <HairlineSection title={msg().sections.fullBleedStage}>
                         <ToggleRow
-                          title="Enable Stage"
-                          description="Full-bleed Plane 0 stage & Soft Glass"
+                          title={msg().stage.enableStage}
+                          description={msg().stage.enableStageDesc}
                           checked={c().wallpaper.enabled}
                           onChange={(enabled) =>
                             ctx.patchConfig({ wallpaper: { ...c().wallpaper, enabled } })
                           }
                         />
-                        <div class="ap-subhead">Stage Source</div>
-                        <div class="ap-source-grid" role="group" aria-label="Stage Source">
-                          <For each={STAGE_SOURCES}>
+                        <div class="ap-subhead">{msg().stage.stageSource}</div>
+                        <div
+                          class="ap-source-grid"
+                          role="group"
+                          aria-label={msg().stage.stageSource}
+                        >
+                          <For each={stageSourceOptions()}>
                             {(opt) => (
                               <button
                                 type="button"
@@ -1345,7 +1503,7 @@ const consolePlugin: ApogeePlugin = {
 
                         <Show when={c().wallpaper.source.kind !== 'none'}>
                           <RangeRow
-                            title="Stage Opacity"
+                            title={msg().stage.stageOpacity}
                             valueLabel={`${Math.round(c().wallpaper.opacity * 100)}%`}
                             min={0.1}
                             max={1.0}
@@ -1364,7 +1522,7 @@ const consolePlugin: ApogeePlugin = {
                           }
                         >
                           <div class="ap-field-row">
-                            <span class="ap-row-desc">Local Media Path</span>
+                            <span class="ap-row-desc">{msg().stage.localMediaPath}</span>
                             <div class="ap-input-group">
                               <input
                                 ref={(el) => {
@@ -1376,8 +1534,8 @@ const consolePlugin: ApogeePlugin = {
                                 }}
                                 type="text"
                                 class="ap-input"
-                                aria-label="Local media path"
-                                placeholder="C:\path\to\wallpaper.avif or .mp4"
+                                aria-label={msg().stage.localMediaAria}
+                                placeholder={msg().stage.localMediaPlaceholder}
                                 value={mediaPathDraft()}
                                 on:focus={() => {
                                   mediaInputFocused = true;
@@ -1407,7 +1565,7 @@ const consolePlugin: ApogeePlugin = {
                                 class="ap-apply-btn"
                                 onClick={() => applyMediaPath()}
                               >
-                                Apply
+                                {msg().stage.apply}
                               </button>
                             </div>
                             <Show when={wpStatus().lastError?.trim()}>
@@ -1421,16 +1579,16 @@ const consolePlugin: ApogeePlugin = {
                         </Show>
 
                         <ToggleRow
-                          title="Auto-Pause on Stream & Scroll"
-                          description="Hard-pauses stage rendering to 0 FPS during activity"
+                          title={msg().stage.pauseOnStreaming}
+                          description={msg().stage.pauseOnStreamingDesc}
                           checked={c().wallpaper.pauseOnStreaming}
                           onChange={(pauseOnStreaming) =>
                             ctx.patchConfig({ wallpaper: { ...c().wallpaper, pauseOnStreaming } })
                           }
                         />
                         <ToggleRow
-                          title="Pause on Window Blur"
-                          description="Zero GPU draw while Antigravity is unfocused"
+                          title={msg().stage.pauseOnBlur}
+                          description={msg().stage.pauseOnBlurDesc}
                           checked={c().wallpaper.pauseOnBlur}
                           onChange={(pauseOnBlur) =>
                             ctx.patchConfig({ wallpaper: { ...c().wallpaper, pauseOnBlur } })
@@ -1439,10 +1597,14 @@ const consolePlugin: ApogeePlugin = {
                       </HairlineSection>
 
                       <Show when={c().wallpaper.source.kind === 'aurora-ripple'}>
-                        <HairlineSection title="Aurora Ripple">
-                          <div class="ap-subhead">Horizon Palette</div>
-                          <div class="ap-light-grid" role="group" aria-label="Aurora Palette">
-                            <For each={AURORA_PALETTES}>
+                        <HairlineSection title={msg().sections.auroraRipple}>
+                          <div class="ap-subhead">{msg().stage.horizonPalette}</div>
+                          <div
+                            class="ap-light-grid"
+                            role="group"
+                            aria-label={msg().stage.auroraPaletteAria}
+                          >
+                            <For each={auroraPaletteOptions()}>
                               {(opt) => (
                                 <button
                                   type="button"
@@ -1468,10 +1630,10 @@ const consolePlugin: ApogeePlugin = {
                             </For>
                           </div>
                           <div class="ap-field-row">
-                            <span class="ap-row-title">Frame Rate</span>
+                            <span class="ap-row-title">{msg().stage.frameRate}</span>
                             <div class="ap-seg-wrap">
                               <Segmented
-                                options={AURORA_FRAME_RATES}
+                                options={auroraFrameRateOptions()}
                                 value={readAuroraRippleConfig(c()).frameRate}
                                 motionTier={motionTier()}
                                 onChange={(frameRate) => {
@@ -1487,7 +1649,7 @@ const consolePlugin: ApogeePlugin = {
                             </div>
                           </div>
                           <RangeRow
-                            title="Aurora Glow"
+                            title={msg().stage.auroraGlow}
                             valueLabel={`${Math.round(readAuroraRippleConfig(c()).auroraIntensity * 100)}%`}
                             min={0}
                             max={1.5}
@@ -1504,7 +1666,7 @@ const consolePlugin: ApogeePlugin = {
                             }}
                           />
                           <RangeRow
-                            title="Dot Wave"
+                            title={msg().stage.dotWave}
                             valueLabel={`${Math.round(readAuroraRippleConfig(c()).dotWaveIntensity * 100)}%`}
                             min={0}
                             max={1.5}
@@ -1521,7 +1683,7 @@ const consolePlugin: ApogeePlugin = {
                             }}
                           />
                           <RangeRow
-                            title="Matrix Opacity"
+                            title={msg().stage.matrixOpacity}
                             valueLabel={`${Math.round(readAuroraRippleConfig(c()).matrixOpacity * 100)}%`}
                             min={0}
                             max={1.0}
@@ -1538,7 +1700,7 @@ const consolePlugin: ApogeePlugin = {
                             }}
                           />
                           <RangeRow
-                            title="Motion Speed"
+                            title={msg().stage.motionSpeed}
                             valueLabel={`${Math.round(readAuroraRippleConfig(c()).motionSpeed * 100)}%`}
                             min={0}
                             max={2.0}
@@ -1555,8 +1717,8 @@ const consolePlugin: ApogeePlugin = {
                             }}
                           />
                           <ToggleRow
-                            title="Click Ripples"
-                            description="2D matrix wave & 3D dot ocean rings on click"
+                            title={msg().stage.clickRipples}
+                            description={msg().stage.clickRipplesDesc}
                             checked={readAuroraRippleConfig(c()).clickRipple}
                             onChange={(clickRipple) => {
                               const ar = readAuroraRippleConfig(c());
@@ -1569,8 +1731,8 @@ const consolePlugin: ApogeePlugin = {
                             }}
                           />
                           <ToggleRow
-                            title="Hover Parallax"
-                            description="Subtle damped horizon & dot-wave cursor wake"
+                            title={msg().stage.hoverParallax}
+                            description={msg().stage.hoverParallaxDesc}
                             checked={readAuroraRippleConfig(c()).interactiveHover}
                             onChange={(interactiveHover) => {
                               const ar = readAuroraRippleConfig(c());
@@ -1585,10 +1747,10 @@ const consolePlugin: ApogeePlugin = {
                         </HairlineSection>
                       </Show>
 
-                      <HairlineSection title="Companion Rig">
+                      <HairlineSection title={msg().sections.companionRig}>
                         <ToggleRow
-                          title="Pixel Mascot"
-                          description="OffscreenCanvas worker above composer (0 FPS when busy)"
+                          title={msg().stage.pixelMascot}
+                          description={msg().stage.pixelMascotDesc}
                           checked={c().mascot.enabled}
                           onChange={(enabled) =>
                             ctx.patchConfig({ mascot: { ...c().mascot, enabled } })
@@ -1598,48 +1760,115 @@ const consolePlugin: ApogeePlugin = {
                     </Match>
 
                     <Match when={tab() === 'workbench'}>
-                      <HairlineSection title="Localization & Telemetry">
+                      <HairlineSection title={msg().sections.localizationTelemetry}>
+                        <Show when={!hostLocale().officialEnabled}>
+                          <ToggleRow
+                            title={msg().tools.hostLocalization}
+                            description={msg().tools.hostLocalizationDesc}
+                            checked={c().i18n.enabled}
+                            onChange={(enabled) =>
+                              ctx.patchConfig({ i18n: { ...c().i18n, enabled } })
+                            }
+                          />
+                          <Show when={c().i18n.enabled}>
+                            <div class="ap-field-row" data-apogee-i18n-controls="1">
+                              <span class="ap-row-title">{msg().tools.interfaceLanguage}</span>
+                              <div
+                                class="ap-light-grid"
+                                role="group"
+                                aria-label={msg().tools.interfaceLanguageAria}
+                              >
+                                <For each={quickLocaleCodes()}>
+                                  {(code) => (
+                                    <button
+                                      type="button"
+                                      class="ap-light-chip"
+                                      aria-pressed={
+                                        selectedLocaleValue() === code ? 'true' : 'false'
+                                      }
+                                      onClick={() => applyLocaleSelection(code)}
+                                    >
+                                      {formatLocaleNativeName(code, hostLocale().uiLocale)}
+                                    </button>
+                                  )}
+                                </For>
+                              </div>
+                              <select
+                                ref={(el) => {
+                                  localeSelectEl = el;
+                                  queueMicrotask(() => {
+                                    if (localeSelectEl === el) {
+                                      el.value = selectedLocaleValue();
+                                    }
+                                  });
+                                  onCleanup(() => {
+                                    if (localeSelectEl === el) localeSelectEl = null;
+                                  });
+                                }}
+                                class="ap-select"
+                                aria-label={msg().tools.allLanguagesAria}
+                                value={selectedLocaleValue()}
+                                on:change={(e) => {
+                                  const nextVal = e.currentTarget.value;
+                                  if (nextVal) applyLocaleSelection(nextVal);
+                                }}
+                                on:keydown={stopInputEvent}
+                              >
+                                <For each={allLocaleCodes()}>
+                                  {(code) => (
+                                    <option
+                                      value={code}
+                                      selected={selectedLocaleValue() === code}
+                                    >
+                                      {formatLocaleNativeName(code, hostLocale().uiLocale)}
+                                    </option>
+                                  )}
+                                </For>
+                              </select>
+                            </div>
+                            <ToggleRow
+                              title={msg().tools.localizeSwarm}
+                              description={msg().tools.localizeSwarmDesc}
+                              checked={c().i18n.localizeSwarm}
+                              onChange={(localizeSwarm) =>
+                                ctx.patchConfig({ i18n: { ...c().i18n, localizeSwarm } })
+                              }
+                            />
+                          </Show>
+                        </Show>
                         <ToggleRow
-                          title="Host Localization (汉化)"
-                          description="Container-pruned chrome translation (0 ms on chat stream)"
-                          checked={c().i18n.enabled}
-                          onChange={(enabled) =>
-                            ctx.patchConfig({ i18n: { ...c().i18n, enabled } })
-                          }
-                        />
-                        <ToggleRow
-                          title="Quota & Context Telemetry HUD"
-                          description="Precision numeric & bar telemetry (no vial)"
+                          title={msg().tools.telemetryHud}
+                          description={msg().tools.telemetryHudDesc}
                           checked={c().telemetry.enabled}
                           onChange={(enabled) =>
                             ctx.patchConfig({ telemetry: { ...c().telemetry, enabled } })
                           }
                         />
                       </HairlineSection>
-                      <HairlineSection title="Workbench Modules">
+                      <HairlineSection title={msg().sections.workbenchModules}>
                         <ToggleRow
-                          title="Reasoning Effort Slider"
+                          title={msg().tools.effortSlider}
                           checked={c().workbench.effortSlider}
                           onChange={(effortSlider) =>
                             ctx.patchConfig({ workbench: { ...c().workbench, effortSlider } })
                           }
                         />
                         <ToggleRow
-                          title="Pure-Rust Inline Diff"
+                          title={msg().tools.inlineDiff}
                           checked={c().workbench.inlineDiff}
                           onChange={(inlineDiff) =>
                             ctx.patchConfig({ workbench: { ...c().workbench, inlineDiff } })
                           }
                         />
                         <ToggleRow
-                          title="Omni Range File Viewer"
+                          title={msg().tools.omniViewer}
                           checked={c().workbench.omniViewer}
                           onChange={(omniViewer) =>
                             ctx.patchConfig({ workbench: { ...c().workbench, omniViewer } })
                           }
                         />
                         <ToggleRow
-                          title="Chat Mode Workspace"
+                          title={msg().tools.chatMode}
                           checked={c().workbench.chatMode}
                           onChange={(chatMode) =>
                             ctx.patchConfig({ workbench: { ...c().workbench, chatMode } })
@@ -1649,23 +1878,24 @@ const consolePlugin: ApogeePlugin = {
                     </Match>
 
                     <Match when={tab() === 'system'}>
-                      <HairlineSection title="Runtime Telemetry">
+                      <HairlineSection title={msg().sections.runtimeTelemetry}>
                         <div class="ap-kv">
-                          <span class="ap-kv-k">PerfGovernor</span>
+                          <span class="ap-kv-k">{msg().system.perfGovernor}</span>
                           <span class="ap-kv-v ap-mono">{activity()}</span>
                         </div>
                         <div class="ap-kv">
-                          <span class="ap-kv-k">Soft Glass Surfaces</span>
+                          <span class="ap-kv-k">{msg().system.softGlassSurfaces}</span>
                           <span class="ap-kv-v ap-mono">
-                            {softGlassDiag().surfaces} ({softGlassDiag().uniqueFilters} pooled)
+                            {softGlassDiag().surfaces} ({softGlassDiag().uniqueFilters}{' '}
+                            {msg().system.pooledSuffix})
                           </span>
                         </div>
                         <div class="ap-kv">
-                          <span class="ap-kv-k">Point Light</span>
+                          <span class="ap-kv-k">{msg().system.pointLight}</span>
                           <span class="ap-kv-v ap-mono">{softGlassDiag().pointLight}</span>
                         </div>
                         <div class="ap-kv">
-                          <span class="ap-kv-k">Daemon RSS</span>
+                          <span class="ap-kv-k">{msg().system.daemonRss}</span>
                           <span class="ap-kv-v ap-mono">
                             {telemetry()
                               ? `${(telemetry()!.daemonRssKb / 1024).toFixed(1)} MiB`
@@ -1673,51 +1903,64 @@ const consolePlugin: ApogeePlugin = {
                           </span>
                         </div>
                         <div class="ap-kv">
-                          <span class="ap-kv-k">Wallpaper Worker</span>
+                          <span class="ap-kv-k">{msg().system.wallpaperWorker}</span>
                           <span class="ap-kv-v ap-mono">
                             {wpStatus().workerRunning
                               ? `${wpStatus().backend} (${wpStatus().activeFps} fps)`
-                              : 'stopped (0 B)'}
+                              : msg().system.workerStopped}
                           </span>
                         </div>
                         <div class="ap-kv">
-                          <span class="ap-kv-k">Mounted Plugins</span>
+                          <span class="ap-kv-k">{msg().system.mountedPlugins}</span>
                           <span class="ap-kv-v ap-mono">{ctx.getActivePlugins().length}</span>
                         </div>
                       </HairlineSection>
 
-                      <HairlineSection title="Host Surface Diagnostics">
+                      <HairlineSection title={msg().sections.hostDiagnostics}>
                         <div class="ap-kv">
-                          <span class="ap-kv-k">Surface Role</span>
+                          <span class="ap-kv-k">{msg().system.surfaceRole}</span>
                           <span class="ap-kv-v ap-mono">{diag().surfaceRole}</span>
                         </div>
                         <div class="ap-kv">
-                          <span class="ap-kv-k">Region A Frame</span>
+                          <span class="ap-kv-k">{msg().system.regionAFrame}</span>
                           <span class="ap-kv-v ap-mono">{regionALabel()}</span>
                         </div>
                         <div class="ap-kv">
-                          <span class="ap-kv-k">Matched Slots</span>
+                          <span class="ap-kv-k">{msg().system.matchedSlots}</span>
                           <span class="ap-kv-v ap-mono">
                             {diag().foundSlots.length}/
                             {diag().foundSlots.length + diag().missingSlots.length}
                           </span>
                         </div>
                         <div class="ap-kv">
-                          <span class="ap-kv-k">Frames (Same / X-Origin)</span>
+                          <span class="ap-kv-k">{msg().system.frames}</span>
                           <span class="ap-kv-v ap-mono">
                             {diag().sameOriginFrames} / {diag().crossOriginFrames}
                           </span>
                         </div>
                         <div class="ap-kv">
-                          <span class="ap-kv-k">Sub-Panel Attach</span>
+                          <span class="ap-kv-k">{msg().system.subPanelAttach}</span>
                           <span class="ap-kv-v ap-mono">
-                            {ctx.getCapabilities()?.subpanelAttachSupported ? 'enabled' : 'off'}
+                            {ctx.getCapabilities()?.subpanelAttachSupported
+                              ? msg().system.enabled
+                              : msg().system.off}
                           </span>
                         </div>
                         <div class="ap-kv">
-                          <span class="ap-kv-k">Host Token Prefixes</span>
+                          <span class="ap-kv-k">{msg().system.hostI18n}</span>
                           <span class="ap-kv-v ap-mono">
-                            {diag().detectedTokenPrefixes.slice(0, 3).join(', ') || 'none'}
+                            {formatHostI18nDiagnostic(
+                              hostLocale().mode,
+                              hostLocale().effectiveLocale,
+                              hostLocale().uiLocale
+                            )}
+                          </span>
+                        </div>
+                        <div class="ap-kv">
+                          <span class="ap-kv-k">{msg().system.hostTokenPrefixes}</span>
+                          <span class="ap-kv-v ap-mono">
+                            {diag().detectedTokenPrefixes.slice(0, 3).join(', ') ||
+                              msg().system.none}
                           </span>
                         </div>
                       </HairlineSection>
@@ -1728,7 +1971,7 @@ const consolePlugin: ApogeePlugin = {
 
                 <footer class="ap-statusbar ap-mono">
                   <span>GOV:{activity().toUpperCase()}</span>
-                  <span>MIT · PURE LOCAL</span>
+                  <span>{msg().system.footerLocalBadge}</span>
                 </footer>
                 </div>
               </aside>
@@ -1740,14 +1983,48 @@ const consolePlugin: ApogeePlugin = {
       ctx.host.sampleHostGeometry()
     );
 
+    const handleLocaleRemount = () => {
+      if (signal.aborted) return;
+      const nextLocale = readHostLocaleState(ctx, ctx.getConfig());
+      setHostLocale(nextLocale);
+      syncTriggerLocalization(nextLocale);
+      const rebind = () => {
+        if (signal.aborted) return;
+        ctx.host.invalidateCache();
+        syncEmbeddedTrigger();
+        syncGeometry();
+      };
+      rebind();
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => rebind());
+      }
+      if (localeRemountTimer !== null) {
+        clearTimeout(localeRemountTimer);
+      }
+      localeRemountTimer = setTimeout(() => {
+        localeRemountTimer = null;
+        rebind();
+      }, 80);
+    };
+
     applyTitlebarHeightVar(hostEl, initialRegionAFrame);
     syncPaletteAttr(ctx.getConfig());
     syncGeometry();
     syncEmbeddedTrigger();
     ctx.domHub.observeMutations(
       document.documentElement,
-      { attributes: true, attributeFilter: ['class', 'data-theme', 'data-apogee-palette'] },
-      () => syncPaletteAttr(ctx.getConfig()),
+      { attributes: true, attributeFilter: ['class', 'data-theme', 'data-apogee-palette', 'lang'] },
+      (records) => {
+        let paletteDirty = false;
+        let langDirty = false;
+        for (const r of records) {
+          if (r.type !== 'attributes') continue;
+          if (r.attributeName === 'lang') langDirty = true;
+          else paletteDirty = true;
+        }
+        if (paletteDirty) syncPaletteAttr(ctx.getConfig());
+        if (langDirty) handleLocaleRemount();
+      },
       signal
     );
     if (document.body) {
@@ -1773,8 +2050,11 @@ const consolePlugin: ApogeePlugin = {
 
     this.onConfig = (nextCfg) => {
       if (signal.aborted) return;
+      const nextLocale = readHostLocaleState(ctx, nextCfg);
       syncPaletteAttr(nextCfg);
       setCfg(nextCfg);
+      setHostLocale(nextLocale);
+      syncTriggerLocalization(nextLocale);
       syncDraftsFromConfig(nextCfg);
       if (railMounted && railEl) {
         syncRailGlass();
@@ -1802,6 +2082,10 @@ const consolePlugin: ApogeePlugin = {
         this.onConfig = undefined;
         this.onWallpaperStatus = undefined;
         this.onAdaptivePalette = undefined;
+        if (localeRemountTimer !== null) {
+          clearTimeout(localeRemountTimer);
+          localeRemountTimer = null;
+        }
         stopReducedMotionWatch();
         stopDiagPoll();
         detachRailGlass();

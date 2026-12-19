@@ -9926,4 +9926,129 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.removeAttribute('data-has-browser-hole');
     }
   });
+
+  it('57. invalidates cached slots, rebinds observers, and re-attaches Soft Glass to remounted shell/composer when html[lang] mutates (React locale remount) with zero leaks on abort', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    try {
+      const root = document.createElement('div');
+      root.id = 'root';
+      document.body.appendChild(root);
+      document.documentElement.setAttribute('lang', 'en');
+
+      const mountWorkbenchIntoRoot = () => {
+        const dom = mountAntigravityWorkbenchDom();
+        root.replaceChildren(dom.shell);
+        return dom;
+      };
+
+      const dom1 = mountWorkbenchIntoRoot();
+      const cfg = makeDefaultConfig({
+        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      // 1. Initial mount attaches Region A + composer + user bubble
+      expect(h.host.getSlot('shell')).toBe(dom1.shell);
+      expect(h.host.getSlot('composer')).toBe(dom1.composerCard);
+      expect(document.getElementById(REGION_A_GLASS_ID)?.getAttribute('data-apogee-glass-attached')).toBe('1');
+      expect(dom1.composerCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      const plate1 = dom1.composerCard.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+      expect(plate1?.getAttribute('data-apogee-glass-attached')).toBe('1');
+      expect(dom1.bubble.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+
+      const engine = getSharedSoftGlassEngine(document);
+      let initialSurfaceCount = 0;
+      try {
+        initialSurfaceCount = engine.getSurfaceCount();
+        // Region A + composerCard + bubble = 3 surfaces
+        expect(initialSurfaceCount).toBe(3);
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+
+      // 2. Simulate React `<Fragment key={locale}>` remount:
+      //    Replace entire `#root` subtree (document.body childList does NOT mutate!)
+      //    and mutate `html[lang]` to `'zh-CN'`.
+      const dom2 = mountWorkbenchIntoRoot();
+      expect(dom1.shell.isConnected).toBe(false);
+      expect(dom2.shell.isConnected).toBe(true);
+      expect(dom2.composerCard).not.toBe(dom1.composerCard);
+
+      document.documentElement.setAttribute('lang', 'zh-CN');
+      await flushMicrotasks();
+      raf!.flushAll(20);
+      vi.advanceTimersByTime(100);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      // Cached slots invalidated -> resolve to NEW remounted shell & composer
+      expect(h.host.getSlot('shell')).toBe(dom2.shell);
+      expect(h.host.getSlot('composer')).toBe(dom2.composerCard);
+      expect(dom2.shell.getAttribute('data-apogee-surface')).toBe('shell');
+      expect(dom2.composerCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      const plate2 = dom2.composerCard.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+      expect(plate2).not.toBeNull();
+      expect(plate2!.getAttribute('data-apogee-glass-attached')).toBe('1');
+      expect(dom2.bubble.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(document.getElementById(REGION_A_GLASS_ID)?.getAttribute('data-apogee-glass-attached')).toBe('1');
+
+      // Stale detached Plane-2 surfaces MUST be disposed (surface count stays exact, zero leak!)
+      const engineAfterRemount = getSharedSoftGlassEngine(document);
+      try {
+        expect(engineAfterRemount.getSurfaceCount()).toBe(initialSurfaceCount);
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+
+      // 3. Prove observers rebound to NEW shell/sheet (not orphaned on detached dom1):
+      //    Appending a new user bubble inside dom2 MUST automatically receive Soft Glass!
+      const newBubble = document.createElement('div');
+      newBubble.setAttribute('data-testid', 'user-message-bubble');
+      newBubble.style.borderRadius = '20px';
+      mockRect(newBubble, { top: 280, left: 520, width: 640, height: 56 });
+      dom2.autoScroll.appendChild(newBubble);
+
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      expect(newBubble.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      const newBubblePlate = newBubble.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+      expect(newBubblePlate?.getAttribute('data-apogee-glass-attached')).toBe('1');
+
+      // 4. Trigger another html[lang] mutation and abort BEFORE the 80ms localeRemountTimer fires ->
+      //    ZERO leaked surfaces, ZERO DOM/attribute residue, ZERO post-abort re-attachment!
+      document.documentElement.setAttribute('lang', 'zh-TW');
+      await flushMicrotasks();
+      ac.abort();
+
+      vi.advanceTimersByTime(200);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.getElementById(REGION_A_GLASS_ID)).toBeNull();
+      expect(document.getElementById(STYLE_ID)).toBeNull();
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-attached="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-plate="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-surface]')).toHaveLength(0);
+
+      // Post-abort html[lang] mutation + DOM change must remain completely inert
+      document.documentElement.setAttribute('lang', 'ja');
+      await flushMicrotasks();
+      vi.advanceTimersByTime(200);
+      raf!.flushAll(20);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+      document.documentElement.removeAttribute('lang');
+    }
+  });
 });

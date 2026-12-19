@@ -238,7 +238,7 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
 2. **`DomEventHub`（`packages/kernel/src/dom-hub.ts`）`[Implemented]`**：全局唯一 `ResizeObserver` 结合 rAF 分批 `getBoundingClientRect()` 返回真实视口坐标（并监听 `window.resize`）、支持完整选项并集（保留 `attributeOldValue`/`characterDataOldValue`/`attributeFilter` 并在扩权时干净重挂）的容器级 `MutationObserver` 复用槽，以及单帧 `read()` → `write()` 分批调度。
 3. **排版与外置本地字体（`theme-optics` + `LocalFontLoader` + `/fonts/*`）`[Implemented]`**：等宽与遥测首选 **`Maple Mono`**（强制 `tabular-nums`）；Win/Linux 在 `Google Sans` 后补充 **`Noto Sans SC`（优先 VF）**，macOS 保留系统原生 **`PingFang SC`**；预留 `Noto Serif SC`（VF）、`Instrument Serif` 与 `Crimson Pro`（VF）；可选本地字体包存放在 `~/.config/apogee/fonts/` 经流式 `/fonts/*` + JS `FontFace` API 加载（严禁 `rust-embed` 内嵌 10–30 MB CJK 字体）。
 4. **像素伴侣（`packages/plugins/mascot`）`[Stub -> M3]`**：独立 `OffscreenCanvas` Worker / `<canvas>` 通过 `DomEventHub` 视口坐标锚定输入框上方，繁忙/失焦 `0 FPS` 停帧。
-5. **宿主汉化（`packages/plugins/host-i18n`）`[Stub -> M3]`**：按活跃语言加载词典，`O(1)` 精确 `Map` + 前缀分桶模板匹配，容器剪枝跳过对话正文/代码块/Monaco/全部可编辑输入区（`[contenteditable]:not([contenteditable="false"])`），`WeakMap` 无损还原，支持主工作台与 `SubPanel`（Swarm UI）。
+5. **宿主汉化（`packages/plugins/host-i18n` + `@apogee/kernel/host-locale`）`[Implemented]`**：全新安装默认跟随操作系统语言（`i18n.enabled = true`、`i18n.locale = "auto"`、`localizeSwarm = true`）并对 `locale` 执行严格 BCP-47 安全清洗。在 `Primary` 主工作台通过零混淆名依赖的结构化发现定位 Antigravity 内置 React `useSyncExternalStore` `i18n` 控制器（零 `app.asar` 修改、零宿主存储写入），同源拉取宿主官方 `/i18n/<locale>.json?v=...` 29 语言完整词典并无损桥接 `window.chrome.i18n` 与语言快照（保持原生设置页语言入口隐藏，方案 B）；一旦未来官方开启 `enable-i18n`（`officialEnabled === true`），Apogee 自动退让并隐藏控制台语言控制、全程跟随官方语言。Apogee 自有界面（控制台 + `SubPanel` Swarm UI 容器剪枝 `WeakMap` 译者，跳过 `.msg-body`/`.md`/代码块/Monaco/输入区）内置 `zh-CN`/`zh-TW`/`en` 词典，其余宿主语种统一回退为英语；`theme-optics` 与 `console` 监听 `html[lang]`，在 React 切语言重挂载后自动无缝重绑柔光玻璃与标题栏 `A` 按钮。
 6. **被动本地遥测（`crates/apogee-telemetry`）`[Stub -> M3]`**：严格只读本地采集（本地宿主状态/日志只读快照或经 `HostAdapter` 的被动 DOM 读取 —— 严禁写锁宿主 SQLite，严禁使用 `Network.*` CDP）。
 7. **原生嵌入式标题栏触发按钮与 Shadow DOM 柔光玻璃控制台（`packages/plugins/console`）`[Implemented]`**：在 Antigravity 标题栏右侧操作组中嵌入单字母 `A` 图标按钮（`-webkit-app-region: no-drag`，对齐原生 `28×28px` 圆形按钮样式，位于 `⋮` / Overview 开关最右侧，并通过 `HostAdapter` 锚点定位与 `DomEventHub` 变更重挂在新建对话视图保持存在，仅在锚点缺失时降级为 `no-drag` 固定按钮）；Console 抽屉 `.ap-rail` 隔离于 Shadow DOM 内，经共享 `@apogee/soft-glass` 引擎（ShadowRoot 内按 `TreeScope` 挂载 SVG `<defs>`）呈现 柔光玻璃，除色板/背景/排版设置外**仅**暴露极简点光源控件（`masterIntensity` 与 `lightPalette`），并在卸载时零残留移除全部注入节点。
 
@@ -254,7 +254,7 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
 | Wallpaper Engine（创意工坊扫描 / 场景捕获烘焙 / 实时捕获） | **规划中（M2）** | `apogee-wallpaper` + `plugins/wallpaper` |
 | Apogee 控制中心（`Alt+Shift+A` 与标题栏 `A` 按钮，Shadow DOM 柔光玻璃） | **已实现（Schema v3）** | `plugins/console` + `packages/soft-glass` |
 | 像素伴侣 / 可堆叠桌面吉祥物 | **空桩（M3 精灵/Worker）** | `plugins/mascot` |
-| 宿主与 Swarm 汉化（i18n） | **空桩（M3 完整词典）** | `plugins/host-i18n` |
+| 宿主与 Swarm 汉化（i18n） | **已实现（官方入口桥接 + Swarm 词典）** | `packages/kernel/host-locale` + `plugins/host-i18n` + `plugins/console` |
 | 额度与上下文遥测 HUD + Home Dashboard | **后端桩（M3 前端）** | `apogee-telemetry` + `plugins/telemetry-hud` |
 | 推理深度（Effort）阻尼滑块（交互微惊喜） | **规划中（M3）** | `plugins/effort-slider` |
 | 工作台套件（Rust `similar`+`gix` Diff、Omni 查看器、Chat Mode、代码折叠、`/btw`、草稿防丢、项目分区） | **Diff 核心就绪（M3）** | `apogee-git` + `plugins/{workbench,omni-viewer,chat-mode}` |
@@ -272,6 +272,7 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
    - *已实现*：`apogee-wallpaper` 进程外 `64×36` RGB24 纯 Rust OKLab/OKLCH 提取器，生成 `dark`/`light` 双套 `PaletteTokenSet` 与 6 色标 `lightStops`，经 `apogee-daemon` WS 广播/重放驱动 `AutoStage` 指针点光源与 `PaletteId::Auto`。
    - *待完成*：Steam 创意工坊扫描（`431960`）、WE Video 直通播放与 WE Scene WGC/`linux-wallpaperengine` 捕帧 + 用户 `PATH` `ffmpeg`/原生硬件编码器交叉淡化烘焙，以及可选 WE 实时捕获。
 3. **Milestone 3 — 高价值工作台、交互微惊喜与完整汉化**
-   - 完成 `host-i18n` 完整词典与前缀分桶模板引擎、本地被动只读遥测 + `plugins/telemetry-hud` + Home Dashboard、阻尼微惊喜 `plugins/effort-slider`、`plugins/workbench`（为 `apogee-git` 接入 `gix` 读取 HEAD Blob）、`plugins/omni-viewer`、`plugins/chat-mode` 及精灵图版 `plugins/mascot`。
+   - *已实现*：Antigravity 官方运行期 `i18n` 入口桥接（`packages/kernel/src/host-locale.ts` + `packages/plugins/host-i18n`）、默认 `auto` 跟随系统语言、官方开启 `enable-i18n` 后自动退让、Swarm 子面板容器剪枝翻译、`html[lang]` 切语言重挂载自动重绑柔光玻璃与控制台触发按钮，以及完整 `zh-CN`/`zh-TW`/`en` 控制台多语言（其余宿主语种回退英语）。
+   - *待完成*：本地被动只读遥测 + `plugins/telemetry-hud` + Home Dashboard、阻尼微惊喜 `plugins/effort-slider`、`plugins/workbench`（为 `apogee-git` 接入 `gix` 读取 HEAD Blob）、`plugins/omni-viewer`、`plugins/chat-mode` 及精灵图版 `plugins/mascot`。
 4. **Milestone 4 — 跨平台安装器与 CI 自动发布**
    - 实现 `apogee-daemon install / uninstall`（Windows `.lnk` 快捷方式注入 `--remote-debugging-port=0`、macOS `LaunchAgent` 并补齐 macOS 真实 RSS 探测、Linux `.desktop` / `systemd --user`）及 GitHub Actions 跨平台发布矩阵。

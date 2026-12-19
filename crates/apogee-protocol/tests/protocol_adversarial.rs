@@ -1939,3 +1939,318 @@ fn host_focus_changed_rejects_malformed_wire_payloads_and_exports_ts_binding() {
         );
     }
 }
+
+#[test]
+fn i18n_config_defaults_and_camel_case_wire_format() {
+    let i18n_default = I18nConfig::default();
+    assert!(
+        i18n_default.enabled,
+        "I18nConfig::default().enabled must be true"
+    );
+    assert_eq!(
+        i18n_default.locale, "auto",
+        "I18nConfig::default().locale must be \"auto\""
+    );
+    assert!(
+        i18n_default.localize_swarm,
+        "I18nConfig::default().localize_swarm must be true"
+    );
+
+    let root_default = ApogeeConfig::default();
+    assert_eq!(root_default.i18n, i18n_default);
+
+    let val = serde_json::to_value(&i18n_default).expect("serialize I18nConfig::default()");
+    assert_eq!(val.get("enabled").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(val.get("locale").and_then(|v| v.as_str()), Some("auto"));
+    assert_eq!(
+        val.get("localizeSwarm").and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert!(
+        val.get("localize_swarm").is_none(),
+        "I18nConfig must serialize localizeSwarm in camelCase, got {val}"
+    );
+
+    let from_empty: I18nConfig =
+        serde_json::from_str("{}").expect("deserialize empty I18nConfig object");
+    assert_eq!(from_empty, i18n_default);
+
+    let roundtrip: I18nConfig =
+        serde_json::from_value(val).expect("roundtrip I18nConfig::default()");
+    assert_eq!(roundtrip, i18n_default);
+}
+
+#[test]
+fn i18n_locale_sanitization_across_sanitize_apply_patch_and_migrate() {
+    // Valid locales (including surrounding whitespace and exact 64-char boundary) MUST be preserved trimmed
+    let exact_64 = format!("en-{}", "a".repeat(61));
+    assert_eq!(exact_64.len(), 64);
+
+    let valid_cases = [
+        ("zh-CN", "zh-CN"),
+        ("  zh-CN  ", "zh-CN"),
+        ("\tzh-TW\r\n", "zh-TW"),
+        ("ja", "ja"),
+        ("en", "en"),
+        ("es-419", "es-419"),
+        ("zh-Hans-CN", "zh-Hans-CN"),
+        ("zh-Hant-HK", "zh-Hant-HK"),
+        ("pt-BR", "pt-BR"),
+        ("a", "a"),
+        (exact_64.as_str(), exact_64.as_str()),
+        // Case-insensitive "auto" MUST normalize to lowercase "auto"
+        ("auto", "auto"),
+        ("AUTO", "auto"),
+        ("Auto", "auto"),
+        ("  aUtO  ", "auto"),
+        ("\tAUTO\r\n", "auto"),
+    ];
+
+    for (raw, expected) in valid_cases {
+        // 1. Direct sanitize()
+        let mut cfg = ApogeeConfig::default();
+        cfg.i18n.enabled = false;
+        cfg.i18n.localize_swarm = false;
+        cfg.i18n.locale = raw.to_string();
+        cfg.sanitize();
+        assert_config_invariants(&cfg);
+        assert_eq!(
+            cfg.i18n.locale, expected,
+            "sanitize() failed for valid/auto locale {raw:?}"
+        );
+        assert!(!cfg.i18n.enabled, "sanitize() must preserve i18n.enabled");
+        assert!(
+            !cfg.i18n.localize_swarm,
+            "sanitize() must preserve i18n.localize_swarm"
+        );
+        // Idempotency check
+        let snapshot = cfg.clone();
+        cfg.sanitize();
+        assert_eq!(cfg, snapshot, "sanitize() must be idempotent for {raw:?}");
+
+        // 2. apply_patch()
+        let mut patched = ApogeeConfig::default();
+        patched.apply_patch(ApogeeConfigPatch {
+            i18n: Some(I18nConfig {
+                enabled: false,
+                locale: raw.to_string(),
+                localize_swarm: false,
+            }),
+            ..Default::default()
+        });
+        assert_config_invariants(&patched);
+        assert_eq!(
+            patched.i18n.locale, expected,
+            "apply_patch() failed for valid/auto locale {raw:?}"
+        );
+        assert!(!patched.i18n.enabled);
+        assert!(!patched.i18n.localize_swarm);
+
+        // 3. migrate_config_json()
+        let json = serde_json::json!({
+            "schemaVersion": 3,
+            "i18n": {
+                "enabled": false,
+                "locale": raw,
+                "localizeSwarm": false
+            }
+        })
+        .to_string();
+        let migrated = migrate_config_json(&json);
+        assert_config_invariants(&migrated);
+        assert_eq!(
+            migrated.i18n.locale, expected,
+            "migrate_config_json() failed for valid/auto locale {raw:?}"
+        );
+        assert!(!migrated.i18n.enabled);
+        assert!(!migrated.i18n.localize_swarm);
+    }
+
+    // Malformed / adversarial locales MUST ALL sanitize to "auto"
+    let over_64 = format!("en-{}", "a".repeat(62));
+    assert_eq!(over_64.len(), 65);
+    let huge = "a".repeat(512);
+
+    let invalid_locales: Vec<&str> = vec![
+        "",
+        "   ",
+        "\t\r\n",
+        over_64.as_str(),
+        huge.as_str(),
+        // Leading / trailing / double / lone hyphens
+        "-",
+        "--",
+        "-zh",
+        "-zh-CN",
+        "zh-",
+        "zh-CN-",
+        "zh--CN",
+        "zh-Hans--CN",
+        "en---US",
+        // Underscores
+        "zh_CN",
+        "en_US",
+        "_en",
+        "en_",
+        // Path traversal & path separators
+        "../zh-CN",
+        "../../etc/passwd",
+        "zh-CN/../en",
+        "zh/CN",
+        "/etc/passwd",
+        "zh\\CN",
+        "..\\..\\Windows\\System32",
+        ".",
+        "..",
+        "zh.CN",
+        // Query & fragment injection
+        "zh-CN?v=1",
+        "zh-CN#frag",
+        "en?foo=bar#baz",
+        "?v=1",
+        "#hash",
+        // Internal whitespace
+        "zh CN",
+        "zh\tCN",
+        "zh\nCN",
+        "zh\rCN",
+        "en US",
+        // Control characters
+        "zh\0CN",
+        "en\x01",
+        "en\x1f",
+        "zh\x7fCN",
+        "en\x08",
+        // Encoded / protocol / punctuation / non-ASCII homoglyphs
+        "zh%2FCN",
+        "..%2F..%2Fetc",
+        "http://evil.example/en",
+        "zh:CN",
+        "zh;CN",
+        "zh@CN",
+        "中文",
+        "zh-ＣＮ",
+        "en-é",
+    ];
+
+    for bad in invalid_locales {
+        // 1. Direct sanitize()
+        let mut cfg = ApogeeConfig::default();
+        cfg.i18n.enabled = false;
+        cfg.i18n.localize_swarm = false;
+        cfg.i18n.locale = bad.to_string();
+        cfg.sanitize();
+        assert_config_invariants(&cfg);
+        assert_eq!(
+            cfg.i18n.locale, "auto",
+            "sanitize() must reject adversarial locale {bad:?} -> \"auto\""
+        );
+        assert!(
+            !cfg.i18n.enabled && !cfg.i18n.localize_swarm,
+            "sanitizing bad locale {bad:?} must not clobber explicit i18n booleans"
+        );
+
+        // 2. apply_patch()
+        let mut patched = ApogeeConfig::default();
+        patched.apply_patch(ApogeeConfigPatch {
+            i18n: Some(I18nConfig {
+                enabled: false,
+                locale: bad.to_string(),
+                localize_swarm: false,
+            }),
+            ..Default::default()
+        });
+        assert_config_invariants(&patched);
+        assert_eq!(
+            patched.i18n.locale, "auto",
+            "apply_patch() must reject adversarial locale {bad:?} -> \"auto\""
+        );
+        assert!(!patched.i18n.enabled && !patched.i18n.localize_swarm);
+
+        // 3. migrate_config_json()
+        let json = serde_json::json!({
+            "schemaVersion": 3,
+            "i18n": {
+                "enabled": false,
+                "locale": bad,
+                "localizeSwarm": false
+            }
+        })
+        .to_string();
+        let migrated = migrate_config_json(&json);
+        assert_config_invariants(&migrated);
+        assert_eq!(
+            migrated.i18n.locale, "auto",
+            "migrate_config_json() must reject adversarial locale {bad:?} -> \"auto\""
+        );
+        assert!(!migrated.i18n.enabled && !migrated.i18n.localize_swarm);
+    }
+}
+
+#[test]
+fn migrate_config_json_preserves_explicit_i18n_disable_and_locales_across_versions() {
+    // 1. Existing v1/v2/v3/unversioned configs with explicit enabled: false and valid locales
+    for (raw, expected_enabled, expected_locale, expected_swarm) in [
+        (
+            r#"{"schemaVersion": 1, "i18n": {"enabled": false, "locale": "zh-TW", "localizeSwarm": false}}"#,
+            false,
+            "zh-TW",
+            false,
+        ),
+        (
+            r#"{"schemaVersion": 2, "i18n": {"enabled": false, "locale": "ja"}}"#,
+            false,
+            "ja",
+            true,
+        ),
+        (
+            r#"{"schemaVersion": 3, "i18n": {"enabled": false, "locale": "  es-419  ", "localizeSwarm": true}}"#,
+            false,
+            "es-419",
+            true,
+        ),
+        (
+            r#"{"i18n": {"enabled": true, "locale": "zh-TW", "localizeSwarm": false}}"#,
+            true,
+            "zh-TW",
+            false,
+        ),
+        (
+            r#"{"schemaVersion": 2, "i18n": {"enabled": false}}"#,
+            false,
+            "auto",
+            true,
+        ),
+    ] {
+        let cfg = migrate_config_json(raw);
+        assert_config_invariants(&cfg);
+        assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(cfg.i18n.enabled, expected_enabled, "raw={raw}");
+        assert_eq!(cfg.i18n.locale, expected_locale, "raw={raw}");
+        assert_eq!(cfg.i18n.localize_swarm, expected_swarm, "raw={raw}");
+    }
+
+    // 2. Missing i18n section upgrades to default { enabled: true, locale: "auto", localizeSwarm: true }
+    let missing_i18n = r#"{"schemaVersion": 2, "theme": {"palette": "graphite-warm"}}"#;
+    let cfg_missing = migrate_config_json(missing_i18n);
+    assert_config_invariants(&cfg_missing);
+    assert_eq!(cfg_missing.i18n, I18nConfig::default());
+    assert_eq!(cfg_missing.theme.palette, PaletteId::GraphiteWarm);
+
+    // 3. Corrupt i18n section falls back cleanly to default while preserving valid sibling sections
+    for corrupt_i18n in [
+        r#"{"schemaVersion": 3, "i18n": "zh-CN", "theme": {"palette": "porcelain-cool"}}"#,
+        r#"{"schemaVersion": 3, "i18n": 42, "theme": {"palette": "porcelain-cool"}}"#,
+        r#"{"schemaVersion": 3, "i18n": {"enabled": "false", "locale": "ja"}, "theme": {"palette": "porcelain-cool"}}"#,
+        r#"{"schemaVersion": 3, "i18n": {"enabled": false, "locale": 123}, "theme": {"palette": "porcelain-cool"}}"#,
+    ] {
+        let cfg = migrate_config_json(corrupt_i18n);
+        assert_config_invariants(&cfg);
+        assert_eq!(
+            cfg.i18n,
+            I18nConfig::default(),
+            "corrupt i18n must fall back to default for {corrupt_i18n}"
+        );
+        assert_eq!(cfg.theme.palette, PaletteId::PorcelainCool);
+    }
+}

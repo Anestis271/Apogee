@@ -326,8 +326,8 @@ pub struct I18nConfig {
 impl Default for I18nConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
-            locale: "zh-CN".to_string(),
+            enabled: true,
+            locale: "auto".to_string(),
             localize_swarm: true,
         }
     }
@@ -447,8 +447,23 @@ fn clamp_unit(val: f32, fallback: f32) -> f32 {
     clamp_range(val, 0.0, 1.0, fallback)
 }
 
+fn sanitize_i18n_locale(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || trimmed.eq_ignore_ascii_case("auto")
+        || trimmed.starts_with('-')
+        || trimmed.ends_with('-')
+        || trimmed.contains("--")
+        || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return "auto".to_string();
+    }
+    trimmed.to_string()
+}
+
 impl ApogeeConfig {
-    /// Clamps all numeric bounds and normalizes empty strings in-place.
+    /// Clamps all numeric bounds and normalizes empty/malformed strings in-place.
     pub fn sanitize(&mut self) {
         let default_soft_glass = SoftGlassConfig::default();
         let default_typography = TypographyConfig::default();
@@ -494,6 +509,11 @@ impl ApogeeConfig {
             2.0,
             default_aurora.motion_speed,
         );
+
+        let sanitized_locale = sanitize_i18n_locale(&self.i18n.locale);
+        if sanitized_locale != self.i18n.locale {
+            self.i18n.locale = sanitized_locale;
+        }
     }
 
     pub fn apply_patch(&mut self, patch: ApogeeConfigPatch) {

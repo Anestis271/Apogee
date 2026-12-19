@@ -268,12 +268,20 @@ export function Segmented<T extends string>(props: {
     }
   });
 
+  let lastLabelsSig = props.options.map((o) => o.label).join('\u0000');
+
   createEffect(() => {
     void props.value;
-    void props.options;
+    const labelsSig = props.options.map((o) => o.label).join('\u0000');
     void props.motionTier;
+    const labelsChanged = labelsSig !== lastLabelsSig;
+    lastLabelsSig = labelsSig;
     if (handle) {
-      syncIndicator(false);
+      if (labelsChanged) {
+        queueMicrotask(() => syncIndicator(true));
+      } else {
+        syncIndicator(false);
+      }
     }
   });
 

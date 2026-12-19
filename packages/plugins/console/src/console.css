@@ -179,6 +179,7 @@
 }
 
 .ap-rail[data-apogee-soft-glass='1'] .ap-input,
+.ap-rail[data-apogee-soft-glass='1'] .ap-select,
 .ap-rail[data-apogee-soft-glass='1'] .ap-source-chip,
 .ap-rail[data-apogee-soft-glass='1'] .ap-light-chip {
   background: color-mix(in srgb, var(--ap-surface-0) 42%, transparent);
@@ -392,6 +393,32 @@
 
 .ap-input:focus {
   border-color: var(--ap-accent);
+}
+
+.ap-select {
+  width: 100%;
+  min-height: var(--ap-ctrl-height, 28px);
+  padding: 4px 8px;
+  border: 1px solid var(--ap-hairline-strong);
+  border-radius: var(--ap-radius-ctrl, 6px);
+  background: var(--ap-surface-0);
+  color: var(--ap-ink-primary);
+  font-family: var(--ap-font-sans);
+  font-size: calc(var(--ap-font-size, 13px) - 1.5px);
+  outline: none;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+  pointer-events: auto;
+}
+
+.ap-select:focus {
+  border-color: var(--ap-accent);
+}
+
+.ap-select option {
+  background: var(--ap-surface-1);
+  color: var(--ap-ink-primary);
 }
 
 .ap-field-error {
