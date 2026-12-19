@@ -183,6 +183,17 @@ export class SoftGlassEngine {
     this.svg.setPointLightCursor(x, y, insideViewport, immediate);
   }
 
+  public setExternalPointerControlled(controlled: boolean): void {
+    if (this.disposed) {
+      return;
+    }
+    this.svg.setExternalPointerControlled(controlled);
+  }
+
+  public isExternalPointerControlled(): boolean {
+    return this.svg.isExternalPointerControlled();
+  }
+
   public setPointLightOccluderRects(rects: readonly PointLightOccluderRect[]): void {
     if (this.disposed) {
       return;

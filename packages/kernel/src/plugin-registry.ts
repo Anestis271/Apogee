@@ -14,6 +14,7 @@ import type { DomEventHub } from './dom-hub';
 import type { LocalFontLoader } from './font-loader';
 import type { HostAdapter, HostDiagnostics } from './host-adapter';
 import type { HostLocaleApi, HostLocaleState } from './host-locale';
+import type { HostPointerHub } from './host-pointer';
 import type { PerfGovernor } from './perf-governor';
 import type { RpcClient } from './rpc-client';
 
@@ -25,6 +26,7 @@ export interface PluginContext {
   readonly rpc: RpcClient;
   readonly surfaceRole: SurfaceRole;
   readonly locale?: HostLocaleApi;
+  readonly pointer?: HostPointerHub;
   getConfig(): ApogeeConfig;
   patchConfig(patch: ApogeeConfigPatch): void;
   getCapabilities(): DaemonCapabilities | null;

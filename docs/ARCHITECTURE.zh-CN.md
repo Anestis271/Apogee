@@ -162,7 +162,7 @@ CDP 调用永久限定在以下 **精确 8 个方法**内：
 | **Tier 1（`workbench`）** | `console`、`host-i18n`、`telemetry-hud`、`effort-slider`、`workbench`、`omni-viewer`、`chat-mode` | 全速 | 全速 | 节流非关键读取（`i18n` 物理跳过正文） | 全速 | 暂停定时器 |
 | **Tier 2（`ambient`）** | `wallpaper`（全部 Stage 源）、`mascot` | 按帧率上限 | 正常 | **强制停帧（`0 FPS`）*** | 可选低帧率 / 休眠提示 | **强制停帧（`0 FPS`）*** |
 
-*\*默认策略在 `scrolling`/`streaming`/`blurred`/`hidden` 期间严格将 Tier-2 环境层挂起至 `0 FPS`；`WallpaperConfig`/`MascotConfig` 保留默认开启的 `pauseOnStreaming`/`pauseOnBlur` 开关仅供高级用户显式基准对比。Plane-3 `GlassPointLightEngine` 另在光标阻尼收敛或指针离开窗口时自动取消 `requestAnimationFrame` 进入 `0 FPS` 休眠。*
+*\*默认策略在 `scrolling`/`streaming`/`blurred`/`hidden` 期间严格将 Tier-2 环境层挂起至 `0 FPS`；`WallpaperConfig`/`MascotConfig` 保留默认开启的 `pauseOnStreaming`/`pauseOnBlur` 开关仅供高级用户显式基准对比。Plane-3 `GlassPointLightEngine` 在 `blurred`（窗口未聚焦）时保持开启以支持未遮挡区域悬停点亮（由 `@apogee/kernel` 双源 `HostPointerHub` 与 `apogee-daemon` 只读 OS `HostPointerTracker` 指针流共同驱动，彻底消除 `-webkit-app-region: drag` 拖动标题栏、Swarm 跨源 `<iframe>` 与内置浏览器 `WebContentsView` 盲区），仅在 `hidden` 或 `theme.motion === 'off'` 时硬挂起，并在光标阻尼收敛或指针离开窗口时自动取消 `requestAnimationFrame` 进入 `0 FPS` 休眠。*
 
 - **多窗口聚合仲裁（`WindowActivityAggregator`）`[Implemented]`**：`apogee-daemon` 按已连接主窗口的 `window_id` 维护独立 `ActivityState`，仅当**所有**活跃主窗口均请求暂停时才向全局 `apogee-wallpaper` 发送 `Pause`，绝不因副窗口失焦冻结前台活跃窗口。
 
@@ -203,7 +203,7 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
      - **Plane 2 与 Shadow DOM 局部底层（`pointLightLayer: 'local-underlay'`）**：由**全局唯一 1 个离屏共享 WebGL2 渲染器**（绝不触碰 Chromium 8–16 个 WebGL 上下文上限）以单遍 `uRenderRole == 3` 预乘硬件叠加模式（`mix-blend-mode: normal`，`RGB > 0, A = 0` —— 绝不触发非根层叠上下文内 Blink 的 `kIsolateCompositedDescendants` 隐式 Backdrop Root 破坏 `backdrop-filter`）同步 GPU-to-GPU 拷贝至仅处于光标半径内的 1–3 块面板的兄弟 `<canvas class="sg-point-light-local">`（`z-index: -1`，离场即 `display: none` 零合成器开销）；所有上层控件（`↓` 滚动到底部按钮、Tooltip、菜单、模态框）自动通过 Chromium 原生 DOM 层叠顺序实现像素级精确遮挡。
    - 默认运行锁定物理参数的 **`prism-sectoral`** 预设，仅响应用户配置 `masterIntensity`（`0.0..=3.0`，默认 `1.08`）与 `lightPalette`（5 套精选预设或 `< 1 ms` 重建 256×16 扇区 LUT 的 `AutoStage` 6 色标 OKLCH 配色）。
    - **全形态解析 GLSL SDF、中轴线准直投影、内部 TIR 导光与 4× RGSS 外扩微光**：在 WebGL2 片元着色器中逐像素解析计算 `rect`（`uShapeKind == 3`）、`hollow-rect`（`uShapeKind == 1`）与 `l-panel`（`uShapeKind == 2`）的精确 SDF、外法线与 `uOpenEdges`；将凸矩形准直质心投影至中轴线以锁定宽/高长条边缘光斑中心；通过 `uLightInside` 门控的玻璃内部全反射导光 + 3D 越边平滑桥接实现指针位于面板内部时的自然边缘点亮；并在轮廓 $\pm 3\text{px}$ 窄带启用 4× RGSS 解析超采样、`peakD = 0.85` / `fwidth` 抗锯齿与 `6px` 纯色外扩微光（`uQuadPad = 6`），在 `dpr = 1.0` 下彻底消除圆角光照锯齿。
-   - **`0 FPS` 静止休眠**：指数阻尼（`damping: 18`）在光标趋稳、移出窗口或 `PerfGovernor` 挂起时自动取消 `requestAnimationFrame`（`0 FPS`）。
+   - **OS + DOM 双源统一指针追踪与 `0 FPS` 静止休眠**：由 `@apogee/kernel` 的 `HostPointerHub` 统一驱动（`setExternalPointerControlled(true)`，零重复 DOM 监听、彻底移除旧 `window.blur` 熄灭），在 `0ms` 捕获阶段 DOM `pointermove` 与 `apogee-daemon` 只读 OS 窗口指针流（`HostPointerTracker` -> `watch` 合并通道 -> `ServerMessage::HostPointerMoved`，无主窗 `0 Hz` 休眠、静默 `30 Hz`、活跃位移 `120 Hz` 差量推送；Windows Win32 FFI 已落地，macOS/Linux 原生探针缺口见 [CROSS_PLATFORM.zh-CN.md](./CROSS_PLATFORM.zh-CN.md)）之间无缝仲裁；自动屏蔽进入 `-webkit-app-region: drag` 标题栏、Swarm 跨源 `<iframe>` 与内置浏览器 `WebContentsView` 时的虚假 `pointerleave`/`mouseout`，支持窗口未聚焦悬停点亮，并通过指数阻尼（`damping: 18`）在光标趋稳、移出窗口或 `hidden`/`motion: off` 挂起时自动取消 `requestAnimationFrame`（`0 FPS`）。
 
 #### 参数化不变瓦片动态缩放管线与可复用 `SmoothHeight` 高度过渡原语 `[Implemented]`
 为在持续拖拽分栏、侧边栏滑动、窗口缩放及容器高度变化期间维持原生 180Hz 流畅度，同时**零视觉妥协**（缩放每一帧均完整运行 100% 全量柔光玻璃 SVG `<filter>`，零代理层、运动期零 `toDataURL` 编码）：

@@ -63,6 +63,14 @@ import {
   type OfficialHostI18nDiscovery,
   type OriginalHostI18nCapture,
 } from './host-locale';
+import {
+  HostPointerHub,
+  projectNativePointerToCss,
+  type HostPointerListener,
+  type HostPointerSnapshot,
+  type HostPointerSource,
+  type NativeHostPointerInput,
+} from './host-pointer';
 import { GatewayModuleLoader } from './module-loader';
 import { PerfGovernor, matchesHostWindowTitle } from './perf-governor';
 import { PluginRegistry, type ApogeePlugin, type PluginContext } from './plugin-registry';
@@ -85,11 +93,15 @@ export type {
   HostI18nSnapshot,
   HostLocaleApi,
   HostLocaleState,
+  HostPointerListener,
+  HostPointerSnapshot,
+  HostPointerSource,
   HostRoleQuery,
   HostSlotId,
   ImmediateStageFastTargets,
   LoadedFontRecord,
   LocalFontLoaderOptions,
+  NativeHostPointerInput,
   OfficialHostI18nController,
   OfficialHostI18nDiscovery,
   OriginalHostI18nCapture,
@@ -112,6 +124,7 @@ export {
   GatewayModuleLoader,
   HOST_LOCALE_API,
   HostAdapter,
+  HostPointerHub,
   LocalFontLoader,
   PerfGovernor,
   PluginRegistry,
@@ -124,6 +137,7 @@ export {
   isValidLocaleTag,
   matchesHostWindowTitle,
   normalizeHostLocale,
+  projectNativePointerToCss,
   readOriginalHostI18nSnapshot,
   resolveApogeeUiLocale,
   resolveEffectiveLocale,
@@ -170,6 +184,7 @@ export function bootApogee(gateway: GatewayConfig): void {
   const domHub = new DomEventHub();
   const fontLoader = new LocalFontLoader(gateway);
   const perf = new PerfGovernor(host);
+  const pointer = surfaceRole === 'primary' ? new HostPointerHub(document) : undefined;
   const rpc = new RpcClient({ ...gateway, role: surfaceRole });
   const loader = new GatewayModuleLoader(gateway);
 
@@ -297,6 +312,7 @@ export function bootApogee(gateway: GatewayConfig): void {
     rpc,
     surfaceRole,
     locale: HOST_LOCALE_API,
+    pointer,
     getConfig: () => {
       if (!currentConfig) throw new Error('Apogee config not yet hydrated');
       return currentConfig;
@@ -352,6 +368,7 @@ export function bootApogee(gateway: GatewayConfig): void {
     reportedHostLocale = null;
     registry.disposeAll();
     fontLoader.dispose();
+    pointer?.dispose();
     perf.dispose();
     domHub.dispose();
     rpc.dispose();
@@ -412,6 +429,11 @@ export function bootApogee(gateway: GatewayConfig): void {
       case 'host_focus_changed':
         if (surfaceRole === 'primary') {
           perf.setHostFocus(msg.focused, msg.foreground_title ?? null);
+        }
+        break;
+      case 'host_pointer_moved':
+        if (surfaceRole === 'primary') {
+          pointer?.setNativePointer(msg);
         }
         break;
       case 'shutdown':

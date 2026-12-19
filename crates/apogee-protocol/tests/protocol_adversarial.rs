@@ -2254,3 +2254,159 @@ fn migrate_config_json_preserves_explicit_i18n_disable_and_locales_across_versio
         assert_eq!(cfg.theme.palette, PaletteId::PorcelainCool);
     }
 }
+
+#[test]
+fn host_pointer_moved_wire_format_roundtrip_defaults_rejection_and_ts_binding() {
+    // 1. Canonical serialization & deserialization roundtrips (inside + outside + extreme bounds + Unicode title)
+    let valid_cases = [
+        ServerMessage::HostPointerMoved {
+            inside: true,
+            client_x_phys: 640,
+            client_y_phys: 360,
+            client_w_phys: 2560,
+            client_h_phys: 1440,
+            window_title: Some("Apogee — 远地点 - Antigravity".to_string()),
+        },
+        ServerMessage::HostPointerMoved {
+            inside: false,
+            client_x_phys: 0,
+            client_y_phys: 0,
+            client_w_phys: 0,
+            client_h_phys: 0,
+            window_title: None,
+        },
+        ServerMessage::HostPointerMoved {
+            inside: true,
+            client_x_phys: i32::MIN,
+            client_y_phys: i32::MAX,
+            client_w_phys: u32::MAX,
+            client_h_phys: 1,
+            window_title: Some(String::new()),
+        },
+    ];
+
+    for msg in valid_cases {
+        let val = serde_json::to_value(&msg).expect("serialize HostPointerMoved");
+        assert_eq!(
+            val.get("type").and_then(|v| v.as_str()),
+            Some("host_pointer_moved"),
+            "HostPointerMoved must serialize with exact snake_case tag 'host_pointer_moved'"
+        );
+        let decoded: ServerMessage =
+            serde_json::from_value(val.clone()).expect("deserialize HostPointerMoved");
+        match (&msg, &decoded) {
+            (
+                ServerMessage::HostPointerMoved {
+                    inside: i1,
+                    client_x_phys: x1,
+                    client_y_phys: y1,
+                    client_w_phys: w1,
+                    client_h_phys: h1,
+                    window_title: t1,
+                },
+                ServerMessage::HostPointerMoved {
+                    inside: i2,
+                    client_x_phys: x2,
+                    client_y_phys: y2,
+                    client_w_phys: w2,
+                    client_h_phys: h2,
+                    window_title: t2,
+                },
+            ) => {
+                assert_eq!((i1, x1, y1, w1, h1, t1), (i2, x2, y2, w2, h2, t2));
+            }
+            _ => panic!("expected HostPointerMoved roundtrip, got {decoded:?}"),
+        }
+    }
+
+    // 2. Omitted or explicit-null `window_title` MUST default to None
+    for raw in [
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":12,"client_y_phys":34,"client_w_phys":1920,"client_h_phys":1080}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":12,"client_y_phys":34,"client_w_phys":1920,"client_h_phys":1080,"window_title":null}"#,
+    ] {
+        let decoded: ServerMessage =
+            serde_json::from_str(raw).expect("omitted or null window_title must deserialize");
+        match decoded {
+            ServerMessage::HostPointerMoved {
+                inside,
+                client_x_phys,
+                client_y_phys,
+                client_w_phys,
+                client_h_phys,
+                window_title,
+            } => {
+                assert!(inside);
+                assert_eq!(client_x_phys, 12);
+                assert_eq!(client_y_phys, 34);
+                assert_eq!(client_w_phys, 1920);
+                assert_eq!(client_h_phys, 1080);
+                assert_eq!(window_title, None);
+            }
+            other => panic!("expected HostPointerMoved, got {other:?}"),
+        }
+    }
+
+    // 3. Adversarial malformed payloads MUST be rejected cleanly
+    let invalid_payloads = [
+        // Missing required fields
+        r#"{"type":"host_pointer_moved"}"#,
+        r#"{"type":"host_pointer_moved","client_x_phys":0,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_w_phys":100,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_w_phys":100}"#,
+        // Invalid `inside` types
+        r#"{"type":"host_pointer_moved","inside":"true","client_x_phys":0,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":1,"client_x_phys":0,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":null,"client_x_phys":0,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":{},"client_x_phys":0,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100}"#,
+        // Invalid `client_x_phys` / `client_y_phys` (strings, null, floats, bools, i32 overflow)
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":"10","client_y_phys":0,"client_w_phys":100,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":null,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":10.5,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":2147483648,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":-2147483649,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":"20","client_w_phys":100,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":false,"client_w_phys":100,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":20.25,"client_w_phys":100,"client_h_phys":100}"#,
+        // Invalid `client_w_phys` / `client_h_phys` (negatives for u32, overflow, strings, null, floats)
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_w_phys":-1,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_w_phys":100,"client_h_phys":-1}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_w_phys":4294967296,"client_h_phys":100}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_w_phys":100,"client_h_phys":4294967296}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_w_phys":"1920","client_h_phys":1080}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_w_phys":null,"client_h_phys":1080}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_w_phys":1920,"client_h_phys":1080.5}"#,
+        // Invalid `window_title` types
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100,"window_title":123}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100,"window_title":true}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100,"window_title":{}}"#,
+        r#"{"type":"host_pointer_moved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100,"window_title":["Apogee"]}"#,
+        // Wrong tag casing / kebab / camel
+        r#"{"type":"HostPointerMoved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100}"#,
+        r#"{"type":"hostPointerMoved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100}"#,
+        r#"{"type":"host-pointer-moved","inside":true,"client_x_phys":0,"client_y_phys":0,"client_w_phys":100,"client_h_phys":100}"#,
+    ];
+
+    for raw in invalid_payloads {
+        assert!(
+            serde_json::from_str::<ServerMessage>(raw).is_err(),
+            "ServerMessage must reject malformed host_pointer_moved payload: {raw}"
+        );
+    }
+
+    // 4. Generated TypeScript binding in `packages/generated-types/src/ServerMessage.ts` MUST contain exact union member
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let server_msg_ts = manifest_dir.join("../../packages/generated-types/src/ServerMessage.ts");
+    assert!(
+        server_msg_ts.is_file(),
+        "expected generated ServerMessage.ts at {}",
+        server_msg_ts.display()
+    );
+    let text = std::fs::read_to_string(&server_msg_ts).expect("read ServerMessage.ts");
+    let expected_member = r#"{ "type": "host_pointer_moved", inside: boolean, client_x_phys: number, client_y_phys: number, client_w_phys: number, client_h_phys: number, window_title?: string, }"#;
+    assert!(
+        text.contains(expected_member),
+        "ServerMessage.ts must contain exact host_pointer_moved union member:\n  expected: {expected_member}\n  actual:   {text}"
+    );
+}

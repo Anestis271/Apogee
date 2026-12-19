@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DomEventHub,
   HostAdapter,
+  HostPointerHub,
   LocalFontLoader,
   PerfGovernor,
   type PluginContext,
@@ -227,6 +228,9 @@ interface MockCanvasEnvironment {
     loseContextCalls: number;
     canvas2dDraws: number;
     getImageDataCalls: number;
+    lastPointerX: number;
+    lastPointerY: number;
+    lastPointerStrength: number;
   };
   setContextLost(lost: boolean): void;
   restore(): void;
@@ -274,6 +278,9 @@ function installCanvasMocks(options?: {
     loseContextCalls: 0,
     canvas2dDraws: 0,
     getImageDataCalls: 0,
+    lastPointerX: Number.NaN,
+    lastPointerY: Number.NaN,
+    lastPointerStrength: Number.NaN,
   };
 
   HTMLCanvasElement.prototype.getContext = vi.fn(function (this: HTMLCanvasElement, type: string) {
@@ -503,8 +510,17 @@ function installCanvasMocks(options?: {
           name,
         }) as unknown as WebGLUniformLocation),
         uniform1i: vi.fn(),
-        uniform1f: vi.fn(),
-        uniform2f: vi.fn(),
+        uniform1f: vi.fn((loc: WebGLUniformLocation | null, v: number) => {
+          const name = (loc as unknown as { name?: string } | null)?.name;
+          if (name === 'uPointerStrength') stats.lastPointerStrength = v;
+        }),
+        uniform2f: vi.fn((loc: WebGLUniformLocation | null, x: number, y: number) => {
+          const name = (loc as unknown as { name?: string } | null)?.name;
+          if (name === 'uPointer') {
+            stats.lastPointerX = x;
+            stats.lastPointerY = y;
+          }
+        }),
         uniform3f: vi.fn(),
         uniform4f: vi.fn(),
         uniform1fv: vi.fn(),
@@ -666,7 +682,10 @@ function installMatchMediaMock(initialReduced = false) {
   };
 }
 
-function createPluginHarness(initialConfig = makeDefaultConfig()) {
+function createPluginHarness(
+  initialConfig = makeDefaultConfig(),
+  options?: { pointer?: HostPointerHub }
+) {
   let config = initialConfig;
   let status: WallpaperStatus = {
     workerRunning: false,
@@ -695,6 +714,7 @@ function createPluginHarness(initialConfig = makeDefaultConfig()) {
     perf,
     rpc,
     surfaceRole: 'primary',
+    pointer: options?.pointer,
     getConfig: () => config,
     patchConfig: vi.fn(),
     getCapabilities: () => null,
@@ -2360,6 +2380,202 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
       }
 
       engine.dispose();
+    });
+  });
+
+  describe('8. HostPointerHub Exclusive Pointer Bus, Initial Replay, Blind-Spot Handoff & Zero Post-Abort Leaks', () => {
+    it('drives AuroraRipple exclusively through ctx.pointer (zero redundant pointermove/mouseleave listeners), replays initial inside state on stage mount & source switch, and handles blind-spot native handoff + window.blur non-extinction', () => {
+      canvasEnv = installCanvasMocks({ webgl2Mode: 'full', canvas2dMode: 'full' });
+
+      const pointer = new HostPointerHub(document);
+      try {
+        // Pre-seed pointer inside BEFORE mounting wallpaperPlugin so initial stage replay is verified
+        // Viewport is 1280x720 -> (320, 180) => WebGL UV (0.25, 0.75)
+        pointer.setNativePointer({
+          inside: true,
+          client_x_phys: 320,
+          client_y_phys: 180,
+          client_w_phys: 1280,
+          client_h_phys: 720,
+          window_title: document.title,
+        });
+        expect(pointer.state.inside).toBe(true);
+
+        const cfg = makeDefaultConfig({
+          wallpaper: { pauseOnBlur: false },
+          auroraRipple: {
+            motionSpeed: 0,
+            clickRipple: false,
+            interactiveHover: true,
+          },
+        });
+        const h = createPluginHarness(cfg, { pointer });
+        activeHarnesses.push(h);
+        const ac = new AbortController();
+        activeControllers.push(ac);
+
+        // Spy AFTER harness construction (PerfGovernor binds its own window pointermove)
+        const winAddSpy = vi.spyOn(window, 'addEventListener');
+        const docAddSpy = vi.spyOn(document, 'addEventListener');
+
+        wallpaperPlugin.mount(h.ctx, ac.signal);
+
+        // MUST NOT attach redundant window pointermove or document mouseleave when ctx.pointer is supplied
+        expect(winAddSpy.mock.calls.some(([type]) => type === 'pointermove')).toBe(false);
+        expect(docAddSpy.mock.calls.some(([type]) => type === 'mouseleave')).toBe(false);
+
+        // Flush DomEventHub write to mount stage -> replays initial pointer (320, 180) and wakes parallax settling!
+        raf!.flushNext(16);
+        expect(raf!.pendingCount()).toBeGreaterThan(0);
+
+        // Advance until damped pointer converges to (0.25, 0.75) with strength === 1.0 and settles to 0 FPS
+        for (let i = 0; i < 120 && raf!.pendingCount() > 0; i += 1) {
+          raf!.flushNext(16);
+        }
+        expect(raf!.pendingCount()).toBe(0);
+        expect(canvasEnv.stats.lastPointerX).toBeCloseTo(0.25, 2);
+        expect(canvasEnv.stats.lastPointerY).toBeCloseTo(0.75, 2);
+        expect(canvasEnv.stats.lastPointerStrength).toBeCloseTo(1.0, 2);
+
+        // Simulate DOM move followed immediately by blind-spot leave (`pointerleave` + `mouseleave` + `mouseout(null)` + `blur`)
+        document.dispatchEvent(new PointerEvent('pointermove', { clientX: 640, clientY: 360 }));
+        raf!.advanceFrames(3, 16);
+
+        document.documentElement.dispatchEvent(new PointerEvent('pointerleave'));
+        document.dispatchEvent(new Event('mouseleave'));
+        window.dispatchEvent(new MouseEvent('mouseout', { relatedTarget: null }));
+        window.dispatchEvent(new Event('blur'));
+        expect(pointer.state.inside).toBe(true);
+
+        // Native handoff inside blind spot moves pointer to (960, 540) => WebGL UV (0.75, 0.25)
+        pointer.setNativePointer({
+          inside: true,
+          client_x_phys: 960,
+          client_y_phys: 540,
+          client_w_phys: 1280,
+          client_h_phys: 720,
+          window_title: document.title,
+        });
+        for (let i = 0; i < 120 && raf!.pendingCount() > 0; i += 1) {
+          raf!.flushNext(16);
+        }
+        expect(raf!.pendingCount()).toBe(0);
+        expect(canvasEnv.stats.lastPointerX).toBeCloseTo(0.75, 2);
+        expect(canvasEnv.stats.lastPointerY).toBeCloseTo(0.25, 2);
+        expect(canvasEnv.stats.lastPointerStrength).toBeCloseTo(1.0, 2);
+
+        // Switch source away ('none') and back ('aurora-ripple') while pointer is still inside -> replays pointer!
+        const noneCfg = makeDefaultConfig({
+          wallpaper: { enabled: true, source: { kind: 'none' }, pauseOnBlur: false },
+          auroraRipple: { motionSpeed: 0, clickRipple: false, interactiveHover: true },
+        });
+        h.setConfig(noneCfg);
+        wallpaperPlugin.onConfig?.(noneCfg);
+        raf!.flushNext(16);
+        expect(raf!.pendingCount()).toBe(0);
+
+        // Reset shared mock contextLost flag after engine 1's WEBGL_lose_context & clear cached uniform readings
+        canvasEnv.setContextLost(false);
+        canvasEnv.stats.lastPointerX = Number.NaN;
+        canvasEnv.stats.lastPointerY = Number.NaN;
+        canvasEnv.stats.lastPointerStrength = Number.NaN;
+
+        h.setConfig(cfg);
+        wallpaperPlugin.onConfig?.(cfg);
+        raf!.flushNext(16);
+        expect(raf!.pendingCount(), 're-creating stage with pointer inside must replay setPointer').toBeGreaterThan(0);
+        for (let i = 0; i < 120 && raf!.pendingCount() > 0; i += 1) {
+          raf!.flushNext(16);
+        }
+        expect(raf!.pendingCount()).toBe(0);
+        expect(canvasEnv.stats.lastPointerX).toBeCloseTo(0.75, 2);
+        expect(canvasEnv.stats.lastPointerY).toBeCloseTo(0.25, 2);
+        expect(canvasEnv.stats.lastPointerStrength).toBeCloseTo(1.0, 2);
+
+        // Real OS exit (`inside: false`) triggers clearPointer() and decays strength back to 0 at 0 FPS
+        pointer.setNativePointer({
+          inside: false,
+          client_x_phys: 0,
+          client_y_phys: 0,
+          client_w_phys: 0,
+          client_h_phys: 0,
+          window_title: null,
+        });
+        expect(raf!.pendingCount()).toBeGreaterThan(0);
+        for (let i = 0; i < 120 && raf!.pendingCount() > 0; i += 1) {
+          raf!.flushNext(16);
+        }
+        expect(raf!.pendingCount()).toBe(0);
+        expect(canvasEnv.stats.lastPointerStrength).toBeCloseTo(0, 2);
+      } finally {
+        pointer.dispose();
+      }
+    });
+
+    it('leaks ZERO post-abort pointer updates, rAFs, or draws when driven via ctx.pointer', () => {
+      canvasEnv = installCanvasMocks({ webgl2Mode: 'full', canvas2dMode: 'full' });
+
+      const pointer = new HostPointerHub(document);
+      try {
+        const cfg = makeDefaultConfig({
+          auroraRipple: {
+            motionSpeed: 0,
+            clickRipple: false,
+            interactiveHover: true,
+          },
+        });
+        const h = createPluginHarness(cfg, { pointer });
+        activeHarnesses.push(h);
+        const ac = new AbortController();
+        activeControllers.push(ac);
+
+        wallpaperPlugin.mount(h.ctx, ac.signal);
+        raf!.flushNext(16);
+
+        pointer.setNativePointer({
+          inside: true,
+          client_x_phys: 400,
+          client_y_phys: 300,
+          client_w_phys: 1280,
+          client_h_phys: 720,
+          window_title: document.title,
+        });
+        raf!.advanceFrames(2, 16);
+        expect(raf!.pendingCount()).toBeGreaterThan(0);
+
+        // Abort plugin mid-hover
+        const drawsBeforeAbort = canvasEnv.stats.drawCalls;
+        ac.abort();
+
+        expect(document.getElementById(STAGE_ID)).toBeNull();
+        expect(raf!.pendingCount()).toBe(0);
+
+        // Post-abort pointer traffic (both native and DOM) MUST be completely inert
+        expect(() => {
+          pointer.setNativePointer({
+            inside: true,
+            client_x_phys: 900,
+            client_y_phys: 500,
+            client_w_phys: 1280,
+            client_h_phys: 720,
+            window_title: document.title,
+          });
+          document.dispatchEvent(new PointerEvent('pointermove', { clientX: 120, clientY: 220 }));
+          pointer.setNativePointer({
+            inside: false,
+            client_x_phys: 0,
+            client_y_phys: 0,
+            client_w_phys: 0,
+            client_h_phys: 0,
+            window_title: null,
+          });
+        }).not.toThrow();
+
+        expect(raf!.pendingCount()).toBe(0);
+        expect(canvasEnv.stats.drawCalls).toBe(drawsBeforeAbort);
+      } finally {
+        pointer.dispose();
+      }
     });
   });
 });

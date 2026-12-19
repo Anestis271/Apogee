@@ -841,6 +841,16 @@ pub enum ServerMessage {
         #[ts(optional)]
         foreground_title: Option<String>,
     },
+    HostPointerMoved {
+        inside: bool,
+        client_x_phys: i32,
+        client_y_phys: i32,
+        client_w_phys: u32,
+        client_h_phys: u32,
+        #[serde(default)]
+        #[ts(optional)]
+        window_title: Option<String>,
+    },
     DiffResult {
         result: DiffResult,
     },

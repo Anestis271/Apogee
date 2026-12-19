@@ -22,6 +22,7 @@
 
 - **架构与协议规范**：[中文版](./docs/ARCHITECTURE.zh-CN.md) · [English](./docs/ARCHITECTURE.md) — 系统拓扑、多目标 CDP、柔光玻璃四平面架构（`@apogee/soft-glass`）、`PerfGovernor`、进程外纯 Rust OKLCH 自适应色彩/点光源管线、协议 Schema v3、工程红线与 Milestones 1–4。
 - **视觉设计规范**：[中文版](./docs/DESIGN_SYSTEM.zh-CN.md) · [English](./docs/DESIGN_SYSTEM.md) — 原生几何继承、柔光玻璃材质、锁定光学默认值与极简点光源控制、严格反嵌套规则、6 类 Stage 背景源、自适应 OKLCH 色彩走廊与 Variable Font 字体规范。
+- **跨平台适配与技术债清单**：[中文版](./docs/CROSS_PLATFORM.zh-CN.md) · [English](./docs/CROSS_PLATFORM.md) — Windows / macOS / Linux 能力矩阵、macOS/Linux 未补齐原生探针（指针与前台焦点）、遥测/工具链/UI/快捷键/字体栈/M2 采集欠债及真机验收清单。
 - **AI Agent 工程协作规范**：[AGENTS.md](./AGENTS.md) — 文档同步约束、架构红线与干净上下文对抗性测试流程。
 
 ---

@@ -1146,7 +1146,7 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
     engine.dispose();
 
     const docRemovedTypes = docRemoveSpy.mock.calls.map((c) => `${String(c[0])}:${String(c[2] ?? false)}`);
-    expect(docRemovedTypes).toContain('pointermove:false');
+    expect(docRemovedTypes).toContain('pointermove:true');
     expect(docRemovedTypes).toContain('scroll:true');
     expect(docRemovedTypes).toContain('transitionrun:true');
     expect(docRemovedTypes).toContain('transitionend:true');
@@ -1157,9 +1157,9 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
     expect(rootRemoveSpy.mock.calls.map((c) => c[0])).toEqual(
       expect.arrayContaining(['pointerenter', 'pointerleave'])
     );
-    expect(winRemoveSpy.mock.calls.map((c) => c[0])).toEqual(
-      expect.arrayContaining(['mouseout', 'blur', 'resize'])
-    );
+    const winRemovedTypes = winRemoveSpy.mock.calls.map((c) => c[0]);
+    expect(winRemovedTypes).toEqual(expect.arrayContaining(['mouseout', 'resize']));
+    expect(winRemovedTypes).not.toContain('blur');
 
     // Subsequent events post-dispose must cause zero errors and zero DOM/listener activity
     const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame');
@@ -18714,5 +18714,383 @@ describe('Adversarial: Open-Edge L-Panel Sub-12px Continuous Collapse & Zero-Enc
       ).toBeCloseTo(4, 2);
     }
     expect(gfx!.getImageDataCalls).toBe(0);
+  });
+});
+
+describe('Adversarial: Point Light Capture-Phase Pointer, Blur Non-Extinction & External Pointer Ownership', () => {
+  let gfx: UnderlayGraphicsRecorder | null = null;
+  let raf: ManualRafHarness | null = null;
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1440, 900);
+    raf = installSoftGlassManualRaf();
+    gfx = installUnderlayGraphicsMock({ allowWebGL2: true });
+  });
+
+  afterEach(() => {
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    gfx?.restore();
+    gfx = null;
+    raf?.restore();
+    raf = null;
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  function trackDomListeners(targets: readonly EventTarget[]) {
+    const active: Array<{
+      target: EventTarget;
+      type: string;
+      listener: EventListenerOrEventListenerObject;
+      capture: boolean;
+    }> = [];
+    const added: Array<{ target: EventTarget; type: string; capture: boolean }> = [];
+    const spies: Array<ReturnType<typeof vi.spyOn>> = [];
+
+    const toCapture = (opts?: boolean | AddEventListenerOptions | EventListenerOptions): boolean =>
+      typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+
+    for (const target of targets) {
+      const origAdd = target.addEventListener.bind(target);
+      const origRemove = target.removeEventListener.bind(target);
+      spies.push(
+        vi.spyOn(target, 'addEventListener').mockImplementation((type, listener, opts) => {
+          const capture = toCapture(opts);
+          added.push({ target, type, capture });
+          if (listener) {
+            active.push({ target, type, listener, capture });
+          }
+          return origAdd(type, listener, opts);
+        })
+      );
+      spies.push(
+        vi.spyOn(target, 'removeEventListener').mockImplementation((type, listener, opts) => {
+          const capture = toCapture(opts);
+          const idx = active.findIndex(
+            (e) =>
+              e.target === target &&
+              e.type === type &&
+              e.listener === listener &&
+              e.capture === capture
+          );
+          if (idx >= 0) active.splice(idx, 1);
+          return origRemove(type, listener, opts);
+        })
+      );
+    }
+
+    return {
+      active,
+      added,
+      hasActive: (target: EventTarget, type: string, capture?: boolean) =>
+        active.some(
+          (e) =>
+            e.target === target &&
+            e.type === type &&
+            (capture === undefined || e.capture === capture)
+        ),
+      restore() {
+        for (const s of spies) s.mockRestore();
+      },
+    };
+  }
+
+  it('1. NEVER attaches a window/document blur listener and NEVER extinguishes point light on window.blur (both GlassPointLightEngine and SoftGlassEngine)', () => {
+    const tracker = trackDomListeners([document, document.documentElement, window]);
+    const elA = document.createElement('div');
+    const elB = document.createElement('div');
+    mockRect(elA, { top: 100, left: 100, width: 260, height: 120 });
+    mockRect(elB, { top: 300, left: 100, width: 260, height: 120 });
+    document.body.append(elA, elB);
+
+    const directPl = new GlassPointLightEngine(document, 'prism-sectoral');
+    const engine = createSoftGlassEngine(document, { pointLight: 'prism-sectoral' });
+    try {
+      directPl.syncSurface({
+        element: elA,
+        enabled: true,
+        pointLightLayer: 'overlay',
+        culledByViewport: false,
+        localWidth: 260,
+        localHeight: 120,
+        quantizedWidth: 260,
+        quantizedHeight: 120,
+        cornerRadius: 16,
+        squircleExponent: 2.0,
+        bevelWidth: 24,
+        shape: { kind: 'rect' },
+      });
+      const hB = engine.attachSurface(elB, {
+        shape: { kind: 'rect' },
+        viewportCulling: false,
+        pointLightLayer: 'overlay',
+      });
+
+      // Zero 'blur' listeners registered anywhere
+      expect(tracker.added.some((e) => e.type === 'blur')).toBe(false);
+
+      // Drive both engines to settled envelope === 1
+      directPl.setCursor(180, 160, true, false);
+      engine.setPointLightCursor(180, 360, true, false);
+      raf!.flushAll(60, 16);
+
+      expect(directPl.getStats().envelope).toBeCloseTo(1, 3);
+      expect(directPl.getStats().visibleLitSurfaces).toBe(1);
+      expect(engine.getPointLightStats().envelope).toBeCloseTo(1, 3);
+      expect(engine.getPointLightStats().visibleLitSurfaces).toBe(1);
+
+      // Dispatch window.blur and advance 40 frames (640ms): point light MUST stay fully lit!
+      window.dispatchEvent(new Event('blur'));
+      raf!.flushAll(40, 16);
+
+      expect(directPl.getStats().envelope, 'direct GlassPointLightEngine must not extinguish on blur').toBeCloseTo(1, 3);
+      expect(directPl.getStats().visibleLitSurfaces).toBe(1);
+      expect(engine.getPointLightStats().envelope, 'SoftGlassEngine must not extinguish on blur').toBeCloseTo(1, 3);
+      expect(engine.getPointLightStats().visibleLitSurfaces).toBe(1);
+
+      hB.dispose();
+    } finally {
+      directPl.dispose();
+      engine.dispose();
+      tracker.restore();
+    }
+  });
+
+  it('2. registers standalone pointermove in capture phase so child stopPropagation/stopImmediatePropagation cannot drop point light updates', () => {
+    const tracker = trackDomListeners([document, document.documentElement, window]);
+    const surface = document.createElement('div');
+    const blockingChild = document.createElement('button');
+    blockingChild.addEventListener('pointermove', (ev) => {
+      ev.stopPropagation();
+      ev.stopImmediatePropagation();
+    });
+    surface.appendChild(blockingChild);
+    mockRect(surface, { top: 80, left: 120, width: 320, height: 140 });
+    document.body.appendChild(surface);
+
+    const engine = createSoftGlassEngine(document, { pointLight: 'prism-sectoral' });
+    try {
+      const handle = engine.attachSurface(surface, {
+        shape: { kind: 'rect' },
+        viewportCulling: false,
+        pointLightLayer: 'overlay',
+      });
+
+      const pmReg = tracker.added.find(
+        (e) => e.target === document && e.type === 'pointermove'
+      );
+      expect(pmReg, 'standalone pointermove must bind to document').toBeDefined();
+      expect(pmReg!.capture, 'standalone pointermove must use capture: true').toBe(true);
+
+      blockingChild.dispatchEvent(
+        new PointerEvent('pointermove', {
+          clientX: 245,
+          clientY: 135,
+          bubbles: true,
+          composed: true,
+        })
+      );
+      raf!.flushAll(60, 16);
+
+      const stats = engine.getPointLightStats();
+      expect(stats.currentX).toBeCloseTo(245, 1);
+      expect(stats.currentY).toBeCloseTo(135, 1);
+      expect(stats.envelope).toBeCloseTo(1, 3);
+      expect(stats.visibleLitSurfaces).toBe(1);
+
+      handle.dispose();
+    } finally {
+      engine.dispose();
+      tracker.restore();
+    }
+  });
+
+  it('3. setExternalPointerControlled(true/false) cleanly toggles DOM pointer listeners while preserving scroll/transition/resize listeners and zero-residue dispose()', () => {
+    const tracker = trackDomListeners([document, document.documentElement, window]);
+    const el = document.createElement('div');
+    mockRect(el, { top: 100, left: 100, width: 280, height: 140 });
+    document.body.appendChild(el);
+
+    // 3a. Pre-armed BEFORE surface attachment: pointer listeners never attach, geometry listeners DO attach
+    const preArmed = createSoftGlassEngine(document, { pointLight: 'prism-sectoral' });
+    try {
+      expect(preArmed.isExternalPointerControlled()).toBe(false);
+      preArmed.setExternalPointerControlled(true);
+      preArmed.setExternalPointerControlled(true); // idempotent
+      expect(preArmed.isExternalPointerControlled()).toBe(true);
+
+      const hPre = preArmed.attachSurface(el, {
+        shape: { kind: 'rect' },
+        viewportCulling: false,
+        pointLightLayer: 'overlay',
+      });
+
+      expect(tracker.hasActive(document, 'pointermove')).toBe(false);
+      expect(tracker.hasActive(document.documentElement, 'pointerenter')).toBe(false);
+      expect(tracker.hasActive(document.documentElement, 'pointerleave')).toBe(false);
+      expect(tracker.hasActive(window, 'mouseout')).toBe(false);
+
+      // Geometry/scroll/transition/resize listeners MUST still be attached
+      expect(tracker.hasActive(document, 'scroll', true)).toBe(true);
+      expect(tracker.hasActive(document, 'transitionrun', true)).toBe(true);
+      expect(tracker.hasActive(document, 'transitionend', true)).toBe(true);
+      expect(tracker.hasActive(document, 'animationstart', true)).toBe(true);
+      expect(tracker.hasActive(window, 'resize')).toBe(true);
+
+      hPre.dispose();
+    } finally {
+      preArmed.dispose();
+    }
+    expect(tracker.active, 'pre-armed engine dispose leaves zero listeners').toHaveLength(0);
+
+    // 3b. Runtime toggle after mount: detaches pointer listeners, blocks DOM pointerleave/mouseout/move,
+    //     keeps scroll/resize active, and re-attaches cleanly on setExternalPointerControlled(false)
+    const engine = createSoftGlassEngine(document, { pointLight: 'prism-sectoral' });
+    try {
+      const handle = engine.attachSurface(el, {
+        shape: { kind: 'rect' },
+        viewportCulling: false,
+        pointLightLayer: 'overlay',
+      });
+
+      expect(tracker.hasActive(document, 'pointermove', true)).toBe(true);
+      expect(tracker.hasActive(document.documentElement, 'pointerenter')).toBe(true);
+      expect(tracker.hasActive(document.documentElement, 'pointerleave')).toBe(true);
+      expect(tracker.hasActive(window, 'mouseout')).toBe(true);
+
+      // Switch to external pointer control
+      engine.setExternalPointerControlled(true);
+      expect(engine.isExternalPointerControlled()).toBe(true);
+      expect(tracker.hasActive(document, 'pointermove')).toBe(false);
+      expect(tracker.hasActive(document.documentElement, 'pointerenter')).toBe(false);
+      expect(tracker.hasActive(document.documentElement, 'pointerleave')).toBe(false);
+      expect(tracker.hasActive(window, 'mouseout')).toBe(false);
+      expect(tracker.hasActive(document, 'scroll', true)).toBe(true);
+      expect(tracker.hasActive(document, 'transitionrun', true)).toBe(true);
+      expect(tracker.hasActive(window, 'resize')).toBe(true);
+
+      // External cursor lights surface
+      engine.setPointLightCursor(220, 160, true, false);
+      raf!.flushAll(60, 16);
+      expect(engine.getPointLightStats().envelope).toBeCloseTo(1, 3);
+      expect(engine.getPointLightStats().currentX).toBeCloseTo(220, 1);
+
+      // Spurious DOM pointermove, pointerleave, mouseout(null), and window.blur MUST be ignored
+      document.dispatchEvent(new PointerEvent('pointermove', { clientX: 900, clientY: 800 }));
+      document.documentElement.dispatchEvent(new PointerEvent('pointerleave'));
+      window.dispatchEvent(new MouseEvent('mouseout', { relatedTarget: null }));
+      window.dispatchEvent(new Event('blur'));
+      raf!.flushAll(40, 16);
+
+      expect(engine.getPointLightStats().currentX).toBeCloseTo(220, 1);
+      expect(engine.getPointLightStats().currentY).toBeCloseTo(160, 1);
+      expect(engine.getPointLightStats().envelope).toBeCloseTo(1, 3);
+
+      // Scroll listener MUST still work while externalPointerControlled === true
+      mockRect(el, { top: 200, left: 100, width: 280, height: 140 });
+      gfx!.draws.length = 0;
+      document.dispatchEvent(new Event('scroll'));
+      raf!.flushAll(10, 16);
+      const scrollDraw = gfx!.draws.at(-1);
+      expect(scrollDraw, 'scroll must still re-render shifted surface under external control').toBeDefined();
+      expect(scrollDraw!.quadRect[1]).toBeCloseTo(200, 1);
+
+      // Release external pointer control -> internal DOM pointer listeners re-attach once (no duplicates)
+      engine.setExternalPointerControlled(false);
+      engine.setExternalPointerControlled(false); // idempotent
+      expect(engine.isExternalPointerControlled()).toBe(false);
+      const pmListeners = tracker.active.filter(
+        (e) => e.target === document && e.type === 'pointermove'
+      );
+      expect(pmListeners).toHaveLength(1);
+      expect(pmListeners[0].capture).toBe(true);
+
+      // Re-attached DOM pointermove & pointerleave now function again
+      document.dispatchEvent(new PointerEvent('pointermove', { clientX: 250, clientY: 250 }));
+      raf!.flushAll(60, 16);
+      expect(engine.getPointLightStats().currentX).toBeCloseTo(250, 1);
+
+      document.documentElement.dispatchEvent(new PointerEvent('pointerleave'));
+      raf!.flushAll(80, 16);
+      expect(engine.getPointLightStats().envelope).toBe(0);
+
+      handle.dispose();
+    } finally {
+      engine.dispose();
+    }
+
+    // Post-dispose toggle is a safe no-op and zero listeners remain
+    expect(() => engine.setExternalPointerControlled(false)).not.toThrow();
+    expect(() => engine.setExternalPointerControlled(true)).not.toThrow();
+    expect(tracker.active, 'runtime-toggled engine dispose leaves zero listeners').toHaveLength(0);
+    tracker.restore();
+  });
+
+  it('4. external setPointLightCursor(x, y, true, false) marks geometry & ancestors dirty so silently shifted surfaces stay aligned without DOM pointermove', () => {
+    const scroller = document.createElement('div');
+    scroller.style.overflow = 'hidden';
+    mockRect(scroller, { top: 0, left: 0, width: 1440, height: 900 });
+
+    const el = document.createElement('div');
+    mockRect(el, { top: 100, left: 100, width: 260, height: 120 });
+    scroller.appendChild(el);
+    document.body.appendChild(scroller);
+
+    const engine = createSoftGlassEngine(document, { pointLight: 'prism-sectoral' });
+    try {
+      engine.setExternalPointerControlled(true);
+      const handle = engine.attachSurface(el, {
+        shape: { kind: 'rect' },
+        viewportCulling: false,
+        pointLightLayer: 'overlay',
+      });
+
+      // Settle at initial position (100, 100) so rAF stops (0 FPS idle)
+      engine.setPointLightCursor(180, 150, true, false);
+      raf!.flushAll(80, 16);
+      expect(engine.getPointLightStats().active).toBe(false);
+      expect(engine.getPointLightStats().envelope).toBeCloseTo(1, 3);
+      const draw1 = gfx!.draws.at(-1);
+      expect(draw1).toBeDefined();
+      expect(draw1!.quadRect).toEqual([100, 100, 260, 120]);
+
+      // Silently shift the surface's screen rect (no scroll event, no pointermove, no notifyPositionChanged!)
+      mockRect(el, { top: 360, left: 480, width: 260, height: 120 });
+      gfx!.draws.length = 0;
+
+      // Drive external cursor over the NEW rect location via non-immediate setPointLightCursor(..., true, false)
+      engine.setPointLightCursor(560, 410, true, false);
+      raf!.flushAll(80, 16);
+
+      const draw2 = gfx!.draws.at(-1);
+      expect(draw2, 'external cursor update must re-measure shifted geometry and draw').toBeDefined();
+      expect(draw2!.hasNaNUniform).toBe(false);
+      expect(draw2!.quadRect).toEqual([480, 360, 260, 120]);
+      expect(engine.getPointLightStats().visibleLitSurfaces).toBe(1);
+
+      // Non-finite external cursor inputs MUST be ignored without corrupting coordinates or uniforms
+      engine.setPointLightCursor(Number.NaN, 410, true, false);
+      engine.setPointLightCursor(560, Number.POSITIVE_INFINITY, true, false);
+      raf!.flushAll(10, 16);
+      expect(engine.getPointLightStats().currentX).toBeCloseTo(560, 1);
+      expect(engine.getPointLightStats().currentY).toBeCloseTo(410, 1);
+      expect(gfx!.draws.every((d) => !d.hasNaNUniform)).toBe(true);
+
+      // External insideViewport=false cleanly fades to 0 FPS and clears overlay
+      engine.setPointLightCursor(560, 410, false, false);
+      raf!.flushAll(100, 16);
+      expect(engine.getPointLightStats().envelope).toBe(0);
+      expect(engine.getPointLightStats().active).toBe(false);
+
+      handle.dispose();
+    } finally {
+      engine.dispose();
+    }
   });
 });

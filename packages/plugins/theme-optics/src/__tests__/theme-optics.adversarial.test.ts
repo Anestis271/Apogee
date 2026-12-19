@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DomEventHub,
   HostAdapter,
+  HostPointerHub,
   LocalFontLoader,
   PerfGovernor,
   type BoxRect,
@@ -211,6 +212,7 @@ function createHarness(options?: {
   adaptivePalette?: AdaptivePalette | null;
   wallpaperStatus?: WallpaperStatus;
   sameOriginFrames?: Document[];
+  pointer?: HostPointerHub;
 }) {
   let config = options?.config ?? makeDefaultConfig();
   let adaptivePalette = options?.adaptivePalette ?? null;
@@ -237,6 +239,7 @@ function createHarness(options?: {
     perf,
     rpc,
     surfaceRole: options?.surfaceRole ?? 'primary',
+    pointer: options?.pointer,
     getConfig: () => config,
     patchConfig: () => {},
     getCapabilities: () => null,
@@ -719,8 +722,12 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       expect(plSoft.intensity).toBeCloseTo(0.75, 2);
       expect(plSoft.colorMode).toBe('solid');
 
-      // PerfGovernor blur/hidden suspends point light; active resumes
+      // Unfocused ('blurred') keeps point light unsuspended for unfocused hover; 'hidden' suspends & 'active' resumes
       themeOpticsPlugin.onActivity?.('blurred');
+      raf!.flushAll();
+      expect(engine.isSuspended()).toBe(false);
+
+      themeOpticsPlugin.onActivity?.('hidden');
       raf!.flushAll();
       expect(engine.isSuspended()).toBe(true);
 
@@ -6290,15 +6297,15 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       raf!.flushAll();
       assertZeroScanOrRootRewrite('non-blur activity flips');
 
-      // 2. 'blurred' & 'hidden' immediately suspend GlassPointLightEngine; 'active' resumes immediately
+      // 2. 'blurred' keeps GlassPointLightEngine unsuspended for unfocused hover; 'hidden' suspends immediately; 'active' resumes immediately
       themeOpticsPlugin.onActivity?.('blurred');
-      expect(engine.isSuspended(), 'blurred suspends immediately without rAF').toBe(true);
-      expect(pointLightSuspendSpy).toHaveBeenLastCalledWith(true);
+      expect(engine.isSuspended(), 'blurred stays unsuspended for unfocused hover').toBe(false);
+      expect(pointLightSuspendSpy).toHaveBeenLastCalledWith(false);
       assertNoForbiddenAttrs('blurred');
       assertZeroScanOrRootRewrite('blurred');
 
       themeOpticsPlugin.onActivity?.('active');
-      expect(engine.isSuspended(), 'active resumes immediately without rAF').toBe(false);
+      expect(engine.isSuspended(), 'active stays unsuspended without rAF').toBe(false);
       expect(pointLightSuspendSpy).toHaveBeenLastCalledWith(false);
       assertNoForbiddenAttrs('active after blurred');
       assertZeroScanOrRootRewrite('active after blurred');
@@ -6309,10 +6316,10 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       assertNoForbiddenAttrs('hidden');
 
       themeOpticsPlugin.onActivity?.('blurred');
-      expect(engine.isSuspended(), 'blurred after hidden stays suspended').toBe(true);
+      expect(engine.isSuspended(), 'blurred after hidden resumes point light for unfocused hover').toBe(false);
 
       themeOpticsPlugin.onActivity?.('active');
-      expect(engine.isSuspended(), 'active after hidden/blurred resumes immediately').toBe(false);
+      expect(engine.isSuspended(), 'active after hidden/blurred stays unsuspended').toBe(false);
       expect(pointLightSuspendSpy).toHaveBeenLastCalledWith(false);
       assertZeroScanOrRootRewrite('blur/hidden/active transitions');
 
@@ -6348,8 +6355,8 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       }
       assertZeroScanOrRootRewrite('motion:off activity transitions');
 
-      // Re-enabling motion while blurred must keep suspension until 'active' arrives
-      themeOpticsPlugin.onActivity?.('blurred');
+      // Re-enabling motion while hidden must keep suspension until 'active' arrives; while blurred resumes immediately
+      themeOpticsPlugin.onActivity?.('hidden');
       const motionOnCfg = makeDefaultConfig({
         theme: { palette: 'zenith-dark', motion: 'precision' },
         wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
@@ -6357,10 +6364,13 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       h.setConfig(motionOnCfg);
       themeOpticsPlugin.onConfig?.(motionOnCfg);
       raf!.flushAll();
-      expect(engine.isSuspended(), 'blurred + motion:precision stays suspended').toBe(true);
+      expect(engine.isSuspended(), 'hidden + motion:precision stays suspended').toBe(true);
+
+      themeOpticsPlugin.onActivity?.('blurred');
+      expect(engine.isSuspended(), 'blurred + motion:precision allows unfocused hover').toBe(false);
 
       themeOpticsPlugin.onActivity?.('active');
-      expect(engine.isSuspended(), 'active + motion:precision resumes').toBe(false);
+      expect(engine.isSuspended(), 'active + motion:precision stays unsuspended').toBe(false);
 
       // 4. Post-abort onActivity calls (both via plugin property and captured stale closure) are safe no-ops
       const capturedOnActivity = themeOpticsPlugin.onActivity!;
@@ -6387,7 +6397,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       releaseSharedSoftGlassEngine(document);
     }
 
-    // 5. Verify pre-flush blur arrives cleanly before engine creation and stays suspended on first mount flush
+    // 5. Verify pre-flush hidden arrives cleanly before engine creation and stays suspended on first mount flush, while blurred stays unsuspended
     {
       const hPre = trackHarness({
         config: makeDefaultConfig({
@@ -6397,13 +6407,15 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       });
       const acPre = trackAc();
       themeOpticsPlugin.mount(hPre.ctx, acPre.signal);
-      themeOpticsPlugin.onActivity?.('blurred');
+      themeOpticsPlugin.onActivity?.('hidden');
       raf!.flushAll();
       const preEngine = getSharedSoftGlassEngine(document);
       try {
-        expect(preEngine.isSuspended(), 'pre-flush blurred must suspend engine on mount flush').toBe(true);
+        expect(preEngine.isSuspended(), 'pre-flush hidden must suspend engine on mount flush').toBe(true);
+        themeOpticsPlugin.onActivity?.('blurred');
+        expect(preEngine.isSuspended(), 'blurred after pre-flush hidden allows unfocused hover').toBe(false);
         themeOpticsPlugin.onActivity?.('active');
-        expect(preEngine.isSuspended(), 'active after pre-flush blur resumes immediately').toBe(false);
+        expect(preEngine.isSuspended(), 'active after pre-flush hidden stays unsuspended').toBe(false);
       } finally {
         releaseSharedSoftGlassEngine(document);
       }
@@ -10469,5 +10481,296 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBeNull();
     expect(lateSidePanel.getAttribute('data-apogee-side-panel-divider')).toBeNull();
     expect(document.querySelectorAll('[data-apogee-side-panel-divider]')).toHaveLength(0);
+  });
+
+  it('62. wires ctx.pointer to SoftGlassEngine via setExternalPointerControlled(true), replays initial inside state, survives DOM blind-spot pointerleave/mouseout/blur, and exits cleanly on native inside:false', () => {
+    setViewportSize(1440, 900);
+    mountAntigravityWorkbenchDom();
+
+    let fakeNow = 2000;
+    vi.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+
+    const pointer = new HostPointerHub(document);
+    try {
+      // Pre-populate pointer BEFORE theme-optics mounts so initial replay is exercised!
+      pointer.setNativePointer({
+        inside: true,
+        client_x_phys: 420,
+        client_y_phys: 260,
+        client_w_phys: 1440,
+        client_h_phys: 900,
+        window_title: document.title,
+      });
+      expect(pointer.state.inside).toBe(true);
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, pointer });
+      const ac = trackAc();
+
+      // Hold a peer reference so we can inspect the exact shared engine directly.
+      const shared = getSharedSoftGlassEngine(document);
+      const cursorSpy = vi.spyOn(shared, 'setPointLightCursor');
+      try {
+        themeOpticsPlugin.mount(h.ctx, ac.signal);
+        raf!.flushAll(20, 16);
+
+        expect(shared.isExternalPointerControlled()).toBe(true);
+        // Initial pointer state replayed onto engine
+        expect(cursorSpy).toHaveBeenCalledWith(420, 260, true, false);
+
+        // Settle envelope to 1
+        raf!.flushAll(60, 16);
+        expect(shared.getPointLightStats().envelope).toBeCloseTo(1, 3);
+
+        // Simulate DOM move followed immediately by blind-spot DOM pointerleave + mouseout(null) + window.blur
+        fakeNow = 2010;
+        document.dispatchEvent(new PointerEvent('pointermove', { clientX: 430, clientY: 265 }));
+        raf!.flushAll(10, 16);
+
+        fakeNow = 2014;
+        document.documentElement.dispatchEvent(new PointerEvent('pointerleave'));
+        window.dispatchEvent(new MouseEvent('mouseout', { relatedTarget: null }));
+        window.dispatchEvent(new Event('blur'));
+        raf!.flushAll(40, 16);
+
+        // Light MUST remain lit (never extinguished by false DOM leave or blur!)
+        expect(pointer.state.inside).toBe(true);
+        expect(shared.getPointLightStats().envelope).toBeCloseTo(1, 3);
+
+        // Native handoff inside blind spot updates cursor immediately
+        fakeNow = 2016;
+        pointer.setNativePointer({
+          inside: true,
+          client_x_phys: 610,
+          client_y_phys: 22,
+          client_w_phys: 1440,
+          client_h_phys: 900,
+          window_title: document.title,
+        });
+        expect(cursorSpy).toHaveBeenLastCalledWith(610, 22, true, false);
+        raf!.flushAll(60, 16);
+        expect(shared.getPointLightStats().currentX).toBeCloseTo(610, 1);
+        expect(shared.getPointLightStats().currentY).toBeCloseTo(22, 1);
+        expect(shared.getPointLightStats().envelope).toBeCloseTo(1, 3);
+
+        // Real OS exit (`inside: false`) extinguishes light cleanly to 0 FPS
+        pointer.setNativePointer({
+          inside: false,
+          client_x_phys: 0,
+          client_y_phys: 0,
+          client_w_phys: 0,
+          client_h_phys: 0,
+          window_title: null,
+        });
+        expect(cursorSpy).toHaveBeenLastCalledWith(610, 22, false, false);
+        raf!.flushAll(100, 16);
+        expect(shared.getPointLightStats().envelope).toBe(0);
+        expect(shared.getPointLightStats().active).toBe(false);
+
+        ac.abort();
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+    } finally {
+      pointer.dispose();
+    }
+  });
+
+  it('63. keeps SoftGlass point light active during onActivity("blurred") for unfocused hover, while immediately suspending on onActivity("hidden") and theme.motion === "off"', () => {
+    setViewportSize(1440, 900);
+    mountAntigravityWorkbenchDom();
+
+    const pointer = new HostPointerHub(document);
+    try {
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, pointer });
+      const ac = trackAc();
+
+      const shared = getSharedSoftGlassEngine(document);
+      try {
+        themeOpticsPlugin.mount(h.ctx, ac.signal);
+        raf!.flushAll(20, 16);
+
+        pointer.setNativePointer({
+          inside: true,
+          client_x_phys: 500,
+          client_y_phys: 300,
+          client_w_phys: 1440,
+          client_h_phys: 900,
+          window_title: document.title,
+        });
+        raf!.flushAll(60, 16);
+        expect(shared.isSuspended()).toBe(false);
+        expect(shared.getPointLightStats().envelope).toBeCloseTo(1, 3);
+
+        // 1. onActivity('blurred') MUST keep point light UNSUSPENDED & responsive to native hover
+        themeOpticsPlugin.onActivity?.('blurred');
+        expect(shared.isSuspended(), 'blurred activity must NOT suspend point light').toBe(false);
+
+        pointer.setNativePointer({
+          inside: true,
+          client_x_phys: 640,
+          client_y_phys: 340,
+          client_w_phys: 1440,
+          client_h_phys: 900,
+          window_title: document.title,
+        });
+        raf!.flushAll(60, 16);
+        expect(shared.getPointLightStats().currentX).toBeCloseTo(640, 1);
+        expect(shared.getPointLightStats().envelope).toBeCloseTo(1, 3);
+
+        // Config update while blurred MUST STILL keep point light unsuspended
+        const updatedWhileBlurred = makeDefaultConfig({
+          theme: { motion: 'precision' },
+          softGlass: { masterIntensity: 1.5 },
+          wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        });
+        h.setConfig(updatedWhileBlurred);
+        themeOpticsPlugin.onConfig?.(updatedWhileBlurred);
+        raf!.flushAll(20, 16);
+        expect(shared.isSuspended()).toBe(false);
+
+        // 2. onActivity('hidden') MUST immediately suspend point light
+        themeOpticsPlugin.onActivity?.('hidden');
+        expect(shared.isSuspended(), 'hidden activity must immediately suspend point light').toBe(true);
+        expect(shared.getPointLightStats().active).toBe(false);
+
+        // Returning to 'blurred' resumes point light cleanly
+        themeOpticsPlugin.onActivity?.('blurred');
+        expect(shared.isSuspended()).toBe(false);
+
+        // 3. theme.motion === 'off' MUST immediately suspend point light even when active
+        themeOpticsPlugin.onActivity?.('active');
+        expect(shared.isSuspended()).toBe(false);
+        const motionOffCfg = makeDefaultConfig({
+          theme: { motion: 'off' },
+          wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        });
+        h.setConfig(motionOffCfg);
+        themeOpticsPlugin.onConfig?.(motionOffCfg);
+        raf!.flushAll(20, 16);
+        expect(shared.isSuspended(), 'theme.motion === off must suspend point light').toBe(true);
+
+        // Activity flip to 'active' while motion === 'off' must stay suspended
+        themeOpticsPlugin.onActivity?.('active');
+        expect(shared.isSuspended()).toBe(true);
+
+        // Restoring motion to 'reduced' or 'precision' resumes point light
+        const motionReducedCfg = makeDefaultConfig({
+          theme: { motion: 'reduced' },
+          wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        });
+        h.setConfig(motionReducedCfg);
+        themeOpticsPlugin.onConfig?.(motionReducedCfg);
+        raf!.flushAll(20, 16);
+        expect(shared.isSuspended()).toBe(false);
+
+        ac.abort();
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+    } finally {
+      pointer.dispose();
+    }
+  });
+
+  it('64. restores setExternalPointerControlled(false) and leaks ZERO post-disable / post-abort cursor calls across wallpaper.enabled toggle and AbortController.abort()', () => {
+    setViewportSize(1440, 900);
+    mountAntigravityWorkbenchDom();
+
+    const pointer = new HostPointerHub(document);
+    try {
+      const enabledCfg = makeDefaultConfig({
+        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      });
+      const disabledCfg = makeDefaultConfig({
+        wallpaper: { enabled: false, source: { kind: 'aurora-ripple' } },
+      });
+
+      // Keep a peer ref alive (simulating Apogee Console) so the shared engine survives teardown
+      const shared = getSharedSoftGlassEngine(document);
+      const cursorSpy = vi.spyOn(shared, 'setPointLightCursor');
+      try {
+        const h = trackHarness({ config: enabledCfg, pointer });
+        const ac = trackAc();
+
+        themeOpticsPlugin.mount(h.ctx, ac.signal);
+        raf!.flushAll(20, 16);
+        expect(shared.isExternalPointerControlled()).toBe(true);
+        expect(getSharedSoftGlassRefCount(document)).toBe(2);
+
+        // 1. Disabling wallpaper MUST restore setExternalPointerControlled(false) & detach pointer sub
+        h.setConfig(disabledCfg);
+        themeOpticsPlugin.onConfig?.(disabledCfg);
+        raf!.flushAll(20, 16);
+
+        expect(shared.isExternalPointerControlled()).toBe(false);
+        expect(getSharedSoftGlassRefCount(document)).toBe(1);
+
+        cursorSpy.mockClear();
+        pointer.setNativePointer({
+          inside: true,
+          client_x_phys: 300,
+          client_y_phys: 200,
+          client_w_phys: 1440,
+          client_h_phys: 900,
+          window_title: document.title,
+        });
+        expect(cursorSpy, 'zero cursor leaks after wallpaper.enabled = false').not.toHaveBeenCalled();
+
+        // 2. Re-enabling wallpaper cleanly re-acquires external pointer ownership (single subscription, no duplicates)
+        h.setConfig(enabledCfg);
+        themeOpticsPlugin.onConfig?.(enabledCfg);
+        raf!.flushAll(20, 16);
+        expect(shared.isExternalPointerControlled()).toBe(true);
+        expect(getSharedSoftGlassRefCount(document)).toBe(2);
+
+        cursorSpy.mockClear();
+        pointer.setNativePointer({
+          inside: true,
+          client_x_phys: 520,
+          client_y_phys: 280,
+          client_w_phys: 1440,
+          client_h_phys: 900,
+          window_title: document.title,
+        });
+        expect(cursorSpy).toHaveBeenCalledTimes(1);
+        expect(cursorSpy).toHaveBeenCalledWith(520, 280, true, false);
+
+        // 3. AbortController.abort() MUST restore setExternalPointerControlled(false) & leak ZERO post-abort updates
+        ac.abort();
+        expect(shared.isExternalPointerControlled()).toBe(false);
+        expect(getSharedSoftGlassRefCount(document)).toBe(1);
+
+        cursorSpy.mockClear();
+        pointer.setNativePointer({
+          inside: true,
+          client_x_phys: 740,
+          client_y_phys: 360,
+          client_w_phys: 1440,
+          client_h_phys: 900,
+          window_title: document.title,
+        });
+        pointer.setNativePointer({
+          inside: false,
+          client_x_phys: 0,
+          client_y_phys: 0,
+          client_w_phys: 0,
+          client_h_phys: 0,
+          window_title: null,
+        });
+        expect(cursorSpy, 'zero post-abort cursor leaks').not.toHaveBeenCalled();
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+    } finally {
+      pointer.dispose();
+    }
   });
 });

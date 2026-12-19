@@ -10,7 +10,8 @@ use apogee_daemon::media::build_media_response;
 use apogee_daemon::security::{AuthQuery, verify_loopback_request};
 use apogee_git::compute_repo_file_diff;
 use apogee_platform::{
-    ForegroundHostWindow, config_dir, current_rss_kb, fonts_dir, is_safe_media_path, platform_id,
+    ForegroundHostWindow, HostPointerSample, HostPointerTracker, config_dir, current_rss_kb,
+    fonts_dir, init_process_dpi_awareness, is_safe_media_path, platform_id,
     probe_foreground_host_window, write_file_atomic,
 };
 use apogee_protocol::{
@@ -52,6 +53,7 @@ struct AppState {
     wallpaper: Mutex<WallpaperSupervisor>,
     latest_adaptive_palette: RwLock<Option<AdaptivePalette>>,
     latest_host_focus: RwLock<Option<ForegroundHostWindow>>,
+    pointer_tx: watch::Sender<Option<HostPointerSample>>,
     activity: Mutex<WindowActivityAggregator>,
     broadcast_tx: broadcast::Sender<ServerMessage>,
     dev_assets_dir: Option<PathBuf>,
@@ -255,20 +257,54 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
     }
 
     let (direct_tx, mut direct_rx) = tokio::sync::mpsc::channel::<ServerMessage>(32);
+    let (is_primary_tx, mut is_primary_rx) = watch::channel(false);
+    let mut pointer_rx = state.pointer_tx.subscribe();
 
     let send_task = tokio::spawn(async move {
+        let mut is_primary = false;
         loop {
             tokio::select! {
-                Ok(msg) = rx.recv() => {
-                    if let Ok(t) = serde_json::to_string(&msg)
-                        && sink.send(WsMessage::Text(t.into())).await.is_err() {
-                        break;
+                res = rx.recv() => {
+                    match res {
+                        Ok(msg) => {
+                            if let Ok(t) = serde_json::to_string(&msg)
+                                && sink.send(WsMessage::Text(t.into())).await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
                     }
                 }
                 Some(msg) = direct_rx.recv() => {
                     if let Ok(t) = serde_json::to_string(&msg)
                         && sink.send(WsMessage::Text(t.into())).await.is_err() {
                         break;
+                    }
+                }
+                Ok(()) = is_primary_rx.changed() => {
+                    is_primary = *is_primary_rx.borrow_and_update();
+                    if is_primary {
+                        let _ = pointer_rx.borrow_and_update();
+                    }
+                }
+                Ok(()) = pointer_rx.changed(), if is_primary => {
+                    let sample_opt = pointer_rx.borrow_and_update().clone();
+                    if let Some(sample) = sample_opt {
+                        let msg = ServerMessage::HostPointerMoved {
+                            inside: sample.inside,
+                            client_x_phys: sample.client_x_phys,
+                            client_y_phys: sample.client_y_phys,
+                            client_w_phys: sample.client_w_phys,
+                            client_h_phys: sample.client_h_phys,
+                            window_title: sample.window_title,
+                        };
+                        if let Ok(t) = serde_json::to_string(&msg)
+                            && sink.send(WsMessage::Text(t.into())).await.is_err()
+                        {
+                            break;
+                        }
                     }
                 }
                 else => break,
@@ -326,6 +362,7 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
                         .send(ServerMessage::AdaptivePaletteUpdated { palette })
                         .await;
                 }
+                let _ = is_primary_tx.send(role == SurfaceRole::Primary);
                 if role == SurfaceRole::Primary {
                     if let Some(probed) = probe_foreground_host_window() {
                         *state.latest_host_focus.write().await = Some(probed.clone());
@@ -333,6 +370,23 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
                             .send(ServerMessage::HostFocusChanged {
                                 focused: probed.focused,
                                 foreground_title: probed.title,
+                            })
+                            .await;
+                    }
+                    if HostPointerTracker::is_supported() {
+                        let initial_ptr = state
+                            .pointer_tx
+                            .borrow()
+                            .clone()
+                            .unwrap_or_else(HostPointerSample::outside);
+                        let _ = direct_tx
+                            .send(ServerMessage::HostPointerMoved {
+                                inside: initial_ptr.inside,
+                                client_x_phys: initial_ptr.client_x_phys,
+                                client_y_phys: initial_ptr.client_y_phys,
+                                client_w_phys: initial_ptr.client_w_phys,
+                                client_h_phys: initial_ptr.client_h_phys,
+                                window_title: initial_ptr.window_title,
                             })
                             .await;
                     }
@@ -760,6 +814,7 @@ async fn run_cdp_supervisor(
 
 #[tokio::main]
 async fn main() {
+    init_process_dpi_awareness();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -814,6 +869,7 @@ async fn main() {
         .join("config.json");
     let initial_cfg = load_or_default_config(&cfg_path);
     let (broadcast_tx, _) = broadcast::channel::<ServerMessage>(64);
+    let (pointer_tx, _) = watch::channel::<Option<HostPointerSample>>(None);
     let (wp_tx, mut wp_rx) = broadcast::channel::<WorkerUpdate>(32);
 
     let mut supervisor = WallpaperSupervisor::new(wp_tx);
@@ -832,6 +888,7 @@ async fn main() {
         wallpaper: Mutex::new(supervisor),
         latest_adaptive_palette: RwLock::new(None),
         latest_host_focus: RwLock::new(None),
+        pointer_tx: pointer_tx.clone(),
         activity: Mutex::new(WindowActivityAggregator::new()),
         broadcast_tx: broadcast_tx.clone(),
         dev_assets_dir,
@@ -911,6 +968,56 @@ async fn main() {
             }
         }
     });
+
+    // Adaptive OS-level host window pointer stream (Windows Win32 FFI; parked at 0 Hz when no
+    // primary window is connected, 30 Hz low-power idle check, 120 Hz while actively moving inside
+    // an unoccluded Antigravity window — focused or unfocused — with delta-only watch coalescing).
+    if HostPointerTracker::is_supported() {
+        let state_ptr = Arc::clone(&state);
+        let mut ptr_shutdown_rx = shutdown_rx.clone();
+        tokio::spawn(async move {
+            let mut tracker = HostPointerTracker::new();
+            let mut last_emitted: Option<HostPointerSample> = None;
+            let mut last_active_move = std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(10))
+                .unwrap_or_else(std::time::Instant::now);
+
+            loop {
+                let primary_count = state_ptr.activity.lock().await.primary_window_count();
+                let sleep_dur = if primary_count == 0 {
+                    std::time::Duration::from_millis(200)
+                } else {
+                    let Some(sample) = tracker.poll() else {
+                        break;
+                    };
+                    let changed = last_emitted.as_ref() != Some(&sample);
+                    if changed {
+                        if sample.inside {
+                            last_active_move = std::time::Instant::now();
+                        }
+                        last_emitted = Some(sample.clone());
+                        let _ = state_ptr.pointer_tx.send(Some(sample));
+                    }
+                    let is_active = last_emitted.as_ref().is_some_and(|s| s.inside)
+                        && last_active_move.elapsed() < std::time::Duration::from_millis(300);
+                    if is_active {
+                        std::time::Duration::from_millis(8)
+                    } else {
+                        std::time::Duration::from_millis(33)
+                    }
+                };
+
+                tokio::select! {
+                    _ = ptr_shutdown_rx.changed() => {
+                        if *ptr_shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+                    _ = tokio::time::sleep(sleep_dur) => {}
+                }
+            }
+        });
+    }
 
     // Background CDP attachment supervisor (primary workbenches + isolated local sub-panels).
     let supervisor_handle = tokio::spawn(run_cdp_supervisor(

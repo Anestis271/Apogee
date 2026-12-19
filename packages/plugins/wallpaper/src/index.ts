@@ -169,6 +169,9 @@ const wallpaperPlugin: ApogeePlugin = {
             const [w, h, dpr] = resolveViewportSize();
             auroraEngine.setSuspended(shouldPauseNow());
             auroraEngine.resize(w, h, dpr);
+            if (ctx.pointer?.state.inside) {
+              auroraEngine.setPointer(ctx.pointer.state.x, ctx.pointer.state.y);
+            }
             activeMode = 'aurora-ripple';
           } else {
             auroraEngine.updateConfig(runtimeCfg);
@@ -242,18 +245,32 @@ const wallpaperPlugin: ApogeePlugin = {
     };
     window.addEventListener('pointerdown', onPointerDown, { passive: true, capture: true, signal });
 
-    const onPointerMove = (ev: PointerEvent) => {
-      if (signal.aborted || activeMode !== 'aurora-ripple' || !auroraEngine) return;
-      auroraEngine.setPointer(ev.clientX, ev.clientY);
-    };
-    window.addEventListener('pointermove', onPointerMove, { passive: true, signal });
+    if (ctx.pointer) {
+      ctx.pointer.subscribe((snap) => {
+        if (signal.aborted || activeMode !== 'aurora-ripple' || !auroraEngine) return;
+        if (snap.inside) {
+          auroraEngine.setPointer(snap.x, snap.y);
+        } else {
+          auroraEngine.clearPointer();
+        }
+      }, signal);
+    } else {
+      const onPointerMove = (ev: PointerEvent) => {
+        if (signal.aborted || activeMode !== 'aurora-ripple' || !auroraEngine) return;
+        auroraEngine.setPointer(ev.clientX, ev.clientY);
+      };
+      window.addEventListener('pointermove', onPointerMove, {
+        passive: true,
+        capture: true,
+        signal,
+      });
 
-    const onPointerLeave = () => {
-      if (signal.aborted || activeMode !== 'aurora-ripple' || !auroraEngine) return;
-      auroraEngine.clearPointer();
-    };
-    document.addEventListener('mouseleave', onPointerLeave, { passive: true, signal });
-    window.addEventListener('blur', onPointerLeave, { passive: true, signal });
+      const onPointerLeave = () => {
+        if (signal.aborted || activeMode !== 'aurora-ripple' || !auroraEngine) return;
+        auroraEngine.clearPointer();
+      };
+      document.addEventListener('mouseleave', onPointerLeave, { passive: true, signal });
+    }
 
     // Re-read palette CSS vars when theme-optics switches palette or scheme.
     ctx.domHub.observeMutations(

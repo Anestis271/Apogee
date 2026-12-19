@@ -595,6 +595,7 @@ const themeOpticsPlugin: ApogeePlugin = {
 
     let softGlassEngine: SoftGlassEngine | null = null;
     let ownsEngineRef = false;
+    let pointerSubAc: AbortController | null = null;
     let lastPointLightPatchKey: string | null = null;
     let regionAEl: HTMLDivElement | null = null;
     let regionAHandle: SurfaceHandle | null = null;
@@ -659,6 +660,14 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const detachPointerSub = () => {
+      pointerSubAc?.abort();
+      pointerSubAc = null;
+      if (softGlassEngine && !softGlassEngine.isDisposed()) {
+        softGlassEngine.setExternalPointerControlled(false);
+      }
+    };
+
     const ensureSoftGlassEngine = (): SoftGlassEngine | null => {
       if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
         return null;
@@ -666,6 +675,19 @@ const themeOpticsPlugin: ApogeePlugin = {
       if (!softGlassEngine) {
         softGlassEngine = getSharedSoftGlassEngine(doc);
         ownsEngineRef = true;
+        if (ctx.pointer) {
+          softGlassEngine.setExternalPointerControlled(true);
+          const pAc = new AbortController();
+          pointerSubAc = pAc;
+          ctx.pointer.subscribe((snap) => {
+            if (signal.aborted || !softGlassEngine || softGlassEngine.isDisposed()) return;
+            softGlassEngine.setPointLightCursor(snap.x, snap.y, snap.inside, false);
+          }, pAc.signal);
+          const initSnap = ctx.pointer.state;
+          if (initSnap.inside) {
+            softGlassEngine.setPointLightCursor(initSnap.x, initSnap.y, true, false);
+          }
+        }
       }
       return softGlassEngine;
     };
@@ -678,10 +700,10 @@ const themeOpticsPlugin: ApogeePlugin = {
         lastPointLightPatchKey = patchKey;
         softGlassEngine.updatePointLight(patch);
       }
+      // Keep point light active during unfocused ('blurred') hover over unoccluded window areas;
+      // when the cursor leaves, HostPointerHub emits `inside: false` and the engine returns to 0 FPS.
       const shouldSuspend =
-        latestCfg.theme.motion === 'off' ||
-        latestActivity === 'blurred' ||
-        latestActivity === 'hidden';
+        latestCfg.theme.motion === 'off' || latestActivity === 'hidden';
       softGlassEngine.setSuspended(shouldSuspend);
     };
 
@@ -1623,6 +1645,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       syncAttrSet(stampedSidebarAccents, [], 'data-apogee-sidebar-accent', false);
       syncAttrSet(stampedRowMaskClear, [], 'data-apogee-row-mask-clear', false);
 
+      detachPointerSub();
       if (ownsEngineRef) {
         ownsEngineRef = false;
         softGlassEngine = null;
@@ -2368,13 +2391,15 @@ const themeOpticsPlugin: ApogeePlugin = {
     this.onActivity = (nextActivity) => {
       if (signal.aborted) return;
       latestActivity = nextActivity;
-      const shouldSuspend =
+      const shouldSuspendSprings =
         latestCfg.theme.motion === 'off' ||
         latestActivity === 'blurred' ||
         latestActivity === 'hidden';
-      setGlobalSpringClockSuspended(shouldSuspend, doc.defaultView ?? undefined);
+      const shouldSuspendPointLight =
+        latestCfg.theme.motion === 'off' || latestActivity === 'hidden';
+      setGlobalSpringClockSuspended(shouldSuspendSprings, doc.defaultView ?? undefined);
       if (softGlassEngine && !softGlassEngine.isDisposed()) {
-        softGlassEngine.setSuspended(shouldSuspend);
+        softGlassEngine.setSuspended(shouldSuspendPointLight);
       }
     };
     this.onWallpaperStatus = () => {

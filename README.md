@@ -20,6 +20,7 @@
 
 - [Architecture & Protocol Specification](./docs/ARCHITECTURE.md) ([中文版](./docs/ARCHITECTURE.zh-CN.md)) — system topology, multi-target CDP, Soft Glass four-plane architecture (`@apogee/soft-glass`), `PerfGovernor`, out-of-process Rust OKLCH adaptive color/light pipeline, protocol schema v3, invariants, and Milestones 1–4.
 - [Visual Design System](./docs/DESIGN_SYSTEM.md) ([中文版](./docs/DESIGN_SYSTEM.zh-CN.md)) — native geometry inheritance, Soft Glass materiality, locked optical defaults & minimal cursor-light controls, strict non-nesting rules, Stage sources, adaptive OKLCH color corridors, and Variable Font typography spec.
+- [Cross-Platform Adaptation & Debt Register](./docs/CROSS_PLATFORM.md) ([中文版](./docs/CROSS_PLATFORM.zh-CN.md)) — Windows / macOS / Linux feature parity matrix, missing macOS/Linux native OS probes (pointer & foreground focus), telemetry/tooling/UI/hotkey/font/M2 capture backlog, and bring-up verification checklist.
 - [AGENTS.md](./AGENTS.md) — operating constitution for AI coding agents (English-first SSOT reading, bilingual sync rule, invariants, and clean-context adversarial testing discipline).
 
 ---

@@ -1606,6 +1606,8 @@ export class GlassPointLightEngine {
   private transitionTrackUntilTs = 0;
   private transitionTrackRemainingMs = 0;
   private listenersAttached = false;
+  private pointerListenersAttached = false;
+  private externalPointerControlled = false;
   private readonly shadowRootListenerCounts = new Map<ShadowRoot, number>();
   private readonly attachedShadowRoots = new Set<ShadowRoot>();
   private suspended = false;
@@ -1615,10 +1617,6 @@ export class GlassPointLightEngine {
     if (this.disposed || this.suspended) {
       return;
     }
-    if (this.rafId === null) {
-      this.markAllAncestorsDirty();
-    }
-    this.allGeometryDirty = true;
     this.setCursorInternal(ev.clientX, ev.clientY, true, false);
   };
 
@@ -1626,7 +1624,6 @@ export class GlassPointLightEngine {
     if (this.disposed || this.suspended) {
       return;
     }
-    this.allGeometryDirty = true;
     this.markAllAncestorsDirty();
     this.setCursorInternal(ev.clientX, ev.clientY, true, false);
   };
@@ -1647,14 +1644,6 @@ export class GlassPointLightEngine {
       this.targetEnvelope = 0;
       this.ensureLoopRunning();
     }
-  };
-
-  private readonly onWindowBlur = (): void => {
-    if (this.disposed || this.suspended) {
-      return;
-    }
-    this.targetEnvelope = 0;
-    this.ensureLoopRunning();
   };
 
   private readonly onWindowResize = (): void => {
@@ -2240,6 +2229,27 @@ export class GlassPointLightEngine {
     this.setCursorInternal(x, y, insideViewport, immediate);
   }
 
+  /**
+   * When driven by an external dual-source coordinator (such as `@apogee/kernel`'s `HostPointerHub`),
+   * detaches redundant document-level pointer listeners so only geometry/scroll/transition listeners
+   * remain active and external `setCursor(...)` calls have sole ownership of pointer state.
+   */
+  setExternalPointerControlled(controlled: boolean): void {
+    if (this.disposed || this.externalPointerControlled === controlled) {
+      return;
+    }
+    this.externalPointerControlled = controlled;
+    if (controlled) {
+      this.detachPointerListeners();
+    } else if (this.listenersAttached) {
+      this.attachPointerListeners();
+    }
+  }
+
+  isExternalPointerControlled(): boolean {
+    return this.externalPointerControlled;
+  }
+
   getStats(): PointLightStats {
     return {
       active: this.rafId !== null,
@@ -2368,6 +2378,19 @@ export class GlassPointLightEngine {
       return;
     }
 
+    if (
+      insideViewport &&
+      (!this.hasCursor ||
+        this.targetEnvelope <= 0 ||
+        x !== this.targetX ||
+        y !== this.targetY)
+    ) {
+      if (this.rafId === null) {
+        this.markAllAncestorsDirty();
+      }
+      this.allGeometryDirty = true;
+    }
+
     this.targetX = x;
     this.targetY = y;
     this.targetEnvelope = insideViewport ? 1 : 0;
@@ -2484,11 +2507,52 @@ export class GlassPointLightEngine {
     managed.shadowRoot = null;
   }
 
+  private attachPointerListeners(): void {
+    if (this.disposed || this.externalPointerControlled || this.pointerListenersAttached) {
+      return;
+    }
+    const root = this.doc.documentElement;
+    const win = this.doc.defaultView;
+    if (!root) {
+      return;
+    }
+    this.doc.addEventListener('pointermove', this.onPointerMove, {
+      passive: true,
+      capture: true,
+    });
+    root.addEventListener('pointerenter', this.onPointerEnter, { passive: true });
+    root.addEventListener('pointerleave', this.onPointerLeave, { passive: true });
+    if (win) {
+      win.addEventListener('mouseout', this.onWindowMouseOut, { passive: true });
+    }
+    this.pointerListenersAttached = true;
+  }
+
+  private detachPointerListeners(): void {
+    if (!this.pointerListenersAttached) {
+      return;
+    }
+    const root = this.doc.documentElement;
+    const win = this.doc.defaultView;
+    this.doc.removeEventListener('pointermove', this.onPointerMove, true);
+    if (root) {
+      root.removeEventListener('pointerenter', this.onPointerEnter);
+      root.removeEventListener('pointerleave', this.onPointerLeave);
+    }
+    if (win) {
+      win.removeEventListener('mouseout', this.onWindowMouseOut);
+    }
+    this.pointerListenersAttached = false;
+  }
+
   private ensureListeners(): void {
     if (this.disposed) {
       return;
     }
     if (this.listenersAttached) {
+      if (!this.externalPointerControlled) {
+        this.attachPointerListeners();
+      }
       for (const sr of this.shadowRootListenerCounts.keys()) {
         this.attachShadowRootListeners(sr);
       }
@@ -2499,7 +2563,6 @@ export class GlassPointLightEngine {
     if (!root) {
       return;
     }
-    this.doc.addEventListener('pointermove', this.onPointerMove, { passive: true });
     this.doc.addEventListener('scroll', this.onDocumentScroll, {
       capture: true,
       passive: true,
@@ -2528,14 +2591,13 @@ export class GlassPointLightEngine {
       capture: true,
       passive: true,
     });
-    root.addEventListener('pointerenter', this.onPointerEnter, { passive: true });
-    root.addEventListener('pointerleave', this.onPointerLeave, { passive: true });
     if (win) {
-      win.addEventListener('mouseout', this.onWindowMouseOut, { passive: true });
-      win.addEventListener('blur', this.onWindowBlur, { passive: true });
       win.addEventListener('resize', this.onWindowResize, { passive: true });
     }
     this.listenersAttached = true;
+    if (!this.externalPointerControlled) {
+      this.attachPointerListeners();
+    }
     for (const sr of this.shadowRootListenerCounts.keys()) {
       this.attachShadowRootListeners(sr);
     }
@@ -2545,12 +2607,11 @@ export class GlassPointLightEngine {
     for (const sr of Array.from(this.attachedShadowRoots)) {
       this.detachShadowRootListeners(sr);
     }
+    this.detachPointerListeners();
     if (!this.listenersAttached) {
       return;
     }
-    const root = this.doc.documentElement;
     const win = this.doc.defaultView;
-    this.doc.removeEventListener('pointermove', this.onPointerMove);
     this.doc.removeEventListener('scroll', this.onDocumentScroll, true);
     this.doc.removeEventListener('transitionrun', this.onTransitionRun, true);
     this.doc.removeEventListener('transitionend', this.onTransitionFinish, true);
@@ -2558,13 +2619,7 @@ export class GlassPointLightEngine {
     this.doc.removeEventListener('animationstart', this.onAnimationStart, true);
     this.doc.removeEventListener('animationend', this.onAnimationFinish, true);
     this.doc.removeEventListener('animationcancel', this.onAnimationFinish, true);
-    if (root) {
-      root.removeEventListener('pointerenter', this.onPointerEnter);
-      root.removeEventListener('pointerleave', this.onPointerLeave);
-    }
     if (win) {
-      win.removeEventListener('mouseout', this.onWindowMouseOut);
-      win.removeEventListener('blur', this.onWindowBlur);
       win.removeEventListener('resize', this.onWindowResize);
     }
     this.listenersAttached = false;

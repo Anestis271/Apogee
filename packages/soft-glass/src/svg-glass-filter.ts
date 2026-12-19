@@ -1118,6 +1118,17 @@ export class SvgGlassFilterEngine {
     this.pointLight.setCursor(x, y, insideViewport, immediate);
   }
 
+  setExternalPointerControlled(controlled: boolean): void {
+    if (this.disposed) {
+      return;
+    }
+    this.pointLight.setExternalPointerControlled(controlled);
+  }
+
+  isExternalPointerControlled(): boolean {
+    return this.pointLight.isExternalPointerControlled();
+  }
+
   setPointLightOccluderRects(rects: readonly PointLightOccluderRect[]): void {
     if (this.disposed) {
       return;
