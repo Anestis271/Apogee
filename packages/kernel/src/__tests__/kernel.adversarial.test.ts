@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type BoxRect, DomEventHub } from '../dom-hub';
 import { HostAdapter, type HostSlotId } from '../host-adapter';
 import { GatewayModuleLoader } from '../module-loader';
+import { RpcClient } from '../rpc-client';
 
 function el(tag: string, attrs: Record<string, string> = {}, text?: string): HTMLElement {
   const node = document.createElement(tag);
@@ -1114,5 +1115,164 @@ describe('GatewayModuleLoader (adversarial)', () => {
 
     // Zero leaked blob URLs: every created blob URL must have been revoked (or none created)
     expect(revoked.sort()).toEqual(created.sort());
+  });
+});
+
+describe('RpcClient (adversarial)', () => {
+  let origWindowName = '';
+
+  class MockWebSocket {
+    static readonly CONNECTING = 0;
+    static readonly OPEN = 1;
+    static readonly CLOSING = 2;
+    static readonly CLOSED = 3;
+    static instances: MockWebSocket[] = [];
+
+    readonly url: string;
+    readyState = MockWebSocket.CONNECTING;
+    readonly sent: string[] = [];
+    closed = false;
+    private readonly listeners = new Map<string, Set<(evt: unknown) => void>>();
+
+    constructor(url: string) {
+      this.url = url;
+      MockWebSocket.instances.push(this);
+    }
+
+    addEventListener(type: string, fn: (evt: unknown) => void): void {
+      let set = this.listeners.get(type);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(type, set);
+      }
+      set.add(fn);
+    }
+
+    send(data: string): void {
+      this.sent.push(data);
+    }
+
+    close(): void {
+      this.closed = true;
+      this.readyState = MockWebSocket.CLOSED;
+    }
+
+    emitOpen(): void {
+      this.readyState = MockWebSocket.OPEN;
+      for (const fn of this.listeners.get('open') ?? []) fn({});
+    }
+
+    emitClose(): void {
+      this.readyState = MockWebSocket.CLOSED;
+      for (const fn of this.listeners.get('close') ?? []) fn({});
+    }
+  }
+
+  beforeEach(() => {
+    origWindowName = window.name;
+    MockWebSocket.instances = [];
+    vi.stubGlobal('WebSocket', MockWebSocket);
+  });
+
+  afterEach(() => {
+    window.name = origWindowName;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('emits distinct window_ids for two RpcClient instances sharing the same role and epoch when window.name is empty, and keeps each instance stable across reconnects', () => {
+    vi.useFakeTimers();
+    window.name = '';
+
+    for (const role of ['sub-panel', 'primary'] as const) {
+      MockWebSocket.instances = [];
+      const clientA = new RpcClient({
+        origin: 'http://127.0.0.1:45678',
+        token: 'tok-abc',
+        epoch: 42,
+        role,
+      });
+      const clientB = new RpcClient({
+        origin: 'http://127.0.0.1:45678',
+        token: 'tok-abc',
+        epoch: 42,
+        role,
+      });
+
+      clientA.connect();
+      clientB.connect();
+      expect(MockWebSocket.instances).toHaveLength(2);
+
+      const wsA = MockWebSocket.instances[0];
+      const wsB = MockWebSocket.instances[1];
+      wsA.emitOpen();
+      wsB.emitOpen();
+
+      expect(wsA.sent).toHaveLength(1);
+      expect(wsB.sent).toHaveLength(1);
+
+      const helloA = JSON.parse(wsA.sent[0]) as {
+        type: string;
+        window_id: string;
+        surface_role: string;
+      };
+      const helloB = JSON.parse(wsB.sent[0]) as {
+        type: string;
+        window_id: string;
+        surface_role: string;
+      };
+
+      expect(helloA.type).toBe('hello');
+      expect(helloB.type).toBe('hello');
+      expect(helloA.surface_role).toBe(role);
+      expect(helloB.surface_role).toBe(role);
+      expect(helloA.window_id).toMatch(new RegExp(`^${role}-42-[a-z0-9]+$`));
+      expect(helloB.window_id).toMatch(new RegExp(`^${role}-42-[a-z0-9]+$`));
+      expect(helloA.window_id).not.toBe(helloB.window_id);
+
+      // Reconnecting clientA must retain its own fallback window_id
+      wsA.emitClose();
+      vi.advanceTimersByTime(1000);
+      expect(MockWebSocket.instances).toHaveLength(3);
+      const wsAReconnect = MockWebSocket.instances[2];
+      wsAReconnect.emitOpen();
+      const helloAReconnect = JSON.parse(wsAReconnect.sent[0]) as { window_id: string };
+      expect(helloAReconnect.window_id).toBe(helloA.window_id);
+
+      clientA.dispose();
+      clientB.dispose();
+    }
+  });
+
+  it('preserves non-empty window.name verbatim in hello and defaults omitted role to primary', () => {
+    window.name = 'antigravity-window-main-7';
+
+    const client = new RpcClient({
+      origin: 'http://127.0.0.1:45678',
+      token: 'secret-tok',
+      epoch: 9,
+    });
+
+    client.connect();
+    expect(MockWebSocket.instances).toHaveLength(1);
+    const ws = MockWebSocket.instances[0];
+    expect(ws.url).toBe('ws://127.0.0.1:45678/ws?token=secret-tok');
+
+    ws.emitOpen();
+    expect(ws.sent).toHaveLength(1);
+    const hello = JSON.parse(ws.sent[0]) as {
+      type: string;
+      window_id: string;
+      surface_role: string;
+    };
+    expect(hello).toMatchObject({
+      type: 'hello',
+      window_id: 'antigravity-window-main-7',
+      surface_role: 'primary',
+    });
+
+    client.dispose();
+    expect(ws.closed).toBe(true);
   });
 });

@@ -2,7 +2,7 @@ use apogee_cdp::{
     ActivePortEndpoint, CdpError, CdpSession, CdpTarget, HostFsmState, TargetRole,
     build_bootstrap_script, build_bootstrap_script_for_role, classify_target,
     classify_target_with_dev_origin, is_eligible_target, is_method_allowed,
-    read_active_port_endpoint,
+    is_notifiable_target_event, read_active_port_endpoint,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
@@ -1035,4 +1035,502 @@ async fn list_raw_targets_returns_immediately_on_content_length_without_keepaliv
     assert_eq!(targets[0].title, "Apogee - Antigravity");
 
     server.abort();
+}
+
+#[test]
+fn allowlist_rejects_cdp_target_event_names_and_keeps_exact_eight_methods() {
+    let event_or_forbidden_names = [
+        "Target.targetCreated",
+        "Target.targetInfoChanged",
+        "Target.targetDestroyed",
+        "Target.attachedToTarget",
+        "Target.detachedFromTarget",
+        "Target.receivedMessageFromTarget",
+        "Target.setAutoAttach",
+        "Target.exposeDevToolsProtocol",
+    ];
+    for name in event_or_forbidden_names {
+        assert!(
+            !is_method_allowed(name),
+            "event or unlisted method '{name}' MUST NOT be in the 8-method allowlist"
+        );
+    }
+    assert!(is_method_allowed("Target.setDiscoverTargets"));
+}
+
+#[test]
+fn is_notifiable_target_event_accepts_valid_lifecycle_events_and_rejects_spoofed_or_blocked_frames() {
+    // 1. Valid Target.targetDestroyed (no "id")
+    assert!(is_notifiable_target_event(&json!({
+        "method": "Target.targetDestroyed",
+        "params": { "targetId": "target-1" }
+    })));
+    assert!(is_notifiable_target_event(&json!({
+        "method": "Target.targetDestroyed"
+    })));
+
+    // 2. Valid Target.targetCreated & Target.targetInfoChanged for attachable types + non-blocked URLs
+    let valid_urls = [
+        "plugin://swarm--conv-123/index.html",
+        "plugin:mcp-local/view",
+        "vscode-webview://swarm-ui-1/index.html",
+        "webview://artifact-viewer/index.html",
+        "vscode-file://vscode-app/out/workbench.html",
+        "app://antigravity/index.html",
+        "file:///C:/Users/demo/workbench.html",
+        "http://127.0.0.1:53124/",
+    ];
+    for method in ["Target.targetCreated", "Target.targetInfoChanged"] {
+        for target_type in ["page", "iframe", "webview"] {
+            for url in valid_urls {
+                let frame = json!({
+                    "method": method,
+                    "params": {
+                        "targetInfo": {
+                            "targetId": "t-valid",
+                            "type": target_type,
+                            "url": url,
+                        }
+                    }
+                });
+                assert!(
+                    is_notifiable_target_event(&frame),
+                    "expected true for {method} type={target_type} url={url}"
+                );
+            }
+        }
+    }
+
+    // 3. Response frames carrying "id" MUST ALWAYS return false even with spoofed method/params
+    let spoofed_id_frames = [
+        json!({ "id": 1, "result": {} }),
+        json!({ "id": 0, "method": "Target.targetDestroyed" }),
+        json!({ "id": 1, "method": "Target.targetDestroyed", "params": { "targetId": "t1" } }),
+        json!({ "id": -1, "method": "Target.targetDestroyed" }),
+        json!({ "id": "1", "method": "Target.targetDestroyed" }),
+        json!({ "id": null, "method": "Target.targetDestroyed" }),
+        json!({
+            "id": 7,
+            "method": "Target.targetCreated",
+            "params": {
+                "targetInfo": { "type": "page", "url": "vscode-file://vscode-app/index.html" }
+            }
+        }),
+        json!({
+            "id": "spoof",
+            "method": "Target.targetInfoChanged",
+            "params": {
+                "targetInfo": { "type": "iframe", "url": "plugin://swarm--1/index.html" }
+            }
+        }),
+    ];
+    for frame in spoofed_id_frames {
+        assert!(
+            !is_notifiable_target_event(&frame),
+            "frame with 'id' MUST return false: {frame}"
+        );
+    }
+
+    // 4. Non-object, missing/malformed method, and unknown methods
+    let malformed_or_unknown = [
+        json!(null),
+        json!(true),
+        json!(42),
+        json!("Target.targetDestroyed"),
+        json!([]),
+        json!({}),
+        json!({ "method": null }),
+        json!({ "method": 123 }),
+        json!({ "method": "" }),
+        json!({ "method": "Target.attachedToTarget", "params": { "targetInfo": { "type": "page", "url": "app://x" } } }),
+        json!({ "method": "Target.detachedFromTarget" }),
+        json!({ "method": "Target.setDiscoverTargets" }),
+        json!({ "method": "Page.frameNavigated" }),
+        json!({ "method": "Runtime.consoleAPICalled" }),
+        json!({ "method": "target.targetDestroyed" }),
+        json!({ "method": "Target.TargetDestroyed" }),
+        json!({ "method": " Target.targetDestroyed" }),
+        json!({ "method": "Target.targetDestroyed " }),
+    ];
+    for frame in malformed_or_unknown {
+        assert!(
+            !is_notifiable_target_event(&frame),
+            "malformed/unknown frame MUST return false: {frame}"
+        );
+    }
+
+    // 5. Missing/malformed params or targetInfo for targetCreated/targetInfoChanged
+    for method in ["Target.targetCreated", "Target.targetInfoChanged"] {
+        let bad_payloads = [
+            json!({ "method": method }),
+            json!({ "method": method, "params": null }),
+            json!({ "method": method, "params": [] }),
+            json!({ "method": method, "params": "invalid" }),
+            json!({ "method": method, "params": {} }),
+            json!({ "method": method, "params": { "targetInfo": null } }),
+            json!({ "method": method, "params": { "targetInfo": [] } }),
+            json!({ "method": method, "params": { "targetInfo": "page" } }),
+            json!({ "method": method, "params": { "targetInfo": { "url": "plugin://swarm/a" } } }),
+            json!({ "method": method, "params": { "targetInfo": { "type": 123, "url": "plugin://swarm/a" } } }),
+            json!({ "method": method, "params": { "targetInfo": { "type": "page" } } }),
+            json!({ "method": method, "params": { "targetInfo": { "type": "page", "url": null } } }),
+            json!({ "method": method, "params": { "targetInfo": { "type": "page", "url": 99 } } }),
+        ];
+        for frame in bad_payloads {
+            assert!(
+                !is_notifiable_target_event(&frame),
+                "malformed targetInfo frame MUST return false: {frame}"
+            );
+        }
+    }
+
+    // 6. Non-attachable target types
+    let non_attachable_types = [
+        "worker",
+        "service_worker",
+        "shared_worker",
+        "browser",
+        "background_page",
+        "other",
+        "",
+        "PAGE",
+        "Iframe",
+        "WebView",
+        " page",
+    ];
+    for method in ["Target.targetCreated", "Target.targetInfoChanged"] {
+        for bad_type in non_attachable_types {
+            let frame = json!({
+                "method": method,
+                "params": {
+                    "targetInfo": {
+                        "type": bad_type,
+                        "url": "plugin://swarm--1/index.html",
+                    }
+                }
+            });
+            assert!(
+                !is_notifiable_target_event(&frame),
+                "non-attachable type '{bad_type}' MUST return false for {method}"
+            );
+        }
+    }
+
+    // 7. Blocked URL schemes and empty URL
+    let blocked_urls = [
+        "",
+        "devtools://devtools/bundled/inspector.html",
+        "chrome://settings",
+        "chrome://inspect/#devices",
+        "chrome-extension://abcdefghijklmnop/popup.html",
+        "about:blank",
+        "about:srcdoc",
+        "data:text/html,<h1>hi</h1>",
+        "blob:http://127.0.0.1:5173/550e8400-e29b-41d4-a716-446655440000",
+    ];
+    for method in ["Target.targetCreated", "Target.targetInfoChanged"] {
+        for target_type in ["page", "iframe", "webview"] {
+            for url in blocked_urls {
+                let frame = json!({
+                    "method": method,
+                    "params": {
+                        "targetInfo": {
+                            "type": target_type,
+                            "url": url,
+                        }
+                    }
+                });
+                assert!(
+                    !is_notifiable_target_event(&frame),
+                    "blocked url '{url}' MUST return false for {method} type={target_type}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn is_notifiable_target_event_rejects_case_mutated_and_whitespace_padded_blocked_schemes() {
+    // RFC 3986 schemes are case-insensitive, and whitespace-only URLs are empty.
+    // classify_target_with_dev_origin trims & lowercases before is_blocked_scheme;
+    // is_notifiable_target_event MUST apply identical normalization so DevTools/about/chrome/empty
+    // targets cannot bypass filtering via casing or surrounding whitespace.
+    let bypass_urls = [
+        "   ",
+        "\t\r\n",
+        "DEVTOOLS://devtools/bundled/inspector.html",
+        "DevTools://devtools/inspector.html",
+        "CHROME://settings",
+        "Chrome-Extension://abcdefghijklmnop/popup.html",
+        "ABOUT:blank",
+        "DATA:text/html,<script>alert(1)</script>",
+        "BLOB:https://example.com/uuid",
+        "  devtools://devtools/bundled/inspector.html  ",
+        "  about:blank  ",
+    ];
+
+    for method in ["Target.targetCreated", "Target.targetInfoChanged"] {
+        for target_type in ["page", "iframe", "webview"] {
+            for url in bypass_urls {
+                let frame = json!({
+                    "method": method,
+                    "params": {
+                        "targetInfo": {
+                            "type": target_type,
+                            "url": url,
+                        }
+                    }
+                });
+                assert!(
+                    !is_notifiable_target_event(&frame),
+                    "case-mutated/whitespace blocked url {url:?} MUST return false for {method} type={target_type}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn cdp_session_set_discover_targets_and_event_driven_target_change_notifier() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock CDP WS server");
+    let addr = listener.local_addr().expect("local addr");
+
+    let recorded_requests = Arc::new(tokio::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let recorded_clone = Arc::clone(&recorded_requests);
+    let (push_tx, mut push_rx) = tokio::sync::mpsc::unbounded_channel::<Option<Message>>();
+
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept tcp");
+        let ws = tokio_tungstenite::accept_async(stream)
+            .await
+            .expect("accept ws");
+        let (mut sink, mut rx) = ws.split();
+
+        loop {
+            tokio::select! {
+                incoming = rx.next() => {
+                    let Some(Ok(Message::Text(text))) = incoming else {
+                        break;
+                    };
+                    let v: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+                    recorded_clone.lock().await.push(v.clone());
+                    let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                    let method = v.get("method").and_then(|x| x.as_str()).unwrap_or("");
+                    let reply = if method == "Browser.getVersion" {
+                        json!({ "id": id, "result": { "product": "MockChromium/2.0" } })
+                    } else if method == "Target.setDiscoverTargets"
+                        && recorded_clone.lock().await.len() == 4
+                    {
+                        json!({ "id": id, "error": { "code": -32000, "message": "discover rejected" } })
+                    } else {
+                        json!({ "id": id, "result": {} })
+                    };
+                    if sink.send(Message::Text(reply.to_string().into())).await.is_err() {
+                        break;
+                    }
+                }
+                outbound = push_rx.recv() => {
+                    match outbound {
+                        Some(Some(msg)) => {
+                            if sink.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(None) | None => {
+                            let _ = sink.send(Message::Close(None)).await;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let session = CdpSession::connect(&format!("ws://{addr}"))
+        .await
+        .expect("connect CdpSession");
+
+    let notifier = session.target_change_notifier();
+    assert!(
+        Arc::ptr_eq(&notifier, &session.target_change_notifier()),
+        "target_change_notifier must share the same underlying Notify instance"
+    );
+
+    // 1. Verify set_discover_targets(true) and set_discover_targets(false) wire frames
+    session
+        .set_discover_targets(true)
+        .await
+        .expect("set_discover_targets(true) must succeed");
+    session
+        .set_discover_targets(false)
+        .await
+        .expect("set_discover_targets(false) must succeed");
+
+    // 2. Push non-notifiable frames: blocked URLs, workers, spoofed responses with "id", unknown events, malformed JSON, binary
+    let noise_frames = [
+        Message::Text(
+            json!({
+                "method": "Target.targetCreated",
+                "params": { "targetInfo": { "type": "page", "url": "devtools://devtools/bundled/inspector.html" } }
+            })
+            .to_string()
+            .into(),
+        ),
+        Message::Text(
+            json!({
+                "method": "Target.targetCreated",
+                "params": { "targetInfo": { "type": "iframe", "url": "about:blank" } }
+            })
+            .to_string()
+            .into(),
+        ),
+        Message::Text(
+            json!({
+                "method": "Target.targetInfoChanged",
+                "params": { "targetInfo": { "type": "webview", "url": "chrome://settings" } }
+            })
+            .to_string()
+            .into(),
+        ),
+        Message::Text(
+            json!({
+                "method": "Target.targetCreated",
+                "params": { "targetInfo": { "type": "page", "url": "" } }
+            })
+            .to_string()
+            .into(),
+        ),
+        Message::Text(
+            json!({
+                "method": "Target.targetCreated",
+                "params": { "targetInfo": { "type": "worker", "url": "plugin://swarm--1/worker.js" } }
+            })
+            .to_string()
+            .into(),
+        ),
+        Message::Text(
+            json!({
+                "method": "Target.targetInfoChanged",
+                "params": { "targetInfo": { "type": "service_worker", "url": "vscode-webview://swarm/sw.js" } }
+            })
+            .to_string()
+            .into(),
+        ),
+        Message::Text(
+            json!({
+                "method": "Target.targetCreated",
+                "params": { "targetInfo": { "type": "browser", "url": "app://antigravity" } }
+            })
+            .to_string()
+            .into(),
+        ),
+        Message::Text(
+            json!({
+                "id": 99999,
+                "method": "Target.targetDestroyed",
+                "params": { "targetId": "spoofed-numeric-id" }
+            })
+            .to_string()
+            .into(),
+        ),
+        Message::Text(
+            json!({
+                "id": "spoof-str",
+                "method": "Target.targetDestroyed",
+                "params": { "targetId": "spoofed-string-id" }
+            })
+            .to_string()
+            .into(),
+        ),
+        Message::Text(
+            json!({
+                "method": "Target.attachedToTarget",
+                "params": { "targetInfo": { "type": "page", "url": "app://antigravity/index.html" } }
+            })
+            .to_string()
+            .into(),
+        ),
+        Message::Text("{not-valid-json".into()),
+        Message::Binary(vec![0xde, 0xad, 0xbe, 0xef].into()),
+    ];
+    for frame in noise_frames {
+        push_tx.send(Some(frame)).expect("queue noise frame");
+    }
+
+    // Round-trip an RPC so we know the WS reader task has already drained every prior noise frame!
+    let ver = session
+        .send("Browser.getVersion", json!({}))
+        .await
+        .expect("Browser.getVersion after noise frames");
+    assert_eq!(ver["product"], "MockChromium/2.0");
+
+    // Notifier MUST NOT have been signaled by any of the noise/blocked/worker/response frames.
+    let spurious = tokio::time::timeout(Duration::from_millis(120), notifier.notified()).await;
+    assert!(
+        spurious.is_err(),
+        "target_change_notifier MUST NOT wake on blocked/worker/response/malformed frames"
+    );
+
+    // 3. Push each valid lifecycle event and verify immediate wake
+    let wake_events = [
+        json!({
+            "method": "Target.targetCreated",
+            "params": { "targetInfo": { "targetId": "sub-1", "type": "iframe", "url": "plugin://swarm--conv-1/index.html" } }
+        }),
+        json!({
+            "method": "Target.targetInfoChanged",
+            "params": { "targetInfo": { "targetId": "sub-2", "type": "webview", "url": "vscode-webview://artifact-1/index.html" } }
+        }),
+        json!({
+            "method": "Target.targetCreated",
+            "params": { "targetInfo": { "targetId": "page-1", "type": "page", "url": "http://127.0.0.1:53124/" } }
+        }),
+        json!({
+            "method": "Target.targetDestroyed",
+            "params": { "targetId": "sub-1" }
+        }),
+    ];
+    for ev in wake_events {
+        let notified = notifier.notified();
+        push_tx
+            .send(Some(Message::Text(ev.to_string().into())))
+            .expect("queue lifecycle event");
+        tokio::time::timeout(Duration::from_millis(500), notified)
+            .await
+            .unwrap_or_else(|_| panic!("target_change_notifier failed to wake for event: {ev}"));
+    }
+
+    // 4. Remote error propagation on set_discover_targets
+    let remote_err = session
+        .set_discover_targets(true)
+        .await
+        .expect_err("remote CDP error must propagate");
+    assert!(
+        matches!(remote_err, CdpError::Remote(ref msg) if msg.contains("discover rejected")),
+        "expected CdpError::Remote, got {remote_err:?}"
+    );
+
+    // 5. WebSocket close MUST wake target_change_notifier cleanly
+    let close_wait = notifier.notified();
+    push_tx.send(None).expect("trigger WS close");
+    tokio::time::timeout(Duration::from_millis(500), close_wait)
+        .await
+        .expect("target_change_notifier must wake cleanly when WebSocket closes");
+
+    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+
+    // 6. Inspect exact wire frames sent for set_discover_targets
+    let reqs = recorded_requests.lock().await;
+    assert_eq!(reqs.len(), 4);
+    assert_eq!(reqs[0]["method"], "Target.setDiscoverTargets");
+    assert_eq!(reqs[0]["params"], json!({ "discover": true }));
+    assert!(reqs[0].get("sessionId").is_none());
+    assert_eq!(reqs[1]["method"], "Target.setDiscoverTargets");
+    assert_eq!(reqs[1]["params"], json!({ "discover": false }));
+    assert!(reqs[1].get("sessionId").is_none());
+    assert_eq!(reqs[2]["method"], "Browser.getVersion");
+    assert_eq!(reqs[3]["method"], "Target.setDiscoverTargets");
+    assert_eq!(reqs[3]["params"], json!({ "discover": true }));
 }

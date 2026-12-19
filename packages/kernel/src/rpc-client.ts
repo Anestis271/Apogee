@@ -21,9 +21,13 @@ export class RpcClient {
   private reconnectTimer = 0;
   private readonly listeners = new Set<ServerListener>();
   private readonly outbox: ClientMessage[] = [];
+  private readonly fallbackWindowId: string;
 
   constructor(cfg: GatewayConfig) {
     this.cfg = cfg;
+    const role: SurfaceRole = cfg.role ?? 'primary';
+    const rand = Math.random().toString(36).slice(2, 8).padEnd(6, '0');
+    this.fallbackWindowId = `${role}-${cfg.epoch}-${rand}`;
   }
 
   connect(): void {
@@ -38,7 +42,7 @@ export class RpcClient {
       const role: SurfaceRole = this.cfg.role ?? 'primary';
       this.send({
         type: 'hello',
-        window_id: window.name || `${role}-${this.cfg.epoch}`,
+        window_id: window.name || this.fallbackWindowId,
         kernel_version: '0.1.0',
         surface_role: role,
       });

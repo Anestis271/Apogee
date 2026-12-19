@@ -8400,4 +8400,710 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       releaseSharedSoftGlassEngine(document);
     }
   });
+
+  it('47. adapts multi-composer Soft Glass (main + subagent side-panel + collapsed floating pill) with independent offsets, local point-light, SmoothHeight exclusion on floating pill, selective unmount, and zero-residue teardown', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const ro = installScopedResizeObserver();
+    const waapi = installThemeWaapiMock();
+    const glMock = installSvgAndWebGL2Mock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+      mockLayoutAndRect(dom.composerOuter, { top: 866, left: 480, width: 640, height: 110 });
+      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 640, height: 96 });
+      Object.defineProperty(dom.composerCard, 'offsetTop', { configurable: true, value: 14 });
+
+      // Subagent side-panel composer inside [data-side-panel-body] with distinct offsetTop & radius
+      const sidePanelBody = document.createElement('div');
+      sidePanelBody.setAttribute('data-side-panel-body', 'true');
+      mockRect(sidePanelBody, { top: 46, left: 1160, width: 460, height: 956 });
+
+      const subOuter = document.createElement('div');
+      subOuter.className = 'surface-composer';
+      mockLayoutAndRect(subOuter, { top: 830, left: 1180, width: 420, height: 116 });
+      const subSnow = document.createElement('div');
+      subSnow.setAttribute('data-testid', 'holiday-snow-overlay');
+      const subCard = document.createElement('div');
+      subCard.className = 'surface-composer-card';
+      subCard.style.borderRadius = '16px';
+      mockLayoutAndRect(subCard, { top: 862, left: 1180, width: 420, height: 84 });
+      Object.defineProperty(subCard, 'offsetTop', { configurable: true, value: 32 });
+      const subFrost = document.createElement('div');
+      subFrost.setAttribute('data-testid', 'holiday-frost-overlay');
+      const subContent = document.createElement('div');
+      subContent.textContent = 'Subagent prompt';
+      subCard.append(subFrost, subContent);
+      subOuter.append(subSnow, subCard);
+      sidePanelBody.appendChild(subOuter);
+      dom.sheet.appendChild(sidePanelBody);
+
+      // Maximized-pane collapsed floating composer pill (.agy-floating-composer-pill)
+      const pillOuter = document.createElement('div');
+      pillOuter.className = 'surface-composer agy-floating-composer-pill';
+      mockLayoutAndRect(pillOuter, { top: 930, left: 760, width: 240, height: 48 });
+      const pillCard = document.createElement('div');
+      pillCard.className = 'surface-composer-card';
+      pillCard.style.borderRadius = '24px';
+      mockLayoutAndRect(pillCard, { top: 930, left: 760, width: 240, height: 48 });
+      Object.defineProperty(pillCard, 'offsetTop', { configurable: true, value: 0 });
+      const pillLabel = document.createElement('span');
+      pillLabel.textContent = 'Ask...';
+      pillCard.appendChild(pillLabel);
+      pillOuter.appendChild(pillCard);
+      dom.mainBody.appendChild(pillOuter);
+
+      const attachSpy = vi.spyOn(SoftGlassEngine.prototype, 'attachSurface');
+
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(20);
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      // 1. Main & subagent composers BOTH flattened, adapted independently, Soft Glass leaf-plate + local point-light
+      expect(dom.composerOuter.getAttribute('data-apogee-composer-outer')).toBe('1');
+      expect(subOuter.getAttribute('data-apogee-composer-outer')).toBe('1');
+      expect(dom.snow.getAttribute('data-apogee-composer-snow')).toBe('1');
+      expect(subSnow.getAttribute('data-apogee-composer-snow')).toBe('1');
+      expect(dom.frost.getAttribute('data-apogee-composer-frost')).toBe('1');
+      expect(subFrost.getAttribute('data-apogee-composer-frost')).toBe('1');
+      expect(dom.composerOuter.style.getPropertyValue('--apogee-composer-card-offset-top')).toBe('14px');
+      expect(subOuter.style.getPropertyValue('--apogee-composer-card-offset-top')).toBe('32px');
+
+      const mainPlate = dom.composerCard.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+      const subPlate = subCard.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+      const pillPlate = pillCard.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+
+      // Sweep cursor across ALL 3 composers so lazy local-underlay point-light canvases materialize
+      const engine = getSharedSoftGlassEngine(document);
+      try {
+        engine.setPointLightCursor(800, 920, true, true);
+        engine.setPointLightCursor(1380, 900, true, true);
+        engine.setPointLightCursor(880, 954, true, true);
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+
+      for (const [label, card, plate] of [
+        ['main', dom.composerCard, mainPlate],
+        ['subagent', subCard, subPlate],
+        ['floating-pill', pillCard, pillPlate],
+      ] as const) {
+        expect(card.getAttribute('data-apogee-glass-role'), `${label} role`).toBe('composer');
+        expect(card.getAttribute('data-apogee-glass-host'), `${label} host`).toBe('leaf-plate');
+        expect(plate, `${label} leaf plate`).not.toBeNull();
+        expect(plate!.getAttribute('data-apogee-glass-attached'), `${label} attached`).toBe('1');
+        assertHasSvgBackdropFilter(plate, label);
+
+        const attachCall = attachSpy.mock.calls.find(([el]) => el === plate);
+        expect(attachCall, `${label} attachSurface call`).toBeDefined();
+        expect(attachCall![1]?.pointLightLayer, `${label} local-underlay point light`).toBe('local-underlay');
+
+        const localCanvas = plate!.nextElementSibling as HTMLCanvasElement | null;
+        expect(localCanvas?.tagName, `${label} local point-light canvas`).toBe('CANVAS');
+        expect(localCanvas?.classList.contains('sg-point-light-local'), `${label} local class`).toBe(true);
+        expect(localCanvas?.getAttribute('data-apogee-owned'), `${label} owned local canvas`).toBe('1');
+        expect(localCanvas?.style.zIndex, `${label} local canvas z-index`).toBe('-1');
+      }
+
+      // 2. SmoothHeight attached to BOTH main & subagent composers, strictly EXCLUDED on floating pill!
+      const callsBefore = waapi.calls.length;
+      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 640, height: 148 });
+      ro.trigger(dom.composerCard, 640, 148);
+      expect(waapi.calls.length).toBe(callsBefore + 1);
+      expect(waapi.calls[callsBefore].element).toBe(dom.composerCard);
+      expect(dom.composerCard.getAttribute('data-apogee-smooth-height')).toBe('1');
+      expect(dom.composerCard.getAttribute('data-apogee-smooth-height-mode')).toBe('composer-flex');
+      waapi.calls[callsBefore].triggerFinish();
+      raf!.flushAll(10);
+      expect(dom.composerCard.getAttribute('data-apogee-smooth-height')).toBeNull();
+
+      const callsBeforeSub = waapi.calls.length;
+      mockLayoutAndRect(subCard, { top: 862, left: 1180, width: 420, height: 132 });
+      ro.trigger(subCard, 420, 132);
+      expect(waapi.calls.length).toBe(callsBeforeSub + 1);
+      expect(waapi.calls[callsBeforeSub].element).toBe(subCard);
+      expect(subCard.getAttribute('data-apogee-smooth-height')).toBe('1');
+      expect(subCard.getAttribute('data-apogee-smooth-height-mode')).toBe('composer-flex');
+      waapi.calls[callsBeforeSub].triggerFinish();
+      raf!.flushAll(10);
+      expect(subCard.getAttribute('data-apogee-smooth-height')).toBeNull();
+
+      const callsBeforePill = waapi.calls.length;
+      mockLayoutAndRect(pillCard, { top: 930, left: 760, width: 240, height: 92 });
+      ro.trigger(pillCard, 240, 92);
+      expect(waapi.calls.length, 'floating pill MUST NOT attach SmoothHeight').toBe(callsBeforePill);
+      expect(pillCard.getAttribute('data-apogee-smooth-height')).toBeNull();
+
+      assertZeroNestedSoftGlass();
+
+      // 3. Unmounting subagent composer detaches ONLY subagent while keeping main composer intact
+      subOuter.remove();
+      await flushMicrotasks();
+      raf!.flushAll(20);
+
+      expect(subCard.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(subCard.querySelector('[data-apogee-glass-plate="1"]')).toBeNull();
+      expect(subCard.querySelector('.sg-point-light-local')).toBeNull();
+
+      const callsAfterSubUnmount = waapi.calls.length;
+      ro.trigger(subCard, 420, 180);
+      expect(waapi.calls.length, 'unmounted subagent SmoothHeight must be disposed').toBe(callsAfterSubUnmount);
+
+      // Main composer stays completely intact (exact same plate node, offset, and live SmoothHeight)
+      expect(dom.composerOuter.getAttribute('data-apogee-composer-outer')).toBe('1');
+      expect(dom.composerOuter.style.getPropertyValue('--apogee-composer-card-offset-top')).toBe('14px');
+      expect(dom.composerCard.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')).toBe(mainPlate);
+      expect(mainPlate!.getAttribute('data-apogee-glass-attached')).toBe('1');
+      mockLayoutAndRect(dom.composerCard, { top: 880, left: 480, width: 640, height: 188 });
+      ro.trigger(dom.composerCard, 640, 188);
+      expect(waapi.calls.length).toBe(callsAfterSubUnmount + 1);
+      waapi.calls[callsAfterSubUnmount].triggerFinish();
+      raf!.flushAll(10);
+
+      // 4. Full teardown leaves 0 residue across all composers & engines
+      ac.abort();
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-host]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-plate="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-attached]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-composer-outer]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-composer-snow]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-composer-frost]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-smooth-height]')).toHaveLength(0);
+      expect(dom.composerOuter.style.getPropertyValue('--apogee-composer-card-offset-top')).toBe('');
+      expect(pillOuter.style.getPropertyValue('--apogee-composer-card-offset-top')).toBe('');
+      expect(glMock.getImageDataCalls()).toBe(0);
+    } finally {
+      glMock.restore();
+      waapi.restore();
+      ro.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('47b. cleans up composer adaptation attributes & --apogee-composer-card-offset-top on unmounted or hidden subagent composer during reconciliation without touching main composer', async () => {
+    const dom = mountAntigravityWorkbenchDom();
+    mockRect(dom.composerOuter, { top: 866, left: 480, width: 640, height: 110 });
+    mockRect(dom.composerCard, { top: 880, left: 480, width: 640, height: 96 });
+    Object.defineProperty(dom.composerCard, 'offsetTop', { configurable: true, value: 14 });
+
+    const sidePanelBody = document.createElement('div');
+    sidePanelBody.setAttribute('data-side-panel-body', 'true');
+    const subOuter = document.createElement('div');
+    subOuter.className = 'surface-composer';
+    mockRect(subOuter, { top: 830, left: 1180, width: 420, height: 116 });
+    const subSnow = document.createElement('div');
+    subSnow.setAttribute('data-testid', 'holiday-snow-overlay');
+    const subCard = document.createElement('div');
+    subCard.className = 'surface-composer-card';
+    mockRect(subCard, { top: 862, left: 1180, width: 420, height: 84 });
+    Object.defineProperty(subCard, 'offsetTop', { configurable: true, value: 32 });
+    const subFrost = document.createElement('div');
+    subFrost.setAttribute('data-testid', 'holiday-frost-overlay');
+    subCard.appendChild(subFrost);
+    subOuter.append(subSnow, subCard);
+    sidePanelBody.appendChild(subOuter);
+    dom.sheet.appendChild(sidePanelBody);
+
+    const cfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+    });
+    const h = trackHarness({ config: cfg });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll(20);
+
+    expect(subOuter.getAttribute('data-apogee-composer-outer')).toBe('1');
+    expect(subSnow.getAttribute('data-apogee-composer-snow')).toBe('1');
+    expect(subFrost.getAttribute('data-apogee-composer-frost')).toBe('1');
+    expect(subOuter.style.getPropertyValue('--apogee-composer-card-offset-top')).toBe('32px');
+    expect(subCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+
+    // Case A: Unmount subagent composer via childList removal -> triggers full reconciliation!
+    // Soft Glass detaches subCard immediately, so composer adaptation MUST also prune & strip
+    // subOuter/subSnow/subFrost/--apogee-composer-card-offset-top (preventing detached DOM leaks & stale attrs).
+    subOuter.remove();
+    await flushMicrotasks();
+    raf!.flushAll(20);
+
+    // Proof that reconciliation ran: subCard Soft Glass was cleanly detached
+    expect(subCard.getAttribute('data-apogee-glass-host')).toBeNull();
+    expect(subCard.querySelector('[data-apogee-glass-plate="1"]')).toBeNull();
+
+    // Adaptation attributes & inline CSS custom property MUST also be cleaned up on the removed composer
+    expect(subOuter.getAttribute('data-apogee-composer-outer'), 'detached subOuter attr').toBeNull();
+    expect(subSnow.getAttribute('data-apogee-composer-snow'), 'detached subSnow attr').toBeNull();
+    expect(subFrost.getAttribute('data-apogee-composer-frost'), 'detached subFrost attr').toBeNull();
+    expect(
+      subOuter.style.getPropertyValue('--apogee-composer-card-offset-top'),
+      'detached subOuter offset var'
+    ).toBe('');
+    // Main composer stays adapted
+    expect(dom.composerOuter.getAttribute('data-apogee-composer-outer')).toBe('1');
+    expect(dom.composerOuter.style.getPropertyValue('--apogee-composer-card-offset-top')).toBe('14px');
+
+    // Case B: Re-mount then hide subagent composer while still connected + trigger reconcile
+    sidePanelBody.appendChild(subOuter);
+    await flushMicrotasks();
+    raf!.flushAll(20);
+    expect(subOuter.getAttribute('data-apogee-composer-outer')).toBe('1');
+    expect(subCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+
+    subOuter.style.display = 'none';
+    const poke = document.createElement('div');
+    sidePanelBody.appendChild(poke);
+    poke.remove();
+    await flushMicrotasks();
+    raf!.flushAll(20);
+
+    expect(subCard.getAttribute('data-apogee-glass-host')).toBeNull();
+    expect(subOuter.getAttribute('data-apogee-composer-outer'), 'hidden subOuter attr').toBeNull();
+    expect(subSnow.getAttribute('data-apogee-composer-snow'), 'hidden subSnow attr').toBeNull();
+    expect(subFrost.getAttribute('data-apogee-composer-frost'), 'hidden subFrost attr').toBeNull();
+    expect(
+      subOuter.style.getPropertyValue('--apogee-composer-card-offset-top'),
+      'hidden subOuter offset var'
+    ).toBe('');
+    expect(dom.composerOuter.getAttribute('data-apogee-composer-outer')).toBe('1');
+    expect(dom.composerOuter.style.getPropertyValue('--apogee-composer-card-offset-top')).toBe('14px');
+
+    ac.abort();
+  });
+
+  it('48. stamps ALL multi-conversation sidecar-iframe-slots and [data-hoisted-slot-rim="side"], enforces box-shadow: none !important in theme.css, and cleans up with 0 residue', async () => {
+    const dom = mountAntigravityWorkbenchDom();
+
+    const sidecarSlots: HTMLDivElement[] = [];
+    for (let i = 1; i <= 3; i += 1) {
+      const slot = document.createElement('div');
+      slot.setAttribute('data-testid', 'sidecar-iframe-slot');
+      slot.dataset.conv = String(i);
+      const frame = document.createElement('iframe');
+      slot.appendChild(frame);
+      dom.sheet.appendChild(slot);
+      sidecarSlots.push(slot);
+    }
+
+    const hoistedRim = document.createElement('div');
+    hoistedRim.setAttribute('data-hoisted-slot-rim', 'side');
+    dom.sheet.appendChild(hoistedRim);
+
+    // Owned trap MUST NOT be stamped
+    const ownedTrap = document.createElement('div');
+    ownedTrap.setAttribute('data-apogee-owned', '1');
+    const ownedSidecar = document.createElement('div');
+    ownedSidecar.setAttribute('data-testid', 'sidecar-iframe-slot');
+    const ownedRim = document.createElement('div');
+    ownedRim.setAttribute('data-hoisted-slot-rim', 'side');
+    ownedTrap.append(ownedSidecar, ownedRim);
+    document.body.appendChild(ownedTrap);
+
+    const cfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+    });
+    const h = trackHarness({ config: cfg });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll(20);
+
+    for (const slot of sidecarSlots) {
+      expect(slot.getAttribute('data-apogee-surface')).toBe('auxiliarybar');
+      expect(slot.getAttribute('data-apogee-stage-clear')).toBe('1');
+    }
+    expect(hoistedRim.getAttribute('data-apogee-region-b-body')).toBe('1');
+
+    // Owned traps remain untouched
+    expect(ownedSidecar.getAttribute('data-apogee-surface')).toBeNull();
+    expect(ownedSidecar.getAttribute('data-apogee-stage-clear')).toBeNull();
+    expect(ownedRim.getAttribute('data-apogee-region-b-body')).toBeNull();
+
+    // Verify theme.css (both raw and LightningCSS-minified) clears box-shadow: none !important on [data-apogee-region-b-body='1']
+    const minifiedCss = Buffer.from(
+      lightningTransform({
+        filename: 'theme.css',
+        code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+        minify: true,
+      }).code
+    ).toString('utf8');
+
+    const styleEl = document.getElementById(STYLE_ID) as HTMLStyleElement;
+    expect(styleEl).not.toBeNull();
+    for (const [label, css] of [
+      ['raw', REAL_THEME_CSS],
+      ['minified', minifiedCss],
+    ] as const) {
+      styleEl.textContent = css;
+      expect(
+        getComputedStyle(hoistedRim).boxShadow,
+        `${label} theme.css must clear box-shadow on [data-apogee-region-b-body='1']`
+      ).toBe('none');
+      expect(
+        css,
+        `${label} theme.css must declare box-shadow: none !important on [data-apogee-region-b-body]`
+      ).toMatch(/\[data-apogee-region-b-body=(['"]?)1\1\][^{]*\{[^}]*box-shadow:\s*none\s*!important/i);
+    }
+
+    // Dynamically adding a 4th sidecar-iframe-slot also gets stamped
+    const sidecar4 = document.createElement('div');
+    sidecar4.setAttribute('data-testid', 'sidecar-iframe-slot');
+    dom.sheet.appendChild(sidecar4);
+    await flushMicrotasks();
+    raf!.flushAll(20);
+    expect(sidecar4.getAttribute('data-apogee-surface')).toBe('auxiliarybar');
+    expect(sidecar4.getAttribute('data-apogee-stage-clear')).toBe('1');
+
+    // Disabling stage clears stage-clear and region-b-body across all slots/rims
+    const disabledCfg = makeDefaultConfig({
+      wallpaper: { enabled: false, source: { kind: 'aurora-ripple' } },
+    });
+    h.setConfig(disabledCfg);
+    themeOpticsPlugin.onConfig?.(disabledCfg);
+    raf!.flushAll(20);
+    for (const slot of [...sidecarSlots, sidecar4]) {
+      expect(slot.getAttribute('data-apogee-stage-clear')).toBeNull();
+    }
+    expect(hoistedRim.getAttribute('data-apogee-region-b-body')).toBeNull();
+
+    // Re-enable then abort -> 0 residue everywhere
+    h.setConfig(cfg);
+    themeOpticsPlugin.onConfig?.(cfg);
+    raf!.flushAll(20);
+    expect(hoistedRim.getAttribute('data-apogee-region-b-body')).toBe('1');
+
+    ac.abort();
+    for (const slot of [...sidecarSlots, sidecar4]) {
+      expect(slot.getAttribute('data-apogee-surface')).toBeNull();
+      expect(slot.getAttribute('data-apogee-stage-clear')).toBeNull();
+    }
+    expect(hoistedRim.getAttribute('data-apogee-region-b-body')).toBeNull();
+    expect(document.querySelectorAll('[data-apogee-stage-clear]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-apogee-region-b-body]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-apogee-surface]')).toHaveLength(0);
+  });
+
+  it('49. zero-flash microtask pre-stamp marks newly mounted Forked banner, sidecar-iframe-slot, hoisted rim, tiling pane, and composer synchronously BEFORE any rAF callback executes, with 0 residue on disable and abort', async () => {
+    const dom = mountAntigravityWorkbenchDom();
+    const cfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+    });
+    const h = trackHarness({ config: cfg });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll(20);
+    await flushMicrotasks();
+    raf!.flushAll(20);
+    expect(raf!.pendingCount()).toBe(0);
+
+    // Pause rAF completely (never invoke raf.flushNext/flushAll during insertion check!)
+    const forkBanner = document.createElement('div');
+    forkBanner.className = 'w-full bg-background transition-colors';
+    forkBanner.textContent = 'Forked from previous conversation';
+
+    const deletedParentBanner = document.createElement('div');
+    deletedParentBanner.setAttribute('data-testid', 'fork-banner-deleted-parent');
+    deletedParentBanner.className = 'bg-background';
+
+    const opaqueModal = document.createElement('div');
+    opaqueModal.className = 'surface-opaque bg-background';
+
+    const actionBtn = document.createElement('button');
+    actionBtn.className = 'bg-background';
+
+    const streamingMd = document.createElement('div');
+    streamingMd.className = 'rendered-markdown';
+    const mdBg = document.createElement('div');
+    mdBg.className = 'bg-background';
+    streamingMd.appendChild(mdBg);
+
+    const newSidecar = document.createElement('div');
+    newSidecar.setAttribute('data-testid', 'sidecar-iframe-slot');
+
+    const newHoistedRim = document.createElement('div');
+    newHoistedRim.setAttribute('data-hoisted-slot-rim', 'side');
+
+    const newTilingPane = document.createElement('div');
+    newTilingPane.setAttribute('data-tiling-pane', '');
+
+    const newSidePanelBody = document.createElement('div');
+    newSidePanelBody.setAttribute('data-side-panel-body', 'true');
+    const newSidePanelBg = document.createElement('div');
+    newSidePanelBg.className = 'bg-background';
+    newSidePanelBody.appendChild(newSidePanelBg);
+
+    const switchedConvView = document.createElement('div');
+    switchedConvView.setAttribute('data-testid', 'conversation-view');
+    const switchedAutoScroll = document.createElement('div');
+    switchedAutoScroll.setAttribute('data-testid', 'autoscroll-viewport');
+    switchedConvView.appendChild(switchedAutoScroll);
+
+    const newComposerOuter = document.createElement('div');
+    newComposerOuter.className = 'surface-composer';
+    const newComposerCard = document.createElement('div');
+    newComposerCard.className = 'surface-composer-card';
+    newComposerOuter.appendChild(newComposerCard);
+
+    dom.convView.append(forkBanner, deletedParentBanner, opaqueModal, actionBtn, streamingMd);
+    dom.sheet.append(newSidecar, newHoistedRim, newTilingPane, newSidePanelBody);
+    dom.mainBody.append(switchedConvView, newComposerOuter);
+
+    // Flush ONLY microtasks — ZERO requestAnimationFrame callbacks have executed!
+    await flushMicrotasks();
+
+    expect(forkBanner.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(forkBanner.getAttribute('data-apogee-no-bg-transition')).toBe('1');
+    expect(deletedParentBanner.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(deletedParentBanner.getAttribute('data-apogee-no-bg-transition')).toBe('1');
+    expect(newSidecar.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(newSidecar.getAttribute('data-apogee-no-bg-transition')).toBeNull();
+    expect(dom.mainBody.getAttribute('data-apogee-no-bg-transition')).toBeNull();
+    expect(newHoistedRim.getAttribute('data-apogee-region-b-body')).toBe('1');
+    expect(newTilingPane.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(newTilingPane.getAttribute('data-apogee-region-b-body')).toBe('1');
+    expect(newSidePanelBody.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(newSidePanelBody.getAttribute('data-apogee-region-b-body')).toBe('1');
+    expect(newSidePanelBg.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(newSidePanelBg.getAttribute('data-apogee-no-bg-transition')).toBe('1');
+    expect(switchedConvView.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(switchedConvView.getAttribute('data-apogee-backdrop-unlock')).toBe('1');
+    expect(switchedAutoScroll.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(switchedAutoScroll.getAttribute('data-apogee-backdrop-unlock')).toBe('1');
+    expect(newComposerOuter.getAttribute('data-apogee-composer-outer')).toBe('1');
+
+    // Protected & streaming controls MUST NOT be stamped
+    expect(opaqueModal.getAttribute('data-apogee-stage-clear')).toBeNull();
+    expect(actionBtn.getAttribute('data-apogee-stage-clear')).toBeNull();
+    expect(mdBg.getAttribute('data-apogee-stage-clear')).toBeNull();
+
+    // Disable wallpaper BEFORE the queued rAF runs -> MUST clear ALL microtask-pre-stamped attributes with 0 residue!
+    const disabledCfg = makeDefaultConfig({
+      wallpaper: { enabled: false, source: { kind: 'aurora-ripple' } },
+    });
+    h.setConfig(disabledCfg);
+    themeOpticsPlugin.onConfig?.(disabledCfg);
+    raf!.flushAll(20);
+
+    expect(forkBanner.getAttribute('data-apogee-stage-clear')).toBeNull();
+    expect(forkBanner.getAttribute('data-apogee-no-bg-transition')).toBeNull();
+    expect(deletedParentBanner.getAttribute('data-apogee-stage-clear')).toBeNull();
+    expect(deletedParentBanner.getAttribute('data-apogee-no-bg-transition')).toBeNull();
+    expect(document.querySelectorAll('[data-apogee-no-bg-transition]')).toHaveLength(0);
+    expect(newSidecar.getAttribute('data-apogee-stage-clear')).toBeNull();
+    expect(newHoistedRim.getAttribute('data-apogee-region-b-body')).toBeNull();
+    expect(newTilingPane.getAttribute('data-apogee-stage-clear')).toBeNull();
+    expect(newTilingPane.getAttribute('data-apogee-region-b-body')).toBeNull();
+    expect(newComposerOuter.getAttribute('data-apogee-composer-outer')).toBeNull();
+    expect(document.querySelectorAll('[data-apogee-stage-clear]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-apogee-composer-outer]')).toHaveLength(0);
+
+    // Re-enable, pre-stamp fresh nodes via microtask WITHOUT flushing rAF, then abort() immediately -> 0 residue!
+    h.setConfig(cfg);
+    themeOpticsPlugin.onConfig?.(cfg);
+    raf!.flushAll(20);
+
+    const forkBanner2 = document.createElement('div');
+    forkBanner2.className = 'w-full bg-background transition-colors';
+    const sidecar2 = document.createElement('div');
+    sidecar2.setAttribute('data-testid', 'sidecar-iframe-slot');
+    const composer2 = document.createElement('div');
+    composer2.className = 'surface-composer';
+    dom.convView.appendChild(forkBanner2);
+    dom.sheet.appendChild(sidecar2);
+    dom.mainBody.appendChild(composer2);
+
+    await flushMicrotasks();
+    expect(forkBanner2.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(sidecar2.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(composer2.getAttribute('data-apogee-composer-outer')).toBe('1');
+
+    ac.abort();
+    expect(getSharedSoftGlassRefCount(document)).toBe(0);
+    expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-apogee-stage-clear]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-apogee-region-b-body]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-apogee-composer-outer]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-apogee-backdrop-unlock]')).toHaveLength(0);
+    expect(document.getElementById(STYLE_ID)).toBeNull();
+    expect(document.getElementById(REGION_A_GLASS_ID)).toBeNull();
+  });
+
+  it('50. sub-panel mode applies active, surface-role, stage-passthrough, and stage-clear on mount, onConfig, and microtask DOM child additions even when requestAnimationFrame NEVER fires, with 0 residue on abort', async () => {
+    // Replace rAF with a permanently suspended mock (simulating Chromium display:none cross-origin Swarm iframe)
+    let suspendedRafId = 1;
+    let rafCallbacksExecuted = 0;
+    const queuedRafIds = new Set<number>();
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCaf = globalThis.cancelAnimationFrame;
+
+    globalThis.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      void cb;
+      const id = suspendedRafId++;
+      queuedRafIds.add(id);
+      // Deliberately NEVER invoke cb!
+      return id;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = vi.fn((id: number) => {
+      queuedRafIds.delete(id);
+    }) as typeof cancelAnimationFrame;
+
+    try {
+      const rootEl = document.createElement('div');
+      rootEl.id = 'root';
+      const shellEl = document.createElement('div');
+      const swarmRoot = document.createElement('div');
+      swarmRoot.setAttribute('data-testid', 'swarm-root');
+      swarmRoot.id = 'swarm-root';
+
+      const initialOpaqueChild = document.createElement('div');
+      initialOpaqueChild.style.backgroundColor = 'rgb(18, 20, 26)';
+      initialOpaqueChild.textContent = 'Swarm Overview';
+      swarmRoot.appendChild(initialOpaqueChild);
+      shellEl.appendChild(swarmRoot);
+      rootEl.appendChild(shellEl);
+      document.body.appendChild(rootEl);
+
+      const enabledCfg = makeDefaultConfig({
+        theme: { palette: 'zenith-dark' },
+        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: enabledCfg, surfaceRole: 'sub-panel' });
+      const ac = trackAc();
+
+      // 1. Mount with rAF completely suspended -> attributes & stage-clear MUST apply immediately!
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+
+      expect(document.documentElement.getAttribute('data-apogee-active')).toBe('1');
+      expect(document.documentElement.getAttribute('data-apogee-surface-role')).toBe('sub-panel');
+      expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBe('1');
+      expect(document.documentElement.getAttribute('data-apogee-palette')).toBe('zenith-dark');
+      expect(document.getElementById(STYLE_ID)).not.toBeNull();
+      expect(swarmRoot.getAttribute('data-apogee-stage-clear')).toBe('1');
+      expect(initialOpaqueChild.getAttribute('data-apogee-stage-clear')).toBe('1');
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.getElementById(REGION_A_GLASS_ID)).toBeNull();
+
+      // 2. onConfig updates with rAF still suspended -> disable & re-enable passthrough + palette switch!
+      const disabledLightCfg = makeDefaultConfig({
+        theme: { palette: 'alabaster-light' },
+        wallpaper: { enabled: false, source: { kind: 'aurora-ripple' } },
+      });
+      h.setConfig(disabledLightCfg);
+      themeOpticsPlugin.onConfig?.(disabledLightCfg);
+
+      expect(document.documentElement.getAttribute('data-apogee-palette')).toBe('alabaster-light');
+      expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBeNull();
+      expect(swarmRoot.getAttribute('data-apogee-stage-clear')).toBeNull();
+      expect(initialOpaqueChild.getAttribute('data-apogee-stage-clear')).toBeNull();
+
+      const reEnabledCfg = makeDefaultConfig({
+        theme: { palette: 'graphite-warm' },
+        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      });
+      h.setConfig(reEnabledCfg);
+      themeOpticsPlugin.onConfig?.(reEnabledCfg);
+
+      expect(document.documentElement.getAttribute('data-apogee-palette')).toBe('graphite-warm');
+      expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBe('1');
+      expect(swarmRoot.getAttribute('data-apogee-stage-clear')).toBe('1');
+      expect(initialOpaqueChild.getAttribute('data-apogee-stage-clear')).toBe('1');
+
+      // 3. DOM child additions inside sub-panel with rAF still suspended -> stamped via microtask!
+      const lateOpaqueChild = document.createElement('div');
+      lateOpaqueChild.style.backgroundColor = 'rgb(22, 24, 30)';
+      lateOpaqueChild.textContent = 'Late Swarm Pane';
+
+      const lateSwarmBoard = document.createElement('div');
+      lateSwarmBoard.setAttribute('data-testid', 'swarm-board');
+
+      const protectedBtn = document.createElement('button');
+      protectedBtn.style.backgroundColor = 'rgb(22, 24, 30)';
+      protectedBtn.textContent = 'Click';
+
+      swarmRoot.append(lateOpaqueChild, lateSwarmBoard, protectedBtn);
+      await flushMicrotasks();
+
+      expect(lateOpaqueChild.getAttribute('data-apogee-stage-clear')).toBe('1');
+      expect(lateSwarmBoard.getAttribute('data-apogee-stage-clear')).toBe('1');
+      expect(protectedBtn.getAttribute('data-apogee-stage-clear')).toBeNull();
+      expect(rafCallbacksExecuted).toBe(0);
+
+      // 4. Abort with rAF still suspended -> ZERO DOM/attribute/style residue!
+      ac.abort();
+      expect(document.documentElement.getAttribute('data-apogee-active')).toBeNull();
+      expect(document.documentElement.getAttribute('data-apogee-surface-role')).toBeNull();
+      expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBeNull();
+      expect(document.documentElement.getAttribute('data-apogee-palette')).toBeNull();
+      expect(document.documentElement.getAttribute('data-apogee-motion')).toBeNull();
+      expect(document.getElementById(STYLE_ID)).toBeNull();
+      expect(document.querySelectorAll('[data-apogee-stage-clear]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-surface]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+    } finally {
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCaf;
+    }
+  });
+
+  it('51. sub-panel mounted BEFORE React hydrates #swarm-root still stamps late-hydrated swarm containers via microtask when requestAnimationFrame NEVER fires, with 0 residue on abort', async () => {
+    let suspendedRafId = 1;
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCaf = globalThis.cancelAnimationFrame;
+
+    globalThis.requestAnimationFrame = vi.fn(() => suspendedRafId++) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = vi.fn() as typeof cancelAnimationFrame;
+
+    try {
+      // Empty #root at mount time (before React renders Swarm UI inside hidden display:none iframe)
+      const rootEl = document.createElement('div');
+      rootEl.id = 'root';
+      document.body.appendChild(rootEl);
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      expect(document.documentElement.getAttribute('data-apogee-active')).toBe('1');
+      expect(document.documentElement.getAttribute('data-apogee-surface-role')).toBe('sub-panel');
+      expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBe('1');
+
+      // React now hydrates Swarm UI while iframe is still display:none (ZERO rAF!)
+      const shellDiv = document.createElement('div');
+      const swarmRoot = document.createElement('div');
+      swarmRoot.setAttribute('data-testid', 'swarm-root');
+      const opaqueCard = document.createElement('div');
+      opaqueCard.style.backgroundColor = 'rgb(16, 18, 24)';
+      swarmRoot.appendChild(opaqueCard);
+      shellDiv.appendChild(swarmRoot);
+      rootEl.appendChild(shellDiv);
+
+      await flushMicrotasks();
+
+      expect(swarmRoot.getAttribute('data-apogee-stage-clear')).toBe('1');
+      expect(opaqueCard.getAttribute('data-apogee-stage-clear')).toBe('1');
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+      ac.abort();
+      expect(document.documentElement.getAttribute('data-apogee-active')).toBeNull();
+      expect(document.documentElement.getAttribute('data-apogee-surface-role')).toBeNull();
+      expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBeNull();
+      expect(document.querySelectorAll('[data-apogee-stage-clear]')).toHaveLength(0);
+      expect(document.getElementById(STYLE_ID)).toBeNull();
+    } finally {
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCaf;
+    }
+  });
 });

@@ -471,6 +471,7 @@ async fn run_cdp_supervisor(
     let mut browser_conn: Option<(String, Arc<CdpSession>)> = None;
     let dev_host_origin = std::env::var("APOGEE_DEV_HOST_ORIGIN").ok();
     let mut logged_unmatched_port: Option<u16> = None;
+    let mut last_event_wake: Option<tokio::time::Instant> = None;
 
     loop {
         if *shutdown_rx.borrow() {
@@ -525,6 +526,9 @@ async fn run_cdp_supervisor(
                     None => match CdpSession::connect(&browser_url).await {
                         Ok(s) => {
                             let arc = Arc::new(s);
+                            if let Err(e) = arc.set_discover_targets(true).await {
+                                warn!("Target.setDiscoverTargets failed (polling fallback active): {e}");
+                            }
                             browser_conn = Some((browser_url, Arc::clone(&arc)));
                             Some(arc)
                         }
@@ -698,8 +702,40 @@ async fn run_cdp_supervisor(
             fsm = fsm.on_failure();
         }
 
+        let target_notify = browser_conn
+            .as_ref()
+            .map(|(_, s)| s.target_change_notifier());
         tokio::select! {
             _ = tokio::time::sleep(fsm.next_delay()) => {}
+            _ = async {
+                if let Some(ref notify) = target_notify {
+                    notify.notified().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                // Coalesce bursty Target.targetCreated/InfoChanged events (30ms settle,
+                // >= 150ms pacing between event-triggered rescans) for < 50ms sub-panel attach.
+                let now = tokio::time::Instant::now();
+                let mut wait = std::time::Duration::from_millis(30);
+                if let Some(prev) = last_event_wake {
+                    let min_gap = std::time::Duration::from_millis(150);
+                    let elapsed = now.saturating_duration_since(prev);
+                    if elapsed < min_gap {
+                        wait = wait.max(min_gap - elapsed);
+                    }
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => {
+                        last_event_wake = Some(tokio::time::Instant::now());
+                    }
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+                }
+            }
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
                     break;

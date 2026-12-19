@@ -129,6 +129,7 @@ interface ManagedPlane2Surface {
   readonly plateEl: HTMLDivElement | null;
   readonly role: SoftGlassTargetRole;
   readonly mountMode: 'direct' | 'leaf-plate';
+  readonly smoothHeightAllowed: boolean;
   radiusPx: number;
   readonly handle: SurfaceHandle;
   readonly smoothHeight: SmoothHeightHandle | null;
@@ -442,6 +443,7 @@ const themeOpticsPlugin: ApogeePlugin = {
 
     const stampedSurfaces = new Set<HTMLElement>();
     const stampedStageClear = new Set<HTMLElement>();
+    const stampedNoBgTransition = new Set<HTMLElement>();
     const stampedScrimClear = new Set<HTMLElement>();
     const stampedRegionBShells = new Set<HTMLElement>();
     const stampedRegionBBodies = new Set<HTMLElement>();
@@ -464,11 +466,11 @@ const themeOpticsPlugin: ApogeePlugin = {
     let regionAHandle: SurfaceHandle | null = null;
     let lastRegionAFrame: RegionAFrame | null = null;
 
-    let stampedComposerOuter: HTMLElement | null = null;
-    let stampedComposerCard: HTMLElement | null = null;
-    let stampedComposerFrost: HTMLElement | null = null;
-    let stampedComposerSnow: HTMLElement | null = null;
-    let stampedComposerContextWrapper: HTMLElement | null = null;
+    const stampedComposerOuters = new Set<HTMLElement>();
+    const stampedComposerFrosts = new Set<HTMLElement>();
+    const stampedComposerSnows = new Set<HTMLElement>();
+    const stampedComposerContextWrappers = new Set<HTMLElement>();
+    const activeComposerPairs = new Map<HTMLElement, HTMLElement>();
 
     let observedLayoutRoots: HTMLElement[] = [];
     let layoutObserverAc: AbortController | null = null;
@@ -497,7 +499,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     ) => {
       if (!active || signal.aborted) {
         for (const el of tracked) {
-          if (el.isConnected) el.removeAttribute(attr);
+          el.removeAttribute(attr);
         }
         tracked.clear();
         return;
@@ -505,7 +507,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       const nextSet = new Set(nextTargets);
       for (const prev of Array.from(tracked)) {
         if (!nextSet.has(prev)) {
-          if (prev.isConnected) prev.removeAttribute(attr);
+          prev.removeAttribute(attr);
           tracked.delete(prev);
         }
       }
@@ -544,32 +546,15 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const clearComposerAdaptation = () => {
-      if (stampedComposerOuter) {
-        if (stampedComposerOuter.isConnected) {
-          stampedComposerOuter.removeAttribute('data-apogee-composer-outer');
-          stampedComposerOuter.style.removeProperty('--apogee-composer-card-offset-top');
-        }
-        stampedComposerOuter = null;
+      for (const outer of stampedComposerOuters) {
+        outer.removeAttribute('data-apogee-composer-outer');
+        outer.style.removeProperty('--apogee-composer-card-offset-top');
       }
-      stampedComposerCard = null;
-      if (stampedComposerFrost) {
-        if (stampedComposerFrost.isConnected) {
-          stampedComposerFrost.removeAttribute('data-apogee-composer-frost');
-        }
-        stampedComposerFrost = null;
-      }
-      if (stampedComposerSnow) {
-        if (stampedComposerSnow.isConnected) {
-          stampedComposerSnow.removeAttribute('data-apogee-composer-snow');
-        }
-        stampedComposerSnow = null;
-      }
-      if (stampedComposerContextWrapper) {
-        if (stampedComposerContextWrapper.isConnected) {
-          stampedComposerContextWrapper.removeAttribute('data-apogee-composer-context-wrapper');
-        }
-        stampedComposerContextWrapper = null;
-      }
+      stampedComposerOuters.clear();
+      activeComposerPairs.clear();
+      syncAttrSet(stampedComposerFrosts, [], 'data-apogee-composer-frost', false);
+      syncAttrSet(stampedComposerSnows, [], 'data-apogee-composer-snow', false);
+      syncAttrSet(stampedComposerContextWrappers, [], 'data-apogee-composer-context-wrapper', false);
     };
 
     const detachComposerResizeObservers = () => {
@@ -602,75 +587,116 @@ const themeOpticsPlugin: ApogeePlugin = {
       observedPortalRoots = [];
     };
 
-    const updateComposerSnowOffset = (parts: ComposerParts) => {
-      if (!parts.outer || !parts.card) return;
-      const offsetTop = Math.max(0, Math.round(parts.card.offsetTop || 0));
-      const nextVal = `${offsetTop}px`;
-      if (parts.outer.style.getPropertyValue('--apogee-composer-card-offset-top') !== nextVal) {
-        parts.outer.style.setProperty('--apogee-composer-card-offset-top', nextVal);
+    const applyImmediateFastTargets = (records: readonly MutationRecord[]) => {
+      const fast = ctx.host.collectImmediateStageFastTargets(records);
+      for (const el of fast.stageClear) {
+        if (el.getAttribute('data-apogee-stage-clear') !== '1') {
+          el.setAttribute('data-apogee-stage-clear', '1');
+        }
+        stampedStageClear.add(el);
+      }
+      for (const el of fast.noBgTransition) {
+        if (el.getAttribute('data-apogee-no-bg-transition') !== '1') {
+          el.setAttribute('data-apogee-no-bg-transition', '1');
+        }
+        stampedNoBgTransition.add(el);
+      }
+      for (const el of fast.backdropUnlock) {
+        if (el.getAttribute('data-apogee-backdrop-unlock') !== '1') {
+          el.setAttribute('data-apogee-backdrop-unlock', '1');
+        }
+        stampedBackdropUnlock.add(el);
+      }
+      for (const el of fast.regionBBodies) {
+        if (el.getAttribute('data-apogee-region-b-body') !== '1') {
+          el.setAttribute('data-apogee-region-b-body', '1');
+        }
+        stampedRegionBBodies.add(el);
+      }
+      for (const el of fast.composerOuters) {
+        if (el.getAttribute('data-apogee-composer-outer') !== '1') {
+          el.setAttribute('data-apogee-composer-outer', '1');
+        }
+        stampedComposerOuters.add(el);
       }
     };
 
-    const applyComposerAdaptation = (parts: ComposerParts) => {
+    const updateComposerSnowOffset = (outer: HTMLElement | null, card: HTMLElement | null) => {
+      if (!outer || !card || !outer.isConnected || !card.isConnected) return;
+      const offsetTop = Math.max(0, Math.round(card.offsetTop || 0));
+      const nextVal = `${offsetTop}px`;
+      if (outer.style.getPropertyValue('--apogee-composer-card-offset-top') !== nextVal) {
+        outer.style.setProperty('--apogee-composer-card-offset-top', nextVal);
+      }
+    };
+
+    const applyComposerAdaptation = (partsList: readonly ComposerParts[]) => {
       if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
         clearComposerAdaptation();
         return;
       }
 
-      if (stampedComposerOuter && stampedComposerOuter !== parts.outer) {
-        if (stampedComposerOuter.isConnected) {
-          stampedComposerOuter.removeAttribute('data-apogee-composer-outer');
-          stampedComposerOuter.style.removeProperty('--apogee-composer-card-offset-top');
+      const nextOuters = new Set<HTMLElement>();
+      const nextFrosts: HTMLElement[] = [];
+      const nextSnows: HTMLElement[] = [];
+      const nextContextWrappers: HTMLElement[] = [];
+      const resizeSet = new Set<HTMLElement>();
+
+      activeComposerPairs.clear();
+
+      for (const parts of partsList) {
+        if (parts.outer) {
+          nextOuters.add(parts.outer);
+          if (parts.card) {
+            activeComposerPairs.set(parts.outer, parts.card);
+          }
+          if (parts.outer.isConnected) resizeSet.add(parts.outer);
+        }
+        if (parts.card && parts.card.isConnected) {
+          resizeSet.add(parts.card);
+        }
+        if (parts.frostOverlay) {
+          nextFrosts.push(parts.frostOverlay);
+        }
+        if (parts.snowOverlay) {
+          nextSnows.push(parts.snowOverlay);
+        }
+        if (parts.deviceProjectBarVisible && parts.deviceProjectWrapper) {
+          nextContextWrappers.push(parts.deviceProjectWrapper);
+          if (parts.deviceProjectWrapper.isConnected) {
+            resizeSet.add(parts.deviceProjectWrapper);
+          }
         }
       }
-      stampedComposerOuter = parts.outer;
-      stampedComposerCard = parts.card;
-      if (parts.outer && parts.outer.getAttribute('data-apogee-composer-outer') !== '1') {
-        parts.outer.setAttribute('data-apogee-composer-outer', '1');
-      }
 
-      if (stampedComposerFrost && stampedComposerFrost !== parts.frostOverlay) {
-        if (stampedComposerFrost.isConnected) {
-          stampedComposerFrost.removeAttribute('data-apogee-composer-frost');
+      for (const prev of Array.from(stampedComposerOuters)) {
+        if (!nextOuters.has(prev)) {
+          prev.removeAttribute('data-apogee-composer-outer');
+          prev.style.removeProperty('--apogee-composer-card-offset-top');
+          stampedComposerOuters.delete(prev);
         }
       }
-      stampedComposerFrost = parts.frostOverlay;
-      if (parts.frostOverlay && parts.frostOverlay.getAttribute('data-apogee-composer-frost') !== '1') {
-        parts.frostOverlay.setAttribute('data-apogee-composer-frost', '1');
-      }
-
-      if (stampedComposerSnow && stampedComposerSnow !== parts.snowOverlay) {
-        if (stampedComposerSnow.isConnected) {
-          stampedComposerSnow.removeAttribute('data-apogee-composer-snow');
+      for (const outer of nextOuters) {
+        if (outer.getAttribute('data-apogee-composer-outer') !== '1') {
+          outer.setAttribute('data-apogee-composer-outer', '1');
         }
-      }
-      stampedComposerSnow = parts.snowOverlay;
-      if (parts.snowOverlay && parts.snowOverlay.getAttribute('data-apogee-composer-snow') !== '1') {
-        parts.snowOverlay.setAttribute('data-apogee-composer-snow', '1');
+        stampedComposerOuters.add(outer);
       }
 
-      const nextContextWrapper =
-        parts.deviceProjectBarVisible && parts.deviceProjectWrapper
-          ? parts.deviceProjectWrapper
-          : null;
-      if (stampedComposerContextWrapper && stampedComposerContextWrapper !== nextContextWrapper) {
-        if (stampedComposerContextWrapper.isConnected) {
-          stampedComposerContextWrapper.removeAttribute('data-apogee-composer-context-wrapper');
-        }
-      }
-      stampedComposerContextWrapper = nextContextWrapper;
-      if (
-        nextContextWrapper &&
-        nextContextWrapper.getAttribute('data-apogee-composer-context-wrapper') !== '1'
-      ) {
-        nextContextWrapper.setAttribute('data-apogee-composer-context-wrapper', '1');
-      }
-
-      updateComposerSnowOffset(parts);
-
-      const resizeEls = [parts.outer, parts.card, nextContextWrapper].filter(
-        (el): el is HTMLElement => el !== null && el.isConnected
+      syncAttrSet(stampedComposerFrosts, nextFrosts, 'data-apogee-composer-frost', true);
+      syncAttrSet(stampedComposerSnows, nextSnows, 'data-apogee-composer-snow', true);
+      syncAttrSet(
+        stampedComposerContextWrappers,
+        nextContextWrappers,
+        'data-apogee-composer-context-wrapper',
+        true
       );
+
+      for (const [outer, card] of activeComposerPairs.entries()) {
+        updateComposerSnowOffset(outer, card);
+      }
+
+      const resizeEls = Array.from(resizeSet);
       if (!sameElementList(observedComposerResizeEls, resizeEls)) {
         detachComposerResizeObservers();
         if (resizeEls.length > 0 && !signal.aborted) {
@@ -682,24 +708,33 @@ const themeOpticsPlugin: ApogeePlugin = {
               el,
               () => {
                 if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-                const outer = stampedComposerOuter;
-                const card = stampedComposerCard;
-                if (outer && card && outer.isConnected && card.isConnected) {
+                const updates: Array<readonly [HTMLElement, string]> = [];
+                for (const [outer, card] of activeComposerPairs.entries()) {
+                  if (!outer.isConnected || !card.isConnected) continue;
                   const offsetTop = Math.max(0, Math.round(card.offsetTop || 0));
                   const nextVal = `${offsetTop}px`;
                   if (outer.style.getPropertyValue('--apogee-composer-card-offset-top') !== nextVal) {
-                    ctx.domHub.scheduleWrite(() => {
-                      if (signal.aborted || !latestCfg.wallpaper.enabled || !outer.isConnected) return;
-                      outer.style.setProperty('--apogee-composer-card-offset-top', nextVal);
-                    });
+                    updates.push([outer, nextVal]);
                   }
-                  return;
                 }
-                const latestParts = ctx.host.getComposerParts();
-                ctx.domHub.scheduleWrite(() => {
-                  if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-                  updateComposerSnowOffset(latestParts);
-                });
+                if (updates.length > 0) {
+                  ctx.domHub.scheduleWrite(() => {
+                    if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+                    for (const [outer, val] of updates) {
+                      if (outer.isConnected) {
+                        outer.style.setProperty('--apogee-composer-card-offset-top', val);
+                      }
+                    }
+                  });
+                } else if (activeComposerPairs.size === 0) {
+                  const latestList = ctx.host.collectComposerParts();
+                  ctx.domHub.scheduleWrite(() => {
+                    if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+                    for (const item of latestList) {
+                      updateComposerSnowOffset(item.outer, item.card);
+                    }
+                  });
+                }
               },
               ac.signal
             );
@@ -880,11 +915,13 @@ const themeOpticsPlugin: ApogeePlugin = {
       // 1. Detach removed, disconnected, or mode-changed surfaces
       for (const [hostEl, entry] of Array.from(managedPlane2.entries())) {
         const next = nextByHost.get(hostEl);
+        const nextSmoothAllowed = Boolean(next && !next.disableSmoothHeight);
         if (
           !next ||
           !hostEl.isConnected ||
           next.mountMode !== entry.mountMode ||
           next.role !== entry.role ||
+          nextSmoothAllowed !== entry.smoothHeightAllowed ||
           (entry.plateEl && !entry.plateEl.isConnected)
         ) {
           detachManagedSurface(entry);
@@ -947,11 +984,13 @@ const themeOpticsPlugin: ApogeePlugin = {
             label: target.role,
           });
           let smoothHeight: SmoothHeightHandle | null = null;
+          const smoothHeightAllowed = !target.disableSmoothHeight;
           if (
-            target.role === 'composer' ||
-            target.role === 'menu' ||
-            target.role === 'popover' ||
-            target.role === 'overview'
+            smoothHeightAllowed &&
+            (target.role === 'composer' ||
+              target.role === 'menu' ||
+              target.role === 'popover' ||
+              target.role === 'overview')
           ) {
             const effectiveTier: MotionTier = resolveEffectiveMotionTier(
               latestCfg.theme.motion,
@@ -982,6 +1021,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             plateEl: plate,
             role: target.role,
             mountMode: 'leaf-plate',
+            smoothHeightAllowed,
             radiusPx: target.radiusPx,
             handle,
             smoothHeight,
@@ -1012,6 +1052,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             plateEl: null,
             role: target.role,
             mountMode: 'direct',
+            smoothHeightAllowed: !target.disableSmoothHeight,
             radiusPx: target.radiusPx,
             handle,
             smoothHeight: null,
@@ -1302,6 +1343,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       disposeRegionAGlass();
 
       syncAttrSet(stampedStageClear, [], 'data-apogee-stage-clear', false);
+      syncAttrSet(stampedNoBgTransition, [], 'data-apogee-no-bg-transition', false);
       syncAttrSet(stampedScrimClear, [], 'data-apogee-scrim-clear', false);
       syncAttrSet(stampedRegionBShells, [], 'data-apogee-region-b-shell', false);
       syncAttrSet(stampedRegionBBodies, [], 'data-apogee-region-b-body', false);
@@ -1525,6 +1567,7 @@ const themeOpticsPlugin: ApogeePlugin = {
               'data-closed',
               'data-selected',
               'data-active',
+              'data-visible',
               'aria-current',
               'aria-selected',
               'hidden',
@@ -1546,6 +1589,10 @@ const themeOpticsPlugin: ApogeePlugin = {
             }
             if (relevantRecords.length === 0) return;
             if (hasChildList) ctx.host.invalidateCache();
+            // Zero-reflow synchronous microtask pre-stamp BEFORE Chromium First Paint:
+            // prevents 1-2 frame opaque black flashes & 150ms `transition-colors` black fades
+            // on newly mounted conversation views, Forked banners, sidecar slots, and composers.
+            applyImmediateFastTargets(relevantRecords);
             if (ctx.host.hasPopupMutation(relevantRecords)) {
               syncPopupsNow();
             }
@@ -1556,19 +1603,42 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const syncSurfaceBindings = () => {
+      const nextSurfaces = new Map<HTMLElement, string>();
+      for (const [slotId, surfaceTag] of SURFACE_BINDINGS) {
+        for (const el of ctx.host.getAllSlots(slotId)) {
+          if (!nextSurfaces.has(el)) {
+            nextSurfaces.set(el, surfaceTag);
+          }
+        }
+      }
+      for (const prev of Array.from(stampedSurfaces)) {
+        if (!nextSurfaces.has(prev)) {
+          prev.removeAttribute('data-apogee-surface');
+          stampedSurfaces.delete(prev);
+        }
+      }
+      for (const [el, surfaceTag] of nextSurfaces) {
+        if (el.getAttribute('data-apogee-surface') !== surfaceTag) {
+          el.setAttribute('data-apogee-surface', surfaceTag);
+        }
+        stampedSurfaces.add(el);
+      }
+    };
+
+    // Sub-panel iframes (e.g. background Swarm tabs) have `display: none` where Chromium suspends
+    // `requestAnimationFrame()` indefinitely (`0 Hz`). Coalesce via microtask instead of rAF so
+    // transparentization completes BEFORE the iframe ever becomes visible (0ms first-frame flash).
     const scheduleSubPanelSync = () => {
       if (signal.aborted || ctx.surfaceRole !== 'sub-panel' || !latestCfg.wallpaper.enabled) return;
       if (subPanelSyncQueued) return;
       subPanelSyncQueued = true;
 
-      ctx.domHub.scheduleRead(() => {
+      queueMicrotask(() => {
         subPanelSyncQueued = false;
         if (signal.aborted || !latestCfg.wallpaper.enabled) return;
         const clearTargets = ctx.host.collectCanvasBackdropClearTargets('sub-panel');
-        ctx.domHub.scheduleWrite(() => {
-          if (signal.aborted || !latestCfg.wallpaper.enabled) return;
-          syncAttrSet(stampedStageClear, clearTargets, 'data-apogee-stage-clear', true);
-        });
+        syncAttrSet(stampedStageClear, clearTargets, 'data-apogee-stage-clear', true);
       });
     };
 
@@ -1585,10 +1655,11 @@ const themeOpticsPlugin: ApogeePlugin = {
         const resolved = resolvePalette(latestCfg, hostScheme, latestAdaptive);
         const regionAFrame = ctx.host.measureRegionAFrame();
         const clearTargets = ctx.host.collectCanvasBackdropClearTargets('primary');
+        const noBgTransitionTargets = ctx.host.collectStageNoBgTransitionTargets();
         const scrimTargets = ctx.host.collectStageScrimOverlays();
         const regionBTargets = ctx.host.collectRegionBBorderTargets();
         const unlockScrollers = ctx.host.collectBackdropUnlockScrollers();
-        const composerParts = ctx.host.getComposerParts();
+        const composerPartsList = ctx.host.collectComposerParts();
         const sidebarTargets = ctx.host.collectSidebarAccentHighlights();
         const softGlassTargets = ctx.host.collectSoftGlassTargets();
         const popupFadeHosts = ctx.host.collectPopupFadeHosts();
@@ -1601,14 +1672,16 @@ const themeOpticsPlugin: ApogeePlugin = {
         ctx.domHub.scheduleWrite(() => {
           if (signal.aborted || !latestCfg.wallpaper.enabled) return;
           const engine = ensureSoftGlassEngine();
+          syncSurfaceBindings();
           syncAttrSet(stampedStageClear, clearTargets, 'data-apogee-stage-clear', true);
+          syncAttrSet(stampedNoBgTransition, noBgTransitionTargets, 'data-apogee-no-bg-transition', true);
           syncAttrSet(stampedScrimClear, scrimTargets, 'data-apogee-scrim-clear', true);
           syncAttrSet(stampedRegionBShells, regionBTargets.insetShells, 'data-apogee-region-b-shell', true);
           syncAttrSet(stampedRegionBBodies, regionBTargets.bodies, 'data-apogee-region-b-body', true);
           syncAttrSet(stampedBackdropUnlock, unlockScrollers, 'data-apogee-backdrop-unlock', true);
           syncAttrSet(stampedSidebarAccents, sidebarTargets.accents, 'data-apogee-sidebar-accent', true);
           syncAttrSet(stampedRowMaskClear, sidebarTargets.rowMasks, 'data-apogee-row-mask-clear', true);
-          applyComposerAdaptation(composerParts);
+          applyComposerAdaptation(composerPartsList);
           syncRegionAGlass(regionAFrame);
           reconcilePlane2SoftGlass(softGlassTargets);
           syncPopupFadeHosts(popupFadeHosts);
@@ -1728,23 +1801,14 @@ const themeOpticsPlugin: ApogeePlugin = {
         void ctx.fontLoader.loadAll();
       }
 
-      ctx.domHub.scheduleWrite(() => {
+      const runWrite = () => {
         if (signal.aborted) return;
         const hostScheme = ctx.host.detectHostColorScheme();
         const resolved = resolvePalette(cfg, hostScheme, latestAdaptive);
         const stageActive = ctx.surfaceRole === 'primary' && cfg.wallpaper.enabled;
 
         applyRootTokens(doc, cfg, resolved, ctx.surfaceRole, stageActive);
-
-        for (const [slotId, surfaceTag] of SURFACE_BINDINGS) {
-          const el = ctx.host.getSlot(slotId);
-          if (el) {
-            if (el.getAttribute('data-apogee-surface') !== surfaceTag) {
-              el.setAttribute('data-apogee-surface', surfaceTag);
-            }
-            stampedSurfaces.add(el);
-          }
-        }
+        syncSurfaceBindings();
 
         if (stageActive) {
           ensureSoftGlassEngine();
@@ -1774,7 +1838,17 @@ const themeOpticsPlugin: ApogeePlugin = {
           applyRootTokens(subDoc, cfg, resolved, 'sub-panel', false);
           mirroredDocs.add(subDoc);
         }
-      });
+      };
+
+      // In `sub-panel` cross-origin iframes (which may be `display: none` in background tabs),
+      // Chromium suspends `requestAnimationFrame()` indefinitely (`0 Hz`). Apply satellite root
+      // tokens and stage passthrough synchronously so hidden Swarm/plugin frames are already
+      // transparent BEFORE their very first visible paint.
+      if (ctx.surfaceRole === 'sub-panel') {
+        runWrite();
+      } else {
+        ctx.domHub.scheduleWrite(runWrite);
+      }
     };
 
     // Observe shell layout changes to re-stamp slots and refresh Soft Glass topology.
@@ -1953,7 +2027,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         clearRootTokens(doc);
 
         for (const el of stampedSurfaces) {
-          if (el.isConnected) el.removeAttribute('data-apogee-surface');
+          el.removeAttribute('data-apogee-surface');
         }
         stampedSurfaces.clear();
 

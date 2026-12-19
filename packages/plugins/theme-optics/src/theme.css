@@ -233,6 +233,13 @@
   background-image: none !important;
 }
 
+/* Strip background-color from transition-colors on cleared .bg-background / .bg-sidebar strips
+ * (e.g. Forked banner) so React useLayoutEffect pre-microtask style recalcs never start a 150ms
+ * black-to-transparent CSS transition fade. */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-no-bg-transition='1'] {
+  transition-property: color, border-color, outline-color, text-decoration-color, fill, stroke !important;
+}
+
 /*
  * Region B Flush Geometry & Native Hairline Border Removal:
  * Zeroes --card-gap so Region B sits flush to right & bottom (leaving Region A as a pure
@@ -244,6 +251,10 @@
   --card-gap-right: 0px !important;
   --card-gap-left: 0px !important;
   --card-edge: transparent !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-region-b-body='1'] {
+  box-shadow: none !important;
 }
 
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-region-b-body='1']::after {

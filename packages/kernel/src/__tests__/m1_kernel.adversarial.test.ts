@@ -3919,3 +3919,844 @@ describe('Adversarial: Floating UI / Base UI <Positioner role="presentation"> Pr
     expect(fadeByEl.get(instantMenu)?.instant, 'instantMenu reports instant=true').toBe(true);
   });
 });
+
+describe('Adversarial: Multi-Instance HostAdapter, Stage Scrims, Region B & Zero-Reflow Immediate Fast Targets', () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+    document.documentElement.removeAttribute('style');
+    document.body.removeAttribute('style');
+    setViewportSize(1911, 1002);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  function makeChildListRecord(target: Node, addedNodes: Node[], removedNodes: Node[] = []): MutationRecord {
+    return {
+      type: 'childList',
+      target,
+      addedNodes: addedNodes as unknown as NodeList,
+      removedNodes: removedNodes as unknown as NodeList,
+      previousSibling: null,
+      nextSibling: null,
+      attributeName: null,
+      attributeNamespace: null,
+      oldValue: null,
+    } as MutationRecord;
+  }
+
+  function makeAttrRecord(target: Node, attributeName: string): MutationRecord {
+    return {
+      type: 'attributes',
+      target,
+      addedNodes: [] as unknown as NodeList,
+      removedNodes: [] as unknown as NodeList,
+      previousSibling: null,
+      nextSibling: null,
+      attributeName,
+      attributeNamespace: null,
+      oldValue: null,
+    } as MutationRecord;
+  }
+
+  it('1. getAllSlots() returns deduplicated multi-instance host slots and strictly excludes Apogee-owned elements and descendants', () => {
+    // auxiliaryBar: 3 sidecar-iframe-slot + .part.auxiliarybar + overlap element matching BOTH selectors
+    const slot1 = document.createElement('div');
+    slot1.setAttribute('data-testid', 'sidecar-iframe-slot');
+    const slot2 = document.createElement('div');
+    slot2.setAttribute('data-testid', 'sidecar-iframe-slot');
+    const slot3 = document.createElement('div');
+    slot3.setAttribute('data-testid', 'sidecar-iframe-slot');
+    slot3.className = 'part auxiliarybar'; // matches BOTH sidecar-iframe-slot and .part.auxiliarybar
+    const auxClassic = document.createElement('div');
+    auxClassic.className = 'part auxiliarybar';
+
+    // composer: main + subagent + overlap matching .surface-composer-card AND agent-input-box
+    const compMain = document.createElement('div');
+    compMain.className = 'surface-composer-card';
+    const compSub = document.createElement('div');
+    compSub.className = 'surface-composer-card';
+    compSub.setAttribute('data-testid', 'agent-input-box');
+    const compAlt = document.createElement('div');
+    compAlt.setAttribute('data-testid', 'chat-composer');
+
+    // conversationViewport: 2 conversation-view + 2 autoscroll-viewport
+    const conv1 = document.createElement('div');
+    conv1.setAttribute('data-testid', 'conversation-view');
+    const scroll1 = document.createElement('div');
+    scroll1.setAttribute('data-testid', 'autoscroll-viewport');
+    conv1.appendChild(scroll1);
+    const conv2 = document.createElement('div');
+    conv2.setAttribute('data-testid', 'conversation-view');
+    const scroll2 = document.createElement('div');
+    scroll2.setAttribute('data-testid', 'autoscroll-viewport');
+    conv2.appendChild(scroll2);
+
+    // titleBar: 2 headers where [data-main-content-header="true"] matches TWO selector entries -> must deduplicate
+    const title1 = document.createElement('div');
+    title1.setAttribute('data-main-content-header', 'true');
+    const title2 = document.createElement('header');
+    title2.setAttribute('role', 'banner');
+    title2.setAttribute('data-testid', 'title-menu-bar');
+
+    // Owned traps (direct + descendants inside owned containers)
+    const ownedDirect = document.createElement('div');
+    ownedDirect.setAttribute('data-apogee-owned', '1');
+    ownedDirect.setAttribute('data-testid', 'sidecar-iframe-slot');
+
+    const ownedShell = document.createElement('div');
+    ownedShell.setAttribute('data-apogee-owned', '1');
+    const ownedDescSlot = document.createElement('div');
+    ownedDescSlot.setAttribute('data-testid', 'sidecar-iframe-slot');
+    const ownedDescComp = document.createElement('div');
+    ownedDescComp.className = 'surface-composer-card';
+    const ownedDescConv = document.createElement('div');
+    ownedDescConv.setAttribute('data-testid', 'conversation-view');
+    const ownedDescTitle = document.createElement('div');
+    ownedDescTitle.setAttribute('data-main-content-header', 'true');
+    ownedShell.append(ownedDescSlot, ownedDescComp, ownedDescConv, ownedDescTitle);
+
+    const consoleHost = document.createElement('div');
+    consoleHost.id = 'apogee-console-host';
+    const consoleFakeComp = document.createElement('div');
+    consoleFakeComp.className = 'surface-composer-card';
+    consoleHost.appendChild(consoleFakeComp);
+
+    document.body.append(
+      ownedDirect,
+      ownedShell,
+      consoleHost,
+      slot1,
+      slot2,
+      slot3,
+      auxClassic,
+      compMain,
+      compSub,
+      compAlt,
+      conv1,
+      conv2,
+      title1,
+      title2
+    );
+
+    const adapter = new HostAdapter(document);
+
+    const auxSlots = adapter.getAllSlots('auxiliaryBar');
+    expect(auxSlots).toHaveLength(4);
+    expect(new Set(auxSlots)).toEqual(new Set([slot1, slot2, slot3, auxClassic]));
+    expect(auxSlots).not.toContain(ownedDirect);
+    expect(auxSlots).not.toContain(ownedDescSlot);
+
+    const composerSlots = adapter.getAllSlots('composer');
+    expect(composerSlots).toHaveLength(3);
+    expect(new Set(composerSlots)).toEqual(new Set([compMain, compSub, compAlt]));
+    expect(composerSlots).not.toContain(ownedDescComp);
+    expect(composerSlots).not.toContain(consoleFakeComp);
+
+    const viewports = adapter.getAllSlots('conversationViewport');
+    expect(viewports).toHaveLength(4);
+    expect(new Set(viewports)).toEqual(new Set([conv1, scroll1, conv2, scroll2]));
+    expect(viewports).not.toContain(ownedDescConv);
+
+    const titleBars = adapter.getAllSlots('titleBar');
+    expect(titleBars).toHaveLength(2);
+    expect(new Set(titleBars)).toEqual(new Set([title1, title2]));
+    expect(titleBars).not.toContain(ownedDescTitle);
+  });
+
+  it('2. collectComposerParts() discovers ALL visible non-owned composers (main + subagent + floating pill), isolates subtrees with zero cross-leakage, and excludes hidden/owned composers', () => {
+    const adapter = new HostAdapter(document);
+
+    // Empty DOM baseline
+    expect(adapter.collectComposerParts()).toEqual([]);
+    expect(adapter.getComposerParts()).toEqual({
+      outer: null,
+      card: null,
+      deviceProjectWrapper: null,
+      deviceProjectBar: null,
+      deviceProjectBarVisible: false,
+      snowOverlay: null,
+      frostOverlay: null,
+      isFloatingPill: false,
+    });
+
+    // Stray document-level overlays OUTSIDE any composer -> MUST NEVER leak into any composer!
+    const straySnow = document.createElement('div');
+    straySnow.setAttribute('data-testid', 'holiday-snow-overlay');
+    const strayFrost = document.createElement('div');
+    strayFrost.setAttribute('data-testid', 'holiday-frost-overlay');
+    const strayBar = document.createElement('div');
+    strayBar.setAttribute('data-testid', 'input-box-bottom-toolbar');
+    mockRect(strayBar, { top: 10, left: 10, width: 200, height: 30 });
+
+    // Composer 1: Main conversation composer (with owned decoy overlays BEFORE real overlays!)
+    const mainOuter = document.createElement('div');
+    mainOuter.className = 'surface-composer';
+    const ownedDecoy = document.createElement('div');
+    ownedDecoy.setAttribute('data-apogee-owned', '1');
+    const fakeSnow = document.createElement('div');
+    fakeSnow.setAttribute('data-testid', 'holiday-snow-overlay');
+    const fakeBar = document.createElement('div');
+    fakeBar.setAttribute('data-testid', 'input-box-bottom-toolbar');
+    ownedDecoy.append(fakeSnow, fakeBar);
+
+    const mainSnow = document.createElement('div');
+    mainSnow.setAttribute('data-testid', 'holiday-snow-overlay');
+    const mainWrapper = document.createElement('div');
+    mainWrapper.style.gridTemplateRows = '1fr';
+    const mainWrapperInner = document.createElement('div');
+    const mainBar = document.createElement('div');
+    mainBar.setAttribute('data-testid', 'input-box-bottom-toolbar');
+    mockRect(mainWrapper, { top: 760, left: 400, width: 240, height: 32 });
+    mockRect(mainBar, { top: 760, left: 400, width: 240, height: 32 });
+    mainWrapperInner.appendChild(mainBar);
+    mainWrapper.appendChild(mainWrapperInner);
+
+    const mainCard = document.createElement('div');
+    mainCard.className = 'surface-composer-card';
+    mainCard.style.borderRadius = '20px';
+    mockRect(mainCard, { top: 800, left: 400, width: 700, height: 84 });
+    const ownedFakeFrost = document.createElement('div');
+    ownedFakeFrost.setAttribute('data-apogee-owned', '1');
+    ownedFakeFrost.setAttribute('data-testid', 'holiday-frost-overlay');
+    const mainFrost = document.createElement('div');
+    mainFrost.setAttribute('data-testid', 'holiday-frost-overlay');
+    mainCard.append(ownedFakeFrost, mainFrost);
+    mainOuter.append(ownedDecoy, mainSnow, mainWrapper, mainCard);
+
+    // Composer 2: Right side-panel subagent composer (own snow + frost, NO deviceProjectBar)
+    const subOuter = document.createElement('div');
+    subOuter.className = 'surface-composer';
+    const subSnow = document.createElement('div');
+    subSnow.setAttribute('data-testid', 'holiday-snow-overlay');
+    const subCard = document.createElement('div');
+    subCard.className = 'surface-composer-card';
+    subCard.style.borderRadius = '16px';
+    mockRect(subCard, { top: 820, left: 1200, width: 420, height: 72 });
+    const subFrost = document.createElement('div');
+    subFrost.setAttribute('data-testid', 'holiday-frost-overlay');
+    subCard.appendChild(subFrost);
+    subOuter.append(subSnow, subCard);
+
+    // Composer 3: Maximized-pane collapsed floating pill (.agy-floating-composer-pill)
+    const pillOuter = document.createElement('div');
+    pillOuter.className = 'surface-composer agy-floating-composer-pill';
+    const pillCard = document.createElement('div');
+    pillCard.className = 'surface-composer-card';
+    pillCard.style.borderRadius = '24px';
+    mockRect(pillCard, { top: 920, left: 720, width: 240, height: 48 });
+    pillOuter.appendChild(pillCard);
+
+    // Composer 4: Collapsed floating pill identified by data-mode="collapsed"
+    const collapsedOuter = document.createElement('div');
+    collapsedOuter.className = 'surface-composer';
+    collapsedOuter.setAttribute('data-mode', 'collapsed');
+    const collapsedCard = document.createElement('div');
+    collapsedCard.className = 'surface-composer-card';
+    mockRect(collapsedCard, { top: 920, left: 1000, width: 220, height: 44 });
+    collapsedOuter.appendChild(collapsedCard);
+
+    // Hidden & owned composers that MUST be excluded
+    const displayNoneOuter = document.createElement('div');
+    displayNoneOuter.className = 'surface-composer';
+    displayNoneOuter.style.display = 'none';
+    const displayNoneCard = document.createElement('div');
+    displayNoneCard.className = 'surface-composer-card';
+    displayNoneOuter.appendChild(displayNoneCard);
+
+    const visHiddenWrap = document.createElement('div');
+    visHiddenWrap.style.visibility = 'hidden';
+    const visHiddenOuter = document.createElement('div');
+    visHiddenOuter.className = 'surface-composer';
+    const visHiddenCard = document.createElement('div');
+    visHiddenCard.className = 'surface-composer-card';
+    visHiddenOuter.appendChild(visHiddenCard);
+    visHiddenWrap.appendChild(visHiddenOuter);
+
+    const hiddenAttrOuter = document.createElement('div');
+    hiddenAttrOuter.className = 'surface-composer';
+    hiddenAttrOuter.hidden = true;
+    const hiddenAttrCard = document.createElement('div');
+    hiddenAttrCard.className = 'surface-composer-card';
+    hiddenAttrOuter.appendChild(hiddenAttrCard);
+
+    const hiddenCardDirect = document.createElement('div');
+    hiddenCardDirect.className = 'surface-composer-card';
+    hiddenCardDirect.style.display = 'none';
+
+    const ownedComposerWrap = document.createElement('div');
+    ownedComposerWrap.setAttribute('data-apogee-owned', '1');
+    const ownedOuter = document.createElement('div');
+    ownedOuter.className = 'surface-composer';
+    const ownedCard = document.createElement('div');
+    ownedCard.className = 'surface-composer-card';
+    ownedOuter.appendChild(ownedCard);
+    ownedComposerWrap.appendChild(ownedOuter);
+
+    document.body.append(
+      straySnow,
+      strayFrost,
+      strayBar,
+      displayNoneOuter,
+      visHiddenWrap,
+      hiddenAttrOuter,
+      hiddenCardDirect,
+      ownedComposerWrap,
+      mainOuter,
+      subOuter,
+      pillOuter,
+      collapsedOuter
+    );
+
+    const allParts = adapter.collectComposerParts();
+    expect(allParts).toHaveLength(4);
+    expect(allParts.map((p) => p.card)).toEqual([mainCard, subCard, pillCard, collapsedCard]);
+
+    // Strict per-composer subtree scoping (zero cross-composer leakage!)
+    expect(allParts[0]).toEqual({
+      outer: mainOuter,
+      card: mainCard,
+      deviceProjectWrapper: mainWrapper,
+      deviceProjectBar: mainBar,
+      deviceProjectBarVisible: true,
+      snowOverlay: mainSnow,
+      frostOverlay: mainFrost,
+      isFloatingPill: false,
+    });
+    expect(allParts[1]).toEqual({
+      outer: subOuter,
+      card: subCard,
+      deviceProjectWrapper: null,
+      deviceProjectBar: null,
+      deviceProjectBarVisible: false,
+      snowOverlay: subSnow,
+      frostOverlay: subFrost,
+      isFloatingPill: false,
+    });
+    expect(allParts[2]).toEqual({
+      outer: pillOuter,
+      card: pillCard,
+      deviceProjectWrapper: null,
+      deviceProjectBar: null,
+      deviceProjectBarVisible: false,
+      snowOverlay: null,
+      frostOverlay: null,
+      isFloatingPill: true,
+    });
+    expect(allParts[3]).toMatchObject({
+      outer: collapsedOuter,
+      card: collapsedCard,
+      isFloatingPill: true,
+    });
+
+    // getComposerParts() compatibility shim returns the first visible composer
+    expect(adapter.getComposerParts()).toEqual(allParts[0]);
+
+    // collectSoftGlassTargets() reflects disableSmoothHeight strictly on floating pills
+    const glassByEl = new Map(adapter.collectSoftGlassTargets().map((d) => [d.element, d]));
+    expect(glassByEl.get(mainCard)).toMatchObject({ role: 'composer', mountMode: 'leaf-plate', disableSmoothHeight: false });
+    expect(glassByEl.get(subCard)).toMatchObject({ role: 'composer', mountMode: 'leaf-plate', disableSmoothHeight: false });
+    expect(glassByEl.get(pillCard)).toMatchObject({ role: 'composer', mountMode: 'leaf-plate', disableSmoothHeight: true });
+    expect(glassByEl.get(collapsedCard)).toMatchObject({ role: 'composer', mountMode: 'leaf-plate', disableSmoothHeight: true });
+    expect(glassByEl.has(displayNoneCard)).toBe(false);
+    expect(glassByEl.has(visHiddenCard)).toBe(false);
+    expect(glassByEl.has(hiddenAttrCard)).toBe(false);
+    expect(glassByEl.has(ownedCard)).toBe(false);
+  });
+
+  it('3. collectStageScrimOverlays() clears scrims across mainBody, sidePanelBody, tilingPane, and ALL conversationViewports while protecting ALL composers and modals', () => {
+    const makeScrim = (width: number, height = 40): HTMLDivElement => {
+      const s = document.createElement('div');
+      s.style.pointerEvents = 'none';
+      s.style.position = 'absolute';
+      s.style.backgroundImage = 'linear-gradient(transparent, #090a0d)';
+      mockRect(s, { top: 800, left: 0, width, height });
+      return s;
+    };
+
+    // 1. Main body + conversation-view #1 + main composer (composer #1)
+    const mainBody = document.createElement('div');
+    mainBody.setAttribute('data-main-content-body', 'true');
+    mockRect(mainBody, { top: 46, left: 300, width: 800, height: 900 });
+
+    const conv1 = document.createElement('div');
+    conv1.setAttribute('data-testid', 'conversation-view');
+    mockRect(conv1, { top: 46, left: 300, width: 800, height: 780 });
+    const mainBodyScrim = makeScrim(780, 44);
+    const conv1Scrim = makeScrim(760, 36);
+    conv1.appendChild(conv1Scrim);
+
+    const mainComposer = document.createElement('div');
+    mainComposer.className = 'surface-composer';
+    const scrimInsideMainComposer = makeScrim(700, 30);
+    mainComposer.appendChild(scrimInsideMainComposer);
+    mainBody.append(mainBodyScrim, conv1, mainComposer);
+
+    // 2. Side panel body + conversation-view #2 + subagent composer (composer #2)
+    const sideBody = document.createElement('div');
+    sideBody.setAttribute('data-side-panel-body', 'true');
+    mockRect(sideBody, { top: 46, left: 1100, width: 500, height: 900 });
+    const sideScrim = makeScrim(480, 32);
+
+    const conv2 = document.createElement('div');
+    conv2.setAttribute('data-testid', 'conversation-view');
+    mockRect(conv2, { top: 46, left: 1100, width: 500, height: 780 });
+    const conv2Scrim = makeScrim(460, 28);
+    conv2.appendChild(conv2Scrim);
+
+    const subComposer = document.createElement('div');
+    subComposer.className = 'surface-composer';
+    const scrimInsideSubComposer = makeScrim(420, 24);
+    subComposer.appendChild(scrimInsideSubComposer);
+    sideBody.append(sideScrim, conv2, subComposer);
+
+    // 3. Tiling pane + sticky scrim
+    const tilingPane = document.createElement('div');
+    tilingPane.setAttribute('data-tiling-pane', '');
+    mockRect(tilingPane, { top: 46, left: 1600, width: 300, height: 900 });
+    const tilingScrim = makeScrim(280, 32);
+    tilingScrim.style.position = 'sticky';
+    tilingPane.appendChild(tilingScrim);
+
+    // 4. Protected negative controls inside mainBody & sideBody
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    const scrimInsideDialog = makeScrim(600, 36);
+    dialog.appendChild(scrimInsideDialog);
+
+    const modalRoot = document.createElement('div');
+    modalRoot.setAttribute('data-testid', 'modal-root');
+    const scrimInsideModalRoot = makeScrim(600, 36);
+    modalRoot.appendChild(scrimInsideModalRoot);
+
+    const nonEmptyTextScrim = makeScrim(600, 36);
+    nonEmptyTextScrim.textContent = 'Label';
+
+    const interactiveScrim = makeScrim(600, 36);
+    interactiveScrim.style.pointerEvents = 'auto';
+
+    const ownedScrimWrap = document.createElement('div');
+    ownedScrimWrap.setAttribute('data-apogee-owned', '1');
+    const scrimInsideOwned = makeScrim(600, 36);
+    ownedScrimWrap.appendChild(scrimInsideOwned);
+
+    mainBody.append(dialog, modalRoot, nonEmptyTextScrim, interactiveScrim, ownedScrimWrap);
+    document.body.append(mainBody, sideBody, tilingPane);
+
+    const adapter = new HostAdapter(document);
+    const scrims = adapter.collectStageScrimOverlays();
+
+    // Must collect all 5 valid scrims (deduplicated) across every root
+    expect(scrims).toHaveLength(5);
+    expect(new Set(scrims)).toEqual(
+      new Set([mainBodyScrim, conv1Scrim, sideScrim, conv2Scrim, tilingScrim])
+    );
+
+    // Must protect ALL composers (1st AND 2nd!) and all modal/owned/non-empty controls
+    expect(scrims).not.toContain(scrimInsideMainComposer);
+    expect(scrims).not.toContain(scrimInsideSubComposer);
+    expect(scrims).not.toContain(scrimInsideDialog);
+    expect(scrims).not.toContain(scrimInsideModalRoot);
+    expect(scrims).not.toContain(nonEmptyTextScrim);
+    expect(scrims).not.toContain(interactiveScrim);
+    expect(scrims).not.toContain(scrimInsideOwned);
+  });
+
+  it('4. collectCanvasBackdropClearTargets("primary") & collectRegionBBorderTargets() clear multi-sidecar/side-panel/fork/tiling/hoisted-rim targets while strictly protecting overlays, controls, composers, bubbles, and overview', () => {
+    const insetShell = document.createElement('div');
+    insetShell.className = 'agy-inset-shell';
+    const sheet = document.createElement('div');
+    sheet.className = 'agy-sheet';
+
+    const mainBody = document.createElement('div');
+    mainBody.setAttribute('data-main-content-body', 'true');
+    const convView = document.createElement('div');
+    convView.setAttribute('data-testid', 'conversation-view');
+    const forkBanner = document.createElement('div');
+    forkBanner.className = 'w-full bg-background transition-colors';
+    const deletedParentBanner = document.createElement('div');
+    deletedParentBanner.setAttribute('data-testid', 'fork-banner-deleted-parent');
+    convView.append(forkBanner, deletedParentBanner);
+    mainBody.appendChild(convView);
+
+    const sideBody = document.createElement('div');
+    sideBody.setAttribute('data-side-panel-body', 'true');
+    const sideBg = document.createElement('div');
+    sideBg.className = 'bg-background';
+    sideBody.appendChild(sideBg);
+
+    const tilingPane = document.createElement('div');
+    tilingPane.setAttribute('data-tiling-pane', '');
+
+    const hoistedRim1 = document.createElement('div');
+    hoistedRim1.setAttribute('data-hoisted-slot-rim', 'side');
+    const hoistedRim2 = document.createElement('div');
+    hoistedRim2.setAttribute('data-hoisted-slot-rim', 'side');
+
+    // Multiple sidecar-iframe-slot instances (conversations 1, 2, 3)
+    const sidecar1 = document.createElement('div');
+    sidecar1.setAttribute('data-testid', 'sidecar-iframe-slot');
+    const sidecar2 = document.createElement('div');
+    sidecar2.setAttribute('data-testid', 'sidecar-iframe-slot');
+    const sidecar3 = document.createElement('div');
+    sidecar3.setAttribute('data-testid', 'sidecar-iframe-slot');
+
+    // Protected nodes placed INSIDE conversation-view & side-panel-body with .bg-background to test strict protection!
+    const opaqueSurface = document.createElement('div');
+    opaqueSurface.className = 'surface-opaque bg-background';
+    const opaqueChildBg = document.createElement('div');
+    opaqueChildBg.className = 'bg-background';
+    opaqueSurface.appendChild(opaqueChildBg);
+
+    const tooltip = document.createElement('div');
+    tooltip.setAttribute('role', 'tooltip');
+    tooltip.className = 'bg-background';
+    const tooltipChild = document.createElement('div');
+    tooltipChild.className = 'bg-background';
+    tooltip.appendChild(tooltipChild);
+
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.className = 'bg-background';
+
+    const menu = document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    menu.className = 'bg-background';
+
+    const popover = document.createElement('div');
+    popover.setAttribute('data-popover-popup', '');
+    popover.className = 'bg-background';
+
+    const btnBg = document.createElement('button');
+    btnBg.className = 'bg-background';
+    const inputBg = document.createElement('input');
+    inputBg.className = 'bg-background';
+    const preBg = document.createElement('pre');
+    preBg.className = 'bg-background';
+    const codeBg = document.createElement('code');
+    codeBg.className = 'bg-background';
+
+    const composerOuter = document.createElement('div');
+    composerOuter.className = 'surface-composer';
+    const composerBg = document.createElement('div');
+    composerBg.className = 'bg-background';
+    composerOuter.appendChild(composerBg);
+
+    const bubble = document.createElement('div');
+    bubble.setAttribute('data-testid', 'user-message-bubble');
+    const bubbleBg = document.createElement('div');
+    bubbleBg.className = 'bg-background';
+    bubble.appendChild(bubbleBg);
+
+    const overviewHost = document.createElement('div');
+    overviewHost.setAttribute('data-testid', 'overview-panel-host-sibling');
+    const overviewBg = document.createElement('div');
+    overviewBg.className = 'bg-background';
+    overviewHost.appendChild(overviewBg);
+
+    convView.append(
+      opaqueSurface,
+      tooltip,
+      dialog,
+      menu,
+      popover,
+      btnBg,
+      inputBg,
+      preBg,
+      codeBg,
+      composerOuter,
+      bubble,
+      overviewHost
+    );
+
+    const ownedRim = document.createElement('div');
+    ownedRim.setAttribute('data-apogee-owned', '1');
+    ownedRim.setAttribute('data-hoisted-slot-rim', 'side');
+    const ownedSidecar = document.createElement('div');
+    ownedSidecar.setAttribute('data-apogee-owned', '1');
+    ownedSidecar.setAttribute('data-testid', 'sidecar-iframe-slot');
+
+    sheet.append(mainBody, sideBody, tilingPane, hoistedRim1, hoistedRim2, sidecar1, sidecar2, sidecar3);
+    insetShell.appendChild(sheet);
+    document.body.append(insetShell, ownedRim, ownedSidecar);
+
+    const adapter = new HostAdapter(document);
+    const clears = adapter.collectCanvasBackdropClearTargets('primary');
+
+    // Positive targets ALL cleared
+    for (const expected of [
+      mainBody,
+      sideBody,
+      tilingPane,
+      convView,
+      forkBanner,
+      deletedParentBanner,
+      sideBg,
+      sidecar1,
+      sidecar2,
+      sidecar3,
+    ]) {
+      expect(clears).toContain(expected);
+    }
+
+    // Protected targets MUST NEVER be cleared
+    for (const forbidden of [
+      opaqueSurface,
+      opaqueChildBg,
+      tooltip,
+      tooltipChild,
+      dialog,
+      menu,
+      popover,
+      btnBg,
+      inputBg,
+      preBg,
+      codeBg,
+      composerOuter,
+      composerBg,
+      bubble,
+      bubbleBg,
+      overviewHost,
+      overviewBg,
+      ownedSidecar,
+    ]) {
+      expect(clears).not.toContain(forbidden);
+    }
+
+    const regionB = adapter.collectRegionBBorderTargets();
+    expect(new Set(regionB.insetShells)).toEqual(new Set([insetShell, sheet]));
+    expect(new Set(regionB.bodies)).toEqual(
+      new Set([mainBody, sideBody, tilingPane, hoistedRim1, hoistedRim2])
+    );
+    expect(regionB.bodies).not.toContain(ownedRim);
+  });
+
+  it('5. collectImmediateStageFastTargets() is strictly zero-reflow (0 getComputedStyle / 0 getBoundingClientRect), classifies childList & attribute mutations, and excludes protected/streaming/owned/detached nodes', () => {
+    const sheet = document.createElement('div');
+    sheet.className = 'agy-sheet';
+    const mainBody = document.createElement('div');
+    mainBody.setAttribute('data-main-content-body', 'true');
+    const existingConv = document.createElement('div');
+    existingConv.setAttribute('data-testid', 'conversation-view');
+    const existingSideBody = document.createElement('div');
+    existingSideBody.setAttribute('data-side-panel-body', 'true');
+    mainBody.appendChild(existingConv);
+    sheet.append(mainBody, existingSideBody);
+    document.body.appendChild(sheet);
+
+    // Prepare positive newly mounted nodes
+    const forkBanner = document.createElement('div');
+    forkBanner.className = 'w-full bg-background transition-colors';
+    existingConv.appendChild(forkBanner);
+
+    const deletedParentBanner = document.createElement('div');
+    deletedParentBanner.setAttribute('data-testid', 'fork-banner-deleted-parent');
+    existingConv.appendChild(deletedParentBanner);
+
+    const sidePanelBg = document.createElement('div');
+    sidePanelBg.className = 'bg-background';
+    existingSideBody.appendChild(sidePanelBg);
+
+    const sidecarSlot = document.createElement('div');
+    sidecarSlot.setAttribute('data-testid', 'sidecar-iframe-slot');
+    sheet.appendChild(sidecarSlot);
+
+    const hoistedRim = document.createElement('div');
+    hoistedRim.setAttribute('data-hoisted-slot-rim', 'side');
+    sheet.appendChild(hoistedRim);
+
+    const tilingPane = document.createElement('div');
+    tilingPane.setAttribute('data-tiling-pane', '');
+    sheet.appendChild(tilingPane);
+
+    // Wrapper simulating a full switched conversation subtree containing conversation-view + composer
+    const switchedPane = document.createElement('div');
+    const newConvView = document.createElement('div');
+    newConvView.setAttribute('data-testid', 'conversation-view');
+    const newAutoScroll = document.createElement('div');
+    newAutoScroll.setAttribute('data-testid', 'autoscroll-viewport');
+    newConvView.appendChild(newAutoScroll);
+    const newComposerOuter = document.createElement('div');
+    newComposerOuter.className = 'surface-composer';
+    const composerInnerBg = document.createElement('div');
+    composerInnerBg.className = 'bg-background';
+    newComposerOuter.appendChild(composerInnerBg);
+    switchedPane.append(newConvView, newComposerOuter);
+    sheet.appendChild(switchedPane);
+
+    // Attribute-mutated positive nodes
+    const attrBanner = document.createElement('div');
+    attrBanner.className = 'bg-background';
+    existingConv.appendChild(attrBanner);
+
+    const attrHoistedRim = document.createElement('div');
+    attrHoistedRim.setAttribute('data-hoisted-slot-rim', 'side');
+    sheet.appendChild(attrHoistedRim);
+
+    // Negative controls (MUST ALL BE EXCLUDED)
+    const opaque = document.createElement('div');
+    opaque.className = 'surface-opaque bg-background';
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    const dialogBg = document.createElement('div');
+    dialogBg.className = 'bg-background';
+    dialog.appendChild(dialogBg);
+    const menu = document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    menu.className = 'bg-background';
+    const popover = document.createElement('div');
+    popover.setAttribute('data-popover-popup', '');
+    popover.className = 'bg-background';
+    const tooltip = document.createElement('div');
+    tooltip.setAttribute('role', 'tooltip');
+    tooltip.className = 'bg-background';
+    const btnBg = document.createElement('button');
+    btnBg.className = 'bg-background';
+    const inputBg = document.createElement('input');
+    inputBg.className = 'bg-background';
+    const codeBg = document.createElement('code');
+    codeBg.className = 'bg-background';
+    const preBg = document.createElement('pre');
+    preBg.className = 'bg-background';
+
+    // Streaming text targets (.rendered-markdown & [data-testid="planner-response-text"])
+    const renderedMd = document.createElement('div');
+    renderedMd.className = 'rendered-markdown bg-background';
+    const mdChildBg = document.createElement('div');
+    mdChildBg.className = 'bg-background';
+    renderedMd.appendChild(mdChildBg);
+
+    const plannerText = document.createElement('div');
+    plannerText.setAttribute('data-testid', 'planner-response-text');
+    plannerText.className = 'bg-background';
+    const plannerChildBg = document.createElement('div');
+    plannerChildBg.className = 'bg-background';
+    plannerText.appendChild(plannerChildBg);
+
+    // Owned trap containing every target type
+    const ownedTrap = document.createElement('div');
+    ownedTrap.setAttribute('data-apogee-owned', '1');
+    const ownedConv = document.createElement('div');
+    ownedConv.setAttribute('data-testid', 'conversation-view');
+    const ownedSidecar = document.createElement('div');
+    ownedSidecar.setAttribute('data-testid', 'sidecar-iframe-slot');
+    const ownedRim = document.createElement('div');
+    ownedRim.setAttribute('data-hoisted-slot-rim', 'side');
+    const ownedComposer = document.createElement('div');
+    ownedComposer.className = 'surface-composer';
+    ownedTrap.append(ownedConv, ownedSidecar, ownedRim, ownedComposer);
+
+    // Detached node (not connected to document)
+    const detachedSidecar = document.createElement('div');
+    detachedSidecar.setAttribute('data-testid', 'sidecar-iframe-slot');
+
+    existingConv.append(
+      opaque,
+      dialog,
+      menu,
+      popover,
+      tooltip,
+      btnBg,
+      inputBg,
+      codeBg,
+      preBg,
+      renderedMd,
+      plannerText,
+      ownedTrap
+    );
+
+    const adapter = new HostAdapter(document);
+    const gcsSpy = vi.spyOn(window, 'getComputedStyle');
+    const htmlGbcrSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
+    const elGbcrSpy = vi.spyOn(Element.prototype, 'getBoundingClientRect');
+
+    const records: MutationRecord[] = [
+      makeChildListRecord(existingConv, [
+        forkBanner,
+        deletedParentBanner,
+        opaque,
+        dialog,
+        menu,
+        popover,
+        tooltip,
+        btnBg,
+        inputBg,
+        codeBg,
+        preBg,
+        renderedMd,
+        plannerText,
+        ownedTrap,
+      ]),
+      makeChildListRecord(renderedMd, [mdChildBg]),
+      makeChildListRecord(plannerText, [plannerChildBg]),
+      makeChildListRecord(existingSideBody, [sidePanelBg]),
+      makeChildListRecord(sheet, [sidecarSlot, hoistedRim, tilingPane, switchedPane, detachedSidecar]),
+      makeAttrRecord(attrBanner, 'class'),
+      makeAttrRecord(attrHoistedRim, 'data-hoisted-slot-rim'),
+      makeAttrRecord(renderedMd, 'class'),
+      makeAttrRecord(plannerText, 'class'),
+      makeAttrRecord(ownedSidecar, 'data-testid'),
+    ];
+
+    const fast = adapter.collectImmediateStageFastTargets(records);
+
+    // STRICT ZERO-REFLOW INVARIANT
+    expect(gcsSpy).not.toHaveBeenCalled();
+    expect(htmlGbcrSpy).not.toHaveBeenCalled();
+    expect(elGbcrSpy).not.toHaveBeenCalled();
+
+    // Positive buckets
+    expect(fast.stageClear).toEqual(
+      expect.arrayContaining([
+        forkBanner,
+        deletedParentBanner,
+        sidePanelBg,
+        sidecarSlot,
+        tilingPane,
+        newConvView,
+        newAutoScroll,
+        attrBanner,
+      ])
+    );
+    expect(new Set(fast.backdropUnlock)).toEqual(new Set([newConvView, newAutoScroll]));
+    expect(new Set(fast.regionBBodies)).toEqual(new Set([hoistedRim, tilingPane, attrHoistedRim]));
+    expect(fast.composerOuters).toEqual([newComposerOuter]);
+
+    // Strictly excluded across all buckets
+    const allReturned = new Set([
+      ...fast.stageClear,
+      ...fast.backdropUnlock,
+      ...fast.regionBBodies,
+      ...fast.composerOuters,
+    ]);
+    for (const forbidden of [
+      opaque,
+      dialog,
+      dialogBg,
+      menu,
+      popover,
+      tooltip,
+      btnBg,
+      inputBg,
+      codeBg,
+      preBg,
+      renderedMd,
+      mdChildBg,
+      plannerText,
+      plannerChildBg,
+      composerInnerBg,
+      ownedTrap,
+      ownedConv,
+      ownedSidecar,
+      ownedRim,
+      ownedComposer,
+      detachedSidecar,
+    ]) {
+      expect(allReturned.has(forbidden)).toBe(false);
+    }
+    expect(fast.stageClear).not.toContain(newComposerOuter);
+    expect(fast.stageClear).not.toContain(hoistedRim);
+  });
+});

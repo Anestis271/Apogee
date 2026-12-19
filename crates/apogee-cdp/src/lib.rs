@@ -9,7 +9,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{Mutex, Notify, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
 /// Permanent strict CDP method allowlist (zero `Network.*`, `Debugger.*`, `Fetch.*`, `Input.*`).
@@ -518,10 +518,43 @@ pub fn build_bootstrap_script(gateway_origin: &str, token: &str, boot_epoch: u64
 
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, CdpError>>>>>;
 
+/// Inspects an unsolicited CDP event frame (no `"id"`) and returns `true` when it represents
+/// an attachable target lifecycle change (`Target.targetCreated`, `Target.targetInfoChanged`
+/// for non-blocked `page`/`iframe`/`webview` targets, or `Target.targetDestroyed`).
+pub fn is_notifiable_target_event(val: &Value) -> bool {
+    if val.get("id").is_some() {
+        return false;
+    }
+    let Some(method) = val.get("method").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    match method {
+        "Target.targetDestroyed" => true,
+        "Target.targetCreated" | "Target.targetInfoChanged" => {
+            let Some(info) = val.get("params").and_then(|p| p.get("targetInfo")) else {
+                return false;
+            };
+            let target_type = info.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if !matches!(target_type, "page" | "iframe" | "webview") {
+                return false;
+            }
+            let url = info
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            !is_blocked_scheme(&url)
+        }
+        _ => false,
+    }
+}
+
 pub struct CdpSession {
     tx: tokio::sync::mpsc::Sender<Message>,
     pending: PendingMap,
     next_id: AtomicU64,
+    target_notify: Arc<Notify>,
 }
 
 impl CdpSession {
@@ -537,6 +570,7 @@ impl CdpSession {
         let (mut sink, mut stream) = ws_stream.split();
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Message>(64);
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let target_notify = Arc::new(Notify::new());
 
         tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
@@ -547,6 +581,7 @@ impl CdpSession {
         });
 
         let pending_reader = Arc::clone(&pending);
+        let target_notify_reader = Arc::clone(&target_notify);
         tokio::spawn(async move {
             while let Some(frame) = stream.next().await {
                 let Ok(Message::Text(text)) = frame else {
@@ -564,18 +599,22 @@ impl CdpSession {
                             let _ = ch.send(Ok(val.get("result").cloned().unwrap_or(Value::Null)));
                         }
                     }
+                } else if is_notifiable_target_event(&val) {
+                    target_notify_reader.notify_one();
                 }
             }
             let mut map = pending_reader.lock().await;
             for (_, ch) in map.drain() {
                 let _ = ch.send(Err(CdpError::Closed));
             }
+            target_notify_reader.notify_one();
         });
 
         Ok(Self {
             tx,
             pending,
             next_id: AtomicU64::new(1),
+            target_notify,
         })
     }
 
@@ -624,6 +663,22 @@ impl CdpSession {
             return Ok(Vec::new());
         };
         serde_json::from_value(infos.clone()).map_err(|e| CdpError::Transport(e.to_string()))
+    }
+
+    /// Subscribe or unsubscribe to Chromium target lifecycle push events
+    /// (`Target.targetCreated` / `Target.targetInfoChanged` / `Target.targetDestroyed`)
+    /// using the allowlisted `Target.setDiscoverTargets` method.
+    pub async fn set_discover_targets(&self, discover: bool) -> Result<(), CdpError> {
+        let _ = self
+            .send("Target.setDiscoverTargets", json!({ "discover": discover }))
+            .await?;
+        Ok(())
+    }
+
+    /// Returns a `Notify` handle signaled whenever an attachable target lifecycle event arrives
+    /// (or when the underlying browser WebSocket disconnects).
+    pub fn target_change_notifier(&self) -> Arc<Notify> {
+        Arc::clone(&self.target_notify)
     }
 
     /// Attach a flat multiplexed CDP session to any target (supports OOPIF `iframe` & `webview`).
