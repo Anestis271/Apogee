@@ -2,6 +2,7 @@ import type { ApogeePlugin, PluginContext, RegionAFrame } from '@apogee/kernel';
 import type {
   AdaptivePalette,
   ApogeeConfig,
+  AuroraFrameRate,
   AuroraPalettePreset,
   AuroraRippleConfig,
   LightGradientPreset,
@@ -117,8 +118,15 @@ const AURORA_PALETTES: readonly { value: AuroraPalettePreset; label: string }[] 
   { value: 'monochrome', label: 'Mono' },
 ];
 
+const AURORA_FRAME_RATES: readonly { value: AuroraFrameRate; label: string }[] = [
+  { value: 'native', label: 'Native' },
+  { value: '60', label: '60 FPS' },
+  { value: '30', label: '30 FPS' },
+];
+
 const DEFAULT_AURORA_RIPPLE: AuroraRippleConfig = {
   palette: 'follow-theme',
+  frameRate: 'native',
   auroraIntensity: 1.0,
   dotWaveIntensity: 0.9,
   matrixOpacity: 0.38,
@@ -128,7 +136,8 @@ const DEFAULT_AURORA_RIPPLE: AuroraRippleConfig = {
 };
 
 function readAuroraRippleConfig(cfg: ApogeeConfig): AuroraRippleConfig {
-  return cfg.wallpaper.auroraRipple ?? DEFAULT_AURORA_RIPPLE;
+  const ar = cfg.wallpaper.auroraRipple;
+  return ar ? { ...DEFAULT_AURORA_RIPPLE, ...ar } : DEFAULT_AURORA_RIPPLE;
 }
 
 const ADAPTIVE_HOST_PROPS: readonly string[] = [
@@ -1433,6 +1442,25 @@ const consolePlugin: ApogeePlugin = {
                                 </button>
                               )}
                             </For>
+                          </div>
+                          <div class="ap-field-row">
+                            <span class="ap-row-title">Frame Rate</span>
+                            <div class="ap-seg-wrap">
+                              <Segmented
+                                options={AURORA_FRAME_RATES}
+                                value={readAuroraRippleConfig(c()).frameRate}
+                                motionTier={motionTier()}
+                                onChange={(frameRate) => {
+                                  const ar = readAuroraRippleConfig(c());
+                                  ctx.patchConfig({
+                                    wallpaper: {
+                                      ...c().wallpaper,
+                                      auroraRipple: { ...ar, frameRate },
+                                    },
+                                  });
+                                }}
+                              />
+                            </div>
                           </div>
                           <RangeRow
                             title="Aurora Glow"

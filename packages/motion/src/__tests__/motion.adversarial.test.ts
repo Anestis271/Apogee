@@ -438,6 +438,7 @@ function makeDefaultConfig(overrides?: {
       pauseOnStreaming: true,
       auroraRipple: {
         palette: 'follow-theme',
+        frameRate: 'native',
         auroraIntensity: 1.0,
         dotWaveIntensity: 0.9,
         matrixOpacity: 0.38,

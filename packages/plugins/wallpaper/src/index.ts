@@ -167,12 +167,12 @@ const wallpaperPlugin: ApogeePlugin = {
             auroraEngine = createAuroraRippleEngine(document, runtimeCfg);
             stage.appendChild(auroraEngine.canvas);
             const [w, h, dpr] = resolveViewportSize();
-            auroraEngine.setSuspended(shouldPauseNow(), latestActivity);
+            auroraEngine.setSuspended(shouldPauseNow());
             auroraEngine.resize(w, h, dpr);
             activeMode = 'aurora-ripple';
           } else {
             auroraEngine.updateConfig(runtimeCfg);
-            auroraEngine.setSuspended(shouldPauseNow(), latestActivity);
+            auroraEngine.setSuspended(shouldPauseNow());
           }
           return;
         }
@@ -279,7 +279,7 @@ const wallpaperPlugin: ApogeePlugin = {
       if (activeMode === 'media') {
         syncVideoPlayback();
       } else if (activeMode === 'aurora-ripple' && auroraEngine) {
-        auroraEngine.setSuspended(shouldPauseNow(), latestActivity);
+        auroraEngine.setSuspended(shouldPauseNow());
       }
     };
 

@@ -1,4 +1,3 @@
-import type { ActivityState } from '@apogee/protocol';
 import { createCanvas2dAuroraRenderer } from './canvas2d-fallback';
 import {
   MATRIX_CONSTANTS,
@@ -31,13 +30,14 @@ export interface AuroraRippleEngineDiagnostics {
   readonly waveActive: boolean;
   readonly activeImpulses: number;
   readonly frameCount: number;
+  readonly cellUploadCount: number;
 }
 
 export interface AuroraRippleEngine {
   readonly canvas: HTMLCanvasElement;
   readonly backend: 'webgl2' | 'canvas2d' | 'none';
   updateConfig(cfg: ResolvedAuroraConfig): void;
-  setSuspended(suspended: boolean, activity: ActivityState): void;
+  setSuspended(suspended: boolean): void;
   refreshTheme(): void;
   resize(widthCss: number, heightCss: number, dpr?: number): void;
   triggerClick(clientX: number, clientY: number): void;
@@ -109,9 +109,10 @@ export function createAuroraRippleEngine(
 
   let suspended = false;
   let gpuContextLost = false;
-  let activity: ActivityState = 'active';
   let timeSec = 0;
   let lastTickIndex = -1;
+  let lastDriftCols = Number.NaN;
+  let cellBufferDirty = true;
   let lastNowMs = 0;
   let lastDrawMs = 0;
   let glowing = false;
@@ -120,11 +121,13 @@ export function createAuroraRippleEngine(
   let sleepTimer = 0;
   let disposed = false;
   let frameCount = 0;
+  let cellUploadCount = 0;
 
   let renderer: AuroraStageRenderer | null = createWebGL2AuroraRenderer(
     canvas,
     () => {
       gpuContextLost = false;
+      cellBufferDirty = true;
       stale = true;
       scheduleLoop();
     },
@@ -190,6 +193,8 @@ export function createAuroraRippleEngine(
     cloudColumns.clear();
     activeClouds = new Array(gridCols);
     lastTickIndex = -1;
+    lastDriftCols = Number.NaN;
+    cellBufferDirty = true;
     glowing = false;
     stale = true;
 
@@ -222,6 +227,7 @@ export function createAuroraRippleEngine(
   function updateCellBuffer(dtSec: number, staticMode: boolean): boolean {
     if (cfg.matrixOpacity <= 0.001 || gridCols <= 0 || gridRows <= 0) {
       glowing = false;
+      cellBufferDirty = false;
       return false;
     }
 
@@ -229,6 +235,21 @@ export function createAuroraRippleEngine(
       staticMode || cfg.motionSpeed <= 0.001
         ? 0
         : Math.floor(timeSec * MATRIX_CONSTANTS.changeRate);
+    const driftCols =
+      staticMode || cfg.motionSpeed <= 0.001
+        ? 0
+        : Math.floor((timeSec * MATRIX_CONSTANTS.cloudDrift) / MATRIX_CONSTANTS.cellWidth);
+
+    const needsRebuild =
+      cellBufferDirty ||
+      waves.active() ||
+      glowing ||
+      tick !== lastTickIndex ||
+      driftCols !== lastDriftCols;
+    if (!needsRebuild) {
+      return false;
+    }
+
     if (tick !== lastTickIndex) {
       for (let row = 0; row < gridRows; row += 1) {
         const rowOff = row * gridCols;
@@ -242,15 +263,14 @@ export function createAuroraRippleEngine(
       lastTickIndex = tick;
     }
 
-    const driftCols =
-      staticMode || cfg.motionSpeed <= 0.001
-        ? 0
-        : Math.floor((timeSec * MATRIX_CONSTANTS.cloudDrift) / MATRIX_CONSTANTS.cellWidth);
-    for (const key of cloudColumns.keys()) {
-      if (key < driftCols) cloudColumns.delete(key);
-    }
-    for (let col = 0; col < gridCols; col += 1) {
-      activeClouds[col] = getCloudColumn(col + driftCols);
+    if (driftCols !== lastDriftCols) {
+      for (const key of cloudColumns.keys()) {
+        if (key < driftCols) cloudColumns.delete(key);
+      }
+      for (let col = 0; col < gridCols; col += 1) {
+        activeClouds[col] = getCloudColumn(col + driftCols);
+      }
+      lastDriftCols = driftCols;
     }
 
     const decay =
@@ -292,6 +312,8 @@ export function createAuroraRippleEngine(
     }
 
     glowing = maxLit > 0;
+    cellBufferDirty = false;
+    cellUploadCount += 1;
     return true;
   }
 
@@ -368,14 +390,12 @@ export function createAuroraRippleEngine(
 
   function resolveTargetFps(): number {
     if (suspended || gpuContextLost || isMotionStatic()) return 0;
-    if (isBurstActive()) {
-      return Math.max(1, Math.min(cfg.maxFps, 60));
-    }
-    if (cfg.motionSpeed <= 0.001) {
+    if (!isBurstActive() && cfg.motionSpeed <= 0.001) {
       return 0;
     }
-    const steadyCap = Math.min(cfg.maxFps, 30);
-    return activity === 'idle' ? Math.min(steadyCap, 12) : Math.max(1, steadyCap);
+    if (cfg.frameRate === '30') return 30;
+    if (cfg.frameRate === '60') return 60;
+    return Number.POSITIVE_INFINITY;
   }
 
   function scheduleLoop(): void {
@@ -404,10 +424,10 @@ export function createAuroraRippleEngine(
         lastDrawMs = now;
       }
 
-      const intervalMs = 1000 / fps;
       const sinceDraw = now - lastDrawMs;
+      const shouldDraw = !Number.isFinite(fps) || sinceDraw >= 1000 / fps - 1.0 || stale;
 
-      if (sinceDraw >= intervalMs - 1.0 || stale) {
+      if (shouldDraw) {
         const dtSec = Math.max(0, (now - lastNowMs) / 1000);
         lastNowMs = now;
         lastDrawMs = now;
@@ -434,6 +454,8 @@ export function createAuroraRippleEngine(
       if (disposed) return;
       const fontChanged = nextCfg.monoFamily !== cfg.monoFamily;
       const paletteChanged = nextCfg.palette !== cfg.palette;
+      const matrixOpacityChanged =
+        Math.abs(nextCfg.matrixOpacity - cfg.matrixOpacity) > 0.0001;
       const becameStatic =
         (nextCfg.motionTier === 'off' || nextCfg.motionTier === 'reduced') && !isMotionStatic();
 
@@ -444,6 +466,9 @@ export function createAuroraRippleEngine(
       }
       if (paletteChanged || fontChanged) {
         colors = resolveAuroraColors(cfg.palette, cfg.monoFamily, doc.documentElement);
+      }
+      if (matrixOpacityChanged || paletteChanged || becameStatic) {
+        cellBufferDirty = true;
       }
       if (!cfg.interactiveHover || becameStatic) {
         curPointerStrength = 0;
@@ -463,12 +488,10 @@ export function createAuroraRippleEngine(
       scheduleLoop();
     },
 
-    setSuspended(nextSuspended: boolean, nextActivity: ActivityState): void {
+    setSuspended(nextSuspended: boolean): void {
       if (disposed) return;
-      const changed = nextSuspended !== suspended || nextActivity !== activity;
+      if (nextSuspended === suspended) return;
       suspended = nextSuspended;
-      activity = nextActivity;
-      if (!changed) return;
 
       if (suspended) {
         stopLoop();
@@ -480,6 +503,7 @@ export function createAuroraRippleEngine(
     refreshTheme(): void {
       if (disposed) return;
       colors = resolveAuroraColors(cfg.palette, cfg.monoFamily, doc.documentElement);
+      cellBufferDirty = true;
       stale = true;
       if (suspended || resolveTargetFps() <= 0) {
         paintFrame(0);
@@ -607,6 +631,7 @@ export function createAuroraRippleEngine(
         waveActive: waves.active() || glowing,
         activeImpulses,
         frameCount,
+        cellUploadCount,
       };
     },
 

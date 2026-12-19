@@ -74,6 +74,7 @@ function makeDefaultConfig(overrides?: {
       pauseOnStreaming: true,
       auroraRipple: {
         palette: 'follow-theme',
+        frameRate: 'native',
         auroraIntensity: 1.0,
         dotWaveIntensity: 0.9,
         matrixOpacity: 0.38,
@@ -8227,6 +8228,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         source: { kind: 'aurora-ripple' },
         auroraRipple: {
           palette: 'cobalt',
+          frameRate: 'native',
           auroraIntensity: 1.0,
           dotWaveIntensity: 0.9,
           matrixOpacity: 0.38,

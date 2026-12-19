@@ -1,4 +1,9 @@
-import type { AuroraPalettePreset, AuroraRippleConfig, MotionTier } from '@apogee/protocol';
+import type {
+  AuroraFrameRate,
+  AuroraPalettePreset,
+  AuroraRippleConfig,
+  MotionTier,
+} from '@apogee/protocol';
 
 /** Normalized RGB tuple in `[0, 1]` sRGB space for GPU uniforms and 2D fallback. */
 export type Rgb01 = readonly [number, number, number];
@@ -46,6 +51,7 @@ export interface StageImpulse {
 /** Sanitized runtime parameters passed into the Aurora Ripple engine. */
 export interface ResolvedAuroraConfig {
   readonly palette: AuroraPalettePreset;
+  readonly frameRate: AuroraFrameRate;
   readonly auroraIntensity: number;
   readonly dotWaveIntensity: number;
   readonly matrixOpacity: number;
@@ -108,8 +114,14 @@ export function sanitizeAuroraConfig(
       ? raw.palette
       : 'follow-theme';
 
+  const frameRate: AuroraFrameRate =
+    raw?.frameRate === 'native' || raw?.frameRate === '60' || raw?.frameRate === '30'
+      ? raw.frameRate
+      : 'native';
+
   return {
     palette,
+    frameRate,
     auroraIntensity: clamp(raw?.auroraIntensity, 0, 1.5, 1.0),
     dotWaveIntensity: clamp(raw?.dotWaveIntensity, 0, 1.5, 0.9),
     matrixOpacity: clamp(raw?.matrixOpacity, 0, 1, 0.38),

@@ -10,6 +10,7 @@ import {
 import type {
   ActivityState,
   ApogeeConfig,
+  AuroraFrameRate,
   AuroraPalettePreset,
   WallpaperStatus,
 } from '@apogee/protocol';
@@ -77,6 +78,7 @@ function makeDefaultConfig(overrides?: {
       ...overrides?.wallpaper,
       auroraRipple: {
         palette: 'follow-theme',
+        frameRate: 'native',
         auroraIntensity: 1.0,
         dotWaveIntensity: 0.9,
         matrixOpacity: 0.38,
@@ -120,6 +122,7 @@ function makeDefaultConfig(overrides?: {
 function makeResolvedAuroraCfg(overrides?: Partial<ResolvedAuroraConfig>): ResolvedAuroraConfig {
   return {
     palette: 'cobalt',
+    frameRate: 'native',
     auroraIntensity: 1.0,
     dotWaveIntensity: 0.9,
     matrixOpacity: 0.38,
@@ -209,6 +212,16 @@ interface MockCanvasEnvironment {
     buffersDeleted: number;
     texturesCreated: number;
     texturesDeleted: number;
+    texImage2DCalls: number;
+    texSubImage2DCalls: number;
+    cellTexUploads: Array<{
+      op: 'texImage2D' | 'texSubImage2D';
+      width: number;
+      height: number;
+      hash: number;
+      byteSum: number;
+      nonZeroBytes: number;
+    }>;
     drawCalls: number;
     drawnPrograms: Set<object>;
     loseContextCalls: number;
@@ -246,6 +259,16 @@ function installCanvasMocks(options?: {
     buffersDeleted: 0,
     texturesCreated: 0,
     texturesDeleted: 0,
+    texImage2DCalls: 0,
+    texSubImage2DCalls: 0,
+    cellTexUploads: [] as Array<{
+      op: 'texImage2D' | 'texSubImage2D';
+      width: number;
+      height: number;
+      hash: number;
+      byteSum: number;
+      nonZeroBytes: number;
+    }>,
     drawCalls: 0,
     drawnPrograms: new Set<object>(),
     loseContextCalls: 0,
@@ -421,8 +444,54 @@ function installCanvasMocks(options?: {
         }),
         bindTexture: vi.fn(),
         texParameteri: vi.fn(),
-        texImage2D: vi.fn(),
-        texSubImage2D: vi.fn(),
+        texImage2D: vi.fn((...args: unknown[]) => {
+          stats.texImage2DCalls += 1;
+          const maybeData = args.length >= 9 ? args[8] : null;
+          if (maybeData instanceof Uint8Array) {
+            let hash = 0x811c9dc5;
+            let byteSum = 0;
+            let nonZeroBytes = 0;
+            for (let i = 0; i < maybeData.length; i += 1) {
+              const b = maybeData[i];
+              hash ^= b;
+              hash = Math.imul(hash, 0x01000193) >>> 0;
+              byteSum += b;
+              if (b !== 0) nonZeroBytes += 1;
+            }
+            stats.cellTexUploads.push({
+              op: 'texImage2D',
+              width: Number(args[3]),
+              height: Number(args[4]),
+              hash: hash >>> 0,
+              byteSum,
+              nonZeroBytes,
+            });
+          }
+        }),
+        texSubImage2D: vi.fn((...args: unknown[]) => {
+          stats.texSubImage2DCalls += 1;
+          const maybeData = args.length >= 9 ? args[8] : null;
+          let hash = 0x811c9dc5;
+          let byteSum = 0;
+          let nonZeroBytes = 0;
+          if (maybeData instanceof Uint8Array) {
+            for (let i = 0; i < maybeData.length; i += 1) {
+              const b = maybeData[i];
+              hash ^= b;
+              hash = Math.imul(hash, 0x01000193) >>> 0;
+              byteSum += b;
+              if (b !== 0) nonZeroBytes += 1;
+            }
+          }
+          stats.cellTexUploads.push({
+            op: 'texSubImage2D',
+            width: args.length >= 9 ? Number(args[4]) : 0,
+            height: args.length >= 9 ? Number(args[5]) : 0,
+            hash: hash >>> 0,
+            byteSum,
+            nonZeroBytes,
+          });
+        }),
         deleteTexture: vi.fn((t: WebGLTexture | null) => {
           if (t && liveTextures.delete(t)) stats.texturesDeleted += 1;
         }),
@@ -849,6 +918,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
       const poisoned = sanitizeAuroraConfig(
         {
           palette: 'invalid-preset' as AuroraPalettePreset,
+          frameRate: '999' as unknown as 'native',
           auroraIntensity: Number.NaN,
           dotWaveIntensity: 99,
           matrixOpacity: -4,
@@ -1515,6 +1585,781 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
         standalone.paintNow();
         standalone.dispose();
       }).not.toThrow();
+    });
+  });
+
+  describe('5. AuroraFrameRate Cadence, Zero Idle Throttling & cellData Dirty-Skip Optimization', () => {
+    it('sanitizeAuroraConfig accepts native/60/30 verbatim and falls back to native for missing or poisoned inputs', () => {
+      const baseAurora = makeDefaultConfig().wallpaper.auroraRipple;
+      for (const valid of ['native', '60', '30'] as const) {
+        const sanitized = sanitizeAuroraConfig(
+          { ...baseAurora, frameRate: valid },
+          30,
+          'precision',
+          'Maple Mono'
+        );
+        expect(sanitized.frameRate).toBe(valid);
+      }
+
+      // Missing raw config or missing frameRate defaults to 'native'
+      expect(sanitizeAuroraConfig(undefined, 30, 'precision', 'Maple Mono').frameRate).toBe('native');
+      expect(
+        sanitizeAuroraConfig({} as unknown as ApogeeConfig['wallpaper']['auroraRipple'], 30, 'precision', 'Maple Mono')
+          .frameRate
+      ).toBe('native');
+
+      const poisonedValues: unknown[] = [
+        undefined,
+        null,
+        '',
+        '   ',
+        '120',
+        '144',
+        '180',
+        '240',
+        '0',
+        '-30',
+        'Native',
+        'NATIVE',
+        '60fps',
+        'fps60',
+        '30 ',
+        ' native',
+        60,
+        30,
+        120,
+        0,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        true,
+        false,
+        {},
+        [],
+      ];
+      for (const bad of poisonedValues) {
+        const sanitized = sanitizeAuroraConfig(
+          { ...baseAurora, frameRate: bad as AuroraFrameRate },
+          30,
+          'precision',
+          'Maple Mono'
+        );
+        expect(sanitized.frameRate, `poisoned frameRate=${String(bad)} must fall back to 'native'`).toBe(
+          'native'
+        );
+      }
+    });
+
+    it('enforces exact 1:1 native cadence at 180Hz/240Hz, throttles 60/30 FPS cleanly (even under active click waves & hover), handles 60Hz jitter & dynamic switching, and mirrors cadence on Canvas 2D fallback', () => {
+      canvasEnv = installCanvasMocks({ webgl2Mode: 'full', canvas2dMode: 'full' });
+
+      // 1. frameRate: 'native' paints 1:1 on EVERY rAF at 180Hz and 240Hz regardless of wallpaper.maxFps: 15
+      const nativeEngine = createAuroraRippleEngine(
+        document,
+        makeResolvedAuroraCfg({ frameRate: 'native', maxFps: 15, motionSpeed: 1.0 }),
+        makeSeededRandom(101)
+      );
+      nativeEngine.resize(1280, 720, 1);
+
+      const before180 = nativeEngine.getDiagnostics().frameCount;
+      raf!.advanceFrames(180, 1000 / 180);
+      expect(nativeEngine.getDiagnostics().frameCount - before180).toBe(180);
+
+      const before240 = nativeEngine.getDiagnostics().frameCount;
+      raf!.advanceFrames(240, 1000 / 240);
+      expect(nativeEngine.getDiagnostics().frameCount - before240).toBe(240);
+
+      // Jittered ultra-high refresh steps (alternating 3.8ms / 4.5ms) still paint 1:1
+      const beforeJitterNative = nativeEngine.getDiagnostics().frameCount;
+      for (let i = 0; i < 60; i += 1) {
+        raf!.flushNext(i % 2 === 0 ? 3.8 : 4.5);
+      }
+      expect(nativeEngine.getDiagnostics().frameCount - beforeJitterNative).toBe(60);
+      nativeEngine.dispose();
+
+      // 2. frameRate: '60' throttles 180Hz & 240Hz to ~60 FPS, holds ~60 FPS on jittery 60Hz, and never bypasses cap on clicks
+      canvasEnv.setContextLost(false);
+      const engine60 = createAuroraRippleEngine(
+        document,
+        makeResolvedAuroraCfg({ frameRate: '60', maxFps: 30, motionSpeed: 1.0, clickRipple: true }),
+        makeSeededRandom(202)
+      );
+      engine60.resize(1280, 720, 1);
+
+      const f60At180Before = engine60.getDiagnostics().frameCount;
+      raf!.advanceFrames(180, 1000 / 180); // 1.0s at 180Hz
+      const f60At180 = engine60.getDiagnostics().frameCount - f60At180Before;
+      expect(f60At180).toBeGreaterThanOrEqual(57);
+      expect(f60At180).toBeLessThanOrEqual(63);
+
+      const f60At240Before = engine60.getDiagnostics().frameCount;
+      raf!.advanceFrames(240, 1000 / 240); // 1.0s at 240Hz
+      const f60At240 = engine60.getDiagnostics().frameCount - f60At240Before;
+      expect(f60At240).toBeGreaterThanOrEqual(57);
+      expect(f60At240).toBeLessThanOrEqual(63);
+
+      // Active click waves under '60' at 180Hz MUST remain capped at ~60 FPS
+      engine60.triggerClick(640, 360);
+      const f60ClickBefore = engine60.getDiagnostics().frameCount;
+      for (let i = 0; i < 180; i += 1) {
+        if (i === 45 || i === 90 || i === 135) engine60.triggerClick(300 + i * 3, 300);
+        raf!.flushNext(1000 / 180);
+      }
+      const f60ClickFrames = engine60.getDiagnostics().frameCount - f60ClickBefore;
+      expect(f60ClickFrames).toBeGreaterThanOrEqual(57);
+      expect(f60ClickFrames).toBeLessThanOrEqual(63);
+
+      // Real-world 60Hz VSync jitter (alternating 16.0ms / 17.3ms AND slight early VSync 16.5ms)
+      // must NOT catastrophically halve to 30 FPS
+      const f60JitterBefore = engine60.getDiagnostics().frameCount;
+      for (let i = 0; i < 60; i += 1) {
+        raf!.flushNext(i % 2 === 0 ? 16.0 : 17.3);
+      }
+      const f60JitterFrames = engine60.getDiagnostics().frameCount - f60JitterBefore;
+      expect(f60JitterFrames).toBeGreaterThanOrEqual(55);
+
+      const f60EarlyVsyncBefore = engine60.getDiagnostics().frameCount;
+      raf!.advanceFrames(60, 16.5);
+      const f60EarlyVsyncFrames = engine60.getDiagnostics().frameCount - f60EarlyVsyncBefore;
+      expect(f60EarlyVsyncFrames).toBeGreaterThanOrEqual(55);
+      engine60.dispose();
+
+      // 3. frameRate: '30' throttles 180Hz & 240Hz to ~30 FPS, including under active click waves & hover wake
+      canvasEnv.setContextLost(false);
+      const engine30 = createAuroraRippleEngine(
+        document,
+        makeResolvedAuroraCfg({
+          frameRate: '30',
+          maxFps: 60,
+          motionSpeed: 1.0,
+          clickRipple: true,
+          interactiveHover: true,
+        }),
+        makeSeededRandom(303)
+      );
+      engine30.resize(1280, 720, 1);
+
+      const f30At180Before = engine30.getDiagnostics().frameCount;
+      raf!.advanceFrames(180, 1000 / 180); // 1.0s at 180Hz
+      const f30At180 = engine30.getDiagnostics().frameCount - f30At180Before;
+      expect(f30At180).toBeGreaterThanOrEqual(28);
+      expect(f30At180).toBeLessThanOrEqual(32);
+
+      const f30At240Before = engine30.getDiagnostics().frameCount;
+      raf!.advanceFrames(240, 1000 / 240); // 1.0s at 240Hz
+      const f30At240 = engine30.getDiagnostics().frameCount - f30At240Before;
+      expect(f30At240).toBeGreaterThanOrEqual(28);
+      expect(f30At240).toBeLessThanOrEqual(32);
+
+      // Active click storms + continuous hover wake MUST NEVER bypass explicit 30 FPS cap
+      engine30.triggerClick(640, 360);
+      expect(engine30.getDiagnostics().waveActive).toBe(true);
+      const f30ClickBefore = engine30.getDiagnostics().frameCount;
+      for (let i = 0; i < 180; i += 1) {
+        engine30.setPointer(200 + (i % 800), 250 + (i % 200));
+        if (i === 40 || i === 80 || i === 120) {
+          engine30.triggerClick(320 + i * 2, 340);
+        }
+        raf!.flushNext(1000 / 180);
+      }
+      const f30ClickFrames = engine30.getDiagnostics().frameCount - f30ClickBefore;
+      expect(f30ClickFrames).toBeGreaterThanOrEqual(28);
+      expect(f30ClickFrames).toBeLessThanOrEqual(32);
+
+      // Adversarial timestamp anomaly: huge 5-second jump paints at most 1 frame & resumes clean 30 FPS
+      const beforeJump = engine30.getDiagnostics().frameCount;
+      raf!.flushNext(5000);
+      expect(engine30.getDiagnostics().frameCount - beforeJump).toBeLessThanOrEqual(1);
+      const afterJumpBefore = engine30.getDiagnostics().frameCount;
+      raf!.advanceFrames(180, 1000 / 180);
+      const afterJumpFrames = engine30.getDiagnostics().frameCount - afterJumpBefore;
+      expect(afterJumpFrames).toBeGreaterThanOrEqual(28);
+      expect(afterJumpFrames).toBeLessThanOrEqual(32);
+
+      // Real-world 30Hz slight early VSync (33.0ms) must NOT halve to 15 FPS
+      const f30EarlyVsyncBefore = engine30.getDiagnostics().frameCount;
+      raf!.advanceFrames(30, 33.0);
+      const f30EarlyVsyncFrames = engine30.getDiagnostics().frameCount - f30EarlyVsyncBefore;
+      expect(f30EarlyVsyncFrames).toBeGreaterThanOrEqual(27);
+
+      // 4. Live dynamic updateConfig switching on the same engine instance ('30' -> '60' -> 'native' -> '30')
+      engine30.updateConfig(makeResolvedAuroraCfg({ frameRate: '60', motionSpeed: 1.0 }));
+      const dyn60Before = engine30.getDiagnostics().frameCount;
+      raf!.advanceFrames(90, 1000 / 180); // 0.5s at 180Hz -> ~30 frames
+      const dyn60 = engine30.getDiagnostics().frameCount - dyn60Before;
+      expect(dyn60).toBeGreaterThanOrEqual(28);
+      expect(dyn60).toBeLessThanOrEqual(32);
+
+      engine30.updateConfig(makeResolvedAuroraCfg({ frameRate: 'native', motionSpeed: 1.0 }));
+      const dynNativeBefore = engine30.getDiagnostics().frameCount;
+      raf!.advanceFrames(90, 1000 / 180); // 0.5s at 180Hz -> exact 90 frames
+      expect(engine30.getDiagnostics().frameCount - dynNativeBefore).toBe(90);
+
+      engine30.updateConfig(makeResolvedAuroraCfg({ frameRate: '30', motionSpeed: 1.0 }));
+      const dyn30Before = engine30.getDiagnostics().frameCount;
+      raf!.advanceFrames(90, 1000 / 180); // 0.5s at 180Hz -> ~15 frames
+      const dyn30 = engine30.getDiagnostics().frameCount - dyn30Before;
+      expect(dyn30).toBeGreaterThanOrEqual(14);
+      expect(dyn30).toBeLessThanOrEqual(16);
+      engine30.dispose();
+
+      // 5. Canvas 2D fallback respects the exact same native / 60 / 30 cadence
+      canvasEnv.restore();
+      canvasEnv = installCanvasMocks({ webgl2Mode: 'null', canvas2dMode: 'full' });
+      const c2d = createAuroraRippleEngine(
+        document,
+        makeResolvedAuroraCfg({ frameRate: 'native', motionSpeed: 1.0 }),
+        makeSeededRandom(404)
+      );
+      expect(c2d.backend).toBe('canvas2d');
+      c2d.resize(960, 540, 1);
+
+      const c2dNative0 = c2d.getDiagnostics().frameCount;
+      raf!.advanceFrames(60, 1000 / 180);
+      expect(c2d.getDiagnostics().frameCount - c2dNative0).toBe(60);
+
+      c2d.updateConfig(makeResolvedAuroraCfg({ frameRate: '60', motionSpeed: 1.0 }));
+      const c2d60_0 = c2d.getDiagnostics().frameCount;
+      raf!.advanceFrames(60, 1000 / 180);
+      const c2d60 = c2d.getDiagnostics().frameCount - c2d60_0;
+      expect(c2d60).toBeGreaterThanOrEqual(19);
+      expect(c2d60).toBeLessThanOrEqual(21);
+
+      c2d.updateConfig(makeResolvedAuroraCfg({ frameRate: '30', motionSpeed: 1.0 }));
+      const c2d30_0 = c2d.getDiagnostics().frameCount;
+      raf!.advanceFrames(60, 1000 / 180);
+      const c2d30 = c2d.getDiagnostics().frameCount - c2d30_0;
+      expect(c2d30).toBeGreaterThanOrEqual(9);
+      expect(c2d30).toBeLessThanOrEqual(11);
+      c2d.dispose();
+    });
+
+    it('sustains configured frameRate (native, 60, 30) with ZERO idle/typing down-throttling in wallpaperPlugin while still hard-pausing on blurred/hidden/scrolling/streaming', () => {
+      const rateSpecs: Array<{
+        rate: AuroraFrameRate;
+        minFramesPerSec: number;
+        maxFramesPerSec: number;
+      }> = [
+        { rate: 'native', minFramesPerSec: 180, maxFramesPerSec: 180 },
+        { rate: '60', minFramesPerSec: 57, maxFramesPerSec: 63 },
+        { rate: '30', minFramesPerSec: 28, maxFramesPerSec: 32 },
+      ];
+
+      for (const { rate, minFramesPerSec, maxFramesPerSec } of rateSpecs) {
+        canvasEnv?.restore();
+        canvasEnv = installCanvasMocks({ webgl2Mode: 'full', canvas2dMode: 'full' });
+
+        // Explicitly keep wallpaper.maxFps: 30 to verify it never caps AuroraRipple's frameRate
+        const cfg = makeDefaultConfig({
+          wallpaper: { maxFps: 30, pauseOnBlur: true, pauseOnStreaming: true },
+          auroraRipple: { frameRate: rate, motionSpeed: 1.0 },
+        });
+        const h = createPluginHarness(cfg);
+        activeHarnesses.push(h);
+        const ac = new AbortController();
+        activeControllers.push(ac);
+
+        wallpaperPlugin.mount(h.ctx, ac.signal);
+        raf!.flushNext(16);
+
+        // Measure WebGL2 draw calls per painted frame via 1 single forced active native-like tick
+        // All 3 passes execute on every painted frame (aurora + dot wave + matrix)
+        const measureFramesOverOneSecAt180Hz = (): number => {
+          const drawsBefore = canvasEnv!.stats.drawCalls;
+          raf!.advanceFrames(180, 1000 / 180);
+          const deltaDraws = canvasEnv!.stats.drawCalls - drawsBefore;
+          expect(deltaDraws % 3).toBe(0);
+          return deltaDraws / 3;
+        };
+
+        // Active state baseline
+        wallpaperPlugin.onActivity?.('active');
+        const activeFrames = measureFramesOverOneSecAt180Hz();
+        expect(activeFrames, `rate=${rate} active`).toBeGreaterThanOrEqual(minFramesPerSec);
+        expect(activeFrames, `rate=${rate} active`).toBeLessThanOrEqual(maxFramesPerSec);
+
+        // Idle state: MUST sustain identical configured rate (ZERO 12 FPS idle throttling!)
+        wallpaperPlugin.onActivity?.('idle');
+        expect(raf!.pendingCount()).toBeGreaterThan(0);
+        const idleFrames = measureFramesOverOneSecAt180Hz();
+        expect(idleFrames, `rate=${rate} idle must NOT drop to 12 FPS`).toBeGreaterThanOrEqual(
+          minFramesPerSec
+        );
+        expect(idleFrames, `rate=${rate} idle`).toBeLessThanOrEqual(maxFramesPerSec);
+        expect(Math.abs(idleFrames - activeFrames)).toBeLessThanOrEqual(2);
+
+        // Typing state: MUST sustain identical configured rate
+        wallpaperPlugin.onActivity?.('typing');
+        expect(raf!.pendingCount()).toBeGreaterThan(0);
+        const typingFrames = measureFramesOverOneSecAt180Hz();
+        expect(typingFrames, `rate=${rate} typing`).toBeGreaterThanOrEqual(minFramesPerSec);
+        expect(typingFrames, `rate=${rate} typing`).toBeLessThanOrEqual(maxFramesPerSec);
+        expect(Math.abs(typingFrames - activeFrames)).toBeLessThanOrEqual(2);
+
+        // Hard-pause states MUST still enforce 0 FPS regardless of frameRate
+        for (const suspendState of ['scrolling', 'streaming', 'blurred', 'hidden'] as const) {
+          wallpaperPlugin.onActivity?.(suspendState);
+          expect(raf!.pendingCount(), `rate=${rate} state=${suspendState} must hard-pause`).toBe(0);
+          const d0 = canvasEnv.stats.drawCalls;
+          raf!.advanceFrames(30, 1000 / 180);
+          expect(canvasEnv.stats.drawCalls).toBe(d0);
+        }
+
+        // Resuming directly to 'idle' (window focused, user not typing) resumes full configured rate
+        wallpaperPlugin.onActivity?.('idle');
+        expect(raf!.pendingCount()).toBeGreaterThan(0);
+        const resumedIdleFrames = measureFramesOverOneSecAt180Hz();
+        expect(resumedIdleFrames, `rate=${rate} resumed idle`).toBeGreaterThanOrEqual(
+          minFramesPerSec
+        );
+        expect(resumedIdleFrames, `rate=${rate} resumed idle`).toBeLessThanOrEqual(maxFramesPerSec);
+
+        ac.abort();
+        h.dispose();
+        activeControllers.pop();
+        activeHarnesses.pop();
+      }
+    });
+
+    it('skips redundant cellData uploads in steady-state high-FPS rendering and promptly invalidates on tick, driftCols, matrixOpacity, refreshTheme, resize, webglcontextrestored, and click waves (returning to skip post-decay)', () => {
+      canvasEnv = installCanvasMocks({ webgl2Mode: 'full', canvas2dMode: 'full' });
+
+      // Part A: Steady-state 180Hz dirty-skip & tick (2 Hz) / driftCols boundary invalidation
+      const engine = createAuroraRippleEngine(
+        document,
+        makeResolvedAuroraCfg({
+          frameRate: 'native',
+          motionSpeed: 1.0,
+          matrixOpacity: 0.38,
+          interactiveHover: true,
+        }),
+        makeSeededRandom(505)
+      );
+      expect(engine.backend).toBe('webgl2');
+      engine.resize(1280, 720, 1);
+
+      const dInit = engine.getDiagnostics();
+      const texSubInit = canvasEnv.stats.texSubImage2DCalls;
+      const cellUploadsInit = canvasEnv.stats.cellTexUploads.length;
+      expect(dInit.frameCount).toBeGreaterThanOrEqual(1);
+      expect(dInit.cellUploadCount).toBeGreaterThanOrEqual(1);
+      expect(cellUploadsInit).toBe(dInit.cellUploadCount);
+      const initHash = canvasEnv.stats.cellTexUploads.at(-1)?.hash;
+      expect(initHash).toBeDefined();
+
+      // 60 frames over ~333.3ms at 180Hz (< 500ms 2 Hz tick, < 823.5ms driftCols),
+      // even with continuous pointer hover motion (hover must NOT dirty cellData!)
+      for (let i = 0; i < 60; i += 1) {
+        engine.setPointer(100 + i * 10, 200 + i * 4);
+        raf!.flushNext(1000 / 180);
+      }
+      const dSteady = engine.getDiagnostics();
+      expect(dSteady.frameCount - dInit.frameCount).toBe(60);
+      expect(dSteady.cellUploadCount - dInit.cellUploadCount).toBe(0);
+      expect(canvasEnv.stats.texSubImage2DCalls - texSubInit).toBe(0);
+
+      // Cross 500ms glyph tick boundary (advance 40 more frames -> ~555.6ms, still < 823.5ms driftCols)
+      raf!.advanceFrames(40, 1000 / 180);
+      const dAfterTick = engine.getDiagnostics();
+      expect(dAfterTick.frameCount - dSteady.frameCount).toBe(40);
+      expect(dAfterTick.cellUploadCount - dSteady.cellUploadCount).toBe(1);
+      expect(canvasEnv.stats.texSubImage2DCalls - texSubInit).toBe(1);
+      const afterTickHash = canvasEnv.stats.cellTexUploads.at(-1)?.hash;
+      expect(afterTickHash).not.toBe(initHash);
+
+      // Next 36 frames (~555.6ms -> ~755.6ms, still tick=1, driftCols=0) must skip all uploads
+      const uploadsBeforeMidSteady = dAfterTick.cellUploadCount;
+      const texSubBeforeMidSteady = canvasEnv.stats.texSubImage2DCalls;
+      raf!.advanceFrames(36, 1000 / 180);
+      expect(engine.getDiagnostics().cellUploadCount).toBe(uploadsBeforeMidSteady);
+      expect(canvasEnv.stats.texSubImage2DCalls).toBe(texSubBeforeMidSteady);
+
+      // Cross driftCols boundary (~823.5ms = 7 / 8.5s; advance 27 frames -> ~905.6ms, still tick=1 < 1000ms)
+      raf!.advanceFrames(27, 1000 / 180);
+      const dAfterDrift = engine.getDiagnostics();
+      expect(dAfterDrift.cellUploadCount - uploadsBeforeMidSteady).toBe(1);
+      expect(canvasEnv.stats.texSubImage2DCalls - texSubBeforeMidSteady).toBe(1);
+      const afterDriftHash = canvasEnv.stats.cellTexUploads.at(-1)?.hash;
+      expect(afterDriftHash).not.toBe(afterTickHash);
+
+      // Extended 2-second 180Hz run (360 frames): cellUploadCount MUST remain tiny (< 5% of frameCount)
+      const fLong0 = dAfterDrift.frameCount;
+      const uLong0 = dAfterDrift.cellUploadCount;
+      const tLong0 = canvasEnv.stats.texSubImage2DCalls;
+      raf!.advanceFrames(360, 1000 / 180);
+      const dLong = engine.getDiagnostics();
+      const longFrames = dLong.frameCount - fLong0;
+      const longUploads = dLong.cellUploadCount - uLong0;
+      const longTexSub = canvasEnv.stats.texSubImage2DCalls - tLong0;
+      expect(longFrames).toBe(360);
+      expect(longUploads).toBeGreaterThanOrEqual(4); // 2 Hz tick over 2s
+      expect(longUploads).toBeLessThanOrEqual(10); // ~4 ticks + ~2-3 driftCols, far below 360
+      expect(longTexSub).toBe(longUploads);
+      engine.dispose();
+
+      // Part B: Explicit invalidations (matrixOpacity including 0 roundtrip, refreshTheme, resize, webglcontextrestored)
+      // Reset canvas mock environment cleanly (engine.dispose() invokes WEBGL_lose_context)
+      canvasEnv.restore();
+      canvasEnv = installCanvasMocks({ webgl2Mode: 'full', canvas2dMode: 'full' });
+      // Use slow motionSpeed: 0.01 (1 tick = 50s, 1 driftCol = 82s) to isolate invalidation triggers deterministically
+      const invEngine = createAuroraRippleEngine(
+        document,
+        makeResolvedAuroraCfg({
+          frameRate: 'native',
+          motionSpeed: 0.01,
+          matrixOpacity: 0.38,
+          clickRipple: true,
+        }),
+        makeSeededRandom(606)
+      );
+      invEngine.resize(1280, 720, 1);
+
+      // Confirm steady-state zero uploads
+      const u0 = invEngine.getDiagnostics().cellUploadCount;
+      const t0 = canvasEnv.stats.texSubImage2DCalls;
+      const sum0 = canvasEnv.stats.cellTexUploads.at(-1)!.byteSum;
+      raf!.advanceFrames(25, 1000 / 180);
+      expect(invEngine.getDiagnostics().cellUploadCount).toBe(u0);
+      expect(canvasEnv.stats.texSubImage2DCalls).toBe(t0);
+
+      // B1. matrixOpacity change -> immediate upload with higher opacity byteSum, then back to skipping
+      invEngine.updateConfig(
+        makeResolvedAuroraCfg({ frameRate: 'native', motionSpeed: 0.01, matrixOpacity: 0.9 })
+      );
+      raf!.flushNext(1000 / 180);
+      const uAfterOp = invEngine.getDiagnostics().cellUploadCount;
+      const tAfterOp = canvasEnv.stats.texSubImage2DCalls;
+      expect(uAfterOp).toBe(u0 + 1);
+      expect(tAfterOp).toBe(t0 + 1);
+      const sumHighOp = canvasEnv.stats.cellTexUploads.at(-1)!.byteSum;
+      expect(sumHighOp).toBeGreaterThan(sum0);
+      raf!.advanceFrames(25, 1000 / 180);
+      expect(invEngine.getDiagnostics().cellUploadCount).toBe(uAfterOp);
+      expect(canvasEnv.stats.texSubImage2DCalls).toBe(tAfterOp);
+
+      // B2. matrixOpacity 0.9 -> 0.0 -> 0.45 and 0.45 -> 0.0 -> 0.45 must invalidate & upload fresh opacity (never stale)
+      invEngine.updateConfig(
+        makeResolvedAuroraCfg({ frameRate: 'native', motionSpeed: 0.01, matrixOpacity: 0.0 })
+      );
+      raf!.advanceFrames(3, 1000 / 180);
+      const uAtZero = invEngine.getDiagnostics().cellUploadCount;
+      const tAtZero = canvasEnv.stats.texSubImage2DCalls;
+      invEngine.updateConfig(
+        makeResolvedAuroraCfg({ frameRate: 'native', motionSpeed: 0.01, matrixOpacity: 0.45 })
+      );
+      raf!.flushNext(1000 / 180);
+      expect(invEngine.getDiagnostics().cellUploadCount).toBe(uAtZero + 1);
+      expect(canvasEnv.stats.texSubImage2DCalls).toBe(tAtZero + 1);
+      const sumMidOp = canvasEnv.stats.cellTexUploads.at(-1)!.byteSum;
+      expect(sumMidOp).toBeLessThan(sumHighOp);
+      expect(sumMidOp).toBeGreaterThan(0);
+
+      // Returning to the exact same opacity after visiting 0.0 (0.45 -> 0.0 -> 0.45) must not break
+      invEngine.updateConfig(
+        makeResolvedAuroraCfg({ frameRate: 'native', motionSpeed: 0.01, matrixOpacity: 0.0 })
+      );
+      raf!.advanceFrames(2, 1000 / 180);
+      invEngine.updateConfig(
+        makeResolvedAuroraCfg({ frameRate: 'native', motionSpeed: 0.01, matrixOpacity: 0.45 })
+      );
+      raf!.flushNext(1000 / 180);
+      expect(canvasEnv.stats.cellTexUploads.at(-1)!.byteSum).toBe(sumMidOp);
+
+      // B3. refreshTheme() after scheme flip -> immediate upload, then back to skipping
+      const uBeforeTheme = invEngine.getDiagnostics().cellUploadCount;
+      const tBeforeTheme = canvasEnv.stats.texSubImage2DCalls;
+      document.documentElement.setAttribute('data-apogee-scheme', 'light');
+      invEngine.refreshTheme();
+      raf!.flushNext(1000 / 180);
+      const uAfterTheme = invEngine.getDiagnostics().cellUploadCount;
+      const tAfterTheme = canvasEnv.stats.texSubImage2DCalls;
+      expect(uAfterTheme).toBeGreaterThan(uBeforeTheme);
+      expect(tAfterTheme - tBeforeTheme).toBe(uAfterTheme - uBeforeTheme);
+      raf!.advanceFrames(25, 1000 / 180);
+      expect(invEngine.getDiagnostics().cellUploadCount).toBe(uAfterTheme);
+      expect(canvasEnv.stats.texSubImage2DCalls).toBe(tAfterTheme);
+
+      // B4. resize() -> immediate upload for new grid dimensions (texImage2D or texSubImage2D), then back to skipping
+      const uBeforeResize = invEngine.getDiagnostics().cellUploadCount;
+      const cBeforeResize = canvasEnv.stats.cellTexUploads.length;
+      invEngine.resize(1440, 810, 1);
+      const uAfterResize = invEngine.getDiagnostics().cellUploadCount;
+      const cAfterResize = canvasEnv.stats.cellTexUploads.length;
+      expect(uAfterResize).toBe(uBeforeResize + 1);
+      expect(cAfterResize).toBe(cBeforeResize + 1);
+      const tAfterResize = canvasEnv.stats.texSubImage2DCalls;
+      raf!.advanceFrames(25, 1000 / 180);
+      expect(invEngine.getDiagnostics().cellUploadCount).toBe(uAfterResize);
+      expect(canvasEnv.stats.texSubImage2DCalls).toBe(tAfterResize);
+
+      // Part C: Click wave uploads every active/glowing frame, then returns to 0-upload dirty-skip after decay
+      const preClickUploadHash = canvasEnv.stats.cellTexUploads.at(-1)!.hash;
+      const uPreClick = invEngine.getDiagnostics().cellUploadCount;
+      const tPreClick = canvasEnv.stats.texSubImage2DCalls;
+
+      invEngine.triggerClick(720, 405);
+      expect(invEngine.getDiagnostics().waveActive).toBe(true);
+
+      // Active wave phase: 30 frames at 180Hz MUST upload on every frame
+      raf!.advanceFrames(30, 1000 / 180);
+      const dActiveClick = invEngine.getDiagnostics();
+      expect(dActiveClick.cellUploadCount - uPreClick).toBe(30);
+      expect(canvasEnv.stats.texSubImage2DCalls - tPreClick).toBe(30);
+      expect(canvasEnv.stats.cellTexUploads.at(-1)!.hash).not.toBe(preClickUploadHash);
+
+      // Advance until wave settles AND residual glow decays completely (glowing: true -> false)
+      for (let i = 0; i < 600; i += 1) {
+        raf!.flushNext(16.67);
+        const cur = invEngine.getDiagnostics();
+        if (!cur.waveActive && cur.activeImpulses === 0) {
+          // Run extra 180 frames (~3s) so glowDecay (1.2/s) reaches exact 0 and flushes the clean frame
+          raf!.advanceFrames(180, 16.67);
+          break;
+        }
+      }
+      const dPostDecay = invEngine.getDiagnostics();
+      expect(dPostDecay.waveActive).toBe(false);
+      expect(dPostDecay.activeImpulses).toBe(0);
+
+      // Final uploaded cellData after decay MUST be clean (no stale frozen glow left on GPU!)
+      expect(canvasEnv.stats.cellTexUploads.at(-1)!.hash).toBe(preClickUploadHash);
+
+      // Subsequent 60 steady frames at 180Hz MUST return to skipping 100% of texSubImage2D uploads
+      const fPost0 = dPostDecay.frameCount;
+      const uPost0 = dPostDecay.cellUploadCount;
+      const tPost0 = canvasEnv.stats.texSubImage2DCalls;
+      raf!.advanceFrames(60, 1000 / 180);
+      const dPostSteady = invEngine.getDiagnostics();
+      expect(dPostSteady.frameCount - fPost0).toBe(60);
+      expect(dPostSteady.cellUploadCount - uPost0).toBe(0);
+      expect(canvasEnv.stats.texSubImage2DCalls - tPost0).toBe(0);
+
+      // A second click immediately wakes cellData uploads again
+      invEngine.triggerClick(500, 350);
+      raf!.advanceFrames(5, 1000 / 180);
+      expect(invEngine.getDiagnostics().cellUploadCount - uPost0).toBe(5);
+      expect(canvasEnv.stats.texSubImage2DCalls - tPost0).toBe(5);
+
+      invEngine.dispose();
+    });
+
+    it('re-uploads cellData to the newly recreated GPU texture after webglcontextlost -> webglcontextrestored without serving a blank matrix', () => {
+      canvasEnv = installCanvasMocks({ webgl2Mode: 'full', canvas2dMode: 'full' });
+
+      const engine = createAuroraRippleEngine(
+        document,
+        makeResolvedAuroraCfg({
+          frameRate: 'native',
+          motionSpeed: 0,
+          matrixOpacity: 0.5,
+        }),
+        makeSeededRandom(707)
+      );
+      expect(engine.backend).toBe('webgl2');
+      engine.resize(1280, 720, 1);
+
+      const diagBefore = engine.getDiagnostics();
+      const uBeforeLoss = diagBefore.cellUploadCount;
+      const preLossCellUploads = canvasEnv.stats.cellTexUploads.filter(
+        (u) => u.width === diagBefore.gridCols && u.height === diagBefore.gridRows
+      );
+      const cBeforeLoss = preLossCellUploads.length;
+      const preLossHash = preLossCellUploads.at(-1)?.hash;
+      expect(uBeforeLoss).toBeGreaterThanOrEqual(1);
+      expect(cBeforeLoss).toBeGreaterThanOrEqual(1);
+      expect(preLossCellUploads.at(-1)!.nonZeroBytes).toBeGreaterThan(0);
+
+      // Lose and restore WebGL2 context (at motionSpeed: 0 or between 2 Hz ticks, tick/driftCols do not change)
+      canvasEnv.setContextLost(true);
+      engine.canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+      canvasEnv.setContextLost(false);
+      engine.canvas.dispatchEvent(new Event('webglcontextrestored'));
+      raf!.flushNext(1000 / 180);
+
+      // Restored WebGL2 context allocates a brand-new cellTexture; cellData MUST be re-uploaded to GPU
+      // with matching non-empty gridCols x gridRows data AND tracked in cellUploadCount!
+      const postRestoreCellUploads = canvasEnv.stats.cellTexUploads.filter(
+        (u) => u.width === diagBefore.gridCols && u.height === diagBefore.gridRows
+      );
+      expect(postRestoreCellUploads.length).toBeGreaterThan(cBeforeLoss);
+      expect(postRestoreCellUploads.at(-1)!.hash).toBe(preLossHash);
+      expect(engine.getDiagnostics().cellUploadCount).toBeGreaterThan(uBeforeLoss);
+
+      // Subsequent steady frames return to skipping uploads
+      const uAfterRestore = engine.getDiagnostics().cellUploadCount;
+      const tAfterRestore = canvasEnv.stats.texSubImage2DCalls;
+      raf!.advanceFrames(20, 1000 / 180);
+      expect(engine.getDiagnostics().cellUploadCount).toBe(uAfterRestore);
+      expect(canvasEnv.stats.texSubImage2DCalls).toBe(tAfterRestore);
+
+      engine.dispose();
+    });
+
+    it('applies matrixOpacity and refreshTheme updates made during webglcontextlost immediately upon webglcontextrestored', () => {
+      canvasEnv = installCanvasMocks({ webgl2Mode: 'full', canvas2dMode: 'full' });
+
+      const engine = createAuroraRippleEngine(
+        document,
+        makeResolvedAuroraCfg({
+          frameRate: 'native',
+          motionSpeed: 0,
+          matrixOpacity: 0.35,
+        }),
+        makeSeededRandom(808)
+      );
+      engine.resize(1280, 720, 1);
+
+      const diagBefore = engine.getDiagnostics();
+      const preLossSum = canvasEnv.stats.cellTexUploads
+        .filter((u) => u.width === diagBefore.gridCols && u.height === diagBefore.gridRows)
+        .at(-1)!.byteSum;
+
+      // Lose context, then change matrixOpacity while context is lost
+      canvasEnv.setContextLost(true);
+      engine.canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+      engine.updateConfig(
+        makeResolvedAuroraCfg({
+          frameRate: 'native',
+          motionSpeed: 0,
+          matrixOpacity: 0.95,
+        })
+      );
+
+      // Restore context -> must upload UPDATED (0.95) cellData, never stale 0.35 bytes!
+      canvasEnv.setContextLost(false);
+      engine.canvas.dispatchEvent(new Event('webglcontextrestored'));
+      raf!.flushNext(1000 / 180);
+
+      const postRestoreSum = canvasEnv.stats.cellTexUploads
+        .filter((u) => u.width === diagBefore.gridCols && u.height === diagBefore.gridRows)
+        .at(-1)!.byteSum;
+      expect(postRestoreSum).toBeGreaterThan(preLossSum);
+
+      engine.dispose();
+    });
+
+    it('keeps motionSpeed === 0 awake until click glow finishes decaying and flushes a clean zero-glow cellData frame before stopping at 0 FPS', () => {
+      canvasEnv = installCanvasMocks({ webgl2Mode: 'full', canvas2dMode: 'full' });
+
+      const engine = createAuroraRippleEngine(
+        document,
+        makeResolvedAuroraCfg({
+          frameRate: 'native',
+          motionSpeed: 0,
+          matrixOpacity: 0.45,
+          clickRipple: true,
+          interactiveHover: false,
+        }),
+        makeSeededRandom(909)
+      );
+      engine.resize(1280, 720, 1);
+      const diag0 = engine.getDiagnostics();
+      expect(diag0.running).toBe(false);
+      expect(raf!.pendingCount()).toBe(0);
+
+      const getGridUploads = () =>
+        canvasEnv!.stats.cellTexUploads.filter(
+          (u) => u.width === diag0.gridCols && u.height === diag0.gridRows
+        );
+      const baselineHash = getGridUploads().at(-1)!.hash;
+
+      // Trigger click -> wakes loop and modifies cellData
+      engine.triggerClick(640, 360);
+      expect(engine.getDiagnostics().running).toBe(true);
+      raf!.advanceFrames(10, 16.67);
+      expect(getGridUploads().at(-1)!.hash).not.toBe(baselineHash);
+
+      // Advance until engine self-stops back to 0 FPS
+      let stopped = false;
+      for (let i = 0; i < 800; i += 1) {
+        if (raf!.pendingCount() === 0) {
+          stopped = true;
+          break;
+        }
+        raf!.flushNext(16.67);
+      }
+      expect(stopped).toBe(true);
+      expect(engine.getDiagnostics().running).toBe(false);
+      expect(engine.getDiagnostics().waveActive).toBe(false);
+      expect(engine.getDiagnostics().activeImpulses).toBe(0);
+
+      // Final uploaded cellData before sleeping at 0 FPS MUST match clean pre-click baseline (no frozen glow!)
+      expect(getGridUploads().at(-1)!.hash).toBe(baselineHash);
+
+      engine.dispose();
+    });
+
+    it('preserves pending matrixOpacity & refreshTheme dirty flags across PerfGovernor suspension and does not wake suspended or reduced/off engines on frameRate changes', () => {
+      canvasEnv = installCanvasMocks({ webgl2Mode: 'full', canvas2dMode: 'full' });
+
+      const engine = createAuroraRippleEngine(
+        document,
+        makeResolvedAuroraCfg({
+          frameRate: '60',
+          motionSpeed: 0.01,
+          matrixOpacity: 0.3,
+        }),
+        makeSeededRandom(1010)
+      );
+      engine.resize(1280, 720, 1);
+      const diag0 = engine.getDiagnostics();
+      const getGridUploads = () =>
+        canvasEnv!.stats.cellTexUploads.filter(
+          (u) => u.width === diag0.gridCols && u.height === diag0.gridRows
+        );
+      const sumBefore = getGridUploads().at(-1)!.byteSum;
+
+      // Suspend (simulating blurred/streaming/scrolling)
+      engine.setSuspended(true);
+      expect(raf!.pendingCount()).toBe(0);
+      const uBeforeUpdates = engine.getDiagnostics().cellUploadCount;
+
+      // Update matrixOpacity, theme, and frameRate while suspended -> must NOT wake rAF
+      engine.updateConfig(
+        makeResolvedAuroraCfg({
+          frameRate: 'native',
+          motionSpeed: 0.01,
+          matrixOpacity: 0.92,
+        })
+      );
+      document.documentElement.setAttribute('data-apogee-scheme', 'light');
+      engine.refreshTheme();
+      expect(raf!.pendingCount()).toBe(0);
+
+      // Resume -> pending matrixOpacity/theme changes MUST be uploaded (either synchronously or on first resumed frame)
+      engine.setSuspended(false);
+      expect(raf!.pendingCount()).toBeGreaterThan(0);
+      raf!.flushNext(1000 / 180);
+      expect(engine.getDiagnostics().cellUploadCount).toBeGreaterThan(uBeforeUpdates);
+      expect(getGridUploads().at(-1)!.byteSum).toBeGreaterThan(sumBefore);
+
+      // Subsequent steady frames after resume return to skipping uploads
+      const uAfterResume = engine.getDiagnostics().cellUploadCount;
+      const tAfterResume = canvasEnv.stats.texSubImage2DCalls;
+      raf!.advanceFrames(20, 1000 / 180);
+      expect(engine.getDiagnostics().cellUploadCount).toBe(uAfterResume);
+      expect(canvasEnv.stats.texSubImage2DCalls).toBe(tAfterResume);
+
+      // Switching frameRate under motionTier: 'reduced' or 'off' must never start an rAF loop
+      for (const tier of ['reduced', 'off'] as const) {
+        engine.updateConfig(
+          makeResolvedAuroraCfg({
+            frameRate: '30',
+            motionTier: tier,
+            motionSpeed: 1.5,
+          })
+        );
+        expect(raf!.pendingCount()).toBe(0);
+        engine.updateConfig(
+          makeResolvedAuroraCfg({
+            frameRate: 'native',
+            motionTier: tier,
+            motionSpeed: 1.5,
+          })
+        );
+        expect(raf!.pendingCount()).toBe(0);
+      }
+
+      engine.dispose();
     });
   });
 });

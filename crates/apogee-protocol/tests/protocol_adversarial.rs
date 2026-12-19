@@ -1,9 +1,9 @@
 use apogee_protocol::{
-    ActivityState, AdaptivePalette, ApogeeConfig, ApogeeConfigPatch, AuroraPalettePreset,
-    AuroraRippleConfig, CURRENT_SCHEMA_VERSION, ClientMessage, I18nConfig, LightGradientPreset,
-    MascotConfig, MotionTier, PaletteId, PaletteTokenSet, ServerMessage, SoftGlassConfig,
-    StageSource, TelemetryConfig, ThemeConfig, TypographyConfig, WallpaperConfig, WallpaperSource,
-    WallpaperStatus, WorkbenchConfig, migrate_config_json,
+    ActivityState, AdaptivePalette, ApogeeConfig, ApogeeConfigPatch, AuroraFrameRate,
+    AuroraPalettePreset, AuroraRippleConfig, CURRENT_SCHEMA_VERSION, ClientMessage, I18nConfig,
+    LightGradientPreset, MascotConfig, MotionTier, PaletteId, PaletteTokenSet, ServerMessage,
+    SoftGlassConfig, StageSource, TelemetryConfig, ThemeConfig, TypographyConfig, WallpaperConfig,
+    WallpaperSource, WallpaperStatus, WorkbenchConfig, migrate_config_json,
 };
 
 fn sample_token_set(seed: &str) -> PaletteTokenSet {
@@ -1080,6 +1080,7 @@ fn aurora_ripple_presets_config_defaults_and_camel_case_serde_roundtrip() {
             "auroraIntensity",
             "clickRipple",
             "dotWaveIntensity",
+            "frameRate",
             "interactiveHover",
             "matrixOpacity",
             "motionSpeed",
@@ -1124,6 +1125,7 @@ fn aurora_ripple_sanitize_and_apply_patch_clamp_nan_infinity_and_out_of_bounds_f
                 motion_speed: f32::NAN,
                 click_ripple: false,
                 interactive_hover: false,
+                ..AuroraRippleConfig::default()
             },
             ..WallpaperConfig::default()
         }),
@@ -1151,6 +1153,7 @@ fn aurora_ripple_sanitize_and_apply_patch_clamp_nan_infinity_and_out_of_bounds_f
                 motion_speed: f32::INFINITY,
                 click_ripple: true,
                 interactive_hover: true,
+                ..AuroraRippleConfig::default()
             },
             ..WallpaperConfig::default()
         }),
@@ -1175,6 +1178,7 @@ fn aurora_ripple_sanitize_and_apply_patch_clamp_nan_infinity_and_out_of_bounds_f
                 motion_speed: f32::NEG_INFINITY,
                 click_ripple: true,
                 interactive_hover: false,
+                ..AuroraRippleConfig::default()
             },
             ..WallpaperConfig::default()
         }),
@@ -1196,6 +1200,7 @@ fn aurora_ripple_sanitize_and_apply_patch_clamp_nan_infinity_and_out_of_bounds_f
         motion_speed: -999.0,
         click_ripple: true,
         interactive_hover: true,
+        ..AuroraRippleConfig::default()
     };
     cfg_bounds.sanitize();
     assert_config_invariants(&cfg_bounds);
@@ -1413,6 +1418,365 @@ fn migrate_legacy_procedural_sources_and_recover_malformed_nested_aurora_ripple(
                     path.display()
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn aurora_frame_rate_serde_defaults_legacy_omission_and_patch_roundtrip() {
+    // 1. Default and exact kebab/string serde roundtrips for all 3 AuroraFrameRate variants
+    assert_eq!(AuroraFrameRate::default(), AuroraFrameRate::Native);
+    assert_eq!(
+        AuroraRippleConfig::default().frame_rate,
+        AuroraFrameRate::Native
+    );
+
+    for (variant, expected_json) in [
+        (AuroraFrameRate::Native, "\"native\""),
+        (AuroraFrameRate::Fps60, "\"60\""),
+        (AuroraFrameRate::Fps30, "\"30\""),
+    ] {
+        let serialized = serde_json::to_string(&variant).expect("serialize AuroraFrameRate");
+        assert_eq!(serialized, expected_json);
+        let decoded: AuroraFrameRate =
+            serde_json::from_str(&serialized).expect("deserialize AuroraFrameRate");
+        assert_eq!(decoded, variant);
+
+        // Inside AuroraRippleConfig -> exact camelCase "frameRate"
+        let ar = AuroraRippleConfig {
+            frame_rate: variant,
+            ..AuroraRippleConfig::default()
+        };
+        let ar_val = serde_json::to_value(&ar).expect("serialize AuroraRippleConfig");
+        assert_eq!(
+            ar_val.get("frameRate"),
+            Some(&serde_json::from_str::<serde_json::Value>(expected_json).unwrap())
+        );
+        assert!(ar_val.get("frame_rate").is_none());
+        let ar_decoded: AuroraRippleConfig =
+            serde_json::from_value(ar_val).expect("deserialize AuroraRippleConfig");
+        assert_eq!(ar_decoded.frame_rate, variant);
+    }
+
+    // 2. Direct deserialization of AuroraFrameRate rejects all invalid strings, numbers, bools, null
+    for bad_raw in [
+        "\"120\"",
+        "\"144\"",
+        "\"180\"",
+        "\"240\"",
+        "\"0\"",
+        "\"-30\"",
+        "\"\"",
+        "\" \"",
+        "\"Native\"",
+        "\"NATIVE\"",
+        "\"60fps\"",
+        "\"fps60\"",
+        "\"Fps60\"",
+        "\"30 \"",
+        "\" native\"",
+        "\"native\\n\"",
+        "60",
+        "30",
+        "120",
+        "0",
+        "null",
+        "true",
+        "false",
+        "{}",
+        "[]",
+    ] {
+        assert!(
+            serde_json::from_str::<AuroraFrameRate>(bad_raw).is_err(),
+            "AuroraFrameRate must reject invalid JSON input {bad_raw}"
+        );
+    }
+
+    // 3. Partial AuroraRippleConfig omitting frameRate defaults to Native while preserving other fields
+    let partial: AuroraRippleConfig = serde_json::from_str(
+        r#"{
+            "palette": "amber",
+            "auroraIntensity": 1.35,
+            "dotWaveIntensity": 0.6,
+            "matrixOpacity": 0.55,
+            "motionSpeed": 1.25,
+            "clickRipple": false,
+            "interactiveHover": false
+        }"#,
+    )
+    .expect("deserialize AuroraRippleConfig omitting frameRate");
+    assert_eq!(partial.frame_rate, AuroraFrameRate::Native);
+    assert_eq!(partial.palette, AuroraPalettePreset::Amber);
+    assert!((partial.aurora_intensity - 1.35).abs() < 1e-6);
+    assert!((partial.dot_wave_intensity - 0.6).abs() < 1e-6);
+    assert!((partial.matrix_opacity - 0.55).abs() < 1e-6);
+    assert!((partial.motion_speed - 1.25).abs() < 1e-6);
+    assert!(!partial.click_ripple);
+    assert!(!partial.interactive_hover);
+
+    // 4. Existing config.json files (v1/v2/v3/unversioned) omitting frameRate default to "native"
+    //    while preserving all custom auroraRipple and wallpaper sibling fields
+    for version in [None, Some(1u32), Some(2u32), Some(3u32)] {
+        let mut root = serde_json::json!({
+            "wallpaper": {
+                "enabled": true,
+                "source": { "kind": "aurora-ripple" },
+                "opacity": 0.84,
+                "maxFps": 45,
+                "pauseOnBlur": false,
+                "pauseOnStreaming": true,
+                "auroraRipple": {
+                    "palette": "nebula",
+                    "auroraIntensity": 1.2,
+                    "dotWaveIntensity": 0.7,
+                    "matrixOpacity": 0.48,
+                    "motionSpeed": 1.4,
+                    "clickRipple": false,
+                    "interactiveHover": true
+                }
+            }
+        });
+        if let Some(v) = version {
+            root["schemaVersion"] = serde_json::json!(v);
+        }
+        let cfg = migrate_config_json(&serde_json::to_string(&root).unwrap());
+        assert_config_invariants(&cfg);
+        assert_eq!(cfg.wallpaper.aurora_ripple.frame_rate, AuroraFrameRate::Native);
+        assert_eq!(cfg.wallpaper.aurora_ripple.palette, AuroraPalettePreset::Nebula);
+        assert!((cfg.wallpaper.aurora_ripple.aurora_intensity - 1.2).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.dot_wave_intensity - 0.7).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.matrix_opacity - 0.48).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.motion_speed - 1.4).abs() < 1e-6);
+        assert!(!cfg.wallpaper.aurora_ripple.click_ripple);
+        assert!(cfg.wallpaper.aurora_ripple.interactive_hover);
+        assert!(cfg.wallpaper.enabled);
+        assert_eq!(cfg.wallpaper.source, WallpaperSource::AuroraRipple);
+        assert!((cfg.wallpaper.opacity - 0.84).abs() < 1e-6);
+        assert_eq!(cfg.wallpaper.max_fps, 45);
+        assert!(!cfg.wallpaper.pause_on_blur);
+        assert!(cfg.wallpaper.pause_on_streaming);
+    }
+
+    // 5. Valid frameRate values migrate intact AND roundtrip through ClientMessage::PatchConfig
+    for (raw_rate, expected_rate) in [
+        ("native", AuroraFrameRate::Native),
+        ("60", AuroraFrameRate::Fps60),
+        ("30", AuroraFrameRate::Fps30),
+    ] {
+        let migrated = migrate_config_json(
+            &serde_json::json!({
+                "schemaVersion": 3,
+                "wallpaper": {
+                    "enabled": true,
+                    "source": { "kind": "aurora-ripple" },
+                    "maxFps": 24,
+                    "auroraRipple": {
+                        "palette": "cobalt",
+                        "frameRate": raw_rate
+                    }
+                }
+            })
+            .to_string(),
+        );
+        assert_config_invariants(&migrated);
+        assert_eq!(migrated.wallpaper.aurora_ripple.frame_rate, expected_rate);
+        assert_eq!(migrated.wallpaper.aurora_ripple.palette, AuroraPalettePreset::Cobalt);
+        assert_eq!(migrated.wallpaper.max_fps, 24);
+
+        let wire = serde_json::json!({
+            "type": "patch_config",
+            "patch": {
+                "wallpaper": {
+                    "enabled": true,
+                    "source": { "kind": "aurora-ripple" },
+                    "auroraRipple": {
+                        "palette": "aurora",
+                        "frameRate": raw_rate
+                    }
+                }
+            }
+        });
+        let decoded: ClientMessage =
+            serde_json::from_value(wire).expect("deserialize PatchConfig with frameRate");
+        let mut cfg = ApogeeConfig::default();
+        match decoded {
+            ClientMessage::PatchConfig { patch } => cfg.apply_patch(patch),
+            other => panic!("expected PatchConfig, got {other:?}"),
+        }
+        assert_config_invariants(&cfg);
+        assert_eq!(cfg.wallpaper.aurora_ripple.frame_rate, expected_rate);
+        assert_eq!(cfg.wallpaper.aurora_ripple.palette, AuroraPalettePreset::Aurora);
+    }
+
+    // 6. Generated TypeScript bindings export AuroraFrameRate and AuroraRippleConfig.frameRate
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let gen_dir = manifest_dir.join("../../packages/generated-types/src");
+    assert!(gen_dir.is_dir(), "generated-types/src must exist");
+    let fr_ts = std::fs::read_to_string(gen_dir.join("AuroraFrameRate.ts"))
+        .expect("read AuroraFrameRate.ts");
+    for token in ["\"native\"", "\"60\"", "\"30\""] {
+        assert!(
+            fr_ts.contains(token),
+            "AuroraFrameRate.ts missing expected literal {token}"
+        );
+    }
+    let ar_ts = std::fs::read_to_string(gen_dir.join("AuroraRippleConfig.ts"))
+        .expect("read AuroraRippleConfig.ts");
+    assert!(
+        ar_ts.contains("frameRate: AuroraFrameRate"),
+        "AuroraRippleConfig.ts must declare frameRate: AuroraFrameRate"
+    );
+}
+
+#[test]
+fn migrate_malformed_aurora_frame_rate_recovers_aurora_defaults_while_preserving_wallpaper_siblings()
+{
+    let malformed_frame_rates = [
+        serde_json::json!("120"),
+        serde_json::json!("144"),
+        serde_json::json!("180"),
+        serde_json::json!("240"),
+        serde_json::json!("0"),
+        serde_json::json!("-30"),
+        serde_json::json!(""),
+        serde_json::json!("   "),
+        serde_json::json!("Native"),
+        serde_json::json!("NATIVE"),
+        serde_json::json!("60fps"),
+        serde_json::json!("30 FPS"),
+        serde_json::json!("Fps60"),
+        serde_json::json!("Fps30"),
+        serde_json::json!("native\n"),
+        serde_json::json!("60 "),
+        serde_json::json!(60),
+        serde_json::json!(30),
+        serde_json::json!(120),
+        serde_json::json!(0),
+        serde_json::json!(-1),
+        serde_json::json!(59.94),
+        serde_json::json!(null),
+        serde_json::json!(true),
+        serde_json::json!(false),
+        serde_json::json!({}),
+        serde_json::json!([]),
+        serde_json::json!({ "fps": 60 }),
+    ];
+
+    let source_cases = [
+        (
+            serde_json::json!({ "kind": "aurora-ripple" }),
+            WallpaperSource::AuroraRipple,
+        ),
+        (
+            serde_json::json!({ "kind": "static-image", "path": "D:/Walls/peak.avif" }),
+            WallpaperSource::StaticImage {
+                path: "D:/Walls/peak.avif".to_string(),
+            },
+        ),
+        (
+            serde_json::json!({ "kind": "video-loop", "path": "D:/Clips/loop.mp4" }),
+            WallpaperSource::VideoLoop {
+                path: "D:/Clips/loop.mp4".to_string(),
+            },
+        ),
+        (
+            serde_json::json!({ "kind": "character-sea-ripple", "stray": true }),
+            WallpaperSource::AuroraRipple,
+        ),
+    ];
+
+    for (raw_source, expected_source) in &source_cases {
+        for bad_rate in &malformed_frame_rates {
+            let raw_doc = serde_json::json!({
+                "schemaVersion": 3,
+                "theme": {
+                    "palette": "graphite-warm",
+                    "followHostScheme": false,
+                    "motion": "reduced",
+                    "smoothCaret": false,
+                    "streamingInkFade": false
+                },
+                "softGlass": {
+                    "masterIntensity": 1.85,
+                    "lightPalette": "warm-gold-solid"
+                },
+                "typography": {
+                    "preferVfCjk": false,
+                    "useLocalFonts": true,
+                    "monoFamily": "Cascadia Code"
+                },
+                "wallpaper": {
+                    "enabled": true,
+                    "source": raw_source,
+                    "opacity": 0.73,
+                    "maxFps": 48,
+                    "pauseOnBlur": false,
+                    "pauseOnStreaming": false,
+                    "auroraRipple": {
+                        "palette": "nebula",
+                        "frameRate": bad_rate,
+                        "auroraIntensity": 1.4,
+                        "dotWaveIntensity": 0.5,
+                        "matrixOpacity": 0.75,
+                        "motionSpeed": 1.5,
+                        "clickRipple": false,
+                        "interactiveHover": false
+                    }
+                },
+                "mascot": { "enabled": true, "variant": "kestrel" },
+                "i18n": { "enabled": true, "locale": "zh-TW" },
+                "telemetry": { "enabled": false },
+                "workbench": { "chatMode": true }
+            });
+
+            let cfg = migrate_config_json(&serde_json::to_string(&raw_doc).unwrap());
+            assert_config_invariants(&cfg);
+
+            // Malformed frameRate recovers AuroraRippleConfig::default() (including Native)
+            assert_eq!(
+                cfg.wallpaper.aurora_ripple,
+                AuroraRippleConfig::default(),
+                "malformed frameRate={bad_rate} must recover AuroraRippleConfig::default()"
+            );
+            assert_eq!(
+                cfg.wallpaper.aurora_ripple.frame_rate,
+                AuroraFrameRate::Native
+            );
+
+            // All valid sibling wallpaper fields MUST survive intact
+            assert!(
+                cfg.wallpaper.enabled,
+                "wallpaper.enabled lost for bad frameRate={bad_rate}"
+            );
+            assert_eq!(
+                &cfg.wallpaper.source, expected_source,
+                "wallpaper.source lost for bad frameRate={bad_rate}"
+            );
+            assert!(
+                (cfg.wallpaper.opacity - 0.73).abs() < 1e-6,
+                "wallpaper.opacity lost for bad frameRate={bad_rate}"
+            );
+            assert_eq!(
+                cfg.wallpaper.max_fps, 48,
+                "wallpaper.max_fps lost for bad frameRate={bad_rate}"
+            );
+            assert!(!cfg.wallpaper.pause_on_blur);
+            assert!(!cfg.wallpaper.pause_on_streaming);
+
+            // All valid root sibling sections MUST survive intact
+            assert_eq!(cfg.theme.palette, PaletteId::GraphiteWarm);
+            assert!(!cfg.theme.follow_host_scheme);
+            assert_eq!(cfg.theme.motion, MotionTier::Reduced);
+            assert!((cfg.soft_glass.master_intensity - 1.85).abs() < 1e-6);
+            assert_eq!(
+                cfg.soft_glass.light_palette,
+                LightGradientPreset::WarmGoldSolid
+            );
+            assert_eq!(cfg.typography.mono_family, "Cascadia Code");
+            assert!(cfg.mascot.enabled);
+            assert_eq!(cfg.i18n.locale, "zh-TW");
+            assert!(!cfg.telemetry.enabled);
+            assert!(cfg.workbench.chat_mode);
         }
     }
 }

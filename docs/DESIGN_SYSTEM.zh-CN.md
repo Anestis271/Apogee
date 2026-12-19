@@ -87,7 +87,7 @@
    - *底部地平线体积极光*：线性光多瓣地平线辉光 + 流动焦散光带，配备 3 通道 TPDF 抖动消除深色 8-bit 色彩断层、深浅色自适应映射与 6 档配色预设（`Follow Theme`、`Cobalt`、`Aurora`、`Nebula`、`Amber`、`Mono`）。
    - *3D 透视粒子点阵波浪海*：`128×56` 透视点阵波浪在底部地平线柔和起伏，带远景雾化、两侧羽化衰减、4 槽同步点击涟漪扩散环与可选阻尼指针微澜。
    - *字符矩阵与 2D 阻尼波动方程*：高分 HiDPI 等宽字母数字矩阵（`0-9a-zA-Z`，`7×15 px` 网格），叠加漂移分形云层掩膜与底部极光耦合照亮；在控制台抽屉外点击窗口任意位置即可触发物理 2D 阻尼水波（$\partial^2 h/\partial t^2 = c^2 \nabla^2 h - \gamma \partial h/\partial t$），衰减落地后自动归零 `0 CPU`。
-   - *克制参数面板（`WallpaperConfig.auroraRipple`）*：`palette`、`auroraIntensity`（`0–150%`）、`dotWaveIntensity`（`0–150%`）、`matrixOpacity`（`0–100%`）、`motionSpeed`（`0–200%`）、`clickRipple`、`interactiveHover`，以及通用 `wallpaper.opacity`。
+   - *克制参数面板（`WallpaperConfig.auroraRipple`）*：`palette`、`frameRate`（默认 `Native` 原生最高刷新率 / `60 FPS` / `30 FPS`，聚焦静止不降频，无变化帧零 CPU 跳过 `cellData` 上传）、`auroraIntensity`（`0–150%`）、`dotWaveIntensity`（`0–150%`）、`matrixOpacity`（`0–100%`）、`motionSpeed`（`0–200%`）、`clickRipple`、`interactiveHover`，以及通用 `wallpaper.opacity`。
 3. **Static Image（静态壁纸）**：通过恒定内存流式 `/media/file` 展示本地图片。
 4. **Video Loop（本地视频循环）**：基于 HTTP `206 Range` 硬件解码播放本地 MP4/WebM/AV1。
 5. **Wallpaper Engine（视频直通 / 场景捕获烘焙 / 实时捕获）`[规划于 M2]`**：扫描 Steam 创意工坊（`431960`）；WE Video 壁纸直接流式播放或无损封装；WE Scene（`.pkg`）经由系统捕获（`windows-rs` WGC / `linux-wallpaperengine`）录帧，再调用用户 `PATH` 中的 `ffmpeg` 或 OS 原生硬件编码器烘焙交叉淡化循环（严禁打包 GPL `ffmpeg`）。macOS 无原生 WE 支持（使用本地静态/视频/程序化 Stage）。

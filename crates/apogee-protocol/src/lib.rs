@@ -214,12 +214,32 @@ pub enum AuroraPalettePreset {
     Monochrome,
 }
 
+/// Target presentation frame rate for the unified `AuroraRipple` Plane-0 stage.
+/// Controls only the background stage's own refresh cadence (and steady-state
+/// Soft Glass backdrop resampling driven by background motion); scrolling, UI
+/// animations, and Plane-3 cursor point-light always run at native display rate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+pub enum AuroraFrameRate {
+    /// Uncapped 1:1 native display refresh rate (`requestAnimationFrame` every vsync).
+    #[default]
+    #[serde(rename = "native")]
+    Native,
+    /// Capped at 60 FPS (smooth 3D dot wave with lower Soft Glass backdrop resampling cost).
+    #[serde(rename = "60")]
+    Fps60,
+    /// Capped at 30 FPS (lowest GPU power while keeping ambient aurora motion active).
+    #[serde(rename = "30")]
+    Fps30,
+}
+
 /// Tuning parameters for the unified `AuroraRipple` Plane-0 procedural stage.
 /// Stored on `WallpaperConfig` so switching temporarily to media stages preserves settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AuroraRippleConfig {
     pub palette: AuroraPalettePreset,
+    /// Target presentation cadence (`"native"` | `"60"` | `"30"`, default `"native"`).
+    pub frame_rate: AuroraFrameRate,
     /// Volumetric bottom-horizon aurora glow intensity (`0.0..=1.5`, default `1.0`).
     pub aurora_intensity: f32,
     /// 3D perspective dotted particle ocean intensity (`0.0..=1.5`, default `0.9`).
@@ -238,6 +258,7 @@ impl Default for AuroraRippleConfig {
     fn default() -> Self {
         Self {
             palette: AuroraPalettePreset::FollowTheme,
+            frame_rate: AuroraFrameRate::Native,
             aurora_intensity: 1.0,
             dot_wave_intensity: 0.9,
             matrix_opacity: 0.38,
@@ -937,6 +958,7 @@ mod tests {
         ThemeConfig::export_all_to(&out_dir).expect("export ThemeConfig");
         WallpaperSource::export_all_to(&out_dir).expect("export WallpaperSource");
         AuroraPalettePreset::export_all_to(&out_dir).expect("export AuroraPalettePreset");
+        AuroraFrameRate::export_all_to(&out_dir).expect("export AuroraFrameRate");
         AuroraRippleConfig::export_all_to(&out_dir).expect("export AuroraRippleConfig");
         WallpaperConfig::export_all_to(&out_dir).expect("export WallpaperConfig");
         MascotConfig::export_all_to(&out_dir).expect("export MascotConfig");

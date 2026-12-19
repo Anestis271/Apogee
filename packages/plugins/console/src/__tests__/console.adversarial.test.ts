@@ -53,6 +53,7 @@ function makeDefaultConfig(): ApogeeConfig {
       pauseOnStreaming: true,
       auroraRipple: {
         palette: 'follow-theme',
+        frameRate: 'native',
         auroraIntensity: 1.0,
         dotWaveIntensity: 0.9,
         matrixOpacity: 0.38,
@@ -1694,6 +1695,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     const customizedAurora = { ...h.ctx.getConfig().wallpaper.auroraRipple };
     expect(customizedAurora).toEqual({
       palette: 'nebula',
+      frameRate: 'native',
       auroraIntensity: 1.35,
       dotWaveIntensity: 0.45,
       matrixOpacity: 0.72,
@@ -1837,5 +1839,248 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     } finally {
       releaseSharedSoftGlassEngine(document);
     }
+  });
+
+  it('renders Frame Rate segmented control inside contextual Aurora Ripple section, dispatches exact frameRate patchConfig payloads preserving all sibling fields, syncs external updates, and preserves frameRate across stage source switches', () => {
+    const initial = makeDefaultConfig();
+    initial.wallpaper = {
+      enabled: true,
+      source: { kind: 'aurora-ripple' },
+      opacity: 0.85,
+      maxFps: 45,
+      pauseOnBlur: false,
+      pauseOnStreaming: false,
+      auroraRipple: {
+        palette: 'cobalt',
+        frameRate: 'native',
+        auroraIntensity: 1.25,
+        dotWaveIntensity: 0.6,
+        matrixOpacity: 0.52,
+        motionSpeed: 1.3,
+        clickRipple: false,
+        interactiveHover: false,
+      },
+    };
+    const h = createHarness(initial);
+    harnesses.push(h);
+    const ac = new AbortController();
+    controllers.push(ac);
+
+    const applyLatestPatchToHarness = () => {
+      const lastCall = h.patchConfig.mock.calls.at(-1);
+      expect(lastCall).toBeDefined();
+      const patch = lastCall![0] as Partial<ApogeeConfig>;
+      const nextCfg: ApogeeConfig = {
+        ...h.ctx.getConfig(),
+        ...(patch.wallpaper ? { wallpaper: patch.wallpaper } : {}),
+        ...(patch.softGlass ? { softGlass: patch.softGlass } : {}),
+        ...(patch.theme ? { theme: patch.theme } : {}),
+      };
+      h.setConfig(nextCfg);
+      h.emitStateChange();
+      return patch;
+    };
+
+    consolePlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    // Open Console and switch to Stage tab
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+    );
+    raf!.flushAll();
+    const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+    const stageTab = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (t) => t.textContent === 'Stage'
+    )!;
+    stageTab.click();
+
+    const findSectionByTitle = (title: string) =>
+      Array.from(shadow.querySelectorAll<HTMLElement>('section.ap-section')).find(
+        (s) => s.querySelector('.ap-eyebrow')?.textContent?.trim() === title
+      );
+
+    const findFrameRateButtons = () => {
+      const auroraSection = findSectionByTitle('Aurora Ripple');
+      expect(auroraSection, 'Aurora Ripple section must be rendered').toBeDefined();
+      const rowTitle = Array.from(auroraSection!.querySelectorAll<HTMLElement>('.ap-row-title')).find(
+        (el) => el.textContent?.trim() === 'Frame Rate'
+      );
+      expect(rowTitle, 'Frame Rate row must exist inside Aurora Ripple section').toBeDefined();
+      const rowContainer =
+        rowTitle!.closest('.ap-row, .ap-field-row, .ap-range-row') ?? rowTitle!.parentElement!.parentElement!;
+      const segGroup =
+        rowContainer.querySelector<HTMLElement>('.ap-seg[role="group"]') ??
+        auroraSection!.querySelector<HTMLElement>('.ap-seg[role="group"]');
+      expect(segGroup, 'Frame Rate segmented control must be rendered').not.toBeNull();
+      return Array.from(segGroup!.querySelectorAll<HTMLButtonElement>('button.ap-seg-btn'));
+    };
+
+    // 1. Renders exact 3 Frame Rate options in order: Native, 60 FPS, 30 FPS
+    const buttons = findFrameRateButtons();
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(['Native', '60 FPS', '30 FPS']);
+    expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false']);
+
+    // 2. Click '60 FPS' -> dispatches exact patchConfig updating frameRate to '60' while preserving ALL other fields
+    h.patchConfig.mockClear();
+    buttons[1].click();
+    expect(h.patchConfig).toHaveBeenCalledTimes(1);
+    const patch60 = applyLatestPatchToHarness();
+    expect(patch60).toEqual({
+      wallpaper: {
+        enabled: true,
+        source: { kind: 'aurora-ripple' },
+        opacity: 0.85,
+        maxFps: 45,
+        pauseOnBlur: false,
+        pauseOnStreaming: false,
+        auroraRipple: {
+          palette: 'cobalt',
+          frameRate: '60',
+          auroraIntensity: 1.25,
+          dotWaveIntensity: 0.6,
+          matrixOpacity: 0.52,
+          motionSpeed: 1.3,
+          clickRipple: false,
+          interactiveHover: false,
+        },
+      },
+    });
+    expect(findFrameRateButtons().map((b) => b.getAttribute('aria-pressed'))).toEqual([
+      'false',
+      'true',
+      'false',
+    ]);
+
+    // 3. Click '30 FPS' -> dispatches exact patchConfig updating frameRate to '30' while preserving ALL other fields
+    h.patchConfig.mockClear();
+    findFrameRateButtons()[2].click();
+    expect(h.patchConfig).toHaveBeenCalledTimes(1);
+    const patch30 = applyLatestPatchToHarness();
+    expect(patch30.wallpaper?.auroraRipple).toEqual({
+      palette: 'cobalt',
+      frameRate: '30',
+      auroraIntensity: 1.25,
+      dotWaveIntensity: 0.6,
+      matrixOpacity: 0.52,
+      motionSpeed: 1.3,
+      clickRipple: false,
+      interactiveHover: false,
+    });
+    expect(patch30.wallpaper?.opacity).toBe(0.85);
+    expect(patch30.wallpaper?.maxFps).toBe(45);
+    expect(patch30.wallpaper?.pauseOnBlur).toBe(false);
+    expect(patch30.wallpaper?.pauseOnStreaming).toBe(false);
+    expect(findFrameRateButtons().map((b) => b.getAttribute('aria-pressed'))).toEqual([
+      'false',
+      'false',
+      'true',
+    ]);
+
+    // 4. Editing other Aurora Ripple / Stage controls while frameRate === '30' must NOT clobber frameRate
+    const auroraSection = findSectionByTitle('Aurora Ripple')!;
+    const paletteChips = Array.from(
+      auroraSection.querySelectorAll<HTMLButtonElement>('[aria-label="Aurora Palette"] button.ap-light-chip')
+    );
+    paletteChips[2].click(); // 'Aurora'
+    expect(applyLatestPatchToHarness().wallpaper?.auroraRipple.frameRate).toBe('30');
+
+    const glowRange = auroraSection.querySelector<HTMLInputElement>('input[type="range"]')!;
+    glowRange.value = '1.4';
+    glowRange.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    expect(applyLatestPatchToHarness().wallpaper?.auroraRipple.frameRate).toBe('30');
+
+    const firstToggle = auroraSection.querySelector<HTMLButtonElement>('button[role="switch"]')!;
+    firstToggle.click();
+    expect(applyLatestPatchToHarness().wallpaper?.auroraRipple.frameRate).toBe('30');
+
+    const expectedPreservedAurora = { ...h.ctx.getConfig().wallpaper.auroraRipple };
+    expect(expectedPreservedAurora.frameRate).toBe('30');
+    expect(expectedPreservedAurora.palette).toBe('aurora');
+    expect(expectedPreservedAurora.auroraIntensity).toBeCloseTo(1.4, 4);
+    expect(expectedPreservedAurora.clickRipple).toBe(true);
+
+    // 5. Switch stage sources: Aurora Ripple -> Static Image -> None (Solid) -> Video Loop -> Aurora Ripple
+    //    frameRate MUST stay '30' in every patchConfig payload and re-render as selected on return!
+    const sourceChips = Array.from(
+      shadow.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Stage Source"] button.ap-source-chip')
+    );
+    expect(sourceChips.map((b) => b.textContent?.trim())).toEqual([
+      'None (Solid)',
+      'Aurora Ripple',
+      'Static Image',
+      'Video Loop',
+    ]);
+
+    // -> Static Image
+    sourceChips[2].click();
+    const staticPatch = applyLatestPatchToHarness();
+    expect(staticPatch.wallpaper?.source).toEqual({ kind: 'static-image', path: '' });
+    expect(staticPatch.wallpaper?.auroraRipple).toEqual(expectedPreservedAurora);
+    expect(findSectionByTitle('Aurora Ripple')).toBeUndefined();
+
+    // -> None (Solid)
+    sourceChips[0].click();
+    const nonePatch = applyLatestPatchToHarness();
+    expect(nonePatch.wallpaper?.source).toEqual({ kind: 'none' });
+    expect(nonePatch.wallpaper?.auroraRipple).toEqual(expectedPreservedAurora);
+    expect(findSectionByTitle('Aurora Ripple')).toBeUndefined();
+
+    // -> Video Loop
+    sourceChips[3].click();
+    const videoPatch = applyLatestPatchToHarness();
+    expect(videoPatch.wallpaper?.source).toEqual({ kind: 'video-loop', path: '' });
+    expect(videoPatch.wallpaper?.auroraRipple).toEqual(expectedPreservedAurora);
+    expect(findSectionByTitle('Aurora Ripple')).toBeUndefined();
+
+    // -> Back to Aurora Ripple
+    sourceChips[1].click();
+    const backPatch = applyLatestPatchToHarness();
+    expect(backPatch.wallpaper?.source).toEqual({ kind: 'aurora-ripple' });
+    expect(backPatch.wallpaper?.auroraRipple).toEqual(expectedPreservedAurora);
+    expect(findFrameRateButtons().map((b) => b.getAttribute('aria-pressed'))).toEqual([
+      'false',
+      'false',
+      'true',
+    ]);
+
+    // 6. Click 'Native' -> dispatches exact patchConfig updating frameRate back to 'native' while preserving all edits
+    h.patchConfig.mockClear();
+    findFrameRateButtons()[0].click();
+    expect(h.patchConfig).toHaveBeenCalledTimes(1);
+    const patchNative = applyLatestPatchToHarness();
+    expect(patchNative.wallpaper?.auroraRipple).toEqual({
+      ...expectedPreservedAurora,
+      frameRate: 'native',
+    });
+    expect(findFrameRateButtons().map((b) => b.getAttribute('aria-pressed'))).toEqual([
+      'true',
+      'false',
+      'false',
+    ]);
+
+    // 7. External daemon config updates sync aria-pressed cleanly without emitting spurious patchConfig calls
+    h.patchConfig.mockClear();
+    for (const [rate, expectedPressed] of [
+      ['60', ['false', 'true', 'false']],
+      ['30', ['false', 'false', 'true']],
+      ['native', ['true', 'false', 'false']],
+    ] as const) {
+      h.setConfig({
+        ...h.ctx.getConfig(),
+        wallpaper: {
+          ...h.ctx.getConfig().wallpaper,
+          auroraRipple: {
+            ...h.ctx.getConfig().wallpaper.auroraRipple,
+            frameRate: rate,
+          },
+        },
+      });
+      h.emitStateChange();
+      expect(findFrameRateButtons().map((b) => b.getAttribute('aria-pressed'))).toEqual([
+        ...expectedPressed,
+      ]);
+    }
+    expect(h.patchConfig).not.toHaveBeenCalled();
   });
 });
