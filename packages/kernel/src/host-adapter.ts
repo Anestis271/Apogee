@@ -51,6 +51,7 @@ export interface RegionAFrame {
 export interface RegionBBorderTargets {
   readonly insetShells: HTMLElement[];
   readonly bodies: HTMLElement[];
+  readonly sidePanelDividers: HTMLElement[];
 }
 
 export interface ComposerParts {
@@ -1256,6 +1257,7 @@ export class HostAdapter {
   collectRegionBBorderTargets(): RegionBBorderTargets {
     const insetShells = new Set<HTMLElement>();
     const bodies = new Set<HTMLElement>();
+    const sidePanelDividers = new Set<HTMLElement>();
     try {
       for (const el of this.doc.querySelectorAll<HTMLElement>(`${INSET_SHELL_SEL},${SHEET_SEL}`)) {
         if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) insetShells.add(el);
@@ -1263,12 +1265,62 @@ export class HostAdapter {
       for (const el of this.doc.querySelectorAll<HTMLElement>(REGION_B_BODY_SEL)) {
         if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) bodies.add(el);
       }
+
+      const hasLayout = this.hasActiveLayoutEngine();
+      const hasVisibleMainBodyIn = (scope: ParentNode): boolean => {
+        for (const mainEl of scope.querySelectorAll<HTMLElement>(MAIN_BODY_SEL)) {
+          if (mainEl.getAttribute('data-main-content-body') === 'false') continue;
+          if (mainEl.closest(OWNED) || mainEl.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
+          if (!this.isVisibleInTree(mainEl)) continue;
+          if (hasLayout) {
+            const mr = safeRect(mainEl);
+            if (!mr || mr.width < 8 || mr.height < 8) continue;
+          }
+          return true;
+        }
+        return false;
+      };
+      let docHasVisibleMainBody: boolean | null = null;
+
+      for (const el of this.doc.querySelectorAll<HTMLElement>(SIDE_PANEL_BODY_SEL)) {
+        if (el.getAttribute('data-side-panel-body') === 'false') continue;
+        if (el.closest(OWNED) || el.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
+        if (!this.isVisibleInTree(el)) continue;
+        if (hasLayout) {
+          const sr = safeRect(el);
+          if (!sr || sr.width < 8 || sr.height < 8) continue;
+        }
+        const sheet = el.closest(SHEET_SEL);
+        if (sheet) {
+          const maxAttr = sheet.getAttribute('data-side-panel-maximized');
+          if (sheet.hasAttribute('data-side-panel-maximized') && maxAttr !== 'false') {
+            continue;
+          }
+          if (sheet.hasAttribute('data-side-panel-docked')) {
+            const dockedAttr = sheet.getAttribute('data-side-panel-docked');
+            if (dockedAttr === 'false') {
+              continue;
+            }
+          } else if (!hasVisibleMainBodyIn(sheet)) {
+            continue;
+          }
+        } else {
+          if (docHasVisibleMainBody === null) {
+            docHasVisibleMainBody = hasVisibleMainBodyIn(this.doc);
+          }
+          if (!docHasVisibleMainBody) {
+            continue;
+          }
+        }
+        sidePanelDividers.add(el);
+      }
     } catch {
       // Ignore DOM query errors on detached docs.
     }
     return {
       insetShells: Array.from(insetShells),
       bodies: Array.from(bodies),
+      sidePanelDividers: Array.from(sidePanelDividers),
     };
   }
 

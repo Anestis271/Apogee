@@ -1970,3 +1970,335 @@ describe('PerfGovernor (adversarial)', () => {
     expect(gov.shouldSuspendAmbient()).toBe(true);
   });
 });
+
+describe('HostAdapter.collectRegionBBorderTargets — side-panel divider (adversarial)', () => {
+  function mockRect(
+    node: Element,
+    rect: { top: number; left: number; width: number; height: number }
+  ): void {
+    vi.spyOn(node, 'getBoundingClientRect').mockImplementation(
+      () =>
+        ({
+          top: rect.top,
+          left: rect.left,
+          width: rect.width,
+          height: rect.height,
+          right: rect.left + rect.width,
+          bottom: rect.top + rect.height,
+          x: rect.left,
+          y: rect.top,
+          toJSON: () => rect,
+        }) as DOMRect
+    );
+  }
+
+  beforeEach(() => {
+    document.body.replaceChildren();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    document.body.replaceChildren();
+  });
+
+  it('collects ONLY [data-side-panel-body] in sidePanelDividers when docked alongside Region B peers (never main body, strip, tiling pane, or hoisted rim)', () => {
+    const shell = el('div', { class: 'agy-shell' });
+    const insetShell = el('div', { class: 'agy-inset-shell' });
+    const sheet = el('div', { class: 'agy-sheet', 'data-side-panel-docked': 'true' });
+
+    const mainBody = el('div', { 'data-main-content-body': 'true' });
+    const sidePanelBody = el('div', { 'data-side-panel-body': 'true' });
+    const sidePanelStrip = el('div', { 'data-side-panel-strip': '' });
+    const tilingPane = el('div', { 'data-tiling-pane': '' });
+    const hoistedSlotRim = el('div', { 'data-hoisted-slot-rim': 'side' });
+
+    sheet.append(mainBody, sidePanelBody, sidePanelStrip, tilingPane, hoistedSlotRim);
+    insetShell.appendChild(sheet);
+    shell.appendChild(insetShell);
+    document.body.appendChild(shell);
+
+    const adapter = new HostAdapter(document);
+    const result = adapter.collectRegionBBorderTargets();
+
+    expect(result.insetShells).toContain(insetShell);
+    expect(result.insetShells).toContain(sheet);
+    expect(result.bodies).toEqual(
+      expect.arrayContaining([
+        mainBody,
+        sidePanelBody,
+        sidePanelStrip,
+        tilingPane,
+        hoistedSlotRim,
+      ])
+    );
+    expect(result.sidePanelDividers).toEqual([sidePanelBody]);
+    expect(result.sidePanelDividers).not.toContain(mainBody);
+    expect(result.sidePanelDividers).not.toContain(sidePanelStrip);
+    expect(result.sidePanelDividers).not.toContain(tilingPane);
+    expect(result.sidePanelDividers).not.toContain(hoistedSlotRim);
+
+    // Boolean empty attributes (data-side-panel-docked="" and data-side-panel-body="") are also truthy
+    sheet.setAttribute('data-side-panel-docked', '');
+    sidePanelBody.setAttribute('data-side-panel-body', '');
+    expect(adapter.collectRegionBBorderTargets().sidePanelDividers).toEqual([sidePanelBody]);
+  });
+
+  it('suppresses sidePanelDividers whenever .agy-sheet is maximized ("true", boolean "", or non-"false") even when docked, and allows divider on maximized="false"', () => {
+    const sheet = el('div', {
+      class: 'agy-sheet',
+      'data-side-panel-docked': 'true',
+      'data-side-panel-maximized': 'true',
+    });
+    const mainBody = el('div', { 'data-main-content-body': 'true' });
+    const sidePanelBody = el('div', { 'data-side-panel-body': 'true' });
+    sheet.append(mainBody, sidePanelBody);
+    document.body.appendChild(sheet);
+
+    const adapter = new HostAdapter(document);
+
+    // Maximized="true" + docked="true" -> suppressed, while Region B bodies stay collected
+    const maxedTrue = adapter.collectRegionBBorderTargets();
+    expect(maxedTrue.bodies).toEqual(expect.arrayContaining([mainBody, sidePanelBody]));
+    expect(maxedTrue.sidePanelDividers).toEqual([]);
+
+    // Boolean empty data-side-panel-maximized="" + docked="true" -> suppressed
+    sheet.setAttribute('data-side-panel-maximized', '');
+    expect(adapter.collectRegionBBorderTargets().sidePanelDividers).toEqual([]);
+
+    // Non-"false" truthy value -> suppressed
+    sheet.setAttribute('data-side-panel-maximized', '1');
+    expect(adapter.collectRegionBBorderTargets().sidePanelDividers).toEqual([]);
+
+    // Maximized="true" / "" without data-side-panel-docked (visible mainBody present) -> suppressed
+    sheet.removeAttribute('data-side-panel-docked');
+    sheet.setAttribute('data-side-panel-maximized', 'true');
+    expect(adapter.collectRegionBBorderTargets().sidePanelDividers).toEqual([]);
+    sheet.setAttribute('data-side-panel-maximized', '');
+    expect(adapter.collectRegionBBorderTargets().sidePanelDividers).toEqual([]);
+
+    // Maximized="false" without data-side-panel-docked (sharing with visible mainBody) -> allowed
+    sheet.setAttribute('data-side-panel-maximized', 'false');
+    expect(adapter.collectRegionBBorderTargets().sidePanelDividers).toEqual([sidePanelBody]);
+
+    // Maximized="false" with data-side-panel-docked="true" -> allowed
+    sheet.setAttribute('data-side-panel-docked', 'true');
+    expect(adapter.collectRegionBBorderTargets().sidePanelDividers).toEqual([sidePanelBody]);
+  });
+
+  it('blocks explicitly undocked sheets, isolates sibling .agy-sheet instances, handles sheetless fallback, and rejects "false" string attributes', () => {
+    const adapter = new HostAdapter(document);
+
+    // 1. Explicitly undocked sheet MUST suppress divider even when a visible [data-main-content-body] exists
+    const undockedSheet = el('div', {
+      class: 'agy-sheet',
+      'data-side-panel-docked': 'false',
+    });
+    const undockedMain = el('div', { 'data-main-content-body': 'true' });
+    const undockedSide = el('div', { 'data-side-panel-body': 'true' });
+    undockedSheet.append(undockedMain, undockedSide);
+
+    // 2. Multi-sheet isolation:
+    //    - sheetWithMainOnly has a visible [data-main-content-body]
+    //    - soloSideSheet has NO data-side-panel-docked and NO [data-main-content-body] -> MUST NOT borrow main from sibling sheet!
+    const sheetWithMainOnly = el('div', { class: 'agy-sheet' });
+    sheetWithMainOnly.appendChild(el('div', { 'data-main-content-body': 'true' }));
+
+    const soloSideSheet = el('div', { class: 'agy-sheet' });
+    const soloSide = el('div', { 'data-side-panel-body': 'true' });
+    soloSideSheet.appendChild(soloSide);
+
+    // 3. Sheet with BOTH visible mainBody and sidePanelBody (no explicit docked attr) -> allowed ONLY for its own side panel
+    const pairedSheet = el('div', { class: 'agy-sheet' });
+    pairedSheet.appendChild(el('div', { 'data-main-content-body': 'true' }));
+    const pairedSide = el('div', { 'data-side-panel-body': 'true' });
+    pairedSheet.appendChild(pairedSide);
+
+    // 4. False-string edge cases:
+    //    - [data-side-panel-body="false"] inside docked sheet -> excluded
+    const falseSideSheet = el('div', { class: 'agy-sheet', 'data-side-panel-docked': 'true' });
+    const falseSide = el('div', { 'data-side-panel-body': 'false' });
+    falseSideSheet.appendChild(falseSide);
+
+    //    - [data-main-content-body="false"] in sheet without docked attr -> does NOT count as visible main body
+    const falseMainSheet = el('div', { class: 'agy-sheet' });
+    falseMainSheet.appendChild(el('div', { 'data-main-content-body': 'false' }));
+    const sideWithFalseMain = el('div', { 'data-side-panel-body': 'true' });
+    falseMainSheet.appendChild(sideWithFalseMain);
+
+    document.body.append(
+      undockedSheet,
+      sheetWithMainOnly,
+      soloSideSheet,
+      pairedSheet,
+      falseSideSheet,
+      falseMainSheet
+    );
+
+    const targets = adapter.collectRegionBBorderTargets();
+    expect(targets.sidePanelDividers).toEqual([pairedSide]);
+    expect(targets.sidePanelDividers).not.toContain(undockedSide);
+    expect(targets.sidePanelDividers).not.toContain(soloSide);
+    expect(targets.sidePanelDividers).not.toContain(falseSide);
+    expect(targets.sidePanelDividers).not.toContain(sideWithFalseMain);
+
+    // 5. Sheetless fallback: [data-side-panel-body] outside any .agy-sheet requires a visible [data-main-content-body] in document
+    document.body.replaceChildren();
+    const orphanSide = el('div', { 'data-side-panel-body': 'true' });
+    document.body.appendChild(orphanSide);
+    expect(adapter.collectRegionBBorderTargets().sidePanelDividers).toEqual([]);
+
+    const falseDocMain = el('div', { 'data-main-content-body': 'false' });
+    document.body.appendChild(falseDocMain);
+    expect(adapter.collectRegionBBorderTargets().sidePanelDividers).toEqual([]);
+
+    const visibleDocMain = el('div', { 'data-main-content-body': '' });
+    document.body.appendChild(visibleDocMain);
+    expect(adapter.collectRegionBBorderTargets().sidePanelDividers).toEqual([orphanSide]);
+  });
+
+  it('excludes hidden, collapsed (< 8x8 under active layout engine), Apogee-owned, and browser-hole-enclosed panels while keeping a docked panel containing a child [data-browser-hole="true"]', () => {
+    const shell = el('div', { class: 'agy-shell' });
+    mockRect(shell, { top: 0, left: 0, width: 1911, height: 1002 });
+
+    const sheet = el('div', { class: 'agy-sheet', 'data-side-panel-docked': 'true' });
+    const mainBody = el('div', { 'data-main-content-body': 'true' });
+    mockRect(mainBody, { top: 46, left: 316, width: 900, height: 956 });
+
+    // Visibility exclusions (each given valid non-collapsed rect)
+    const displayNone = el('div', { 'data-side-panel-body': 'true' });
+    displayNone.style.display = 'none';
+    mockRect(displayNone, { top: 46, left: 1216, width: 695, height: 956 });
+
+    const visibilityHidden = el('div', { 'data-side-panel-body': 'true' });
+    visibilityHidden.style.visibility = 'hidden';
+    mockRect(visibilityHidden, { top: 46, left: 1216, width: 695, height: 956 });
+
+    const visibilityCollapse = el('div', { 'data-side-panel-body': 'true' });
+    visibilityCollapse.style.visibility = 'collapse';
+    mockRect(visibilityCollapse, { top: 46, left: 1216, width: 695, height: 956 });
+
+    const opacityZero = el('div', { 'data-side-panel-body': 'true' });
+    opacityZero.style.opacity = '0';
+    mockRect(opacityZero, { top: 46, left: 1216, width: 695, height: 956 });
+
+    const hiddenAttr = el('div', { 'data-side-panel-body': 'true', hidden: '' });
+    mockRect(hiddenAttr, { top: 46, left: 1216, width: 695, height: 956 });
+
+    const hiddenParent = el('div');
+    hiddenParent.style.display = 'none';
+    const hiddenByAncestor = el('div', { 'data-side-panel-body': 'true' });
+    mockRect(hiddenByAncestor, { top: 46, left: 1216, width: 695, height: 956 });
+    hiddenParent.appendChild(hiddenByAncestor);
+
+    // Collapsed (< 8x8) exclusions under active layout engine + exact 8x8 boundary acceptance
+    const collapsedWidth = el('div', { 'data-side-panel-body': 'true' });
+    mockRect(collapsedWidth, { top: 46, left: 1904, width: 7, height: 956 });
+
+    const collapsedHeight = el('div', { 'data-side-panel-body': 'true' });
+    mockRect(collapsedHeight, { top: 46, left: 1216, width: 600, height: 7 });
+
+    const collapsedZero = el('div', { 'data-side-panel-body': 'true' });
+    mockRect(collapsedZero, { top: 46, left: 1216, width: 0, height: 0 });
+
+    const exactBoundary8x8 = el('div', { 'data-side-panel-body': 'true' });
+    mockRect(exactBoundary8x8, { top: 46, left: 1216, width: 8, height: 8 });
+
+    // Apogee-owned exclusions (self + ancestor)
+    const ownedSelf = el('div', { 'data-side-panel-body': 'true', 'data-apogee-owned': '1' });
+    mockRect(ownedSelf, { top: 46, left: 1216, width: 695, height: 956 });
+
+    const ownedWrap = el('div', { 'data-apogee-owned': '1' });
+    const ownedChild = el('div', { 'data-side-panel-body': 'true' });
+    mockRect(ownedChild, { top: 46, left: 1216, width: 695, height: 956 });
+    ownedWrap.appendChild(ownedChild);
+
+    // Browser-hole-enclosed exclusions (data-browser-hole="true" and boolean "")
+    const holeWrapTrue = el('div', { 'data-browser-hole': 'true' });
+    const holeEnclosedTrue = el('div', { 'data-side-panel-body': 'true' });
+    mockRect(holeEnclosedTrue, { top: 46, left: 1216, width: 695, height: 956 });
+    holeWrapTrue.appendChild(holeEnclosedTrue);
+
+    const holeSelfEmpty = el('div', { 'data-side-panel-body': 'true', 'data-browser-hole': '' });
+    mockRect(holeSelfEmpty, { top: 46, left: 1216, width: 695, height: 956 });
+
+    // Inactive browser-hole ("false") MUST NOT block a valid docked side panel
+    const inactiveHoleWrap = el('div', { 'data-browser-hole': 'false' });
+    const inactiveHoleSide = el('div', { 'data-side-panel-body': 'true' });
+    mockRect(inactiveHoleSide, { top: 46, left: 1216, width: 695, height: 956 });
+    inactiveHoleWrap.appendChild(inactiveHoleSide);
+
+    // Positive browser-pane case: docked [data-side-panel-body] CONTAINS a child [data-browser-hole="true"]
+    // (which itself wraps a poison [data-side-panel-body="true"]). Outer panel MUST get divider; inner poison MUST NOT!
+    const browserHostSidePanel = el('div', { 'data-side-panel-body': 'true' });
+    mockRect(browserHostSidePanel, { top: 46, left: 1216, width: 695, height: 956 });
+    const childHole = el('div', { 'data-browser-hole': 'true' });
+    mockRect(childHole, { top: 88, left: 1220, width: 685, height: 900 });
+    const innerPoisonSidePanel = el('div', { 'data-side-panel-body': 'true' });
+    mockRect(innerPoisonSidePanel, { top: 90, left: 1222, width: 680, height: 890 });
+    childHole.appendChild(innerPoisonSidePanel);
+    browserHostSidePanel.appendChild(childHole);
+
+    sheet.append(
+      mainBody,
+      displayNone,
+      visibilityHidden,
+      visibilityCollapse,
+      opacityZero,
+      hiddenAttr,
+      hiddenParent,
+      collapsedWidth,
+      collapsedHeight,
+      collapsedZero,
+      exactBoundary8x8,
+      ownedSelf,
+      ownedWrap,
+      holeWrapTrue,
+      holeSelfEmpty,
+      inactiveHoleWrap,
+      browserHostSidePanel
+    );
+    shell.appendChild(sheet);
+    document.body.appendChild(shell);
+
+    const adapter = new HostAdapter(document);
+    const targets = adapter.collectRegionBBorderTargets();
+
+    expect(targets.sidePanelDividers).toHaveLength(3);
+    expect(targets.sidePanelDividers).toEqual(
+      expect.arrayContaining([exactBoundary8x8, inactiveHoleSide, browserHostSidePanel])
+    );
+
+    // Owned & browser-hole-enclosed nodes MUST also stay excluded from Region B bodies
+    for (const excluded of [
+      ownedSelf,
+      ownedChild,
+      holeEnclosedTrue,
+      holeSelfEmpty,
+      innerPoisonSidePanel,
+    ]) {
+      expect(targets.bodies).not.toContain(excluded);
+      expect(targets.sidePanelDividers).not.toContain(excluded);
+    }
+
+    // Collapsed [data-main-content-body] (< 8x8) under active layout engine MUST NOT satisfy
+    // the visible-main-body check when data-side-panel-docked is absent
+    const collapsedMainSheet = el('div', { class: 'agy-sheet' });
+    const collapsedMain = el('div', { 'data-main-content-body': 'true' });
+    mockRect(collapsedMain, { top: 46, left: 316, width: 4, height: 956 });
+    const sideNextToCollapsedMain = el('div', { 'data-side-panel-body': 'true' });
+    mockRect(sideNextToCollapsedMain, { top: 46, left: 320, width: 1591, height: 956 });
+    collapsedMainSheet.append(collapsedMain, sideNextToCollapsedMain);
+    shell.appendChild(collapsedMainSheet);
+
+    expect(adapter.collectRegionBBorderTargets().sidePanelDividers).not.toContain(
+      sideNextToCollapsedMain
+    );
+
+    // Expanding main body to >= 8x8 restores divider eligibility
+    mockRect(collapsedMain, { top: 46, left: 316, width: 8, height: 8 });
+    expect(adapter.collectRegionBBorderTargets().sidePanelDividers).toContain(
+      sideNextToCollapsedMain
+    );
+  });
+});

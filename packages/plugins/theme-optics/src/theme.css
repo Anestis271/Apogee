@@ -267,6 +267,30 @@
   box-shadow: none !important;
 }
 
+/* Restore ONLY the internal 1px vertical hairline separating main content from a docked right side panel
+ * (Swarm / Artifact / Browser), without re-introducing any outer Region B border. */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-region-b-body='1'][data-apogee-side-panel-divider='1']::after {
+  content: '' !important;
+  position: absolute !important;
+  z-index: 45 !important;
+  top: 0 !important;
+  bottom: 0 !important;
+  left: 0 !important;
+  right: auto !important;
+  width: 1px !important;
+  height: auto !important;
+  border: none !important;
+  background: rgba(255, 255, 255, 0.1) !important;
+  box-shadow: none !important;
+  pointer-events: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='light']
+  [data-apogee-region-b-body='1'][data-apogee-side-panel-divider='1']::after {
+  background: rgba(0, 0, 0, 0.12) !important;
+}
+
 /*
  * Unlock Chromium Backdrop Roots on scrolling conversation ancestors so User Message Bubbles
  * refract Plane 0 (#apogee-bg-stage) cleanly even while scrolled (neutralizing dynamic inline mask-image).

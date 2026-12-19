@@ -10051,4 +10051,423 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.documentElement.removeAttribute('lang');
     }
   });
+
+  it('58. stamps data-apogee-side-panel-divider="1" strictly on docked [data-side-panel-body] (never outer Region B peers) and reacts live to .agy-sheet data-side-panel-maximized / data-side-panel-docked mutations without config toggle', async () => {
+    const dom = mountAntigravityWorkbenchDom();
+    dom.sheet.setAttribute('data-side-panel-docked', 'true');
+
+    const sidePanelBody = document.createElement('div');
+    sidePanelBody.setAttribute('data-side-panel-body', 'true');
+    mockRect(sidePanelBody, { top: 46, left: 1216, width: 695, height: 956 });
+
+    const sidePanelStrip = document.createElement('div');
+    sidePanelStrip.setAttribute('data-side-panel-strip', '');
+    const tilingPane = document.createElement('div');
+    tilingPane.setAttribute('data-tiling-pane', '');
+    const hoistedSlotRim = document.createElement('div');
+    hoistedSlotRim.setAttribute('data-hoisted-slot-rim', 'side');
+
+    dom.sheet.append(sidePanelBody, sidePanelStrip, tilingPane, hoistedSlotRim);
+
+    const cfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+    });
+    const h = trackHarness({ config: cfg });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll(20);
+    await flushMicrotasks();
+    raf!.flushAll(20);
+
+    // 1. Positive docked case: ONLY [data-side-panel-body] gets data-apogee-side-panel-divider="1"
+    expect(dom.insetShell.getAttribute('data-apogee-region-b-shell')).toBe('1');
+    expect(dom.sheet.getAttribute('data-apogee-region-b-shell')).toBe('1');
+    for (const regionBEl of [dom.mainBody, sidePanelBody, sidePanelStrip, tilingPane, hoistedSlotRim]) {
+      expect(regionBEl.getAttribute('data-apogee-region-b-body')).toBe('1');
+    }
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBe('1');
+    expect(dom.mainBody.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+    expect(sidePanelStrip.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+    expect(tilingPane.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+    expect(hoistedSlotRim.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+
+    // 2. Live mutation: maximizing side panel ("true" while data-side-panel-docked="true" stays set)
+    //    MUST remove data-apogee-side-panel-divider dynamically without any config toggle
+    dom.sheet.setAttribute('data-side-panel-maximized', 'true');
+    await flushMicrotasks();
+    raf!.flushAll(20);
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+    expect(sidePanelBody.getAttribute('data-apogee-region-b-body')).toBe('1');
+
+    // 3. Live mutation: boolean empty data-side-panel-maximized="" keeps divider suppressed
+    dom.sheet.setAttribute('data-side-panel-maximized', '');
+    await flushMicrotasks();
+    raf!.flushAll(20);
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+
+    // 4. Live mutation: data-side-panel-maximized="false" restores divider dynamically
+    dom.sheet.setAttribute('data-side-panel-maximized', 'false');
+    await flushMicrotasks();
+    raf!.flushAll(20);
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBe('1');
+
+    // 5. Live mutation: data-side-panel-docked="false" suppresses divider even with visible mainBody
+    dom.sheet.setAttribute('data-side-panel-docked', 'false');
+    await flushMicrotasks();
+    raf!.flushAll(20);
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+
+    // 6. Live mutation: re-docking restores divider immediately
+    dom.sheet.setAttribute('data-side-panel-docked', 'true');
+    await flushMicrotasks();
+    raf!.flushAll(20);
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBe('1');
+
+    // 7. Live mutation: removing data-side-panel-docked falls back to visible [data-main-content-body] in same sheet
+    dom.sheet.removeAttribute('data-side-panel-docked');
+    dom.mainBody.hidden = true;
+    await flushMicrotasks();
+    raf!.flushAll(20);
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+
+    dom.mainBody.hidden = false;
+    await flushMicrotasks();
+    raf!.flushAll(20);
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBe('1');
+
+    // 8. Replacing [data-side-panel-body] via childList removes stamp from detached node and stamps new panel
+    const replacementSidePanel = document.createElement('div');
+    replacementSidePanel.setAttribute('data-side-panel-body', 'true');
+    mockRect(replacementSidePanel, { top: 46, left: 1216, width: 695, height: 956 });
+    dom.sheet.replaceChild(replacementSidePanel, sidePanelBody);
+    await flushMicrotasks();
+    raf!.flushAll(20);
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+    expect(replacementSidePanel.getAttribute('data-apogee-region-b-body')).toBe('1');
+    expect(replacementSidePanel.getAttribute('data-apogee-side-panel-divider')).toBe('1');
+
+    ac.abort();
+  });
+
+  it('59. enforces multi-sheet isolation, false-string, visibility, collapsed (< 8x8), owned, and browser-hole exclusions while stamping docked [data-side-panel-body] containing a child [data-browser-hole="true"]', async () => {
+    const dom = mountAntigravityWorkbenchDom();
+    // Activate layout engine so collapsed (< 8x8) checks run
+    mockRect(dom.shell, { top: 0, left: 0, width: 1911, height: 1002 });
+    mockRect(dom.mainBody, { top: 46, left: 316, width: 900, height: 956 });
+    dom.sheet.setAttribute('data-side-panel-docked', 'true');
+
+    // Sibling sheet with NO data-side-panel-docked and NO [data-main-content-body]
+    const soloSheet = document.createElement('div');
+    soloSheet.className = 'agy-sheet';
+    const soloSidePanel = document.createElement('div');
+    soloSidePanel.setAttribute('data-side-panel-body', 'true');
+    mockRect(soloSidePanel, { top: 46, left: 1216, width: 600, height: 956 });
+    soloSheet.appendChild(soloSidePanel);
+
+    // Sibling sheet explicitly undocked despite having visible mainBody
+    const undockedSheet = document.createElement('div');
+    undockedSheet.className = 'agy-sheet';
+    undockedSheet.setAttribute('data-side-panel-docked', 'false');
+    const undockedMain = document.createElement('div');
+    undockedMain.setAttribute('data-main-content-body', 'true');
+    mockRect(undockedMain, { top: 46, left: 316, width: 900, height: 956 });
+    const undockedSidePanel = document.createElement('div');
+    undockedSidePanel.setAttribute('data-side-panel-body', 'true');
+    mockRect(undockedSidePanel, { top: 46, left: 1216, width: 600, height: 956 });
+    undockedSheet.append(undockedMain, undockedSidePanel);
+
+    // Sibling sheet whose only mainBody has data-main-content-body="false"
+    const falseMainSheet = document.createElement('div');
+    falseMainSheet.className = 'agy-sheet';
+    const falseMain = document.createElement('div');
+    falseMain.setAttribute('data-main-content-body', 'false');
+    mockRect(falseMain, { top: 46, left: 316, width: 900, height: 956 });
+    const sideWithFalseMain = document.createElement('div');
+    sideWithFalseMain.setAttribute('data-side-panel-body', 'true');
+    mockRect(sideWithFalseMain, { top: 46, left: 1216, width: 600, height: 956 });
+    falseMainSheet.append(falseMain, sideWithFalseMain);
+
+    dom.insetShell.append(soloSheet, undockedSheet, falseMainSheet);
+
+    // Exclusions inside docked dom.sheet
+    const falseSidePanel = document.createElement('div');
+    falseSidePanel.setAttribute('data-side-panel-body', 'false');
+    mockRect(falseSidePanel, { top: 46, left: 1216, width: 600, height: 956 });
+
+    const displayNonePanel = document.createElement('div');
+    displayNonePanel.setAttribute('data-side-panel-body', 'true');
+    displayNonePanel.style.display = 'none';
+    mockRect(displayNonePanel, { top: 46, left: 1216, width: 600, height: 956 });
+
+    const visHiddenPanel = document.createElement('div');
+    visHiddenPanel.setAttribute('data-side-panel-body', 'true');
+    visHiddenPanel.style.visibility = 'hidden';
+    mockRect(visHiddenPanel, { top: 46, left: 1216, width: 600, height: 956 });
+
+    const hiddenAttrPanel = document.createElement('div');
+    hiddenAttrPanel.setAttribute('data-side-panel-body', 'true');
+    hiddenAttrPanel.hidden = true;
+    mockRect(hiddenAttrPanel, { top: 46, left: 1216, width: 600, height: 956 });
+
+    const collapsedPanel = document.createElement('div');
+    collapsedPanel.setAttribute('data-side-panel-body', 'true');
+    mockRect(collapsedPanel, { top: 46, left: 1905, width: 6, height: 956 });
+
+    const ownedPanel = document.createElement('div');
+    ownedPanel.setAttribute('data-side-panel-body', 'true');
+    ownedPanel.setAttribute('data-apogee-owned', '1');
+    mockRect(ownedPanel, { top: 46, left: 1216, width: 600, height: 956 });
+
+    const holeEnclosedWrap = document.createElement('div');
+    holeEnclosedWrap.setAttribute('data-browser-hole', 'true');
+    mockRect(holeEnclosedWrap, { top: 88, left: 1216, width: 600, height: 860 });
+    const holeEnclosedPanel = document.createElement('div');
+    holeEnclosedPanel.setAttribute('data-side-panel-body', 'true');
+    mockRect(holeEnclosedPanel, { top: 88, left: 1216, width: 600, height: 860 });
+    holeEnclosedWrap.appendChild(holeEnclosedPanel);
+
+    // Built-in browser docked inside the right side panel: outer panel CONTAINS child [data-browser-hole="true"]
+    const browserHostSidePanel = document.createElement('div');
+    browserHostSidePanel.setAttribute('data-side-panel-body', 'true');
+    mockRect(browserHostSidePanel, { top: 46, left: 1216, width: 695, height: 956 });
+    const childHole = document.createElement('div');
+    childHole.setAttribute('data-browser-hole', 'true');
+    mockRect(childHole, { top: 88, left: 1220, width: 685, height: 900 });
+    const innerHolePoisonPanel = document.createElement('div');
+    innerHolePoisonPanel.setAttribute('data-side-panel-body', 'true');
+    mockRect(innerHolePoisonPanel, { top: 90, left: 1222, width: 680, height: 890 });
+    childHole.appendChild(innerHolePoisonPanel);
+    browserHostSidePanel.appendChild(childHole);
+
+    dom.sheet.append(
+      falseSidePanel,
+      displayNonePanel,
+      visHiddenPanel,
+      hiddenAttrPanel,
+      collapsedPanel,
+      ownedPanel,
+      holeEnclosedWrap,
+      browserHostSidePanel
+    );
+
+    const cfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+    });
+    const h = trackHarness({ config: cfg });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll(20);
+    await flushMicrotasks();
+    raf!.flushAll(20);
+
+    // Docked [data-side-panel-body] hosting a child [data-browser-hole="true"] MUST STILL receive divider!
+    expect(browserHostSidePanel.getAttribute('data-apogee-region-b-body')).toBe('1');
+    expect(browserHostSidePanel.getAttribute('data-apogee-side-panel-divider')).toBe('1');
+
+    // Every excluded candidate MUST NOT receive data-apogee-side-panel-divider
+    for (const [name, excluded] of [
+      ['soloSidePanel', soloSidePanel],
+      ['undockedSidePanel', undockedSidePanel],
+      ['sideWithFalseMain', sideWithFalseMain],
+      ['falseSidePanel', falseSidePanel],
+      ['displayNonePanel', displayNonePanel],
+      ['visHiddenPanel', visHiddenPanel],
+      ['hiddenAttrPanel', hiddenAttrPanel],
+      ['collapsedPanel', collapsedPanel],
+      ['ownedPanel', ownedPanel],
+      ['holeEnclosedPanel', holeEnclosedPanel],
+      ['innerHolePoisonPanel', innerHolePoisonPanel],
+    ] as const) {
+      expect(
+        excluded.getAttribute('data-apogee-side-panel-divider'),
+        `${name} must NOT receive data-apogee-side-panel-divider`
+      ).toBeNull();
+    }
+
+    // Owned and browser-hole-enclosed panels MUST also remain untouched for data-apogee-region-b-body
+    expect(ownedPanel.getAttribute('data-apogee-region-b-body')).toBeNull();
+    expect(holeEnclosedPanel.getAttribute('data-apogee-region-b-body')).toBeNull();
+    expect(innerHolePoisonPanel.getAttribute('data-apogee-region-b-body')).toBeNull();
+
+    // Exactly ONE element in the entire document holds data-apogee-side-panel-divider
+    const stamped = Array.from(document.querySelectorAll('[data-apogee-side-panel-divider]'));
+    expect(stamped).toEqual([browserHostSidePanel]);
+
+    ac.abort();
+  });
+
+  it('60. theme.css restores 1px left-only ::after hairline strictly on [data-apogee-region-b-body="1"][data-apogee-side-panel-divider="1"]::after (dark + light schemes) while preserving content:none suppression on all other Region B bodies', () => {
+    const rawCss = stripCssComments(REAL_THEME_CSS);
+    const minifiedCss = Buffer.from(
+      lightningTransform({
+        filename: 'theme.css',
+        code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+        minify: true,
+      }).code
+    ).toString('utf8');
+
+    const extractRuleBlock = (css: string, selectorPattern: RegExp, label: string): string => {
+      const m = selectorPattern.exec(css);
+      expect(m, `${label}: expected matching CSS rule`).not.toBeNull();
+      const body = m?.groups?.body;
+      expect(body, `${label}: expected rule declaration body`).toBeDefined();
+      return body!;
+    };
+
+    for (const [label, css] of [
+      ['raw', rawCss],
+      ['minified', minifiedCss],
+    ] as const) {
+      // 1. Region B outer border suppression remains intact (--card-edge: transparent, ::after content: none)
+      expect(css, `${label}: Region B shell/body must keep --card-edge: transparent !important`).toMatch(
+        /\[data-apogee-region-b-body=(['"]?)1\1\][^{]*\{[^}]*--card-edge:\s*transparent\s*!important/i
+      );
+      expect(css, `${label}: Region B base ::after must stay content: none !important`).toMatch(
+        /:root\[data-apogee-active=(['"]?)1\1\]\[data-apogee-stage-active=(['"]?)1\2\]\s+\[data-apogee-region-b-body=(['"]?)1\3\]::?after\s*\{[^}]*content:\s*none\s*!important[^}]*\}/i
+      );
+
+      // 2. Every occurrence of data-apogee-side-panel-divider in CSS MUST be scoped to
+      //    [data-apogee-region-b-body='1'][data-apogee-side-panel-divider='1']::after (never bare element)
+      const dividerRules = css.match(/[^{}]*data-apogee-side-panel-divider[^{}]*\{[^}]*\}/gi) ?? [];
+      expect(dividerRules.length, `${label}: expected dark + light divider rules`).toBe(2);
+      for (const rule of dividerRules) {
+        expect(rule, `${label}: divider rule must target region-b-body + side-panel-divider ::after only`).toMatch(
+          /^[\s\S]*:root\[data-apogee-active=(['"]?)1\1\]\[data-apogee-stage-active=(['"]?)1\2\](?:\[data-apogee-scheme=(['"]?)light\3\])?\s+\[data-apogee-region-b-body=(['"]?)1\4\]\[data-apogee-side-panel-divider=(['"]?)1\5\]::?after\s*\{/i
+        );
+      }
+
+      // 3. Dark-scheme divider rule declarations
+      const darkBody = extractRuleBlock(
+        css,
+        /:root\[data-apogee-active=(['"]?)1\1\]\[data-apogee-stage-active=(['"]?)1\2\]\s+\[data-apogee-region-b-body=(['"]?)1\3\]\[data-apogee-side-panel-divider=(['"]?)1\4\]::?after\s*\{(?<body>[^}]*)\}/i,
+        `${label} dark divider rule`
+      );
+      expect(darkBody, `${label}: content: '' !important`).toMatch(/content:\s*(['"])\1\s*!important/i);
+      expect(darkBody, `${label}: position: absolute !important`).toMatch(/position:\s*absolute\s*!important/i);
+      expect(darkBody, `${label}: width: 1px !important`).toMatch(/width:\s*1px\s*!important/i);
+      expect(darkBody, `${label}: pointer-events: none !important`).toMatch(
+        /pointer-events:\s*none\s*!important/i
+      );
+      expect(darkBody, `${label}: box-shadow: none !important`).toMatch(
+        /box-shadow:\s*none\s*!important/i
+      );
+      expect(darkBody, `${label}: border: none !important`).toMatch(
+        /border:\s*(?:none|0)\s*!important/i
+      );
+      expect(darkBody, `${label}: preserves native-geometry invariant (no border-radius override)`).not.toMatch(
+        /border-radius\s*:/i
+      );
+      expect(darkBody, `${label}: dark background rgba(255, 255, 255, 0.1) !important`).toMatch(
+        /background(?:-color)?:\s*(?:rgba\(\s*255\s*,\s*255\s*,\s*255\s*,\s*0?\.1\s*\)|#ffffff1a)\s*!important/i
+      );
+
+      if (label === 'raw') {
+        expect(darkBody, 'raw: left: 0 !important').toMatch(/(?:^|[;\s])left:\s*0(?:px)?\s*!important/i);
+        expect(darkBody, 'raw: right: auto !important').toMatch(/(?:^|[;\s])right:\s*auto\s*!important/i);
+        expect(darkBody, 'raw: top: 0 !important').toMatch(/(?:^|[;\s])top:\s*0(?:px)?\s*!important/i);
+        expect(darkBody, 'raw: bottom: 0 !important').toMatch(/(?:^|[;\s])bottom:\s*0(?:px)?\s*!important/i);
+      } else {
+        // LightningCSS folds top:0;right:auto;bottom:0;left:0 into inset:0 auto 0 0!important
+        const hasInsetFold = /inset:\s*0\s+auto\s+0\s+0\s*!important/i.test(darkBody);
+        const hasIndividualEdges =
+          /(?:^|[;\s])left:\s*0\s*!important/i.test(darkBody) &&
+          /(?:^|[;\s])right:\s*auto\s*!important/i.test(darkBody) &&
+          /(?:^|[;\s])top:\s*0\s*!important/i.test(darkBody) &&
+          /(?:^|[;\s])bottom:\s*0\s*!important/i.test(darkBody);
+        expect(hasInsetFold || hasIndividualEdges, 'minified: left-only vertical span (top:0 bottom:0 left:0 right:auto)').toBe(true);
+      }
+
+      // 4. Light-scheme divider rule override
+      const lightBody = extractRuleBlock(
+        css,
+        /:root\[data-apogee-active=(['"]?)1\1\]\[data-apogee-stage-active=(['"]?)1\2\]\[data-apogee-scheme=(['"]?)light\3\]\s+\[data-apogee-region-b-body=(['"]?)1\4\]\[data-apogee-side-panel-divider=(['"]?)1\5\]::?after\s*\{(?<body>[^}]*)\}/i,
+        `${label} light divider rule`
+      );
+      expect(lightBody, `${label}: light background rgba(0, 0, 0, 0.12) !important`).toMatch(
+        /background(?:-color)?:\s*(?:rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0?\.12\s*\)|#0000001f)\s*!important/i
+      );
+    }
+  });
+
+  it('61. removes all data-apogee-side-panel-divider attributes with zero residue on wallpaper.enabled=false, AbortController.abort(), post-abort mutations, and never stamps in sub-panel role', async () => {
+    const dom = mountAntigravityWorkbenchDom();
+    dom.sheet.setAttribute('data-side-panel-docked', 'true');
+    const sidePanelBody = document.createElement('div');
+    sidePanelBody.setAttribute('data-side-panel-body', 'true');
+    mockRect(sidePanelBody, { top: 46, left: 1216, width: 695, height: 956 });
+    dom.sheet.appendChild(sidePanelBody);
+
+    // 1. sub-panel role MUST NEVER stamp data-apogee-side-panel-divider
+    const enabledCfg = makeDefaultConfig({
+      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+    });
+    const disabledCfg = makeDefaultConfig({
+      wallpaper: { enabled: false, source: { kind: 'aurora-ripple' } },
+    });
+    const hSub = trackHarness({ config: enabledCfg, surfaceRole: 'sub-panel' });
+    const acSub = trackAc();
+    themeOpticsPlugin.mount(hSub.ctx, acSub.signal);
+    raf!.flushAll(20);
+    await flushMicrotasks();
+    raf!.flushAll(20);
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+    expect(sidePanelBody.getAttribute('data-apogee-region-b-body')).toBeNull();
+    acSub.abort();
+
+    // 2. Primary mounted with wallpaper.enabled = false MUST NOT stamp even on live .agy-sheet mutations
+    const h = trackHarness({ config: disabledCfg });
+    const ac = trackAc();
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll(20);
+    await flushMicrotasks();
+    raf!.flushAll(20);
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+
+    dom.sheet.setAttribute('data-side-panel-docked', 'false');
+    dom.sheet.setAttribute('data-side-panel-docked', 'true');
+    await flushMicrotasks();
+    raf!.flushAll(20);
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+
+    // 3. Enabling wallpaper stamps divider; disabling wallpaper clears it completely with zero residue
+    h.setConfig(enabledCfg);
+    themeOpticsPlugin.onConfig?.(enabledCfg);
+    raf!.flushAll(20);
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBe('1');
+    expect(document.querySelectorAll('[data-apogee-side-panel-divider]')).toHaveLength(1);
+
+    h.setConfig(disabledCfg);
+    themeOpticsPlugin.onConfig?.(disabledCfg);
+    raf!.flushAll(20);
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+    expect(document.querySelectorAll('[data-apogee-side-panel-divider]')).toHaveLength(0);
+
+    // 4. Re-enabling wallpaper restores divider; AbortController.abort() immediately removes all residue
+    h.setConfig(enabledCfg);
+    themeOpticsPlugin.onConfig?.(enabledCfg);
+    raf!.flushAll(20);
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBe('1');
+
+    ac.abort();
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+    expect(sidePanelBody.getAttribute('data-apogee-region-b-body')).toBeNull();
+    expect(document.querySelectorAll('[data-apogee-side-panel-divider]')).toHaveLength(0);
+
+    // 5. Post-abort mutations & newly appended panels MUST remain completely inert
+    dom.sheet.setAttribute('data-side-panel-maximized', 'true');
+    dom.sheet.setAttribute('data-side-panel-maximized', 'false');
+    const lateSidePanel = document.createElement('div');
+    lateSidePanel.setAttribute('data-side-panel-body', 'true');
+    mockRect(lateSidePanel, { top: 46, left: 1216, width: 695, height: 956 });
+    dom.sheet.appendChild(lateSidePanel);
+    window.dispatchEvent(new Event('resize'));
+    await flushMicrotasks();
+    raf!.flushAll(20);
+
+    expect(sidePanelBody.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+    expect(lateSidePanel.getAttribute('data-apogee-side-panel-divider')).toBeNull();
+    expect(document.querySelectorAll('[data-apogee-side-panel-divider]')).toHaveLength(0);
+  });
 });

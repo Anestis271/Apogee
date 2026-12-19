@@ -580,6 +580,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     const stampedScrimClear = new Set<HTMLElement>();
     const stampedRegionBShells = new Set<HTMLElement>();
     const stampedRegionBBodies = new Set<HTMLElement>();
+    const stampedSidePanelDividers = new Set<HTMLElement>();
     const stampedBackdropUnlock = new Set<HTMLElement>();
     const stampedSidebarAccents = new Set<HTMLElement>();
     const stampedRowMaskClear = new Set<HTMLElement>();
@@ -1617,6 +1618,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       syncAttrSet(stampedScrimClear, [], 'data-apogee-scrim-clear', false);
       syncAttrSet(stampedRegionBShells, [], 'data-apogee-region-b-shell', false);
       syncAttrSet(stampedRegionBBodies, [], 'data-apogee-region-b-body', false);
+      syncAttrSet(stampedSidePanelDividers, [], 'data-apogee-side-panel-divider', false);
       syncAttrSet(stampedBackdropUnlock, [], 'data-apogee-backdrop-unlock', false);
       syncAttrSet(stampedSidebarAccents, [], 'data-apogee-sidebar-accent', false);
       syncAttrSet(stampedRowMaskClear, [], 'data-apogee-row-mask-clear', false);
@@ -1838,6 +1840,8 @@ const themeOpticsPlugin: ApogeePlugin = {
             attributes: true,
             attributeFilter: [
               'data-sidebar-closed',
+              'data-side-panel-docked',
+              'data-side-panel-maximized',
               'data-has-browser-hole',
               'data-browser-hole',
               'data-layout',
@@ -1976,6 +1980,12 @@ const themeOpticsPlugin: ApogeePlugin = {
           syncAttrSet(stampedScrimClear, scrimTargets, 'data-apogee-scrim-clear', true);
           syncAttrSet(stampedRegionBShells, regionBTargets.insetShells, 'data-apogee-region-b-shell', true);
           syncAttrSet(stampedRegionBBodies, regionBTargets.bodies, 'data-apogee-region-b-body', true);
+          syncAttrSet(
+            stampedSidePanelDividers,
+            regionBTargets.sidePanelDividers ?? [],
+            'data-apogee-side-panel-divider',
+            true
+          );
           syncAttrSet(stampedBackdropUnlock, unlockScrollers, 'data-apogee-backdrop-unlock', true);
           syncAttrSet(stampedSidebarAccents, sidebarTargets.accents, 'data-apogee-sidebar-accent', true);
           syncAttrSet(stampedRowMaskClear, sidebarTargets.rowMasks, 'data-apogee-row-mask-clear', true);
