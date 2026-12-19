@@ -558,8 +558,13 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     expect(railPlate.style.clipPath).toBe('');
     expect(shadow.querySelector('[result="c_clip_sdf"]')).toBeNull();
 
-    // Close console -> restores inline border-radius on rail plate before teardown & cleans ShadowRoot SVG
+    // Close console -> enters asymmetric exiting phase keeping Soft Glass intact, then restores inline
+    // border-radius on rail plate and cleans ShadowRoot SVG on exit transitionend
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(rail.getAttribute('data-apogee-presence')).toBe('exiting');
+    const exitEv = new Event('transitionend', { bubbles: true });
+    Object.defineProperty(exitEv, 'propertyName', { value: 'transform' });
+    rail.dispatchEvent(exitEv);
     expect(railPlate.style.borderRadius).toBe('');
     expect(shadow.querySelector('.ap-rail')).toBeNull();
     expect(shadow.querySelector('svg[data-apogee-owned="1"]')).toBeNull();
@@ -1337,8 +1342,12 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
         releaseSharedSoftGlassEngine(document);
       }
 
-      // 5. Close Console via Escape -> zero residue inside ShadowRoot & Light DOM, refCount === 0
+      // 5. Close Console via Escape -> transitions through `exiting` with Soft Glass intact, then zero residue on settle
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(rail.getAttribute('data-apogee-presence')).toBe('exiting');
+      const exitEnd = new Event('transitionend', { bubbles: true });
+      Object.defineProperty(exitEnd, 'propertyName', { value: 'transform' });
+      rail.dispatchEvent(exitEnd);
       expect(shadow.querySelector('.ap-rail')).toBeNull();
       expect(shadow.querySelector('.sg-point-light-local')).toBeNull();
       expect(shadow.querySelector('svg[data-apogee-owned="1"]')).toBeNull();
@@ -1446,7 +1455,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     expect(rowTitles).toContain('Smooth Caret');
     expect(rowTitles).toContain('Streaming Ink Fade');
 
-    // Optical Pipeline section specifically contains ONLY Smooth Caret & Streaming Ink Fade
+    // Optical Pipeline section specifically contains ONLY Motion, Smooth Caret & Streaming Ink Fade (zero Horizon Aura)
     const sections = Array.from(shadow.querySelectorAll<HTMLElement>('section.ap-section'));
     const opticalSection = sections.find(
       (s) => s.querySelector('.ap-eyebrow')?.textContent?.trim() === 'Optical Pipeline'
@@ -1455,7 +1464,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     const opticalRowTitles = Array.from(
       opticalSection!.querySelectorAll<HTMLElement>('.ap-row-title')
     ).map((el) => el.textContent?.trim());
-    expect(opticalRowTitles).toEqual(['Smooth Caret', 'Streaming Ink Fade']);
+    expect(opticalRowTitles).toEqual(['Motion', 'Smooth Caret', 'Streaming Ink Fade']);
 
     // 2. Trigger every interactive control in the Optics tab and verify zero horizonAura in patchConfig payloads
     h.patchConfig.mockClear();

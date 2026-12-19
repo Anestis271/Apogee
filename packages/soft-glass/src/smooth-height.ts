@@ -1,8 +1,19 @@
+import type { MotionTier } from '@apogee/protocol';
+import {
+  SPRING_PRESETS,
+  compileSpringLinear,
+  evaluateCriticallyDamped,
+  sanitizePerceptualMs,
+  type CompiledLinearSpring,
+} from '@apogee/motion';
+
 /**
  * Reusable, zero-residue SmoothHeight animation primitive for Soft Glass containers
  * (Prompt Composer, collapsible Menus/Popovers, Overview Panel, and future dynamic-height cards).
  *
  * Design invariants:
+ * - Powered by `@apogee/motion` critically-damped zero-overshoot springs (`zeta = 1.0`) compiled
+ *   to native CSS `linear(...)` WAAPI curves with analytical mid-flight velocity preservation.
  * - Zero `MutationObserver` instances (uses a single shared per-Document `ResizeObserver` +
  *   passive `input`/`click` listeners for mid-flight retargeting).
  * - Measures layout box dimensions (`borderBoxSize` / `offsetWidth` / `offsetHeight`), NEVER
@@ -11,16 +22,18 @@
  *   window resize), immediately cancels any height animation and tracks 1:1 with 0ms lag.
  * - Zero inline `height` residue at rest (uses Web Animations API `Element.animate()` and leaves
  *   CSS `height: auto` untouched after completion/cancellation).
- * - Honors `disabled` (`motion === 'off'`) and cleans up all attributes, styles, timers, and
- *   listeners idempotently on `dispose()`.
+ * - Honors `motionTier` (`'precision'` animates, `'reduced'` / `'off'` snap immediately) and
+ *   `disabled`, cleaning up all attributes, styles, timers, and listeners idempotently on `dispose()`.
  */
 
 export type SmoothHeightClipMode = 'none' | 'overflow-clip' | 'composer-flex';
 
 export interface SmoothHeightOptions {
-  /** Animation duration in ms (default: 190). */
+  /** Animation settling duration in ms (default: `SPRING_PRESETS.morph.durationMs` = 280). */
   durationMs?: number;
-  /** CSS easing function (default: 'cubic-bezier(0.16, 1, 0.3, 1)' — Antigravity `--ease-expo-out`). */
+  /** Apple perceptual duration in ms for critically-damped spring (default: `SPRING_PRESETS.morph.perceptualMs` = 210). */
+  perceptualMs?: number;
+  /** Optional custom CSS easing override; defaults to `@apogee/motion` zero-overshoot `linear(...)` spring. */
   easing?: string;
   /** Minimum discrete height delta in CSS px required to animate (default: 4). */
   minDeltaPx?: number;
@@ -36,7 +49,9 @@ export interface SmoothHeightOptions {
    * Default: `'overflow-clip'`.
    */
   clipMode?: SmoothHeightClipMode;
-  /** Disables smooth transitions immediately when true (e.g. `theme.motion === 'off'`). Default: false. */
+  /** Effective motion tier (`'reduced'` and `'off'` snap immediately; default: `'precision'`). */
+  motionTier?: MotionTier;
+  /** Disables smooth transitions immediately when true (e.g. `theme.motion !== 'precision'`). Default: false. */
   disabled?: boolean;
   /** Optional lifecycle hook invoked when a height animation begins (`true`) or settles (`false`). */
   onAnimationStateChange?: (animating: boolean) => void;
@@ -45,6 +60,7 @@ export interface SmoothHeightOptions {
 export interface SmoothHeightHandle {
   readonly element: HTMLElement;
   setDisabled(disabled: boolean): void;
+  setMotionTier(tier: MotionTier): void;
   /** Re-seeds baseline layout dimensions without animating (e.g. after route switch). */
   reset(): void;
   /** Returns true while a height animation is actively playing. */
@@ -53,11 +69,13 @@ export interface SmoothHeightHandle {
   dispose(): void;
 }
 
-const DEFAULT_DURATION_MS = 190;
-const DEFAULT_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)';
+const DEFAULT_SPRING = SPRING_PRESETS.morph;
+const DEFAULT_DURATION_MS = DEFAULT_SPRING.durationMs;
+const DEFAULT_PERCEPTUAL_MS = DEFAULT_SPRING.perceptualMs;
 const DEFAULT_MIN_DELTA_PX = 4;
 const DEFAULT_MAX_WIDTH_DELTA_PX = 1.5;
 const MAX_CHAIN_RETARGETS = 2;
+const REVERSAL_DIP_CAP = 0.025;
 
 interface SharedResizeHub {
   ctor: typeof ResizeObserver;
@@ -372,7 +390,9 @@ export class SmoothHeightController implements SmoothHeightHandle {
 
   private readonly doc: Document;
   private readonly durationMs: number;
-  private readonly easing: string;
+  private readonly perceptualMs: number;
+  private readonly customEasing: string | null;
+  private readonly restSpring: CompiledLinearSpring;
   private readonly minDeltaPx: number;
   private readonly maxWidthDeltaPx: number;
   private readonly clipMode: SmoothHeightClipMode;
@@ -380,6 +400,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
   private readonly unobserveResize: () => void;
 
   private disabled: boolean;
+  private motionTier: MotionTier;
   private disposed = false;
   private seeded = false;
   private lastW = 0;
@@ -389,6 +410,8 @@ export class SmoothHeightController implements SmoothHeightHandle {
   private activeAnim: Animation | null = null;
   private animStartTs = 0;
   private animDurationMs = DEFAULT_DURATION_MS;
+  private animFromH = 0;
+  private animInitialVelNorm = 0;
   private targetH = 0;
   private currentVisualH = 0;
   private activeChainDepth = 0;
@@ -399,7 +422,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
   private savedOverflowPriority = '';
 
   private readonly onInteractiveEvent = (): void => {
-    if (this.disposed || this.disabled || !this.animating || !this.activeAnim) {
+    if (this.disposed || this.isEffectivelyDisabled() || !this.animating || !this.activeAnim) {
       return;
     }
     if (this.retargetRafId !== null) {
@@ -420,11 +443,42 @@ export class SmoothHeightController implements SmoothHeightHandle {
   constructor(element: HTMLElement, options: SmoothHeightOptions = {}) {
     this.element = element;
     this.doc = element.ownerDocument ?? document;
-    this.durationMs = clampFinite(options.durationMs, DEFAULT_DURATION_MS, 40, 600);
-    this.easing =
+    this.customEasing =
       typeof options.easing === 'string' && options.easing.trim().length > 0
         ? options.easing.trim()
-        : DEFAULT_EASING;
+        : null;
+
+    if (typeof options.perceptualMs === 'number' && Number.isFinite(options.perceptualMs)) {
+      this.perceptualMs = sanitizePerceptualMs(options.perceptualMs);
+      this.restSpring =
+        this.perceptualMs === DEFAULT_PERCEPTUAL_MS && options.durationMs === undefined
+          ? DEFAULT_SPRING
+          : compileSpringLinear({
+              perceptualMs: this.perceptualMs,
+              durationMs: options.durationMs,
+            });
+      this.durationMs = clampFinite(
+        options.durationMs,
+        this.restSpring.durationMs,
+        40,
+        900
+      );
+    } else if (typeof options.durationMs === 'number' && Number.isFinite(options.durationMs)) {
+      this.durationMs = clampFinite(options.durationMs, DEFAULT_DURATION_MS, 40, 900);
+      this.perceptualMs = sanitizePerceptualMs(Math.round(this.durationMs / 1.35));
+      this.restSpring =
+        this.durationMs === DEFAULT_DURATION_MS
+          ? DEFAULT_SPRING
+          : compileSpringLinear({
+              perceptualMs: this.perceptualMs,
+              durationMs: this.durationMs,
+            });
+    } else {
+      this.durationMs = DEFAULT_DURATION_MS;
+      this.perceptualMs = DEFAULT_PERCEPTUAL_MS;
+      this.restSpring = DEFAULT_SPRING;
+    }
+
     this.minDeltaPx = clampFinite(options.minDeltaPx, DEFAULT_MIN_DELTA_PX, 1, 128);
     this.maxWidthDeltaPx = clampFinite(
       options.maxWidthDeltaPx,
@@ -433,6 +487,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
       64
     );
     this.clipMode = options.clipMode ?? 'overflow-clip';
+    this.motionTier = options.motionTier ?? 'precision';
     this.disabled = Boolean(options.disabled);
     this.onAnimationStateChange = options.onAnimationStateChange;
 
@@ -457,12 +512,25 @@ export class SmoothHeightController implements SmoothHeightHandle {
     });
   }
 
+  private isEffectivelyDisabled(): boolean {
+    return this.disabled || this.motionTier !== 'precision';
+  }
+
   public setDisabled(disabled: boolean): void {
     if (this.disposed) return;
     const next = Boolean(disabled);
     if (this.disabled === next) return;
     this.disabled = next;
-    if (next && this.animating) {
+    if (this.isEffectivelyDisabled() && this.animating) {
+      this.cancelActiveAnimation(true);
+      this.seedFromCurrentBox();
+    }
+  }
+
+  public setMotionTier(tier: MotionTier): void {
+    if (this.disposed || this.motionTier === tier) return;
+    this.motionTier = tier;
+    if (this.isEffectivelyDisabled() && this.animating) {
       this.cancelActiveAnimation(true);
       this.seedFromCurrentBox();
     }
@@ -584,9 +652,10 @@ export class SmoothHeightController implements SmoothHeightHandle {
     fromH: number,
     toH: number,
     durationMs: number,
-    chainDepth: number
+    chainDepth: number,
+    initialVelocityPxPerSec = 0
   ): void {
-    if (this.disposed || this.disabled || !this.element.isConnected) {
+    if (this.disposed || this.isEffectivelyDisabled() || !this.element.isConnected) {
       return;
     }
     if (typeof this.element.animate !== 'function') {
@@ -611,14 +680,47 @@ export class SmoothHeightController implements SmoothHeightHandle {
       }
     }
 
+    const deltaH = toH - fromH;
+    const initialVelNorm =
+      Math.abs(deltaH) >= 1 && Number.isFinite(initialVelocityPxPerSec)
+        ? initialVelocityPxPerSec / deltaH
+        : 0;
+
+    let resolvedDurationMs = durationMs;
+    let resolvedEasing: string;
+    if (this.customEasing !== null) {
+      resolvedEasing = this.customEasing;
+    } else if (Math.abs(initialVelNorm) > 0.05) {
+      const dynamicSpring = compileSpringLinear({
+        perceptualMs: this.perceptualMs,
+        initialVelocityNorm: initialVelNorm,
+        maxReversalDip: REVERSAL_DIP_CAP,
+      });
+      resolvedEasing = dynamicSpring.easing;
+      resolvedDurationMs = dynamicSpring.durationMs;
+    } else if (durationMs === this.durationMs) {
+      resolvedEasing = this.restSpring.easing;
+      resolvedDurationMs = this.restSpring.durationMs;
+    } else {
+      const scaledPerceptual = sanitizePerceptualMs(Math.round(durationMs / 1.35));
+      const scaledSpring = compileSpringLinear({
+        perceptualMs: scaledPerceptual,
+        durationMs,
+      });
+      resolvedEasing = scaledSpring.easing;
+      resolvedDurationMs = scaledSpring.durationMs;
+    }
+
     this.applyAnimatingAttributes();
     frame0OverrideByHost.set(this.element, { startH: fromH, targetH: toH });
     this.animating = true;
+    this.animFromH = fromH;
+    this.animInitialVelNorm = initialVelNorm;
     this.targetH = toH;
     this.currentVisualH = fromH;
     this.activeChainDepth = chainDepth;
     this.animStartTs = this.nowMs();
-    this.animDurationMs = durationMs;
+    this.animDurationMs = resolvedDurationMs;
 
     let anim: Animation;
     const cssFromH = toCssHeightPx(this.element, fromH);
@@ -627,10 +729,11 @@ export class SmoothHeightController implements SmoothHeightHandle {
       anim = this.element.animate(
         [{ height: `${cssFromH}px` }, { height: `${cssToH}px` }],
         {
-          duration: durationMs,
-          easing: this.easing,
+          duration: resolvedDurationMs,
+          easing: resolvedEasing,
         }
       );
+      anim.finished?.catch(() => {});
     } catch {
       frame0OverrideByHost.delete(this.element);
       this.clearAnimatingAttributes();
@@ -653,7 +756,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
     };
     this.fallbackTimer = setTimeout(() => {
       this.finishAnimation(anim);
-    }, durationMs + 80);
+    }, resolvedDurationMs + 80);
 
     // Invoke lifecycle callback strictly AFTER element.animate() is active so any layout
     // read (e.g. getBoundingClientRect) sees keyframe-0 `fromH` rather than transient `toH`.
@@ -683,7 +786,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
       settled.width >= 8 && Math.abs(settled.width - this.lastW) <= this.maxWidthDeltaPx;
 
     if (
-      !this.disabled &&
+      !this.isEffectivelyDisabled() &&
       this.element.isConnected &&
       widthStable &&
       settled.height >= 8 &&
@@ -712,7 +815,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
   }
 
   private checkMidFlightRetarget(): void {
-    if (this.disposed || this.disabled || !this.animating || !this.activeAnim) {
+    if (this.disposed || this.isEffectivelyDisabled() || !this.animating || !this.activeAnim) {
       return;
     }
     if (!this.element.isConnected) {
@@ -720,9 +823,25 @@ export class SmoothHeightController implements SmoothHeightHandle {
       return;
     }
 
-    const visualBox = measureLayoutSize(this.element);
-    const visualH = visualBox.height >= 8 ? visualBox.height : this.currentVisualH;
     const elapsedMs = Math.max(0, this.nowMs() - this.animStartTs);
+    const elapsedSec = elapsedMs / 1000;
+    const springState = evaluateCriticallyDamped(
+      elapsedSec,
+      -1,
+      this.animInitialVelNorm,
+      this.perceptualMs
+    );
+    const span = this.targetH - this.animFromH;
+    const analyticalH = this.animFromH + span * Math.min(1, Math.max(-REVERSAL_DIP_CAP, 1 + springState.error));
+    const currentVelPxPerSec = span * springState.velocity;
+
+    const visualBox = measureLayoutSize(this.element);
+    const visualH =
+      visualBox.height >= 8
+        ? visualBox.height
+        : Number.isFinite(analyticalH) && analyticalH >= 8
+          ? analyticalH
+          : this.currentVisualH;
     const remainingMs = Math.max(45, this.animDurationMs - elapsedMs);
 
     // Temporarily release the active height animation to measure true natural content height.
@@ -760,11 +879,17 @@ export class SmoothHeightController implements SmoothHeightHandle {
     const targetChanged = Math.abs(natural.height - this.targetH) >= 2;
     const deltaFromVisual = Math.abs(natural.height - visualH);
     if (targetChanged && deltaFromVisual >= this.minDeltaPx) {
-      this.startAnimation(visualH, natural.height, this.durationMs, 0);
+      this.startAnimation(visualH, natural.height, this.durationMs, 0, currentVelPxPerSec);
       return;
     }
     if (deltaFromVisual >= 1) {
-      this.startAnimation(visualH, natural.height, remainingMs, this.activeChainDepth);
+      this.startAnimation(
+        visualH,
+        natural.height,
+        remainingMs,
+        this.activeChainDepth,
+        currentVelPxPerSec
+      );
       return;
     }
 
@@ -813,7 +938,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
       return;
     }
 
-    if (this.disabled || isSuppressedByPopupPhase(this.element)) {
+    if (this.isEffectivelyDisabled() || isSuppressedByPopupPhase(this.element)) {
       this.lastW = nextW;
       this.lastH = nextH;
       return;

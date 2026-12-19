@@ -10,6 +10,7 @@ export default defineConfig({
     alias: {
       '@apogee/protocol': resolve(root, 'packages/generated-types/src/index.ts'),
       '@apogee/kernel': resolve(root, 'packages/kernel/src/index.ts'),
+      '@apogee/motion': resolve(root, 'packages/motion/src/index.ts'),
       '@apogee/soft-glass': resolve(root, 'packages/soft-glass/src/index.ts'),
       '@apogee/ui-kit': resolve(root, 'packages/ui-kit/src/index.tsx'),
     },

@@ -2905,16 +2905,16 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       /\[data-apogee-popup-fade-host=ancestor\]\[data-apogee-popup-phase=starting\] \[data-apogee-glass-host=leaf-plate\]>:not\(\[data-apogee-glass-host=leaf-plate\]\)\{[^}]*opacity:0!important[^}]*transition:none!important|\[data-apogee-popup-fade-host=ancestor\]\[data-apogee-popup-phase=starting\] \[data-apogee-glass-host=leaf-plate\]>:not\(\[data-apogee-glass-host=leaf-plate\]\)\{[^}]*transition:none!important[^}]*opacity:0!important/
     );
 
-    // Entering & Ending durations (LightningCSS may normalize 400ms -> .4s and 150ms -> .15s)
+    // Entering & asymmetric fast Exiting durations (LightningCSS may normalize 190ms -> .19s, 150ms -> .15s)
     const durationChecks = [
-      { mode: 'self', timing: 'overview', phase: 'entering', dur: '(?:400ms|\\.4s)', opacity: 'opacity:1' },
+      { mode: 'self', timing: 'overview', phase: 'entering', dur: '(?:190ms|\\.19s)', opacity: 'opacity:1' },
       { mode: 'self', timing: 'overlay', phase: 'entering', dur: '(?:150ms|\\.15s)', opacity: 'opacity:1' },
-      { mode: 'self', timing: 'overview', phase: 'ending', dur: '(?:400ms|\\.4s)', opacity: 'opacity:0!important' },
-      { mode: 'self', timing: 'overlay', phase: 'ending', dur: '(?:150ms|\\.15s)', opacity: 'opacity:0!important' },
-      { mode: 'ancestor', timing: 'overview', phase: 'entering', dur: '(?:400ms|\\.4s)', opacity: 'opacity:1' },
+      { mode: 'self', timing: 'overview', phase: 'ending', dur: 'var\\(--ap-dur-exit-panel,(?:\\s*165ms|\\s*\\.165s)\\)', opacity: 'opacity:0!important' },
+      { mode: 'self', timing: 'overlay', phase: 'ending', dur: 'var\\(--ap-dur-exit-fast,(?:\\s*115ms|\\s*\\.115s)\\)', opacity: 'opacity:0!important' },
+      { mode: 'ancestor', timing: 'overview', phase: 'entering', dur: '(?:190ms|\\.19s)', opacity: 'opacity:1' },
       { mode: 'ancestor', timing: 'overlay', phase: 'entering', dur: '(?:150ms|\\.15s)', opacity: 'opacity:1' },
-      { mode: 'ancestor', timing: 'overview', phase: 'ending', dur: '(?:400ms|\\.4s)', opacity: 'opacity:0!important' },
-      { mode: 'ancestor', timing: 'overlay', phase: 'ending', dur: '(?:150ms|\\.15s)', opacity: 'opacity:0!important' },
+      { mode: 'ancestor', timing: 'overview', phase: 'ending', dur: 'var\\(--ap-dur-exit-panel,(?:\\s*165ms|\\s*\\.165s)\\)', opacity: 'opacity:0!important' },
+      { mode: 'ancestor', timing: 'overlay', phase: 'ending', dur: 'var\\(--ap-dur-exit-fast,(?:\\s*115ms|\\s*\\.115s)\\)', opacity: 'opacity:0!important' },
     ];
     for (const c of durationChecks) {
       const scope =
@@ -3098,13 +3098,13 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       expect(menuC.getAttribute('data-apogee-popup-phase')).toBe('entering');
       expect(overviewC.getAttribute('data-apogee-popup-phase')).toBe('entering');
 
-      // Overlay (180ms fallback) clears before Overview (430ms fallback)
-      vi.advanceTimersByTime(100);
+      // Overlay (270ms snappy spring fallback) clears before Overview (360ms smooth spring fallback)
+      vi.advanceTimersByTime(190);
       expect(menuC.getAttribute('data-apogee-popup-phase')).toBeNull();
       expect(overviewC.getAttribute('data-apogee-popup-phase')).toBe('entering');
 
       // After Overview fallback deadline, it clears cleanly without any transitionend
-      vi.advanceTimersByTime(400);
+      vi.advanceTimersByTime(200);
       expect(overviewC.getAttribute('data-apogee-popup-phase')).toBeNull();
 
       // --- D. Exit fade-out: data-ending-style="" + data-closed="" keeps leaf-plate attached & stamps phase="ending" ---

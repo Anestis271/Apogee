@@ -29,7 +29,10 @@
   user-select: none;
   -webkit-app-region: no-drag;
   app-region: no-drag;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition:
+    background-color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    border-color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1));
 }
 
 .ap-trigger:hover {
@@ -69,6 +72,60 @@
   box-shadow: none;
   isolation: auto;
   overflow: visible;
+}
+
+/*
+ * Backdrop-Root-Free Presence Choreography (@apogee/motion):
+ * - Host animates compositor `transform` ONLY (`opacity: 1; will-change: auto`) so it NEVER
+ *   establishes a Chromium Backdrop Root that blinds `.ap-rail-glass-plate` refraction.
+ * - Opacity enter/exit is forwarded strictly onto direct children (glass plate + local light + inner UI).
+ */
+.ap-rail[data-apogee-presence] {
+  opacity: 1 !important;
+  will-change: auto !important;
+  transform-origin: right top;
+  transition: transform var(--ap-dur-smooth, 320ms) var(--ap-ease-smooth, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.ap-rail[data-apogee-presence='starting'] {
+  transform: translate3d(14px, 0, 0) scale(0.985);
+  transition: none !important;
+}
+
+.ap-rail[data-apogee-presence='entering'],
+.ap-rail[data-apogee-presence='steady'] {
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
+.ap-rail[data-apogee-presence='exiting'] {
+  transform: translate3d(10px, 0, 0) scale(0.988);
+  transition: transform var(--ap-dur-exit-panel, 165ms) var(--ap-ease-exit, cubic-bezier(0.32, 0, 0.24, 1));
+  pointer-events: none !important;
+}
+
+.ap-rail[data-apogee-presence='starting'] > * {
+  opacity: 0 !important;
+  transition: none !important;
+}
+
+.ap-rail[data-apogee-presence='entering'] > * {
+  opacity: 1;
+  transition: opacity 180ms var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.ap-rail[data-apogee-presence='exiting'] > * {
+  opacity: 0 !important;
+  transition: opacity var(--ap-dur-exit-panel, 165ms) var(--ap-ease-exit, cubic-bezier(0.32, 0, 0.24, 1));
+}
+
+:host([data-apogee-motion='reduced']) .ap-rail[data-apogee-presence] {
+  transform: none !important;
+  transition-duration: 0.001ms !important;
+}
+
+:host([data-apogee-motion='reduced']) .ap-rail[data-apogee-presence='entering'] > *,
+:host([data-apogee-motion='reduced']) .ap-rail[data-apogee-presence='exiting'] > * {
+  transition: opacity var(--ap-dur-reduced-fade, 120ms) var(--ap-ease-reduced-fade, cubic-bezier(0.2, 0, 0, 1)) !important;
 }
 
 .ap-rail-glass-plate {
@@ -148,6 +205,11 @@
   font-family: var(--ap-font-mono);
   font-size: 10.5px;
   cursor: pointer;
+  transition:
+    background-color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    border-color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    transform var(--ap-dur-press, 190ms) var(--ap-ease-press, cubic-bezier(0.2, 0, 0, 1));
 }
 
 .ap-close:hover {
@@ -156,13 +218,31 @@
   background: var(--ap-surface-hover);
 }
 
+.ap-close:active {
+  transform: scale(0.97);
+}
+
 .ap-tabs {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   border-bottom: 1px solid var(--ap-hairline);
 }
 
+.ap-tabs-indicator {
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  background: var(--ap-accent);
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+}
+
 .ap-tab {
+  position: relative;
+  z-index: 1;
   appearance: none;
   border: none;
   border-bottom: 2px solid transparent;
@@ -174,6 +254,9 @@
   font-size: calc(var(--ap-font-size, 13px) - 1px);
   font-weight: 500;
   cursor: pointer;
+  transition:
+    background-color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1));
 }
 
 .ap-tab:hover {
@@ -186,9 +269,17 @@
   border-bottom-color: var(--ap-accent);
 }
 
+.ap-tabs[data-has-indicator='1'] .ap-tab[aria-selected='true'] {
+  border-bottom-color: transparent;
+}
+
 .ap-body {
   flex: 1;
   overflow-y: auto;
+}
+
+.ap-body-content {
+  min-height: 100%;
 }
 
 /* Compact segmented variant for 4-5 concise options (e.g. Palette) */
@@ -241,12 +332,19 @@
   font-size: calc(var(--ap-font-size, 13px) - 1.5px);
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease;
+  transition:
+    background-color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    transform var(--ap-dur-press, 190ms) var(--ap-ease-press, cubic-bezier(0.2, 0, 0, 1));
 }
 
 .ap-apply-btn:hover {
   background: var(--ap-accent);
   color: var(--ap-on-accent);
+}
+
+.ap-apply-btn:active {
+  transform: scale(0.97);
 }
 
 .ap-input {
@@ -304,12 +402,20 @@
   text-align: center;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+  transition:
+    background-color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    border-color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    transform var(--ap-dur-press, 190ms) var(--ap-ease-press, cubic-bezier(0.2, 0, 0, 1));
 }
 
 .ap-light-chip:hover {
   color: var(--ap-ink-primary);
   background: var(--ap-surface-hover);
+}
+
+.ap-light-chip:active {
+  transform: scale(0.97);
 }
 
 .ap-light-chip[aria-pressed='true'] {
@@ -338,12 +444,31 @@
   font-size: calc(var(--ap-font-size, 13px) - 1.5px);
   text-align: left;
   cursor: pointer;
-  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+  transition:
+    background-color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    border-color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    transform var(--ap-dur-press, 190ms) var(--ap-ease-press, cubic-bezier(0.2, 0, 0, 1));
 }
 
 .ap-source-chip:hover {
   color: var(--ap-ink-primary);
   background: var(--ap-surface-hover);
+}
+
+.ap-source-chip:active {
+  transform: scale(0.97);
+}
+
+:host([data-apogee-motion='reduced']) .ap-close:active,
+:host([data-apogee-motion='reduced']) .ap-apply-btn:active,
+:host([data-apogee-motion='reduced']) .ap-light-chip:active,
+:host([data-apogee-motion='reduced']) .ap-source-chip:active,
+:host([data-apogee-motion='off']) .ap-close:active,
+:host([data-apogee-motion='off']) .ap-apply-btn:active,
+:host([data-apogee-motion='off']) .ap-light-chip:active,
+:host([data-apogee-motion='off']) .ap-source-chip:active {
+  transform: none;
 }
 
 .ap-source-chip[aria-pressed='true'] {

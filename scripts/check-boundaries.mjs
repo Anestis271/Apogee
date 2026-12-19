@@ -5,6 +5,8 @@
 //    across all production `.ts`, `.tsx`, and `.css` files under `packages/`.
 // 3. Zero runtime unsafe HTML writes (Trusted Types & XSS safety) across production `.ts` / `.tsx`.
 // 4. Zero direct `new MutationObserver` outside `packages/kernel/src/dom-hub.ts`.
+// 5. `@apogee/kernel` MUST NEVER import `@apogee/soft-glass`, `@apogee/motion`, or `@apogee/ui-kit`
+//    so `kernel.js` stays a single self-contained chunk for CSP Blob bootstrap fallback.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -69,6 +71,26 @@ for (const file of walk(PACKAGES_DIR)) {
     violations.push(
       `[Perf/DOM] Direct MutationObserver only allowed in ${DOM_HUB_REL}, found in ${rel}`
     );
+  }
+
+  const isKernel = rel.startsWith(path.normalize('packages/kernel/'));
+  if (isKernel) {
+    for (const m of src.matchAll(IMPORT_SPEC_RE)) {
+      const spec = m[2];
+      if (
+        spec === '@apogee/soft-glass' ||
+        spec.startsWith('@apogee/soft-glass/') ||
+        spec === '@apogee/motion' ||
+        spec.startsWith('@apogee/motion/') ||
+        spec === '@apogee/ui-kit' ||
+        spec.startsWith('@apogee/ui-kit/') ||
+        /[/\\](?:soft-glass|motion|ui-kit)(?:[/\\]|$)/.test(spec)
+      ) {
+        violations.push(
+          `[KernelChunk] '@apogee/kernel' MUST NOT import '${spec}' (${rel}); keep kernel.js single-chunk CSP-safe`
+        );
+      }
+    }
   }
 
   if (isPlugin) {

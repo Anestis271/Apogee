@@ -13,9 +13,17 @@ import type {
   AdaptivePalette,
   ApogeeConfig,
   LightGradientPreset,
+  MotionTier,
   PaletteId,
   PaletteTokenSet,
 } from '@apogee/protocol';
+import {
+  LIGHT_DOM_MOTION_CSS,
+  SPRING_PRESETS,
+  observeReducedMotion,
+  resolveEffectiveMotionTier,
+  setGlobalSpringClockSuspended,
+} from '@apogee/motion';
 import {
   POINT_LIGHT_PRESETS,
   attachSmoothHeight,
@@ -32,6 +40,7 @@ import {
 import themeCss from './theme.css?inline';
 
 const STYLE_ID = 'apogee-theme-optics-css';
+const MOTION_STYLE_ID = 'apogee-motion-tokens-css';
 const STAGE_ID = 'apogee-bg-stage';
 const REGION_A_GLASS_ID = 'apogee-region-a-glass';
 
@@ -296,6 +305,18 @@ function buildFontMonoStack(primaryRaw: string): string {
   return out.join(', ');
 }
 
+function ensureMotionStyleElement(doc: Document): HTMLStyleElement {
+  let styleEl = doc.getElementById(MOTION_STYLE_ID) as HTMLStyleElement | null;
+  if (!styleEl) {
+    styleEl = doc.createElement('style');
+    styleEl.id = MOTION_STYLE_ID;
+    styleEl.setAttribute('data-apogee-owned', '1');
+    styleEl.textContent = LIGHT_DOM_MOTION_CSS;
+    (doc.head ?? doc.documentElement).appendChild(styleEl);
+  }
+  return styleEl;
+}
+
 function ensureStyleElement(doc: Document): HTMLStyleElement {
   let styleEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
   if (!styleEl) {
@@ -401,6 +422,7 @@ const themeOpticsPlugin: ApogeePlugin = {
   mount(ctx: PluginContext, signal: AbortSignal): void {
     const doc = document;
     const html = doc.documentElement;
+    const motionStyleEl = ensureMotionStyleElement(doc);
     const styleEl = ensureStyleElement(doc);
 
     const stampedSurfaces = new Set<HTMLElement>();
@@ -916,10 +938,15 @@ const themeOpticsPlugin: ApogeePlugin = {
             target.role === 'popover' ||
             target.role === 'overview'
           ) {
+            const effectiveTier: MotionTier = resolveEffectiveMotionTier(
+              latestCfg.theme.motion,
+              doc.defaultView
+            );
             smoothHeight = attachSmoothHeight(target.element, {
-              durationMs: target.role === 'overview' ? 210 : 190,
+              perceptualMs: target.role === 'overview' ? 225 : SPRING_PRESETS.morph.perceptualMs,
               clipMode: target.role === 'composer' ? 'composer-flex' : 'overflow-clip',
-              disabled: latestCfg.theme.motion === 'off',
+              motionTier: effectiveTier,
+              disabled: effectiveTier !== 'precision',
               onAnimationStateChange: (animating) => {
                 if (!animating) {
                   const settledW = plate.offsetWidth || target.element.offsetWidth;
@@ -998,6 +1025,8 @@ const themeOpticsPlugin: ApogeePlugin = {
       clearPopupFadeSettle(entry);
       entry.element.removeAttribute('data-apogee-popup-fade-host');
       entry.element.removeAttribute('data-apogee-popup-timing');
+      entry.element.removeAttribute('data-apogee-popup-side');
+      entry.element.removeAttribute('data-apogee-popup-motion');
       entry.element.removeAttribute('data-apogee-popup-phase');
     };
 
@@ -1026,7 +1055,8 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
       }
 
-      const motionOff = latestCfg.theme.motion === 'off';
+      const effectiveMotion = resolveEffectiveMotionTier(latestCfg.theme.motion, doc.defaultView);
+      const motionOff = effectiveMotion === 'off';
 
       for (const desc of descriptors) {
         const el = desc.element;
@@ -1037,6 +1067,18 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
         if (el.getAttribute('data-apogee-popup-timing') !== desc.timing) {
           el.setAttribute('data-apogee-popup-timing', desc.timing);
+        }
+        if (el.getAttribute('data-apogee-popup-side') !== desc.side) {
+          el.setAttribute('data-apogee-popup-side', desc.side);
+        }
+        const canUpgradeMotion =
+          !desc.hasInlinePositionTransform && (desc.mode === 'self' || desc.timing === 'overview');
+        if (canUpgradeMotion) {
+          if (el.getAttribute('data-apogee-popup-motion') !== '1') {
+            el.setAttribute('data-apogee-popup-motion', '1');
+          }
+        } else if (el.hasAttribute('data-apogee-popup-motion')) {
+          el.removeAttribute('data-apogee-popup-motion');
         }
 
         let entry = managedPopupFadeHosts.get(el);
@@ -1117,7 +1159,12 @@ const themeOpticsPlugin: ApogeePlugin = {
             },
             { passive: true, signal: settleAc.signal }
           );
-          const fallbackMs = desc.timing === 'overview' ? 430 : 180;
+          const fallbackMs =
+            effectiveMotion === 'reduced'
+              ? 160
+              : desc.timing === 'overview'
+                ? SPRING_PRESETS.smooth.durationMs + 40
+                : SPRING_PRESETS.snappy.durationMs + 40;
           activeEntry.timerId = setTimeout(settle, fallbackMs);
 
           // Kick point-light out of any Frame-0 `starting` effectiveOpacity=0 cache immediately.
@@ -1516,7 +1563,10 @@ const themeOpticsPlugin: ApogeePlugin = {
       setAttrIfChanged('data-apogee-palette', resolved.kind === 'adaptive' ? 'auto' : resolved.id);
       setAttrIfChanged('data-apogee-scheme', resolved.scheme);
       setAttrIfChanged('data-apogee-surface-role', surfaceRole);
-      setAttrIfChanged('data-apogee-motion', cfg.theme.motion);
+      setAttrIfChanged(
+        'data-apogee-motion',
+        resolveEffectiveMotionTier(cfg.theme.motion, targetDoc.defaultView)
+      );
 
       if (stageActive) {
         setAttrIfChanged('data-apogee-stage-active', '1');
@@ -1611,9 +1661,10 @@ const themeOpticsPlugin: ApogeePlugin = {
         if (stageActive) {
           ensureSoftGlassEngine();
           syncEnginePointLight(resolved);
-          const motionOff = cfg.theme.motion === 'off';
+          const effectiveTier = resolveEffectiveMotionTier(cfg.theme.motion, doc.defaultView);
           for (const entry of managedPlane2.values()) {
-            entry.smoothHeight?.setDisabled(motionOff);
+            entry.smoothHeight?.setMotionTier(effectiveTier);
+            entry.smoothHeight?.setDisabled(effectiveTier !== 'precision');
           }
           schedulePrimarySync();
         } else if (ctx.surfaceRole === 'sub-panel' && cfg.wallpaper.enabled) {
@@ -1630,6 +1681,7 @@ const themeOpticsPlugin: ApogeePlugin = {
 
         // Mirror lightweight palette + typography into accessible same-origin embedded iframes.
         for (const subDoc of ctx.host.discoverSameOriginFrames()) {
+          ensureMotionStyleElement(subDoc);
           ensureStyleElement(subDoc);
           applyRootTokens(subDoc, cfg, resolved, 'sub-panel', false);
           mirroredDocs.add(subDoc);
@@ -1758,6 +1810,12 @@ const themeOpticsPlugin: ApogeePlugin = {
       });
     }
 
+    const stopReducedMotionWatch = observeReducedMotion(() => {
+      if (!signal.aborted) {
+        applyVisualTargets(latestCfg, latestActivity);
+      }
+    }, doc.defaultView);
+
     this.onConfig = (nextCfg) => {
       if (signal.aborted) return;
       applyVisualTargets(nextCfg, latestActivity);
@@ -1765,11 +1823,12 @@ const themeOpticsPlugin: ApogeePlugin = {
     this.onActivity = (nextActivity) => {
       if (signal.aborted) return;
       latestActivity = nextActivity;
+      const shouldSuspend =
+        latestCfg.theme.motion === 'off' ||
+        latestActivity === 'blurred' ||
+        latestActivity === 'hidden';
+      setGlobalSpringClockSuspended(shouldSuspend, doc.defaultView ?? undefined);
       if (softGlassEngine && !softGlassEngine.isDisposed()) {
-        const shouldSuspend =
-          latestCfg.theme.motion === 'off' ||
-          latestActivity === 'blurred' ||
-          latestActivity === 'hidden';
         softGlassEngine.setSuspended(shouldSuspend);
       }
     };
@@ -1795,6 +1854,8 @@ const themeOpticsPlugin: ApogeePlugin = {
         this.onWallpaperStatus = undefined;
         this.onAdaptivePalette = undefined;
 
+        stopReducedMotionWatch();
+        setGlobalSpringClockSuspended(false, doc.defaultView ?? undefined);
         if (subPanelResizeTimer !== null) {
           clearTimeout(subPanelResizeTimer);
           subPanelResizeTimer = null;
@@ -1811,12 +1872,14 @@ const themeOpticsPlugin: ApogeePlugin = {
         for (const subDoc of mirroredDocs) {
           try {
             clearRootTokens(subDoc);
+            subDoc.getElementById(MOTION_STYLE_ID)?.remove();
             subDoc.getElementById(STYLE_ID)?.remove();
           } catch {
             // Frame may already be detached.
           }
         }
         mirroredDocs.clear();
+        motionStyleEl.remove();
         styleEl.remove();
       },
       { once: true }

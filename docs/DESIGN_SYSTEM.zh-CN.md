@@ -142,9 +142,47 @@
 
 ---
 
-## 6. 净室开源生态参考（MIT / 宽松协议）
+## 6. 零过冲动效体系（`@apogee/motion`）`[Implemented]`
 
-以下开源项目仅作理念与算法级参考，Apogee 坚持 100% 净室独立实现（严禁复制任何 GPL-3.0/GPLv2 代码或资源）：
+Apogee 在全部宿主弹出层、柔光玻璃形变、Shadow DOM 控件及 Milestone 2–4 工作台交互中统一采用物理一致、**严格零过冲（$\zeta \ge 1.0$，`bounce = 0`）**的动效规范。
+
+### 6.1 临界阻尼物理内核与速度继承打断
+- **Apple 感知时长参数化**：所有空间弹簧均采用单一感知时长 $\tau$（秒）在临界阻尼 $\zeta = 1.0$（归一化质量 $m = 1$）下定义：
+  $$\omega_0 = \frac{2\pi}{\tau}, \qquad k = \omega_0^2, \qquad c = 2\omega_0$$
+  在 $t = \tau$ 时位移完成 $98.64\%$；到达结算时长 $T_{\text{settle}} \approx 1.35\,\tau$ 时残差 $< 0.2\%$（200 px 行程下 $< 0.4\text{ px}$），落地无跳变。
+- **速度继承零过冲数学守卫**：基于闭式解析解 $e(t) = (e_0 + (v_0 + \omega_0 e_0)t)e^{-\omega_0 t}$，在中途打断与反向折返时完整继承瞬时速度，同时将指向目标的向心初速钳位至 $|v_{\text{in}}| \le 0.95\,\omega_0 |e_0|$，从数学上保证任何轨迹均 **0% 越过目标**。
+- **零 `rAF` CSS `linear()` 编译**：`compileSpringLinear()` 采样闭式解并经 Ramer–Douglas–Peucker 算法简化（$\varepsilon = 0.0012$）输出紧凑原生 CSS `linear(0, ..., 1)`（约 18–24 控制点），直接驱动纯合成器 CSS 过渡与 WAAPI（`Element.animate()`）。仅手势/连续数值弹簧（`SpringValue` / `SpringGroup`）使用按 `Window` 共享的单一 `rAF` 时钟，收敛或 `PerfGovernor` 挂起即刻停帧至 **`0 FPS`**。
+
+### 6.2 统一语义动效 Token 表
+所有 Token 均为静态 CSS 自定义属性，同步注入 Light DOM（`#apogee-motion-tokens-css`）与 Shadow DOM（`@apogee/ui-kit` `mountShadowSolid`），严禁高频定时器修改 `:root` 变量：
+
+| 语义 Token | CSS 变量 | 曲线 / 物理模型 | 感知时长 $\tau$ | 结算时长 | 适用场景 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`micro`** | `--ap-dur-micro` / `--ap-ease-micro` | `cubic-bezier(0.2, 0, 0, 1)` | — | `110 ms` | Hover 填充、边框、焦点环、芯片与文字色阶反馈 |
+| **`press`** | `--ap-dur-press` / `--ap-ease-press` | 临界阻尼 `linear()`（$\zeta = 1$） | `140 ms` | `190 ms` | `ToggleRow` 开关滑块、折展箭头、非锚点按钮按态（`scale(0.97)`）、Smooth Caret、磁吸档位归位 |
+| **`snappy`** | `--ap-dur-snappy` / `--ap-ease-snappy` | 临界阻尼 `linear()`（$\zeta = 1$） | `170 ms` | `230 ms` | 菜单/二级菜单/Popover 入场（`scale(0.975)` + 5 px 来源微滑）、`Segmented` / Tab 滑动指示器、`AnimatedNumber` |
+| **`morph`** | `--ap-dur-morph` / `--ap-ease-morph` | 临界阻尼 `linear()`（$\zeta = 1$） | `210 ms` | `280 ms` | 速度继承 `SmoothHeight`（Prompt 输入框、折叠菜单、Overview）、共享元素 FLIP、列表补位、代码折叠 / Diff 展开 |
+| **`smooth`** | `--ap-dur-smooth` / `--ap-ease-smooth` | 临界阻尼 `linear()`（$\zeta = 1$） | `240 ms` | `320 ms` | 大浮层与抽屉入场（Overview 面板、Apogee Console `.ap-rail`、Omni Viewer 抽屉） |
+| **`exit-fast`** | `--ap-dur-exit-fast` / `--ap-ease-exit` | `cubic-bezier(0.32, 0, 0.24, 1)` | — | `115 ms` | 菜单、二级菜单、Popover、Tooltip 非对称干脆退场 |
+| **`exit-panel`** | `--ap-dur-exit-panel` / `--ap-ease-exit` | `cubic-bezier(0.32, 0, 0.24, 1)` | — | `165 ms` | Overview 面板、Console `.ap-rail`、抽屉非对称快退场 |
+| **`stagger`** | `--ap-stagger-step` / `--ap-stagger-cap` | 确定性线性封顶 | — | `18 ms` / 项，**硬封顶 `90 ms`** | 有限列表/步骤行首次入场（绝不拖慢长列表） |
+
+### 6.3 柔光玻璃无 Backdrop-Root 动效契约与交互纪律
+1. **宿主仅做合成器 `transform`**：所有柔光玻璃 `leaf-plate` 宿主及外层包装节点必须恒定锁定 `opacity: 1; will-change: auto`，仅动画合成器 `transform`；同步透明度淡变严格转发至直系非嵌套子节点（叶背板 + 局部点光源 + 内容节点，排除子菜单宿主）。严禁在柔光玻璃宿主上直接动画 `opacity < 1` 或 `filter: blur(...)`。
+2. **等比光学缩放与来源连续性**：弹出层统一采用等比 `scale(0.975)`（彻底替代原生非等比 `scaleY(0.95)` / `scaleX(0.95)` 挤压），配合来自锚点方向（`top | bottom | left | right | top-right`）的 5–8 px 微滑，并严格禁止覆写 Floating UI / Base UI 的内联定位 `transform`。
+3. **非对称快退场与即时释放点击**：退场节奏比入场快约 2 倍（`115 ms` 弹出层 / `165 ms` 大面板），进入退场瞬间立刻设置 `pointer-events: none` 不阻挡下层点击，且中途重开时直接无缝折返入场而不卸载重建 SVG `<filter>`。
+4. **锚点触发按钮克制**：弹出菜单/Popover/抽屉的锚点按钮禁止按压缩放（防止锚点矩形偏移），`scale(0.97)` 仅用于非锚点操作按钮与芯片。
+5. **三档 `MotionTier` 完整约束**：
+   - `precision`（默认）：全量临界阻尼弹簧、等比来源微滑、FLIP 形变、速度继承 `SmoothHeight`、磁吸档位与等宽滚动数字。
+   - `reduced`（或系统 `prefers-reduced-motion: reduce`）：零位移、零缩放、零高度/FLIP 插值、零错峰，降级为克制的 `120 ms` 纯透明交叉淡变与即时几何贴合。
+   - `off`：全量 `0 ms` 瞬切，并挂起柔光玻璃点光源至 `0 FPS`。
+
+---
+
+## 7. 净室开源生态参考（MIT / 宽松协议）
+
+以下开源项目仅作理念与算法级参考，Apogee 坚持 100% 净室独立实现（严禁复制任何 GPL-3.0/GPLv2 或专有代码/资源）：
+- **动效物理与编排参考**：Apple WWDC18 Fluid Interfaces（`UISpringTimingParameters` 感知时长 + `bounce = 0` 模型）、CSS `linear()` 临界阻尼编译方案（MIT `kvin.me/css-springs` / Motion 理念）、Emil Kowalski（`animations.dev` / Vaul / Sonner 非对称退场与克制交互理念）、`uiarc.dev`（因果动效原则、磁吸档位与共享滑动指示器概念参考 —— 100% 净室 MIT 独立实现）。
 - **色彩科学**：Oklab/OKLCH 感知色彩空间（Björn Ottosson，公共领域/MIT）、Google Material Color Utilities 色阶分离理念（Apache-2.0）、`wallust` (MIT)、Radix Colors 12 级语义色阶（MIT）。
 - **克制色板与字符海波纹**：`Nwflower/dsh-claude-style`（MIT —— 暖炭黑/纸感克制调色与字符海波纹概念）、`0DNANCY/agy-claude-style`（MIT）、Flexoki / Vesper / Catppuccin / Rosé Pine（MIT）。
 - **光效参考**：Google Antigravity 原生引导页氛围光效与抗断层渐变（100% 净室实现）。

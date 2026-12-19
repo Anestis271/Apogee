@@ -11594,10 +11594,11 @@ describe('Adversarial: SmoothHeightController / attachSmoothHeight Invariants', 
       expect(stateEvents).toEqual([true]);
       expect(waapi!.calls).toHaveLength(1);
       expect(waapi!.calls[0].keyframes).toEqual([{ height: '80px' }, { height: '148px' }]);
-      expect(waapi!.calls[0].options).toEqual({
-        duration: 190,
-        easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+      const animOpts = waapi!.calls[0].options as KeyframeAnimationOptions;
+      expect(animOpts).toMatchObject({
+        duration: 280,
       });
+      expect(String(animOpts.easing)).toMatch(/^linear\(0,.*, 1\)$/);
       expect(elAuto.getAttribute('data-apogee-smooth-height')).toBe('1');
       expect(elAuto.getAttribute('data-apogee-smooth-height-mode')).toBe('overflow-clip');
       expect(elAuto.style.getPropertyValue('overflow')).toBe('clip');

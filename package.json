@@ -7,6 +7,7 @@
   "workspaces": [
     "packages/generated-types",
     "packages/kernel",
+    "packages/motion",
     "packages/soft-glass",
     "packages/ui-kit",
     "packages/plugins/*"

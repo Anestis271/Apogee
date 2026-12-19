@@ -83,6 +83,7 @@ export interface SoftGlassTargetDescriptor {
 export type PopupFadeTiming = 'overview' | 'overlay';
 export type PopupFadeHostMode = 'self' | 'ancestor';
 export type PopupFadeRawPhase = 'starting' | 'ending' | 'steady';
+export type PopupFadeSide = 'bottom' | 'top' | 'left' | 'right' | 'top-right';
 
 export interface PopupFadeHostDescriptor {
   readonly element: HTMLElement;
@@ -90,6 +91,8 @@ export interface PopupFadeHostDescriptor {
   readonly mode: PopupFadeHostMode;
   readonly phase: PopupFadeRawPhase;
   readonly instant: boolean;
+  readonly side: PopupFadeSide;
+  readonly hasInlinePositionTransform: boolean;
 }
 
 export interface SidebarAccentTargets {
@@ -1586,6 +1589,32 @@ export class HostAdapter {
       return 'steady';
     };
 
+    const resolveSide = (el: HTMLElement, timing: PopupFadeTiming): PopupFadeSide => {
+      const raw = (
+        el.getAttribute('data-side') ??
+        el.parentElement?.getAttribute('data-side') ??
+        ''
+      )
+        .trim()
+        .toLowerCase();
+      if (
+        raw === 'top' ||
+        raw === 'bottom' ||
+        raw === 'left' ||
+        raw === 'right' ||
+        raw === 'top-right'
+      ) {
+        return raw;
+      }
+      return timing === 'overview' ? 'top-right' : 'bottom';
+    };
+
+    const hasInlinePositionTransform = (el: HTMLElement): boolean => {
+      const tf = el.style.transform?.trim() ?? '';
+      const tr = el.style.translate?.trim() ?? '';
+      return (tf.length > 0 && tf !== 'none') || (tr.length > 0 && tr !== 'none');
+    };
+
     const addHost = (
       el: HTMLElement,
       timing: PopupFadeTiming,
@@ -1600,6 +1629,8 @@ export class HostAdapter {
         mode,
         phase: resolvePhase(el),
         instant: hasTruthyAttr(el, 'data-instant'),
+        side: resolveSide(el, timing),
+        hasInlinePositionTransform: hasInlinePositionTransform(el),
       });
     };
 

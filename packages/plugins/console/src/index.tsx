@@ -3,10 +3,19 @@ import type {
   AdaptivePalette,
   ApogeeConfig,
   LightGradientPreset,
+  MotionTier,
   PaletteId,
   PaletteTokenSet,
   WallpaperSource,
 } from '@apogee/protocol';
+import {
+  REDUCED_FADE_MS,
+  SPRING_PRESETS,
+  createGlidingIndicator,
+  observeReducedMotion,
+  resolveEffectiveMotionTier,
+  type GlidingIndicatorHandle,
+} from '@apogee/motion';
 import {
   POINT_LIGHT_PRESETS,
   getSharedSoftGlassEngine,
@@ -23,6 +32,8 @@ import {
   Segmented,
   ToggleRow,
   applyHostGeometry,
+  applyMotionTier,
+  createPresence,
   mountShadowSolid,
 } from '@apogee/ui-kit';
 import { For, Match, Show, Switch, createEffect, createSignal, onCleanup } from 'solid-js';
@@ -69,6 +80,19 @@ const MONO_PRESETS: readonly { value: string; label: string }[] = [
   { value: 'Maple Mono', label: 'Maple Mono' },
   { value: 'JetBrains Mono', label: 'JetBrains' },
   { value: 'Cascadia Code', label: 'Cascadia' },
+];
+
+const MOTION_TIERS: readonly { value: MotionTier; label: string }[] = [
+  { value: 'precision', label: 'Precision' },
+  { value: 'reduced', label: 'Reduced' },
+  { value: 'off', label: 'Off' },
+];
+
+const TAB_ITEMS: readonly (readonly [TabId, string])[] = [
+  ['appearance', 'Optics'],
+  ['background', 'Stage'],
+  ['workbench', 'Tools'],
+  ['system', 'Core'],
 ];
 
 type SelectableStageKind =
@@ -296,7 +320,9 @@ const EMBEDDED_TRIGGER_CSS = `
   outline: none;
   -webkit-app-region: no-drag;
   app-region: no-drag;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1));
 }
 [data-apogee-trigger='1']:hover {
   background: color-mix(in srgb, currentColor 12%, transparent);
@@ -344,6 +370,9 @@ const consolePlugin: ApogeePlugin = {
     const [embeddedTriggerActive, setEmbeddedTriggerActive] = createSignal(false);
     const [tab, setTab] = createSignal<TabId>('appearance');
     const [cfg, setCfg] = createSignal<ApogeeConfig>(initialCfg);
+    const [motionTier, setMotionTier] = createSignal<MotionTier>(
+      resolveEffectiveMotionTier(initialCfg.theme.motion, window)
+    );
     const [mediaPathDraft, setMediaPathDraft] = createSignal<string>(lastSyncedMediaPath);
     const [monoFamilyDraft, setMonoFamilyDraft] = createSignal<string>(lastSyncedMonoFamily);
     const [activity, setActivity] = createSignal(ctx.perf.state);
@@ -372,6 +401,7 @@ const consolePlugin: ApogeePlugin = {
     let hostEl: HTMLElement | null = null;
     let railEl: HTMLElement | null = null;
     let railPlateEl: HTMLDivElement | null = null;
+    let railMounted = false;
     let railEngine: SoftGlassEngine | null = null;
     let ownsEngineRef = false;
     let railHandle: SurfaceHandle | null = null;
@@ -457,7 +487,14 @@ const consolePlugin: ApogeePlugin = {
     };
 
     const syncRailGlass = () => {
-      if (signal.aborted || !open() || !railEl || !railEl.isConnected || !railPlateEl || !railPlateEl.isConnected) {
+      if (
+        signal.aborted ||
+        !railMounted ||
+        !railEl ||
+        !railEl.isConnected ||
+        !railPlateEl ||
+        !railPlateEl.isConnected
+      ) {
         detachRailGlass();
         return;
       }
@@ -617,6 +654,9 @@ const consolePlugin: ApogeePlugin = {
       if (!hostEl) return;
       const scheme = ctx.host.detectHostColorScheme();
       const chosen = nextCfg.theme.palette;
+      const effectiveTier = resolveEffectiveMotionTier(nextCfg.theme.motion, window);
+      setMotionTier(effectiveTier);
+      applyMotionTier(hostEl, effectiveTier);
 
       hostEl.style.setProperty('--ap-font-mono', buildConsoleMonoStack(nextCfg.typography.monoFamily));
       if (nextCfg.wallpaper.enabled) {
@@ -681,7 +721,7 @@ const consolePlugin: ApogeePlugin = {
       setTelemetry(ctx.getTelemetry());
       setDiag(ctx.getDiagnostics());
       syncPaletteAttr(nextCfg);
-      if (open() && railEl) {
+      if (railMounted && railEl) {
         syncRailGlass();
       }
       syncGeometry();
@@ -768,17 +808,125 @@ const consolePlugin: ApogeePlugin = {
           return `sidebar ${f.sidebarWidth}px`;
         };
 
+        const railPresence = createPresence(open, {
+          timing: 'panel',
+          motionTier,
+          onGeometrySync: () => {
+            if (railEngine && !railEngine.isDisposed()) {
+              railEngine.notifySurfacePositionChanged();
+            }
+          },
+        });
+
+        let tabsNavEl: HTMLElement | null = null;
+        let tabsIndicatorEl: HTMLSpanElement | null = null;
+        let tabsIndicatorHandle: GlidingIndicatorHandle | null = null;
+        const tabBtnById = new Map<TabId, HTMLButtonElement>();
+        let tabsIndicatorReady = false;
+
+        let bodyContentEl: HTMLDivElement | null = null;
+        let bodyAnim: Animation | null = null;
+        let lastTabIdx = TAB_ITEMS.findIndex(([id]) => id === tab());
+
+        const syncTabsIndicator = (instant: boolean) => {
+          if (!tabsNavEl || !tabsIndicatorEl) return;
+          const tier = motionTier();
+          if (!tabsIndicatorHandle) {
+            tabsIndicatorHandle = createGlidingIndicator({
+              container: tabsNavEl,
+              indicator: tabsIndicatorEl,
+              axis: 'horizontal',
+              preset: 'snappy',
+              motionTier: tier,
+            });
+          } else {
+            tabsIndicatorHandle.setMotionTier(tier);
+          }
+          const activeBtn = tabBtnById.get(tab()) ?? null;
+          tabsIndicatorHandle.moveTo(activeBtn, instant);
+          const hasWidth = Boolean(
+            activeBtn && (activeBtn.offsetWidth > 0 || activeBtn.getBoundingClientRect().width > 0)
+          );
+          if (hasWidth && !tabsIndicatorReady) {
+            tabsIndicatorReady = true;
+            tabsNavEl.setAttribute('data-has-indicator', '1');
+          }
+        };
+
+        const playTabBodyTransition = (nextTab: TabId) => {
+          const nextIdx = TAB_ITEMS.findIndex(([id]) => id === nextTab);
+          const direction = nextIdx >= lastTabIdx ? 1 : -1;
+          lastTabIdx = nextIdx;
+          if (!bodyContentEl || typeof bodyContentEl.animate !== 'function') return;
+          if (bodyAnim) {
+            try {
+              bodyAnim.cancel();
+            } catch {
+              // Ignore already-finished tab animation.
+            }
+            bodyAnim = null;
+          }
+          const tier = motionTier();
+          if (tier === 'off') return;
+          try {
+            if (tier === 'reduced') {
+              bodyAnim = bodyContentEl.animate([{ opacity: 0.45 }, { opacity: 1 }], {
+                duration: REDUCED_FADE_MS,
+                easing: 'cubic-bezier(0.2, 0, 0, 1)',
+              });
+            } else {
+              bodyAnim = bodyContentEl.animate(
+                [
+                  { opacity: 0.35, transform: `translate3d(${direction * 6}px, 0, 0)` },
+                  { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+                ],
+                {
+                  duration: SPRING_PRESETS.snappy.durationMs,
+                  easing: SPRING_PRESETS.snappy.easing,
+                }
+              );
+            }
+            bodyAnim.finished?.catch(() => {});
+          } catch {
+            bodyAnim = null;
+          }
+        };
+
         createEffect(() => {
-          const isOpen = open();
-          // Track cfg changes so point-light updates immediately when rail is open
+          const isMounted = railPresence.mounted();
+          railMounted = isMounted;
+          // Track cfg changes so point-light updates immediately while rail is mounted (including exit)
           void cfg();
-          if (isOpen && railEl) {
+          if (isMounted && railEl) {
             syncRailGlass();
             syncDiagPoll();
-          } else if (!isOpen) {
+          } else if (!isMounted) {
             stopDiagPoll();
             detachRailGlass();
           }
+        });
+
+        createEffect(() => {
+          const currentTab = tab();
+          const tier = motionTier();
+          const isMounted = railPresence.mounted();
+          void currentTab;
+          void tier;
+          if (isMounted && tabsIndicatorHandle) {
+            syncTabsIndicator(false);
+          }
+        });
+
+        onCleanup(() => {
+          tabsIndicatorHandle?.dispose();
+          tabsIndicatorHandle = null;
+          tabBtnById.clear();
+          try {
+            bodyAnim?.cancel();
+          } catch {
+            // Ignore cancel failure.
+          }
+          bodyAnim = null;
         });
 
         return (
@@ -795,11 +943,13 @@ const consolePlugin: ApogeePlugin = {
               </button>
             </Show>
 
-            <Show when={open()}>
+            <Show when={railPresence.mounted()}>
               <aside
                 ref={(el) => {
                   railEl = el;
+                  railPresence.bind(el);
                   onCleanup(() => {
+                    railPresence.bind(null);
                     if (railEl === el) {
                       stopDiagPoll();
                       detachRailGlass();
@@ -836,22 +986,50 @@ const consolePlugin: ApogeePlugin = {
                   </button>
                 </header>
 
-                <nav class="ap-tabs" role="tablist">
-                  {(
-                    [
-                      ['appearance', 'Optics'],
-                      ['background', 'Stage'],
-                      ['workbench', 'Tools'],
-                      ['system', 'Core'],
-                    ] as const
-                  ).map(([id, label]) => (
+                <nav
+                  ref={(el) => {
+                    tabsNavEl = el;
+                    tabsIndicatorReady = false;
+                    queueMicrotask(() => syncTabsIndicator(true));
+                    if (typeof window.requestAnimationFrame === 'function') {
+                      window.requestAnimationFrame(() => syncTabsIndicator(true));
+                    }
+                    onCleanup(() => {
+                      tabsIndicatorHandle?.dispose();
+                      tabsIndicatorHandle = null;
+                      tabsIndicatorReady = false;
+                      if (tabsNavEl === el) tabsNavEl = null;
+                    });
+                  }}
+                  class="ap-tabs"
+                  role="tablist"
+                >
+                  <span
+                    ref={(el) => {
+                      tabsIndicatorEl = el;
+                      onCleanup(() => {
+                        if (tabsIndicatorEl === el) tabsIndicatorEl = null;
+                      });
+                    }}
+                    class="ap-tabs-indicator"
+                    aria-hidden="true"
+                  />
+                  {TAB_ITEMS.map(([id, label]) => (
                     <button
+                      ref={(el) => {
+                        tabBtnById.set(id, el);
+                        onCleanup(() => {
+                          if (tabBtnById.get(id) === el) tabBtnById.delete(id);
+                        });
+                      }}
                       type="button"
                       role="tab"
                       class="ap-tab"
                       aria-selected={tab() === id ? 'true' : 'false'}
                       onClick={() => {
+                        if (tab() === id) return;
                         setTab(id);
+                        playTabBodyTransition(id);
                         if (id === 'system') syncGeometry();
                         syncDiagPoll();
                       }}
@@ -862,6 +1040,15 @@ const consolePlugin: ApogeePlugin = {
                 </nav>
 
                 <div class="ap-body">
+                  <div
+                    ref={(el) => {
+                      bodyContentEl = el;
+                      onCleanup(() => {
+                        if (bodyContentEl === el) bodyContentEl = null;
+                      });
+                    }}
+                    class="ap-body-content"
+                  >
                   <Switch>
                     <Match when={tab() === 'appearance'}>
                       <HairlineSection title="Palette">
@@ -869,6 +1056,7 @@ const consolePlugin: ApogeePlugin = {
                           <Segmented
                             options={PALETTES}
                             value={c().theme.palette}
+                            motionTier={motionTier()}
                             onChange={(palette) =>
                               ctx.patchConfig({ theme: { ...c().theme, palette } })
                             }
@@ -933,6 +1121,7 @@ const consolePlugin: ApogeePlugin = {
                             <Segmented
                               options={MONO_PRESETS}
                               value={c().typography.monoFamily}
+                              motionTier={motionTier()}
                               onChange={(monoFamily) => {
                                 setMonoFamilyDraft(monoFamily);
                                 lastSyncedMonoFamily = monoFamily;
@@ -1012,6 +1201,19 @@ const consolePlugin: ApogeePlugin = {
                       </HairlineSection>
 
                       <HairlineSection title="Optical Pipeline">
+                        <div class="ap-field-row">
+                          <span class="ap-row-title">Motion</span>
+                          <div class="ap-seg-wrap">
+                            <Segmented
+                              options={MOTION_TIERS}
+                              value={c().theme.motion}
+                              motionTier={motionTier()}
+                              onChange={(motion) =>
+                                ctx.patchConfig({ theme: { ...c().theme, motion } })
+                              }
+                            />
+                          </div>
+                        </div>
                         <ToggleRow
                           title="Smooth Caret"
                           description="GPU transform caret tracking"
@@ -1295,6 +1497,7 @@ const consolePlugin: ApogeePlugin = {
                       </HairlineSection>
                     </Match>
                   </Switch>
+                  </div>
                 </div>
 
                 <footer class="ap-statusbar ap-mono">
@@ -1335,12 +1538,18 @@ const consolePlugin: ApogeePlugin = {
       );
     }
 
+    const stopReducedMotionWatch = observeReducedMotion(() => {
+      if (!signal.aborted) {
+        syncPaletteAttr(ctx.getConfig());
+      }
+    }, window);
+
     this.onConfig = (nextCfg) => {
       if (signal.aborted) return;
       syncPaletteAttr(nextCfg);
       setCfg(nextCfg);
       syncDraftsFromConfig(nextCfg);
-      if (open() && railEl) {
+      if (railMounted && railEl) {
         syncRailGlass();
       }
       syncGeometry();
@@ -1354,7 +1563,7 @@ const consolePlugin: ApogeePlugin = {
       if (signal.aborted) return;
       latestAdaptive = palette;
       syncPaletteAttr(ctx.getConfig());
-      if (open() && railEl) {
+      if (railMounted && railEl) {
         syncRailGlass();
       }
       syncGeometry();
@@ -1366,6 +1575,7 @@ const consolePlugin: ApogeePlugin = {
         this.onConfig = undefined;
         this.onWallpaperStatus = undefined;
         this.onAdaptivePalette = undefined;
+        stopReducedMotionWatch();
         stopDiagPoll();
         detachRailGlass();
         detachTriggerObservers();

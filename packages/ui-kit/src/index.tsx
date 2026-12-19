@@ -1,16 +1,42 @@
 import type { HostGeometryTokens } from '@apogee/kernel';
-import type { JSX } from 'solid-js';
-import { For } from 'solid-js';
+import {
+  SHADOW_DOM_MOTION_CSS,
+  createAnimatedNumber,
+  createGlidingIndicator,
+  createPresenceController,
+  resolveEffectiveMotionTier,
+  type AnimatedNumberHandle,
+  type GlidingIndicatorHandle,
+  type PresencePhase,
+  type PresenceTimingKind,
+  type SpringPresetName,
+} from '@apogee/motion';
+import type { MotionTier } from '@apogee/protocol';
+import type { Accessor, JSX } from 'solid-js';
+import { For, Show, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
 import { render } from 'solid-js/web';
 import tokensCss from './tokens.css?inline';
 
-export type { HostGeometryTokens };
+export type { HostGeometryTokens, PresencePhase, PresenceTimingKind };
 
 function detectMacPlatform(): boolean {
   if (typeof navigator === 'undefined') return false;
   const platform = typeof navigator.platform === 'string' ? navigator.platform : '';
   const ua = typeof navigator.userAgent === 'string' ? navigator.userAgent : '';
   return /mac/i.test(platform) || /\b(?:macintosh|mac\s?os\s?x|macos)\b/i.test(ua);
+}
+
+function readHostMotionTier(el: Element | null | undefined): MotionTier {
+  if (!el) return resolveEffectiveMotionTier('precision');
+  const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+  const host = root && 'host' in root ? (root as ShadowRoot).host : null;
+  const raw =
+    host?.getAttribute('data-apogee-motion') ??
+    el.ownerDocument?.documentElement?.getAttribute('data-apogee-motion');
+  if (raw === 'off' || raw === 'reduced' || raw === 'precision') {
+    return raw;
+  }
+  return resolveEffectiveMotionTier('precision', el.ownerDocument?.defaultView);
 }
 
 const GEOMETRY_CSS_PROPS: readonly (readonly [keyof HostGeometryTokens, string])[] = [
@@ -42,6 +68,20 @@ export function applyHostGeometry(
   }
 }
 
+/**
+ * Stamps the resolved effective `MotionTier` onto a Shadow DOM host element so all
+ * `--ap-dur-*` / `--ap-ease-*` CSS tokens and reduced/off overrides update cleanly.
+ */
+export function applyMotionTier(
+  hostEl: HTMLElement | null | undefined,
+  tier: MotionTier
+): void {
+  if (!hostEl) return;
+  if (hostEl.getAttribute('data-apogee-motion') !== tier) {
+    hostEl.setAttribute('data-apogee-motion', tier);
+  }
+}
+
 export function mountShadowSolid(
   hostId: string,
   extraCss: string,
@@ -56,11 +96,13 @@ export function mountShadowSolid(
     host.setAttribute('data-platform', 'macos');
   }
   applyHostGeometry(host, geometry);
+  applyMotionTier(host, resolveEffectiveMotionTier('precision', document.defaultView));
   const shadow = host.attachShadow({ mode: 'open' });
 
+  const baseCss = `${SHADOW_DOM_MOTION_CSS}\n\n${tokensCss}`;
   if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in shadow) {
     const baseSheet = new CSSStyleSheet();
-    baseSheet.replaceSync(tokensCss);
+    baseSheet.replaceSync(baseCss);
     const sheets = [baseSheet];
     if (extraCss) {
       const extSheet = new CSSStyleSheet();
@@ -70,7 +112,7 @@ export function mountShadowSolid(
     shadow.adoptedStyleSheets = sheets;
   } else {
     const style = document.createElement('style');
-    style.textContent = `${tokensCss}\n${extraCss}`;
+    style.textContent = `${baseCss}\n${extraCss}`;
     shadow.appendChild(style);
   }
 
@@ -88,6 +130,67 @@ export function mountShadowSolid(
     { once: true }
   );
   return host;
+}
+
+export interface SolidPresenceOptions {
+  timing?: PresenceTimingKind;
+  motionTier?: Accessor<MotionTier>;
+  enterDurationMs?: number;
+  exitDurationMs?: number;
+  onGeometrySync?: () => void;
+}
+
+export interface SolidPresenceState {
+  readonly mounted: Accessor<boolean>;
+  readonly phase: Accessor<PresencePhase>;
+  readonly bind: (el: HTMLElement | null) => void;
+}
+
+/**
+ * SolidJS reactive wrapper around `@apogee/motion`'s Soft-Glass-safe `createPresenceController`.
+ * Keeps floating panels/drawers mounted through asymmetric exit transitions and supports
+ * interruptible mid-flight reopen without rebuilding Soft Glass `<filter>` graphs.
+ */
+export function createPresence(
+  open: Accessor<boolean>,
+  options: SolidPresenceOptions = {}
+): SolidPresenceState {
+  const initialOpen = open();
+  const [phase, setPhase] = createSignal<PresencePhase>(initialOpen ? 'steady' : 'unmounted');
+  const [mounted, setMounted] = createSignal<boolean>(initialOpen);
+
+  const controller = createPresenceController({
+    initialOpen,
+    timing: options.timing ?? 'panel',
+    motionTier: options.motionTier ? options.motionTier() : resolveEffectiveMotionTier('precision'),
+    enterDurationMs: options.enterDurationMs,
+    exitDurationMs: options.exitDurationMs,
+    onPhaseChange: (nextPhase, isMounted) => {
+      setPhase(nextPhase);
+      setMounted(isMounted);
+    },
+    onGeometrySync: options.onGeometrySync,
+  });
+
+  createEffect(() => {
+    if (options.motionTier) {
+      controller.setMotionTier(options.motionTier());
+    }
+  });
+
+  createEffect(() => {
+    controller.setOpen(open());
+  });
+
+  onCleanup(() => {
+    controller.dispose();
+  });
+
+  return {
+    mounted,
+    phase,
+    bind: (el: HTMLElement | null) => controller.bindElement(el),
+  };
 }
 
 export function HairlineSection(props: { title: string; children: JSX.Element }) {
@@ -126,12 +229,74 @@ export function Segmented<T extends string>(props: {
   options: readonly { value: T; label: string }[];
   value: T;
   onChange: (next: T) => void;
+  motionTier?: MotionTier;
 }) {
+  let containerEl: HTMLDivElement | undefined;
+  let indicatorEl: HTMLSpanElement | undefined;
+  let handle: GlidingIndicatorHandle | null = null;
+  const btnByValue = new Map<T, HTMLButtonElement>();
+  let indicatorReady = false;
+
+  const syncIndicator = (instant: boolean) => {
+    if (!containerEl || !indicatorEl) return;
+    const tier = props.motionTier ?? readHostMotionTier(containerEl);
+    if (!handle) {
+      handle = createGlidingIndicator({
+        container: containerEl,
+        indicator: indicatorEl,
+        axis: 'horizontal',
+        preset: 'snappy',
+        motionTier: tier,
+      });
+    } else {
+      handle.setMotionTier(tier);
+    }
+    const activeBtn = btnByValue.get(props.value) ?? null;
+    handle.moveTo(activeBtn, instant);
+    const hasWidth = Boolean(activeBtn && (activeBtn.offsetWidth > 0 || activeBtn.getBoundingClientRect().width > 0));
+    if (hasWidth && !indicatorReady) {
+      indicatorReady = true;
+      containerEl.setAttribute('data-has-indicator', '1');
+    }
+  };
+
+  onMount(() => {
+    syncIndicator(true);
+    const raf = containerEl?.ownerDocument?.defaultView?.requestAnimationFrame;
+    if (typeof raf === 'function') {
+      raf(() => syncIndicator(true));
+    }
+  });
+
+  createEffect(() => {
+    void props.value;
+    void props.options;
+    void props.motionTier;
+    if (handle) {
+      syncIndicator(false);
+    }
+  });
+
+  onCleanup(() => {
+    handle?.dispose();
+    handle = null;
+    btnByValue.clear();
+  });
+
   return (
-    <div class="ap-seg" role="group">
+    <div ref={containerEl} class="ap-seg" role="group">
+      <span ref={indicatorEl} class="ap-seg-indicator" aria-hidden="true" />
       <For each={props.options}>
         {(opt) => (
           <button
+            ref={(el) => {
+              btnByValue.set(opt.value, el);
+              onCleanup(() => {
+                if (btnByValue.get(opt.value) === el) {
+                  btnByValue.delete(opt.value);
+                }
+              });
+            }}
             type="button"
             class="ap-seg-btn"
             aria-pressed={props.value === opt.value ? 'true' : 'false'}
@@ -169,6 +334,93 @@ export function RangeRow(props: {
         value={props.value}
         onInput={(e) => props.onChange(Number(e.currentTarget.value))}
       />
+    </div>
+  );
+}
+
+/**
+ * Tabular-nums zero-overshoot spring numeric display (`0 FPS` idle).
+ * Ready for Milestone 3 Telemetry HUD counters and live numeric readouts.
+ */
+export function AnimatedNumber(props: {
+  value: number;
+  decimals?: number;
+  prefix?: string;
+  suffix?: string;
+  preset?: SpringPresetName;
+  motionTier?: MotionTier;
+  class?: string;
+}) {
+  const formatVal = (v: number): string => {
+    const dec = props.decimals ?? 0;
+    const core = dec > 0 ? v.toFixed(dec) : String(Math.round(v));
+    return `${props.prefix ?? ''}${core}${props.suffix ?? ''}`;
+  };
+
+  const [display, setDisplay] = createSignal(formatVal(props.value));
+  let spanEl: HTMLSpanElement | undefined;
+  let driver: AnimatedNumberHandle | null = null;
+
+  onMount(() => {
+    driver = createAnimatedNumber({
+      initial: props.value,
+      decimals: props.decimals,
+      preset: props.preset ?? 'snappy',
+      motionTier: props.motionTier ?? readHostMotionTier(spanEl),
+      format: formatVal,
+      window: spanEl?.ownerDocument?.defaultView ?? undefined,
+      onUpdate: (formatted) => setDisplay(formatted),
+    });
+  });
+
+  createEffect(() => {
+    const next = props.value;
+    const tier = props.motionTier ?? readHostMotionTier(spanEl);
+    if (driver) {
+      driver.setMotionTier(tier);
+      driver.setTarget(next);
+    } else {
+      setDisplay(formatVal(next));
+    }
+  });
+
+  onCleanup(() => {
+    driver?.dispose();
+    driver = null;
+  });
+
+  return (
+    <span ref={spanEl} class={props.class ? `ap-mono ap-tabular-num ${props.class}` : 'ap-mono ap-tabular-num'}>
+      {display()}
+    </span>
+  );
+}
+
+/**
+ * Reusable accessible collapsible disclosure section with zero-overshoot chevron rotation.
+ */
+export function Disclosure(props: {
+  title: string;
+  defaultOpen?: boolean;
+  children: JSX.Element;
+}) {
+  const [expanded, setExpanded] = createSignal(Boolean(props.defaultOpen));
+  return (
+    <div class="ap-disclosure">
+      <button
+        type="button"
+        class="ap-disclosure-trigger"
+        aria-expanded={expanded() ? 'true' : 'false'}
+        onClick={() => setExpanded((v) => !v)}
+      >
+        <span class="ap-row-title">{props.title}</span>
+        <span class="ap-disclosure-chevron" aria-hidden="true">
+          ▸
+        </span>
+      </button>
+      <Show when={expanded()}>
+        <div class="ap-disclosure-body">{props.children}</div>
+      </Show>
     </div>
   );
 }

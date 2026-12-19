@@ -2164,6 +2164,8 @@ describe('Zero-Flash Popup Soft Glass & Fade Host Invariants (HostAdapter)', () 
       mode: 'self',
       phase: 'starting',
       instant: false,
+      side: 'top-right',
+      hasInlinePositionTransform: false,
     });
     expect(byEl.get(overviewCardsHost)).toEqual({
       element: overviewCardsHost,
@@ -2171,6 +2173,8 @@ describe('Zero-Flash Popup Soft Glass & Fade Host Invariants (HostAdapter)', () 
       mode: 'ancestor',
       phase: 'starting',
       instant: true,
+      side: 'top-right',
+      hasInlinePositionTransform: false,
     });
     expect(byEl.has(overviewCard)).toBe(false);
 
@@ -2181,6 +2185,8 @@ describe('Zero-Flash Popup Soft Glass & Fade Host Invariants (HostAdapter)', () 
       mode: 'self',
       phase: 'steady',
       instant: false,
+      side: 'bottom',
+      hasInlinePositionTransform: false,
     });
     expect(byEl.get(childSubmenu)).toEqual({
       element: childSubmenu,
@@ -2188,6 +2194,8 @@ describe('Zero-Flash Popup Soft Glass & Fade Host Invariants (HostAdapter)', () 
       mode: 'self',
       phase: 'starting',
       instant: false,
+      side: 'bottom',
+      hasInlinePositionTransform: false,
     });
     expect(byEl.get(parentWrapper)).toEqual({
       element: parentWrapper,
@@ -2195,6 +2203,8 @@ describe('Zero-Flash Popup Soft Glass & Fade Host Invariants (HostAdapter)', () 
       mode: 'ancestor',
       phase: 'steady',
       instant: false,
+      side: 'bottom',
+      hasInlinePositionTransform: false,
     });
     expect(byEl.get(grandparentWrapper)).toEqual({
       element: grandparentWrapper,
@@ -2202,6 +2212,8 @@ describe('Zero-Flash Popup Soft Glass & Fade Host Invariants (HostAdapter)', () 
       mode: 'ancestor',
       phase: 'starting',
       instant: false,
+      side: 'bottom',
+      hasInlinePositionTransform: false,
     });
     expect(byEl.get(exitingPopover)).toEqual({
       element: exitingPopover,
@@ -2209,6 +2221,8 @@ describe('Zero-Flash Popup Soft Glass & Fade Host Invariants (HostAdapter)', () 
       mode: 'self',
       phase: 'ending',
       instant: true,
+      side: 'bottom',
+      hasInlinePositionTransform: false,
     });
 
     // Strictly excluded traps (body, html, 3rd ancestor, plain non-animating positioner, OWNED, closed, fresh ending, hidden/tiny)
@@ -2261,6 +2275,8 @@ describe('Zero-Flash Popup Soft Glass & Fade Host Invariants (HostAdapter)', () 
       mode: 'ancestor',
       phase: 'starting',
       instant: false,
+      side: 'bottom',
+      hasInlinePositionTransform: false,
     });
 
     // theme-optics stamps the fade-host attributes on Frame 0, then Base UI removes data-starting-style on Frame 1
@@ -2278,6 +2294,8 @@ describe('Zero-Flash Popup Soft Glass & Fade Host Invariants (HostAdapter)', () 
       mode: 'ancestor',
       phase: 'steady',
       instant: false,
+      side: 'bottom',
+      hasInlinePositionTransform: false,
     });
   });
 
@@ -2634,6 +2652,8 @@ describe('Zero-Flash Popup Soft Glass & Fade Host Invariants (HostAdapter)', () 
       mode: 'self',
       phase: 'steady',
       instant: false,
+      side: 'top-right',
+      hasInlinePositionTransform: false,
     });
     expect(fadeByEl.get(overviewCardsHost)).toEqual({
       element: overviewCardsHost,
@@ -2641,6 +2661,8 @@ describe('Zero-Flash Popup Soft Glass & Fade Host Invariants (HostAdapter)', () 
       mode: 'ancestor',
       phase: 'steady',
       instant: false,
+      side: 'top-right',
+      hasInlinePositionTransform: false,
     });
     expect(fadeByEl.get(overlayCardsHost)).toEqual({
       element: overlayCardsHost,
@@ -2648,6 +2670,8 @@ describe('Zero-Flash Popup Soft Glass & Fade Host Invariants (HostAdapter)', () 
       mode: 'ancestor',
       phase: 'steady',
       instant: false,
+      side: 'top-right',
+      hasInlinePositionTransform: false,
     });
     expect(fadeByEl.get(menuWithOpen)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'steady' });
     expect(fadeByEl.get(menuWithoutOpen)).toMatchObject({ timing: 'overlay', mode: 'self', phase: 'steady' });

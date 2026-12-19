@@ -142,9 +142,47 @@ On Windows, native Antigravity uses **Google Sans** for Latin UI text while CJK 
 
 ---
 
-## 6. Clean-Room MIT & Permissive Ecosystem References
+## 6. Zero-Overshoot Motion System (`@apogee/motion`) `[Implemented]`
 
-All references below serve strictly as conceptual inspiration for our 100% clean-room MIT implementation (never copy GPL-3.0/GPLv2 code or assets):
+Apogee uses a single, physically unified, **strictly zero-overshoot ($\zeta \ge 1.0$, bounce $= 0$)** motion system across all host popups, Soft Glass morphs, Shadow DOM UI controls, and Milestone 2–4 workbench features.
+
+### 6.1 Critically-Damped Physics & Velocity-Preserving Interruption
+- **Apple Perceptual Duration Parameterization**: Every spatial spring is defined by a single human perceptual duration $\tau$ (in seconds) at critical damping $\zeta = 1.0$ (normalized mass $m = 1$):
+  $$\omega_0 = \frac{2\pi}{\tau}, \qquad k = \omega_0^2, \qquad c = 2\omega_0$$
+  At $t = \tau$, displacement reaches $98.64\%$; at settling time $T_{\text{settle}} \approx 1.35\,\tau$, residual error is $< 0.2\%$ (sub-0.4 px on 200 px travel).
+- **Zero-Overshoot Inward-Velocity Guarantee**: Closed-form analytical evaluation $e(t) = (e_0 + (v_0 + \omega_0 e_0)t)e^{-\omega_0 t}$ preserves mid-flight momentum across rapid interruptions and reversals while clamping inward velocity toward the target to $|v_{\text{in}}| \le 0.95\,\omega_0 |e_0|$ so no trajectory can ever overshoot its target (`0%` overshoot).
+- **Zero-`rAF` CSS `linear()` Compilation**: `compileSpringLinear()` samples the closed-form solution and applies Ramer–Douglas–Peucker simplification ($\varepsilon = 0.0012$) into compact native CSS `linear(0, ..., 1)` curves (~18–24 stops) for pure compositor CSS transitions and WAAPI (`Element.animate()`). Continuous/drag-driven springs (`SpringValue` / `SpringGroup`) share a single per-`Window` `rAF` clock that hard-stops at **`0 FPS`** immediately upon convergence or `PerfGovernor` suspension.
+
+### 6.2 Canonical Semantic Motion Tokens
+All tokens are static CSS custom properties injected identically into Light DOM (`#apogee-motion-tokens-css`) and Shadow DOM (`@apogee/ui-kit` `mountShadowSolid`) — never animated on `:root` timers:
+
+| Token | CSS Custom Properties | Curve / Physics | Perceptual $\tau$ | Settling Duration | Role & Use Cases |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`micro`** | `--ap-dur-micro` / `--ap-ease-micro` | `cubic-bezier(0.2, 0, 0, 1)` | — | `110 ms` | Hover fills, borders, focus rings, chip & ink transitions |
+| **`press`** | `--ap-dur-press` / `--ap-ease-press` | Critically damped `linear()` ($\zeta = 1$) | `140 ms` | `190 ms` | `ToggleRow` switch thumb, disclosure chevron, non-anchor tactile press (`scale(0.97)`), Smooth Caret, magnetic detent snap |
+| **`snappy`** | `--ap-dur-snappy` / `--ap-ease-snappy` | Critically damped `linear()` ($\zeta = 1$) | `170 ms` | `230 ms` | Menus/Submenus/Popovers enter (`scale(0.975)` + 5 px origin glide), `Segmented` & Tab gliding indicators, `AnimatedNumber` |
+| **`morph`** | `--ap-dur-morph` / `--ap-ease-morph` | Critically damped `linear()` ($\zeta = 1$) | `210 ms` | `280 ms` | Velocity-preserving `SmoothHeight` (Prompt Composer, collapsible Menus, Overview), shared-element FLIP, list reorder, code folding / diff expansion |
+| **`smooth`** | `--ap-dur-smooth` / `--ap-ease-smooth` | Critically damped `linear()` ($\zeta = 1$) | `240 ms` | `320 ms` | Large floating panels & drawers enter (Overview Panel, Apogee Console `.ap-rail`, Omni Viewer sheets) |
+| **`exit-fast`** | `--ap-dur-exit-fast` / `--ap-ease-exit` | `cubic-bezier(0.32, 0, 0.24, 1)` | — | `115 ms` | Asymmetric crisp exit for menus, submenus, popovers, tooltips |
+| **`exit-panel`** | `--ap-dur-exit-panel` / `--ap-ease-exit` | `cubic-bezier(0.32, 0, 0.24, 1)` | — | `165 ms` | Asymmetric exit for Overview Panel, Console `.ap-rail`, drawers |
+| **`stagger`** | `--ap-stagger-step` / `--ap-stagger-cap` | Deterministic linear cap | — | `18 ms` / item, **`90 ms` hard cap** | Newly mounted finite rows/lists (never delays unbounded lists) |
+
+### 6.3 Backdrop-Root-Free Soft Glass Motion Contract & Interaction Rules
+1. **Transform-Only Glass Hosts**: Any Soft Glass `leaf-plate` host or ancestor wrapper MUST stay locked at `opacity: 1; will-change: auto` and animate compositor `transform` only. Synchronized opacity fades forward strictly onto direct non-nested children (glass plate + local point-light + inner content, excluding DOM-child submenu hosts). Never apply `filter: blur(...)` or host `opacity < 1` during popup/drawer motion.
+2. **Uniform Optical Scaling & Origin Continuity**: Floating popups use uniform `scale(0.975)` (never non-uniform `scaleY(0.95)` / `scaleX(0.95)` squashing) paired with a 5–8 px glide from their anchor `side` (`top | bottom | left | right | top-right`), and never overwrite inline Floating UI / Base UI positioning transforms.
+3. **Asymmetric Exit & Immediate Pointer Release**: Exits run ~2× faster than entrances (`115 ms` overlay / `165 ms` panel), immediately set `pointer-events: none` so clicks pass through at once, and allow interruptible mid-flight reopen without unmounting or rebuilding SVG `<filter>` graphs.
+4. **Anchor Trigger Restraint**: Never apply press `scale(...)` to popup/menu/drawer anchor triggers (prevents shifting Floating UI / Base UI anchor rects). Tactile `scale(0.97)` press feedback is reserved exclusively for non-anchor buttons and chips.
+5. **Three-Tier `MotionTier` Discipline**:
+   - `precision` (default): Full critically-damped springs, uniform origin glides, FLIP morphs, velocity-preserving `SmoothHeight`, magnetic detents, and rolling `tabular-nums`.
+   - `reduced` (or OS `prefers-reduced-motion: reduce`): Zero spatial travel, zero scaling, zero FLIP/height interpolation, zero stagger — replaced with restrained `120 ms` opacity crossfades and instant geometry updates.
+   - `off`: `0 ms` instant state transitions everywhere; Soft Glass point-light suspended (`0 FPS`).
+
+---
+
+## 7. Clean-Room MIT & Permissive Ecosystem References
+
+All references below serve strictly as conceptual inspiration for our 100% clean-room MIT implementation (never copy GPL-3.0/GPLv2 or proprietary code/assets):
+- **Motion Physics & Choreography Concepts**: Apple WWDC18 Fluid Interfaces (`UISpringTimingParameters` perceptual duration + `bounce = 0` model), CSS `linear()` critically-damped spring compilation (MIT `kvin.me/css-springs` / Motion concepts), Emil Kowalski (`animations.dev` / Vaul / Sonner asymmetric exit & restraint concepts), `uiarc.dev` (conceptual cause-and-effect motion discipline, magnetic detent & shared-indicator choreography — 100% clean-room MIT implementation).
 - **Color Science**: Oklab/OKLCH perceptual color space (Björn Ottosson, public domain/MIT), Google Material Color Utilities tonal separation concepts (Apache-2.0), `wallust` (MIT), Radix Colors 12-step semantic scale (MIT).
 - **Restrained Workspace Palettes & Stage Ripples**: `Nwflower/dsh-claude-style` (MIT — warm charcoal/parchment restraint & character sea ripple concept), `0DNANCY/agy-claude-style` (MIT), Flexoki / Vesper / Catppuccin / Rosé Pine (MIT).
 - **Antigravity Native Light Reference**: Google Antigravity's native onboarding ambient light & anti-banded glow field (100% clean-room implementation).
