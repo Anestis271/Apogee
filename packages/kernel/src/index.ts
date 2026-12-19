@@ -38,7 +38,7 @@ import {
   type SoftGlassTargetRole,
 } from './host-adapter';
 import { GatewayModuleLoader } from './module-loader';
-import { PerfGovernor } from './perf-governor';
+import { PerfGovernor, matchesHostWindowTitle } from './perf-governor';
 import { PluginRegistry, type ApogeePlugin, type PluginContext } from './plugin-registry';
 import { RpcClient, type GatewayConfig } from './rpc-client';
 
@@ -77,6 +77,7 @@ export {
   PluginRegistry,
   RpcClient,
   isMacPlatform,
+  matchesHostWindowTitle,
 };
 
 const DEFAULT_WALLPAPER_STATUS: WallpaperStatus = {
@@ -226,6 +227,11 @@ export function bootApogee(gateway: GatewayConfig): void {
       case 'telemetry_snapshot':
         telemetry = msg.snapshot;
         notifyState();
+        break;
+      case 'host_focus_changed':
+        if (surfaceRole === 'primary') {
+          perf.setHostFocus(msg.focused, msg.foreground_title ?? null);
+        }
         break;
       case 'shutdown':
         teardown();

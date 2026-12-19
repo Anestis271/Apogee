@@ -10,7 +10,8 @@ use apogee_daemon::media::build_media_response;
 use apogee_daemon::security::{AuthQuery, verify_loopback_request};
 use apogee_git::compute_repo_file_diff;
 use apogee_platform::{
-    config_dir, current_rss_kb, fonts_dir, is_safe_media_path, platform_id, write_file_atomic,
+    ForegroundHostWindow, config_dir, current_rss_kb, fonts_dir, is_safe_media_path, platform_id,
+    probe_foreground_host_window, write_file_atomic,
 };
 use apogee_protocol::{
     AdaptivePalette, ApogeeConfig, ClientMessage, DaemonCapabilities, ServerMessage, SurfaceRole,
@@ -50,6 +51,7 @@ struct AppState {
     telemetry: Mutex<TelemetryCollector>,
     wallpaper: Mutex<WallpaperSupervisor>,
     latest_adaptive_palette: RwLock<Option<AdaptivePalette>>,
+    latest_host_focus: RwLock<Option<ForegroundHostWindow>>,
     activity: Mutex<WindowActivityAggregator>,
     broadcast_tx: broadcast::Sender<ServerMessage>,
     dev_assets_dir: Option<PathBuf>,
@@ -323,6 +325,17 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
                     let _ = direct_tx
                         .send(ServerMessage::AdaptivePaletteUpdated { palette })
                         .await;
+                }
+                if role == SurfaceRole::Primary {
+                    if let Some(probed) = probe_foreground_host_window() {
+                        *state.latest_host_focus.write().await = Some(probed.clone());
+                        let _ = direct_tx
+                            .send(ServerMessage::HostFocusChanged {
+                                focused: probed.focused,
+                                foreground_title: probed.title,
+                            })
+                            .await;
+                    }
                 }
             }
             ClientMessage::GetConfig => {
@@ -818,6 +831,7 @@ async fn main() {
         telemetry: Mutex::new(TelemetryCollector::new(512_000)),
         wallpaper: Mutex::new(supervisor),
         latest_adaptive_palette: RwLock::new(None),
+        latest_host_focus: RwLock::new(None),
         activity: Mutex::new(WindowActivityAggregator::new()),
         broadcast_tx: broadcast_tx.clone(),
         dev_assets_dir,
@@ -856,6 +870,47 @@ async fn main() {
 
     let attached_targets: AttachedTargetMap = Arc::new(Mutex::new(HashMap::new()));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    // Lightweight OS foreground-window tracker (only active while >= 1 primary window is connected).
+    // Allows renderers to distinguish clicks inside sibling Electron `WebContentsView` surfaces
+    // (such as Antigravity's Built-in Browser) from true OS window blur.
+    let state_focus = Arc::clone(&state);
+    let mut focus_shutdown_rx = shutdown_rx.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(200));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = focus_shutdown_rx.changed() => {
+                    if *focus_shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = interval.tick() => {
+                    if state_focus.activity.lock().await.primary_window_count() == 0 {
+                        continue;
+                    }
+                    let Some(fw) = probe_foreground_host_window() else {
+                        break;
+                    };
+                    let changed = {
+                        let mut guard = state_focus.latest_host_focus.write().await;
+                        let is_diff = guard.as_ref() != Some(&fw);
+                        if is_diff {
+                            *guard = Some(fw.clone());
+                        }
+                        is_diff
+                    };
+                    if changed {
+                        let _ = state_focus.broadcast_tx.send(ServerMessage::HostFocusChanged {
+                            focused: fw.focused,
+                            foreground_title: fw.title,
+                        });
+                    }
+                }
+            }
+        }
+    });
 
     // Background CDP attachment supervisor (primary workbenches + isolated local sub-panels).
     let supervisor_handle = tokio::spawn(run_cdp_supervisor(

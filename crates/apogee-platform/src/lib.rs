@@ -215,6 +215,164 @@ pub fn is_safe_media_path(path: &Path) -> bool {
     !BLOCKED_SEGMENTS.iter().any(|seg| lowered.contains(seg))
 }
 
+/// Snapshot of whether the host IDE (`Antigravity`) currently owns the OS foreground window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForegroundHostWindow {
+    pub focused: bool,
+    pub title: Option<String>,
+}
+
+/// Pure basename stem matcher for OS executable paths (Windows `\` & POSIX `/` separators,
+/// case-insensitive, strips optional `.exe` suffix).
+pub fn is_matching_host_process_image(path_str: &str, expected_stem: &str) -> bool {
+    let trimmed_expected = expected_stem.trim();
+    if trimmed_expected.is_empty() {
+        return false;
+    }
+    let normalized = path_str.trim();
+    if normalized.is_empty() {
+        return false;
+    }
+    let basename = normalized
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(normalized);
+    if basename.is_empty() {
+        return false;
+    }
+    let stem = basename
+        .strip_suffix(".exe")
+        .or_else(|| basename.strip_suffix(".EXE"))
+        .or_else(|| {
+            if basename.len() > 4 && basename[basename.len() - 4..].eq_ignore_ascii_case(".exe") {
+                Some(&basename[..basename.len() - 4])
+            } else {
+                None
+            }
+        })
+        .unwrap_or(basename);
+    stem.eq_ignore_ascii_case(trimmed_expected)
+}
+
+/// Probe whether the OS foreground window currently belongs to the host IDE (`Antigravity`),
+/// together with its native window title when focused.
+///
+/// - Returns `Some(ForegroundHostWindow)` on Windows using minimal zero-dependency Win32 FFI
+///   (`GetForegroundWindow`, `GetWindowThreadProcessId`, `QueryFullProcessImageNameW`, `GetWindowTextW`).
+/// - Returns `None` on platforms without a native foreground probe so renderers fall back cleanly
+///   to `document.hasFocus()`.
+pub fn probe_foreground_host_window() -> Option<ForegroundHostWindow> {
+    #[cfg(target_os = "windows")]
+    {
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetForegroundWindow() -> isize;
+            fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
+            fn GetWindowTextW(hwnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenProcess(
+                dw_desired_access: u32,
+                b_inherit_handle: i32,
+                dw_process_id: u32,
+            ) -> isize;
+            fn QueryFullProcessImageNameW(
+                h_process: isize,
+                dw_flags: u32,
+                lp_exe_name: *mut u16,
+                lpdw_size: *mut u32,
+            ) -> i32;
+            fn CloseHandle(h_object: isize) -> i32;
+        }
+
+        let expected_stem = std::env::var("APOGEE_HOST_PROCESS_NAME")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "antigravity".to_string());
+
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd == 0 {
+            return Some(ForegroundHostWindow {
+                focused: false,
+                title: None,
+            });
+        }
+
+        let mut pid: u32 = 0;
+        let _ = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid == 0 {
+            return Some(ForegroundHostWindow {
+                focused: false,
+                title: None,
+            });
+        }
+
+        let proc_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if proc_handle == 0 {
+            return Some(ForegroundHostWindow {
+                focused: false,
+                title: None,
+            });
+        }
+
+        let mut path_buf = [0u16; 1024];
+        let mut path_len = path_buf.len() as u32;
+        let queried = unsafe {
+            let ok = QueryFullProcessImageNameW(
+                proc_handle,
+                0,
+                path_buf.as_mut_ptr(),
+                &mut path_len,
+            );
+            let _ = CloseHandle(proc_handle);
+            ok
+        };
+
+        if queried == 0 || path_len == 0 {
+            return Some(ForegroundHostWindow {
+                focused: false,
+                title: None,
+            });
+        }
+
+        let clamped_len = (path_len as usize).min(path_buf.len());
+        let exe_path = String::from_utf16_lossy(&path_buf[..clamped_len]);
+        if !is_matching_host_process_image(&exe_path, &expected_stem) {
+            return Some(ForegroundHostWindow {
+                focused: false,
+                title: None,
+            });
+        }
+
+        let mut title_buf = [0u16; 512];
+        let title_len = unsafe { GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32) };
+        let title = if title_len > 0 {
+            let clamped = (title_len as usize).min(title_buf.len());
+            let raw = String::from_utf16_lossy(&title_buf[..clamped]);
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        } else {
+            None
+        };
+
+        Some(ForegroundHostWindow {
+            focused: true,
+            title,
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

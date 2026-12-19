@@ -815,6 +815,12 @@ pub enum ServerMessage {
     TelemetrySnapshot {
         snapshot: TelemetrySnapshot,
     },
+    HostFocusChanged {
+        focused: bool,
+        #[serde(default)]
+        #[ts(optional)]
+        foreground_title: Option<String>,
+    },
     DiffResult {
         result: DiffResult,
     },

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type BoxRect, DomEventHub } from '../dom-hub';
 import { HostAdapter, type HostSlotId } from '../host-adapter';
 import { GatewayModuleLoader } from '../module-loader';
+import { PerfGovernor, matchesHostWindowTitle } from '../index';
 import { RpcClient } from '../rpc-client';
 
 function el(tag: string, attrs: Record<string, string> = {}, text?: string): HTMLElement {
@@ -1274,5 +1275,698 @@ describe('RpcClient (adversarial)', () => {
 
     client.dispose();
     expect(ws.closed).toBe(true);
+  });
+});
+
+describe('matchesHostWindowTitle (adversarial)', () => {
+  it('accepts exact matches ignoring leading and trailing whitespace', () => {
+    expect(matchesHostWindowTitle('Apogee - Antigravity', 'Apogee - Antigravity')).toBe(true);
+    expect(matchesHostWindowTitle('  Apogee - Antigravity  ', 'Apogee - Antigravity')).toBe(true);
+    expect(matchesHostWindowTitle('Apogee - Antigravity', '\tApogee - Antigravity\n')).toBe(true);
+    // Identical short titles (including literal ellipsis strings) are exact matches
+    expect(matchesHostWindowTitle('A', 'A')).toBe(true);
+    expect(matchesHostWindowTitle('App', 'App')).toBe(true);
+    expect(matchesHostWindowTitle('...', '...')).toBe(true);
+    expect(matchesHostWindowTitle('A...', 'A...')).toBe(true);
+  });
+
+  it('matches ASCII "..." and Unicode "\\u2026" ellipsis-truncated prefixes symmetrically at length >= 4', () => {
+    const full = 'WebGL2 vs WebGPU Comparison - Apogee - Antigravity';
+    const truncAscii = 'WebGL2 vs WebGPU Comparis...';
+    const truncUnicode = 'WebGL2 vs WebGPU Comparis\u2026';
+
+    expect(matchesHostWindowTitle(truncAscii, full)).toBe(true);
+    expect(matchesHostWindowTitle(full, truncAscii)).toBe(true);
+    expect(matchesHostWindowTitle(truncUnicode, full)).toBe(true);
+    expect(matchesHostWindowTitle(full, truncUnicode)).toBe(true);
+
+    // Exact 4-character prefix boundary
+    expect(matchesHostWindowTitle('Apog...', 'Apogee - Antigravity')).toBe(true);
+    expect(matchesHostWindowTitle('Apogee - Antigravity', 'Apog...')).toBe(true);
+    expect(matchesHostWindowTitle('Apog\u2026', 'Apogee - Antigravity')).toBe(true);
+    expect(matchesHostWindowTitle('Apogee - Antigravity', 'Apog\u2026')).toBe(true);
+
+    // Leading/trailing whitespace around truncated title
+    expect(matchesHostWindowTitle('  Apogee...  ', '  Apogee - Antigravity  ')).toBe(true);
+    // Prefix equals full non-truncated counterpart
+    expect(matchesHostWindowTitle('Apogee...', 'Apogee')).toBe(true);
+    expect(matchesHostWindowTitle('Apogee', 'Apogee\u2026')).toBe(true);
+    // CJK 4-char truncated prefix
+    expect(matchesHostWindowTitle('远地点项\u2026', '远地点项目 - Antigravity')).toBe(true);
+  });
+
+  it('blocks short-prefix spoofing (< 4 chars before ellipsis) symmetrically against non-identical titles', () => {
+    const target = 'WebGL2 vs WebGPU Comparison - Apogee - Antigravity';
+    const shortSpoofs = [
+      'W...',
+      'We...',
+      'Web...',
+      'W\u2026',
+      'We\u2026',
+      'Web\u2026',
+      '...',
+      '\u2026',
+      '   ...',
+      '   \u2026',
+      '\t...\n',
+      '......',
+    ];
+
+    for (const spoof of shortSpoofs) {
+      expect(matchesHostWindowTitle(spoof, target), `spoof=${JSON.stringify(spoof)} (arg 1)`).toBe(
+        false
+      );
+      expect(matchesHostWindowTitle(target, spoof), `spoof=${JSON.stringify(spoof)} (arg 2)`).toBe(
+        false
+      );
+    }
+
+    expect(matchesHostWindowTitle('A...', 'Apogee - Antigravity')).toBe(false);
+    expect(matchesHostWindowTitle('Apogee - Antigravity', 'A...')).toBe(false);
+  });
+
+  it('rejects distinct window titles, non-ellipsis prefixes, malformed dots, and mid-string substrings', () => {
+    expect(matchesHostWindowTitle('Project A - Antigravity', 'Project B - Antigravity')).toBe(
+      false
+    );
+    expect(
+      matchesHostWindowTitle(
+        'DevTools - http://127.0.0.1:58075/...',
+        'WebGL2 vs WebGPU Comparison - Apogee - Antigravity'
+      )
+    ).toBe(false);
+    // Non-ellipsis prefix must NOT match
+    expect(matchesHostWindowTitle('Apogee', 'Apogee - Antigravity')).toBe(false);
+    expect(matchesHostWindowTitle('Apogee - Antigravity', 'Apogee')).toBe(false);
+    expect(
+      matchesHostWindowTitle(
+        'WebGL2 vs WebGPU Comparis',
+        'WebGL2 vs WebGPU Comparison - Apogee - Antigravity'
+      )
+    ).toBe(false);
+    // Two dots is not an ellipsis
+    expect(matchesHostWindowTitle('Apogee..', 'Apogee - Antigravity')).toBe(false);
+    // Mid-string ellipsis is not a trailing truncation
+    expect(matchesHostWindowTitle('Apogee...Antigravity', 'Apogee - Antigravity')).toBe(false);
+    // Substring match not at start
+    expect(matchesHostWindowTitle('Antigravity...', 'Apogee - Antigravity')).toBe(false);
+    // Mismatching prefix with ellipsis
+    expect(matchesHostWindowTitle('Project A - Anti...', 'Project B - Antigravity')).toBe(false);
+  });
+
+  it('falls back to true when either title is empty, whitespace-only, null, or undefined', () => {
+    const emptyish: Array<string | null | undefined> = [null, undefined, '', '   ', '\t\r\n'];
+    for (const val of emptyish) {
+      expect(matchesHostWindowTitle(val, 'Apogee - Antigravity')).toBe(true);
+      expect(matchesHostWindowTitle('Apogee - Antigravity', val)).toBe(true);
+    }
+    expect(matchesHostWindowTitle(null, null)).toBe(true);
+    expect(matchesHostWindowTitle(undefined, undefined)).toBe(true);
+    expect(matchesHostWindowTitle('', '')).toBe(true);
+  });
+});
+
+describe('PerfGovernor (adversarial)', () => {
+  const governors: PerfGovernor[] = [];
+  let origTitle = '';
+  let origOwnHiddenDesc: PropertyDescriptor | undefined;
+  let origOwnHasFocusDesc: PropertyDescriptor | undefined;
+  let docHidden = false;
+  let docHasFocus = true;
+
+  function installDocState(initial: { hidden?: boolean; hasFocus?: boolean } = {}): void {
+    docHidden = initial.hidden ?? false;
+    docHasFocus = initial.hasFocus ?? true;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => docHidden,
+    });
+    Object.defineProperty(document, 'hasFocus', {
+      configurable: true,
+      writable: true,
+      value: () => docHasFocus,
+    });
+  }
+
+  function createGovernor(host = new HostAdapter(document)): {
+    gov: PerfGovernor;
+    host: HostAdapter;
+    transitions: string[];
+    ac: AbortController;
+  } {
+    const gov = new PerfGovernor(host);
+    governors.push(gov);
+    const transitions: string[] = [];
+    const ac = new AbortController();
+    gov.subscribe((state) => {
+      transitions.push(state);
+    }, ac.signal);
+    // subscribe() synchronously emits the initial state; clear so assertions track subsequent transitions
+    expect(transitions).toEqual([gov.state]);
+    transitions.length = 0;
+    return { gov, host, transitions, ac };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    origTitle = document.title;
+    origOwnHiddenDesc = Object.getOwnPropertyDescriptor(document, 'hidden');
+    origOwnHasFocusDesc = Object.getOwnPropertyDescriptor(document, 'hasFocus');
+    document.body.replaceChildren();
+    document.title = 'Apogee - Antigravity';
+    installDocState({ hidden: false, hasFocus: true });
+  });
+
+  afterEach(() => {
+    while (governors.length > 0) {
+      governors.pop()!.dispose();
+    }
+    document.body.replaceChildren();
+    document.title = origTitle;
+    if (origOwnHiddenDesc) {
+      Object.defineProperty(document, 'hidden', origOwnHiddenDesc);
+    } else {
+      Reflect.deleteProperty(document, 'hidden');
+    }
+    if (origOwnHasFocusDesc) {
+      Object.defineProperty(document, 'hasFocus', origOwnHasFocusDesc);
+    } else {
+      Reflect.deleteProperty(document, 'hasFocus');
+    }
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('stays active on window.blur when focus moves into an embedded Swarm/iframe (document.hasFocus() remains true)', () => {
+    const { gov, transitions } = createGovernor();
+    expect(gov.state).toBe('active');
+    expect(gov.shouldSuspendAmbient()).toBe(false);
+
+    // Focus moves into a nested iframe: window fires blur, but document.hasFocus() remains true
+    window.dispatchEvent(new Event('blur'));
+    expect(gov.state).toBe('active');
+    expect(gov.shouldSuspendAmbient()).toBe(false);
+
+    // Flush setTimeout(0) and repeated iframe blur events + poll ticks
+    vi.advanceTimersByTime(0);
+    window.dispatchEvent(new Event('blur'));
+    vi.advanceTimersByTime(50);
+    vi.advanceTimersByTime(400);
+
+    expect(gov.state).toBe('active');
+    expect(gov.shouldSuspendAmbient()).toBe(false);
+    expect(transitions).not.toContain('blurred');
+    expect(transitions).toEqual([]);
+  });
+
+  it('transitions to blurred within one poll cycle (<= 400ms) on delayed OS blur out of an embedded iframe', () => {
+    const { gov, transitions } = createGovernor();
+
+    // First enter embedded iframe focus
+    window.dispatchEvent(new Event('blur'));
+    vi.advanceTimersByTime(0);
+    expect(gov.state).toBe('active');
+
+    // User Alt-Tabs away while focused inside the iframe: no second window.blur fires,
+    // only document.hasFocus() flips to false
+    docHasFocus = false;
+    vi.advanceTimersByTime(400);
+
+    expect(gov.state).toBe('blurred');
+    expect(gov.shouldSuspendAmbient()).toBe(true);
+    expect(transitions).toEqual(['blurred']);
+  });
+
+  it('resumes cleanly to active (not idle) within one poll cycle on direct OS return into an embedded iframe', () => {
+    const { gov, transitions } = createGovernor();
+
+    // Enter iframe focus, then OS blur
+    window.dispatchEvent(new Event('blur'));
+    vi.advanceTimersByTime(0);
+    docHasFocus = false;
+    vi.advanceTimersByTime(400);
+    expect(gov.state).toBe('blurred');
+
+    // Stay blurred longer than the 5s idle threshold
+    vi.advanceTimersByTime(10_000);
+    expect(gov.state).toBe('blurred');
+
+    // Direct OS click back into the iframe: no window.focus fires, document.hasFocus() flips true
+    docHasFocus = true;
+    vi.advanceTimersByTime(400);
+
+    expect(gov.state).toBe('active');
+    expect(gov.shouldSuspendAmbient()).toBe(false);
+    expect(transitions).toEqual(['blurred', 'active']);
+
+    // Idle timer must have been reset on return: still active after 2s, enters idle only after >5s
+    vi.advanceTimersByTime(2_000);
+    expect(gov.state).toBe('active');
+    vi.advanceTimersByTime(4_000);
+    expect(gov.state).toBe('idle');
+  });
+
+  it('immediately transitions to blurred (0ms latency) on true OS blur from primary window even if setHostFocus(true) was previously called', () => {
+    const { gov, host, transitions } = createGovernor();
+    expect(host.hasActiveBrowserHole()).toBe(false);
+
+    // Host focus was previously reported true, but no browser hole is active
+    gov.setHostFocus(true, 'Apogee - Antigravity');
+
+    docHasFocus = false;
+    window.dispatchEvent(new Event('blur'));
+
+    // Strictly 0ms latency — BEFORE advancing any timers
+    expect(gov.state).toBe('blurred');
+    expect(gov.shouldSuspendAmbient()).toBe(true);
+    expect(transitions).toEqual(['blurred']);
+
+    // Remains blurred across subsequent timer & poll flushes
+    vi.advanceTimersByTime(0);
+    vi.advanceTimersByTime(400);
+    vi.advanceTimersByTime(1_000);
+    expect(gov.state).toBe('blurred');
+    expect(transitions).toEqual(['blurred']);
+  });
+
+  it('keeps active during Built-in Browser (WebContentsView) focus with active browser hole and matching/ellipsis-truncated title', () => {
+    document.title = 'WebGL2 vs WebGPU Comparison - Apogee - Antigravity';
+    const hole = el('div', { 'data-browser-hole': 'true' });
+    document.body.appendChild(hole);
+
+    const { gov, host, transitions } = createGovernor();
+    expect(host.hasActiveBrowserHole()).toBe(true);
+
+    // Ellipsis-truncated Win32 title (ASCII ...)
+    gov.setHostFocus(true, 'WebGL2 vs WebGPU Comparis...');
+
+    docHasFocus = false;
+    window.dispatchEvent(new Event('blur'));
+    expect(gov.state).toBe('active');
+    expect(gov.shouldSuspendAmbient()).toBe(false);
+
+    vi.advanceTimersByTime(0);
+    vi.advanceTimersByTime(400);
+    vi.advanceTimersByTime(1_000);
+
+    expect(gov.state).toBe('active');
+    expect(gov.shouldSuspendAmbient()).toBe(false);
+    expect(transitions).not.toContain('blurred');
+
+    // Unicode ellipsis truncated title also stays active
+    gov.setHostFocus(true, 'WebGL2 vs WebGPU Comparis\u2026');
+    vi.advanceTimersByTime(400);
+    expect(gov.state).toBe('active');
+    expect(transitions).not.toContain('blurred');
+  });
+
+  it('handles Built-in Browser OS Alt-Tab blur and direct Alt-Tab return immediately via setHostFocus', () => {
+    document.title = 'WebGL2 vs WebGPU Comparison - Apogee - Antigravity';
+    document.body.appendChild(el('div', { 'data-browser-hole': 'true' }));
+
+    const { gov, transitions } = createGovernor();
+    gov.setHostFocus(true, 'WebGL2 vs WebGPU Comparis...');
+
+    docHasFocus = false;
+    window.dispatchEvent(new Event('blur'));
+    vi.advanceTimersByTime(0);
+    expect(gov.state).toBe('active');
+
+    // Alt-Tab to another OS application -> immediate blur
+    gov.setHostFocus(false, null);
+    expect(gov.state).toBe('blurred');
+    expect(gov.shouldSuspendAmbient()).toBe(true);
+    expect(transitions).toEqual(['blurred']);
+
+    // Stay away longer than 5s idle threshold
+    vi.advanceTimersByTime(8_000);
+    expect(gov.state).toBe('blurred');
+
+    // Direct Alt-Tab back into Antigravity's Built-in Browser pane -> immediate resume to active
+    gov.setHostFocus(true, 'WebGL2 vs WebGPU Comparis...');
+    expect(gov.state).toBe('active');
+    expect(gov.shouldSuspendAmbient()).toBe(false);
+    expect(transitions).toEqual(['blurred', 'active']);
+  });
+
+  it('disambiguates multiple Antigravity windows and pauses unfocused secondary windows with active browser holes', () => {
+    document.title = 'Apogee - Antigravity';
+    document.body.appendChild(el('div', { 'data-browser-hole': 'true' }));
+
+    const { gov, transitions } = createGovernor();
+
+    // Another Antigravity window is in the foreground
+    gov.setHostFocus(true, 'Other Project - Antigravity');
+    docHasFocus = false;
+    window.dispatchEvent(new Event('blur'));
+    vi.advanceTimersByTime(0);
+
+    expect(gov.state).toBe('blurred');
+    expect(gov.shouldSuspendAmbient()).toBe(true);
+    expect(transitions).toEqual(['blurred']);
+
+    // Switching foreground to THIS window immediately resumes
+    gov.setHostFocus(true, 'Apogee - Antigravity');
+    expect(gov.state).toBe('active');
+    expect(gov.shouldSuspendAmbient()).toBe(false);
+
+    // Switching directly to another Antigravity window (without focused=false) immediately pauses
+    gov.setHostFocus(true, 'Other Project - Antigravity');
+    expect(gov.state).toBe('blurred');
+    expect(gov.shouldSuspendAmbient()).toBe(true);
+
+    // Short-prefix spoofing title MUST NOT match this window
+    gov.setHostFocus(true, 'A...');
+    expect(gov.state).toBe('blurred');
+    expect(gov.shouldSuspendAmbient()).toBe(true);
+  });
+
+  it('transitions to blurred when browser hole closes, toggles false, or setHostFocus(null) arrives while blurred', () => {
+    document.title = 'Apogee - Antigravity';
+
+    // Case 1: DOM removal of [data-browser-hole="true"]
+    const holeA = el('div', { 'data-browser-hole': 'true' });
+    document.body.appendChild(holeA);
+    const case1 = createGovernor();
+    case1.gov.setHostFocus(true, 'Apogee - Antigravity');
+    docHasFocus = false;
+    window.dispatchEvent(new Event('blur'));
+    vi.advanceTimersByTime(0);
+    expect(case1.gov.state).toBe('active');
+
+    holeA.remove();
+    expect(case1.host.hasActiveBrowserHole()).toBe(false);
+    vi.advanceTimersByTime(400);
+    expect(case1.gov.state).toBe('blurred');
+    expect(case1.gov.shouldSuspendAmbient()).toBe(true);
+    case1.gov.dispose();
+
+    // Case 2: Attribute toggled to data-browser-hole="false"
+    docHasFocus = true;
+    const holeB = el('div', { 'data-browser-hole': 'true' });
+    document.body.appendChild(holeB);
+    const case2 = createGovernor();
+    case2.gov.setHostFocus(true, 'Apogee - Antigravity');
+    docHasFocus = false;
+    window.dispatchEvent(new Event('blur'));
+    vi.advanceTimersByTime(0);
+    expect(case2.gov.state).toBe('active');
+
+    holeB.setAttribute('data-browser-hole', 'false');
+    expect(case2.host.hasActiveBrowserHole()).toBe(false);
+    vi.advanceTimersByTime(400);
+    expect(case2.gov.state).toBe('blurred');
+    case2.gov.dispose();
+    holeB.remove();
+
+    // Case 3: macOS/Linux fallback or WS disconnect -> setHostFocus(null)
+    docHasFocus = true;
+    const holeC = el('div', { 'data-browser-hole': 'true' });
+    document.body.appendChild(holeC);
+    const case3 = createGovernor();
+    case3.gov.setHostFocus(true, 'Apogee - Antigravity');
+    docHasFocus = false;
+    window.dispatchEvent(new Event('blur'));
+    vi.advanceTimersByTime(0);
+    expect(case3.gov.state).toBe('active');
+
+    case3.gov.setHostFocus(null);
+    expect(case3.gov.state).toBe('blurred');
+    expect(case3.gov.shouldSuspendAmbient()).toBe(true);
+    case3.gov.dispose();
+    holeC.remove();
+  });
+
+  it('ignores Apogee-owned elements claiming data-browser-hole="true"', () => {
+    const owned = el('div', { 'data-apogee-owned': '1' });
+    owned.appendChild(el('div', { 'data-browser-hole': 'true' }));
+    document.body.appendChild(owned);
+    document.body.appendChild(el('div', { 'data-apogee-owned': '1', 'data-browser-hole': 'true' }));
+
+    const { gov, host } = createGovernor();
+    expect(host.hasActiveBrowserHole()).toBe(false);
+
+    gov.setHostFocus(true, 'Apogee - Antigravity');
+    docHasFocus = false;
+    window.dispatchEvent(new Event('blur'));
+    expect(gov.state).toBe('blurred');
+  });
+
+  it('gives document.hidden absolute priority over document.hasFocus() and setHostFocus(true)', () => {
+    document.body.appendChild(el('div', { 'data-browser-hole': 'true' }));
+    const { gov, transitions } = createGovernor();
+    gov.setHostFocus(true, 'Apogee - Antigravity');
+    expect(gov.state).toBe('active');
+
+    // Hide document while both document.hasFocus() and setHostFocus(true) are true
+    docHidden = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(gov.state).toBe('hidden');
+    expect(gov.shouldSuspendAmbient()).toBe(true);
+
+    // Must remain hidden across focus/hostFocus/pointer/poll stimuli
+    window.dispatchEvent(new Event('focus'));
+    gov.setHostFocus(true, 'Apogee - Antigravity');
+    window.dispatchEvent(new Event('pointermove'));
+    vi.advanceTimersByTime(1_000);
+    expect(gov.state).toBe('hidden');
+    expect(gov.shouldSuspendAmbient()).toBe(true);
+    expect(transitions).toEqual(['hidden']);
+
+    // Unhiding while focused returns to active
+    docHidden = false;
+    docHasFocus = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(gov.state).toBe('active');
+
+    // Constructing while already hidden starts in hidden
+    docHidden = true;
+    const hiddenGov = new PerfGovernor(new HostAdapter(document));
+    governors.push(hiddenGov);
+    expect(hiddenGov.state).toBe('hidden');
+    expect(hiddenGov.shouldSuspendAmbient()).toBe(true);
+  });
+
+  it('safely falls back on window.blur and window.focus when document.hasFocus throws or is undefined', () => {
+    // Case A: document.hasFocus throws
+    Object.defineProperty(document, 'hasFocus', {
+      configurable: true,
+      writable: true,
+      value: () => {
+        throw new DOMException('hasFocus blocked', 'SecurityError');
+      },
+    });
+
+    const caseA = createGovernor();
+    expect(caseA.gov.state).toBe('active');
+
+    expect(() => window.dispatchEvent(new Event('blur'))).not.toThrow();
+    expect(() => vi.advanceTimersByTime(400)).not.toThrow();
+    expect(caseA.gov.state).toBe('blurred');
+    expect(caseA.gov.shouldSuspendAmbient()).toBe(true);
+
+    expect(() => window.dispatchEvent(new Event('focus'))).not.toThrow();
+    expect(caseA.gov.state).toBe('active');
+    expect(caseA.gov.shouldSuspendAmbient()).toBe(false);
+    caseA.gov.dispose();
+
+    // Case B: document.hasFocus is undefined
+    Object.defineProperty(document, 'hasFocus', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+
+    const caseB = createGovernor();
+    expect(caseB.gov.state).toBe('active');
+
+    expect(() => window.dispatchEvent(new Event('blur'))).not.toThrow();
+    expect(() => vi.advanceTimersByTime(400)).not.toThrow();
+    expect(caseB.gov.state).toBe('blurred');
+
+    expect(() => window.dispatchEvent(new Event('focus'))).not.toThrow();
+    expect(caseB.gov.state).toBe('active');
+    caseB.gov.dispose();
+  });
+
+  it('does not wake out of blurred when pointermove hovers over an unfocused window', () => {
+    const { gov, transitions } = createGovernor();
+
+    // Verify pointermove works when focused+idle (proves listener is wired)
+    vi.advanceTimersByTime(6_000);
+    expect(gov.state).toBe('idle');
+    window.dispatchEvent(new Event('pointermove'));
+    expect(gov.state).toBe('active');
+
+    // Now truly blur the window
+    transitions.length = 0;
+    docHasFocus = false;
+    window.dispatchEvent(new Event('blur'));
+    expect(gov.state).toBe('blurred');
+    expect(transitions).toEqual(['blurred']);
+
+    // Hovering pointer over the unfocused window must NEVER wake it
+    window.dispatchEvent(new Event('pointermove'));
+    document.body.dispatchEvent(new Event('pointermove', { bubbles: true }));
+    vi.advanceTimersByTime(0);
+    vi.advanceTimersByTime(400);
+
+    expect(gov.state).toBe('blurred');
+    expect(gov.shouldSuspendAmbient()).toBe(true);
+    expect(transitions).toEqual(['blurred']);
+  });
+
+  it('leaves zero post-dispose residue across events, timers, setHostFocus, and aborted subscribers', () => {
+    const { gov, transitions } = createGovernor();
+
+    // Mid-flight aborted subscriber receives only initial state and zero updates after abort
+    const midAc = new AbortController();
+    const midCalls: string[] = [];
+    gov.subscribe((s) => midCalls.push(s), midAc.signal);
+    expect(midCalls).toEqual(['active']);
+    midAc.abort();
+
+    docHasFocus = false;
+    window.dispatchEvent(new Event('blur'));
+    expect(transitions).toEqual(['blurred']);
+    expect(midCalls).toEqual(['active']);
+
+    const countBeforeDispose = transitions.length;
+    gov.dispose();
+    // Idempotent second dispose()
+    expect(() => gov.dispose()).not.toThrow();
+
+    // Zero pending timers left behind after dispose()
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Exhaustive post-dispose stimuli must not throw or invoke listeners
+    expect(() => {
+      docHasFocus = true;
+      window.dispatchEvent(new Event('focus'));
+      docHasFocus = false;
+      window.dispatchEvent(new Event('blur'));
+      docHidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      docHidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('pointermove'));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+      gov.setHostFocus(true, 'Apogee - Antigravity');
+      gov.setHostFocus(false, null);
+      gov.setHostFocus(null);
+      vi.advanceTimersByTime(20_000);
+    }).not.toThrow();
+
+    expect(transitions).toHaveLength(countBeforeDispose);
+    expect(midCalls).toEqual(['active']);
+  });
+
+  it('ignores pre-aborted AbortSignal passed to subscribe() without invoking or leaking the listener', () => {
+    const { gov } = createGovernor();
+    const preAbortedCalls: string[] = [];
+
+    gov.subscribe((s) => preAbortedCalls.push(s), AbortSignal.abort());
+    expect(preAbortedCalls).toEqual([]);
+
+    docHasFocus = false;
+    window.dispatchEvent(new Event('blur'));
+    docHasFocus = true;
+    window.dispatchEvent(new Event('focus'));
+
+    expect(preAbortedCalls).toEqual([]);
+  });
+
+  it('catches async Chromium hasFocus() flip before setTimeout(0) flush on window.blur', () => {
+    const { gov, transitions } = createGovernor();
+
+    // During the synchronous blur event, document.hasFocus() is momentarily still true,
+    // then flips false before the setTimeout(0) deferred check runs
+    docHasFocus = true;
+    window.dispatchEvent(new Event('blur'));
+    docHasFocus = false;
+    vi.advanceTimersByTime(0);
+
+    expect(gov.state).toBe('blurred');
+    expect(gov.shouldSuspendAmbient()).toBe(true);
+    expect(transitions).toEqual(['blurred']);
+  });
+
+  it('handles setHostFocus race ordering, missing-title fallback, and deduplicates repeated calls', () => {
+    document.title = 'Apogee - Antigravity';
+    const hole = el('div', { 'data-browser-hole': 'true' });
+    document.body.appendChild(hole);
+
+    const { gov, transitions } = createGovernor();
+
+    // Race: window.blur fires BEFORE daemon sends HostFocusChanged
+    docHasFocus = false;
+    window.dispatchEvent(new Event('blur'));
+    expect(gov.state).toBe('blurred');
+
+    // Late-arriving matching HostFocusChanged immediately recovers Built-in Browser focus
+    gov.setHostFocus(true, 'Apogee - Antigravity');
+    expect(gov.state).toBe('active');
+    expect(transitions).toEqual(['blurred', 'active']);
+
+    // Repeated identical setHostFocus calls must not emit duplicate notifications
+    gov.setHostFocus(true, 'Apogee - Antigravity');
+    gov.setHostFocus(true, 'Apogee - Antigravity');
+    expect(transitions).toEqual(['blurred', 'active']);
+
+    // Sustained work inside Built-in Browser (>5s without outer DOM input) never suspends ambient
+    vi.advanceTimersByTime(10_000);
+    expect(gov.state).not.toBe('blurred');
+    expect(gov.shouldSuspendAmbient()).toBe(false);
+
+    // Null/empty foreground title falls back to matching when browser hole is active
+    gov.setHostFocus(true, null);
+    expect(gov.state).not.toBe('blurred');
+    expect(gov.shouldSuspendAmbient()).toBe(false);
+    gov.setHostFocus(true, '   ');
+    expect(gov.state).not.toBe('blurred');
+    expect(gov.shouldSuspendAmbient()).toBe(false);
+
+    // Without a browser hole, setHostFocus(true, matchingTitle) MUST NOT wake a blurred window
+    hole.remove();
+    gov.setHostFocus(false, null);
+    expect(gov.state).toBe('blurred');
+    gov.setHostFocus(true, 'Apogee - Antigravity');
+    expect(gov.state).toBe('blurred');
+    expect(gov.shouldSuspendAmbient()).toBe(true);
+  });
+
+  it('does not wake to active when wheel-scrolling or keydown hits an unfocused window or on background unhide', () => {
+    const { gov } = createGovernor();
+
+    // Blur the window
+    docHasFocus = false;
+    window.dispatchEvent(new Event('blur'));
+    expect(gov.state).toBe('blurred');
+
+    // Inactive-window wheel scroll (default Windows/macOS hover-scroll) must not leave state active
+    window.dispatchEvent(new Event('wheel'));
+    expect(gov.shouldSuspendAmbient()).toBe(true);
+    vi.advanceTimersByTime(1_000);
+    expect(gov.state).toBe('blurred');
+    expect(gov.shouldSuspendAmbient()).toBe(true);
+
+    // Synthetic keydown on unfocused window must not wake blurred state
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+    vi.advanceTimersByTime(1_000);
+    expect(gov.state).toBe('blurred');
+    expect(gov.shouldSuspendAmbient()).toBe(true);
+
+    // Hide then unhide while still unfocused (restored behind another window)
+    docHidden = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(gov.state).toBe('hidden');
+
+    docHidden = false;
+    docHasFocus = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+    vi.advanceTimersByTime(400);
+    expect(gov.state).toBe('blurred');
+    expect(gov.shouldSuspendAmbient()).toBe(true);
   });
 });

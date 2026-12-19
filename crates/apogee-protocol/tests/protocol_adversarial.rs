@@ -1780,3 +1780,162 @@ fn migrate_malformed_aurora_frame_rate_recovers_aurora_defaults_while_preserving
         }
     }
 }
+
+#[test]
+fn host_focus_changed_wire_format_roundtrip_and_default_title_deserialization() {
+    let cases = [
+        (true, Some("WebGL2 vs WebGPU Comparis...".to_string())),
+        (true, Some("远地点 — Apogee\u{2026}".to_string())),
+        (true, Some(String::new())),
+        (true, None),
+        (false, None),
+        (false, Some("Secondary Window - Antigravity".to_string())),
+    ];
+
+    for (expected_focused, expected_title) in cases {
+        let msg = ServerMessage::HostFocusChanged {
+            focused: expected_focused,
+            foreground_title: expected_title.clone(),
+        };
+        let val = serde_json::to_value(&msg).expect("serialize HostFocusChanged");
+
+        assert_eq!(
+            val.get("type").and_then(|v| v.as_str()),
+            Some("host_focus_changed"),
+            "unexpected serde tag for HostFocusChanged: {val}"
+        );
+        assert_eq!(
+            val.get("focused").and_then(|v| v.as_bool()),
+            Some(expected_focused),
+            "unexpected focused flag in serialized HostFocusChanged: {val}"
+        );
+        assert!(
+            val.get("foregroundTitle").is_none(),
+            "HostFocusChanged must use snake_case foreground_title, not camelCase: {val}"
+        );
+        match &expected_title {
+            Some(title) => {
+                assert_eq!(
+                    val.get("foreground_title").and_then(|v| v.as_str()),
+                    Some(title.as_str()),
+                    "serialized HostFocusChanged missing expected foreground_title: {val}"
+                );
+            }
+            None => {
+                assert!(
+                    matches!(val.get("foreground_title"), None | Some(serde_json::Value::Null)),
+                    "None foreground_title must serialize as omitted or null, got: {val}"
+                );
+            }
+        }
+
+        let decoded: ServerMessage =
+            serde_json::from_value(val.clone()).expect("roundtrip HostFocusChanged");
+        match decoded {
+            ServerMessage::HostFocusChanged {
+                focused,
+                foreground_title,
+            } => {
+                assert_eq!(focused, expected_focused);
+                assert_eq!(foreground_title, expected_title);
+            }
+            other => panic!("expected HostFocusChanged after roundtrip, got {other:?}"),
+        }
+    }
+
+    // Explicit deserialization matrix: present string, explicit null, omitted field, extra unknown key
+    let decode_cases = [
+        (
+            r#"{"type":"host_focus_changed","focused":true,"foreground_title":"WebGL2 vs WebGPU Comparis..."}"#,
+            true,
+            Some("WebGL2 vs WebGPU Comparis...".to_string()),
+        ),
+        (
+            r#"{"type":"host_focus_changed","focused":true,"foreground_title":null}"#,
+            true,
+            None,
+        ),
+        (
+            r#"{"type":"host_focus_changed","focused":false,"foreground_title":null}"#,
+            false,
+            None,
+        ),
+        (
+            r#"{"type":"host_focus_changed","focused":true}"#,
+            true,
+            None,
+        ),
+        (
+            r#"{"type":"host_focus_changed","focused":false}"#,
+            false,
+            None,
+        ),
+        (
+            r#"{"type":"host_focus_changed","focused":true,"foreground_title":"Apogee - Antigravity","future_meta":42}"#,
+            true,
+            Some("Apogee - Antigravity".to_string()),
+        ),
+    ];
+
+    for (raw, expected_focused, expected_title) in decode_cases {
+        let decoded: ServerMessage = serde_json::from_str(raw)
+            .unwrap_or_else(|e| panic!("failed to deserialize {raw}: {e}"));
+        match decoded {
+            ServerMessage::HostFocusChanged {
+                focused,
+                foreground_title,
+            } => {
+                assert_eq!(focused, expected_focused, "mismatch for raw={raw}");
+                assert_eq!(foreground_title, expected_title, "mismatch for raw={raw}");
+            }
+            other => panic!("expected HostFocusChanged for raw={raw}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn host_focus_changed_rejects_malformed_wire_payloads_and_exports_ts_binding() {
+    let invalid_payloads = [
+        // Missing required focused field
+        r#"{"type":"host_focus_changed"}"#,
+        r#"{"type":"host_focus_changed","foreground_title":"Apogee"}"#,
+        // Invalid focused types
+        r#"{"type":"host_focus_changed","focused":"true"}"#,
+        r#"{"type":"host_focus_changed","focused":"false"}"#,
+        r#"{"type":"host_focus_changed","focused":1}"#,
+        r#"{"type":"host_focus_changed","focused":0}"#,
+        r#"{"type":"host_focus_changed","focused":null}"#,
+        r#"{"type":"host_focus_changed","focused":{}}"#,
+        r#"{"type":"host_focus_changed","focused":[]}"#,
+        // Invalid foreground_title types
+        r#"{"type":"host_focus_changed","focused":true,"foreground_title":123}"#,
+        r#"{"type":"host_focus_changed","focused":true,"foreground_title":true}"#,
+        r#"{"type":"host_focus_changed","focused":true,"foreground_title":{}}"#,
+        r#"{"type":"host_focus_changed","focused":true,"foreground_title":["a"]}"#,
+        // Wrong tag casing / format
+        r#"{"type":"HostFocusChanged","focused":true}"#,
+        r#"{"type":"hostFocusChanged","focused":true}"#,
+        r#"{"type":"host-focus-changed","focused":true}"#,
+    ];
+
+    for raw in invalid_payloads {
+        assert!(
+            serde_json::from_str::<ServerMessage>(raw).is_err(),
+            "ServerMessage must reject malformed host_focus_changed payload: {raw}"
+        );
+    }
+
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let server_msg_ts = manifest_dir.join("../../packages/generated-types/src/ServerMessage.ts");
+    if server_msg_ts.is_file() {
+        let text = std::fs::read_to_string(&server_msg_ts).expect("read ServerMessage.ts");
+        assert!(
+            text.contains("\"host_focus_changed\""),
+            "ServerMessage.ts must export the host_focus_changed variant"
+        );
+        assert!(
+            text.contains("foreground_title"),
+            "ServerMessage.ts must include foreground_title field"
+        );
+    }
+}
