@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AdaptivePalette, ApogeeConfig, ColorThemePreset, WallpaperSource } from '@apogee/protocol';
 import {
+  COLOR_THEME_PRESETS,
+  COLOR_THEME_PRESET_ORDER,
   DEFAULT_POINT_LIGHT_CONFIG,
   DEFAULT_POINT_LIGHT_DODGE_Z_INDEX,
   DEFAULT_POINT_LIGHT_LOCAL_UNDERLAY_Z_INDEX,
@@ -13,7 +16,10 @@ import {
   SmoothHeightController,
   SvgGlassFilterEngine,
   attachSmoothHeight,
+  buildLinearGradientCss,
   buildShapeClipPathData,
+  buildUnifiedPointLightPatch,
+  canFollowBackground,
   clearSoftGlassModuleCaches,
   computeEffectiveBevelWidth,
   computeEffectiveRimLensing,
@@ -27,11 +33,15 @@ import {
   getPointLightNormalBuffer,
   getSharedSoftGlassEngine,
   getSharedSoftGlassRefCount,
+  isColorThemePreset,
+  isMediaBackedStage,
+  isStageActive,
   mergePointLightConfig,
   mergeSoftGlassParams,
   parseSoftGlassParams,
   quantizeDimension,
   releaseSharedSoftGlassEngine,
+  resolveColorTheme,
   resolveLPanelGeometry,
   resolveOpenEdges,
   resolveParametricLayoutMode,
@@ -19092,5 +19102,485 @@ describe('Adversarial: Point Light Capture-Phase Pointer, Blur Non-Extinction & 
     } finally {
       engine.dispose();
     }
+  });
+});
+
+describe('Adversarial: Schema v4 Unified Color Themes SSOT (color-themes.ts)', () => {
+  const STRICT_HEX6_RE = /^#[0-9a-fA-F]{6}$/;
+
+  function parseHexRgb(hex: string): [number, number, number] {
+    expect(hex).toMatch(STRICT_HEX6_RE);
+    return [
+      Number.parseInt(hex.slice(1, 3), 16),
+      Number.parseInt(hex.slice(3, 5), 16),
+      Number.parseInt(hex.slice(5, 7), 16),
+    ];
+  }
+
+  function srgbChannelToLinear(v: number): number {
+    const c = v / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  }
+
+  function wcagContrastHex(hexA: string, hexB: string): number {
+    const [r1, g1, b1] = parseHexRgb(hexA);
+    const [r2, g2, b2] = parseHexRgb(hexB);
+    const l1 =
+      0.2126 * srgbChannelToLinear(r1) +
+      0.7152 * srgbChannelToLinear(g1) +
+      0.0722 * srgbChannelToLinear(b1);
+    const l2 =
+      0.2126 * srgbChannelToLinear(r2) +
+      0.7152 * srgbChannelToLinear(g2) +
+      0.0722 * srgbChannelToLinear(b2);
+    const hi = Math.max(l1, l2);
+    const lo = Math.min(l1, l2);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
+  function rgbSaturation(hex: string): number {
+    const [r, g, b] = parseHexRgb(hex).map((v) => v / 255);
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    return max === 0 ? 0 : (max - min) / max;
+  }
+
+  function makeV4Config(overrides?: {
+    mode?: 'preset' | 'follow-background';
+    preset?: ColorThemePreset;
+    source?: WallpaperSource;
+    masterIntensity?: number;
+    pureWhiteLight?: boolean;
+  }): ApogeeConfig {
+    return {
+      schemaVersion: 4,
+      theme: {
+        colorScheme: {
+          mode: overrides?.mode ?? 'preset',
+          preset: overrides?.preset ?? 'prism',
+        },
+        motion: 'precision',
+        smoothCaret: true,
+        streamingInkFade: true,
+      },
+      softGlass: {
+        masterIntensity: overrides?.masterIntensity ?? 1.08,
+        pureWhiteLight: overrides?.pureWhiteLight ?? false,
+      },
+      typography: {
+        preferVfCjk: true,
+        useLocalFonts: false,
+        monoFamily: 'Maple Mono',
+      },
+      wallpaper: {
+        source: overrides?.source ?? { kind: 'none' },
+        opacity: 1,
+        maxFps: 30,
+        pauseOnBlur: true,
+        pauseOnStreaming: true,
+        auroraRipple: {
+          frameRate: 'native',
+          auroraIntensity: 1.0,
+          dotWaveIntensity: 0.9,
+          matrixOpacity: 0.38,
+          motionSpeed: 1.0,
+          clickRipple: true,
+          interactiveHover: true,
+        },
+      },
+      mascot: { enabled: false, variant: 'deepy', stackable: true, pauseOnStreaming: true },
+      i18n: { enabled: false, locale: 'auto', localizeSwarm: true },
+      telemetry: { enabled: true, showHomeDashboard: true, showQuotaBar: true },
+      workbench: {
+        effortSlider: true,
+        inlineDiff: true,
+        omniViewer: true,
+        chatMode: false,
+        codeFolding: true,
+        railOutline: true,
+        contextMenuBtw: true,
+        composerDraftGuard: true,
+        projectPartitions: false,
+      },
+    };
+  }
+
+  function makeSampleAdaptive(isMonochrome = false): AdaptivePalette {
+    return {
+      dark: {
+        zoneA: '#101218',
+        zoneB: '#181c26',
+        elevated: '#222836',
+        ink: '#eef2f7',
+        inkMuted: '#9aa4b6',
+        accent: '#6fa8ff',
+        onAccent: '#090b10',
+        accentSoft: 'rgba(111, 168, 255, 0.16)',
+        hairline: 'rgba(255, 255, 255, 0.08)',
+        hairlineStrong: 'rgba(255, 255, 255, 0.16)',
+        gradientStart: '#6fa8ff',
+        gradientEnd: '#a07cff',
+        uiGradientStops: ['#ff7a90', '#ffc45d', '#6be088', '#3ddfd4', '#6fa8ff', '#cf7dff'],
+      },
+      light: {
+        zoneA: '#f7f9fc',
+        zoneB: '#ebeff6',
+        elevated: '#ffffff',
+        ink: '#141822',
+        inkMuted: '#566072',
+        accent: '#2350d8',
+        onAccent: '#ffffff',
+        accentSoft: 'rgba(35, 80, 216, 0.12)',
+        hairline: 'rgba(15, 23, 42, 0.09)',
+        hairlineStrong: 'rgba(15, 23, 42, 0.16)',
+        gradientStart: '#2350d8',
+        gradientEnd: '#6838d6',
+        uiGradientStops: ['#b8334e', '#996400', '#187c42', '#007378', '#2350d8', '#7d2db8'],
+      },
+      lightStops: ['#ff7799', '#ffd166', '#80f58c', '#4eeae2', '#709eff', '#de7eff'],
+      isMonochrome,
+    };
+  }
+
+  it('validates all 6 built-in presets in dark and light modes for hex validity, 6-stop counts, WCAG AA (>= 4.5:1), prism full-spectrum flow, and deep immutability', () => {
+    expect(COLOR_THEME_PRESET_ORDER).toEqual([
+      'prism',
+      'aurora',
+      'cobalt',
+      'nebula',
+      'amber',
+      'mono',
+    ]);
+    expect(Object.isFrozen(COLOR_THEME_PRESET_ORDER)).toBe(true);
+    expect(Object.isFrozen(COLOR_THEME_PRESETS)).toBe(true);
+    expect(Object.keys(COLOR_THEME_PRESETS).sort()).toEqual(
+      [...COLOR_THEME_PRESET_ORDER].sort()
+    );
+
+    for (const id of COLOR_THEME_PRESET_ORDER) {
+      const def = COLOR_THEME_PRESETS[id];
+      expect(def.id).toBe(id);
+      expect(Object.isFrozen(def)).toBe(true);
+
+      for (const scheme of ['dark', 'light'] as const) {
+        const tok = def[scheme];
+        expect(Object.isFrozen(tok)).toBe(true);
+        expect(Object.isFrozen(tok.uiGradientStops)).toBe(true);
+        expect(Object.isFrozen(tok.lightStops)).toBe(true);
+        expect(Object.isFrozen(tok.stage)).toBe(true);
+        expect(Object.isFrozen(tok.stage.spectrumStops)).toBe(true);
+
+        expect(tok.accent, `${id}.${scheme}.accent`).toMatch(STRICT_HEX6_RE);
+        expect(tok.onAccent, `${id}.${scheme}.onAccent`).toMatch(STRICT_HEX6_RE);
+        expect(tok.gradientStart, `${id}.${scheme}.gradientStart`).toMatch(STRICT_HEX6_RE);
+        expect(tok.gradientEnd, `${id}.${scheme}.gradientEnd`).toMatch(STRICT_HEX6_RE);
+        expect(tok.uiGradientStops, `${id}.${scheme}.uiGradientStops`).toHaveLength(6);
+        expect(tok.lightStops, `${id}.${scheme}.lightStops`).toHaveLength(6);
+        expect(tok.stage.spectrumStops, `${id}.${scheme}.stage.spectrumStops`).toHaveLength(6);
+
+        for (const s of tok.uiGradientStops) expect(s).toMatch(STRICT_HEX6_RE);
+        for (const s of tok.lightStops) expect(s).toMatch(STRICT_HEX6_RE);
+        for (const s of tok.stage.spectrumStops) expect(s).toMatch(STRICT_HEX6_RE);
+
+        expect(Number.isFinite(tok.stage.spectrumFlow)).toBe(true);
+        expect(tok.stage.spectrumFlow).toBeGreaterThanOrEqual(0);
+        expect(tok.stage.spectrumFlow).toBeLessThanOrEqual(1);
+
+        // WCAG 2.1 AA contrast >= 4.5:1 between accent and onAccent (and ink vs zoneA/zoneB)
+        const accentRatio = wcagContrastHex(tok.accent, tok.onAccent);
+        expect(
+          accentRatio,
+          `${id}.${scheme} accent(${tok.accent}) vs onAccent(${tok.onAccent}) WCAG AA`
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          wcagContrastHex(tok.ink, tok.zoneA),
+          `${id}.${scheme} ink vs zoneA WCAG AA`
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          wcagContrastHex(tok.ink, tok.zoneB),
+          `${id}.${scheme} ink vs zoneB WCAG AA`
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+
+    // Prism MUST have high full-spectrum spread (spectrumFlow >= 0.85) and 6 distinct chromatic stops
+    for (const scheme of ['dark', 'light'] as const) {
+      const prismStage = COLOR_THEME_PRESETS.prism[scheme].stage;
+      expect(prismStage.spectrumFlow).toBeGreaterThanOrEqual(0.85);
+      const uniqueStops = new Set(prismStage.spectrumStops.map((s) => s.toLowerCase()));
+      expect(uniqueStops.size).toBe(6);
+      for (const stop of prismStage.spectrumStops) {
+        expect(rgbSaturation(stop), `prism.${scheme} stop ${stop} must be chromatic`).toBeGreaterThan(
+          0.3
+        );
+      }
+    }
+
+    // Strict immutability under mutation attempts
+    expect(() => {
+      (COLOR_THEME_PRESETS.prism.dark.lightStops as unknown as string[])[0] = '#000000';
+    }).toThrow();
+  });
+
+  it('guards isColorThemePreset against prototype/invalid keys and enforces stage helper invariants', () => {
+    for (const valid of COLOR_THEME_PRESET_ORDER) {
+      expect(isColorThemePreset(valid)).toBe(true);
+    }
+    for (const bad of [
+      '',
+      'Prism',
+      'AURORA',
+      'prism ',
+      'zenith-dark',
+      'follow-background',
+      '__proto__',
+      'toString',
+      'constructor',
+      'hasOwnProperty',
+      null,
+      undefined,
+      0,
+      {},
+      [],
+    ]) {
+      expect(isColorThemePreset(bad), `reject ${String(bad)}`).toBe(false);
+    }
+
+    const inactiveCases: Array<WallpaperSource | null | undefined> = [
+      null,
+      undefined,
+      { kind: 'none' },
+    ];
+    for (const src of inactiveCases) {
+      expect(isStageActive(src)).toBe(false);
+      expect(isMediaBackedStage(src)).toBe(false);
+      expect(canFollowBackground(src)).toBe(false);
+    }
+
+    expect(isStageActive({ kind: 'aurora-ripple' })).toBe(true);
+    expect(isMediaBackedStage({ kind: 'aurora-ripple' })).toBe(false);
+    expect(canFollowBackground({ kind: 'aurora-ripple' })).toBe(false);
+
+    const mediaSources: WallpaperSource[] = [
+      { kind: 'static-image', path: 'C:/wall.png' },
+      { kind: 'video-loop', path: 'C:/loop.mp4' },
+      { kind: 'wallpaper-engine-baked', workshop_id: '100', baked_video_path: 'C:/b.mp4' },
+      { kind: 'wallpaper-engine-live', workshop_id: '200', scene_title: 'Scene' },
+    ];
+    for (const src of mediaSources) {
+      expect(isStageActive(src)).toBe(true);
+      expect(isMediaBackedStage(src)).toBe(true);
+      expect(canFollowBackground(src)).toBe(true);
+    }
+  });
+
+  it('resolveColorTheme enforces circular-dependency immunity, awaiting fallback, active adaptive, and poisoned-input resilience', () => {
+    const staleAdaptive = makeSampleAdaptive(false);
+    const monoAdaptive = makeSampleAdaptive(true);
+
+    // 1. Circular dependency immunity: follow-background on none / aurora-ripple forces preset EVEN with stale adaptive!
+    for (const nonMedia of [{ kind: 'none' }, { kind: 'aurora-ripple' }] as const) {
+      for (const scheme of ['dark', 'light'] as const) {
+        for (const adaptive of [staleAdaptive, monoAdaptive, null]) {
+          const cfg = makeV4Config({
+            mode: 'follow-background',
+            preset: 'amber',
+            source: nonMedia,
+          });
+          const res = resolveColorTheme(cfg, scheme, adaptive);
+          expect(res.source).toBe('preset');
+          expect(res.awaitingAdaptive).toBe(false);
+          expect(res.isMonochromeAdaptive).toBe(false);
+          expect(res.preset).toBe('amber');
+          expect(res.accent).toBe(COLOR_THEME_PRESETS.amber[scheme].accent);
+          expect(res.uiGradientStops).toEqual(COLOR_THEME_PRESETS.amber[scheme].uiGradientStops);
+          expect(res.lightStops).toEqual(COLOR_THEME_PRESETS.amber[scheme].lightStops);
+        }
+      }
+    }
+
+    // 2. Awaiting adaptive fallback across ALL 4 media-backed sources when adaptive === null
+    const mediaSources: WallpaperSource[] = [
+      { kind: 'static-image', path: 'C:/a.png' },
+      { kind: 'video-loop', path: 'C:/b.mp4' },
+      { kind: 'wallpaper-engine-baked', workshop_id: '1', baked_video_path: 'C:/c.mp4' },
+      { kind: 'wallpaper-engine-live', workshop_id: '2', scene_title: 'Dusk' },
+    ];
+    for (const src of mediaSources) {
+      const cfg = makeV4Config({ mode: 'follow-background', preset: 'nebula', source: src });
+      const res = resolveColorTheme(cfg, 'light', null);
+      expect(res.source).toBe('follow-background');
+      expect(res.awaitingAdaptive).toBe(true);
+      expect(res.isMonochromeAdaptive).toBe(false);
+      expect(res.preset).toBe('nebula');
+      expect(res.accent).toBe(COLOR_THEME_PRESETS.nebula.light.accent);
+      expect(res.uiGradientStops).toEqual(COLOR_THEME_PRESETS.nebula.light.uiGradientStops);
+      expect(res.lightStops).toEqual(COLOR_THEME_PRESETS.nebula.light.lightStops);
+    }
+
+    // 3. Active adaptive palette on media-backed stage (both chromatic & monochrome, dark & light)
+    for (const isMono of [false, true]) {
+      const pal = makeSampleAdaptive(isMono);
+      for (const scheme of ['dark', 'light'] as const) {
+        const cfg = makeV4Config({
+          mode: 'follow-background',
+          preset: 'cobalt',
+          source: { kind: 'static-image', path: 'C:/bg.avif' },
+        });
+        const res = resolveColorTheme(cfg, scheme, pal);
+        expect(res.source).toBe('follow-background');
+        expect(res.awaitingAdaptive).toBe(false);
+        expect(res.isMonochromeAdaptive).toBe(isMono);
+        expect(res.accent).toBe(pal[scheme].accent);
+        expect(res.onAccent).toBe(pal[scheme].onAccent);
+        expect(res.uiGradientStops).toEqual(pal[scheme].uiGradientStops);
+        expect(res.lightStops).toEqual(pal.lightStops);
+      }
+    }
+  });
+
+  it('resolveColorTheme and buildLinearGradientCss sanitize malformed and poisoned adaptive inputs without throwing or leaking invalid colors', () => {
+    const staleAdaptive = makeSampleAdaptive(false);
+
+    // 4. Malformed / poisoned inputs -> zero throws, valid 6-stop hex outputs
+    const poisonedCfg = makeV4Config({
+      mode: 'follow-background',
+      preset: '__proto__' as unknown as ColorThemePreset,
+      source: { kind: 'static-image', path: 'C:/bg.png' },
+    });
+    const poisonedAdaptive = {
+      dark: {
+        ...staleAdaptive.dark,
+        accent: 'javascript:alert(1)',
+        onAccent: 'not-a-color',
+        gradientStart: 'url(http://evil)',
+        gradientEnd: '',
+        uiGradientStops: ['#ff0000', 'bad', 'rgb(0,0,0)'],
+      },
+      light: {
+        ...staleAdaptive.light,
+        uiGradientStops: [],
+      },
+      lightStops: ['#123456', '#zzzzzz', '', 'rgba(1,2,3,1)', '#112233', '#445566'],
+      isMonochrome: false,
+    } as unknown as AdaptivePalette;
+
+    const resolvedPoison = resolveColorTheme(poisonedCfg, 'dark', poisonedAdaptive);
+    expect(resolvedPoison.preset).toBe('prism');
+    expect(resolvedPoison.uiGradientStops).toHaveLength(6);
+    expect(resolvedPoison.lightStops).toHaveLength(6);
+    for (const s of resolvedPoison.uiGradientStops) expect(s).toMatch(STRICT_HEX6_RE);
+    for (const s of resolvedPoison.lightStops) expect(s).toMatch(STRICT_HEX6_RE);
+    expect(resolvedPoison.accent).toMatch(STRICT_HEX6_RE);
+    expect(resolvedPoison.onAccent).toMatch(STRICT_HEX6_RE);
+    expect(resolvedPoison.gradientStart).toMatch(STRICT_HEX6_RE);
+    expect(resolvedPoison.gradientEnd).toMatch(STRICT_HEX6_RE);
+    expect(resolvedPoison.uiGradientStops).toEqual(COLOR_THEME_PRESETS.prism.dark.uiGradientStops);
+    expect(resolvedPoison.lightStops).toEqual(COLOR_THEME_PRESETS.prism.dark.lightStops);
+
+    // Wrong stop count (7 stops) also rejected cleanly
+    const sevenStops = makeSampleAdaptive(false);
+    sevenStops.lightStops.push('#ffffff');
+    sevenStops.light.uiGradientStops.push('#000000');
+    const resolved7 = resolveColorTheme(
+      makeV4Config({
+        mode: 'follow-background',
+        preset: 'aurora',
+        source: { kind: 'video-loop', path: 'C:/v.mp4' },
+      }),
+      'light',
+      sevenStops
+    );
+    expect(resolved7.lightStops).toEqual(COLOR_THEME_PRESETS.aurora.light.lightStops);
+    expect(resolved7.uiGradientStops).toEqual(COLOR_THEME_PRESETS.aurora.light.uiGradientStops);
+
+    // buildLinearGradientCss handles normal & non-finite angles / empty stops safely
+    expect(buildLinearGradientCss(['#112233', '#445566'])).toBe(
+      'linear-gradient(90deg, #112233, #445566)'
+    );
+    expect(buildLinearGradientCss(['#112233', '#445566'], Number.NaN)).not.toContain('NaN');
+    expect(buildLinearGradientCss([], Number.POSITIVE_INFINITY)).not.toContain('Infinity');
+  });
+
+  it('buildUnifiedPointLightPatch enforces pureWhiteLight solid mode, 6-stop sectoral angles, circular immunity, and masterIntensity clamping', () => {
+    const adaptive = makeSampleAdaptive(false);
+
+    // 1. pureWhiteLight === true ALWAYS returns solid soft white regardless of preset or adaptive palette
+    for (const preset of COLOR_THEME_PRESET_ORDER) {
+      const patch = buildUnifiedPointLightPatch(
+        makeV4Config({
+          mode: 'follow-background',
+          preset,
+          source: { kind: 'static-image', path: 'C:/a.png' },
+          masterIntensity: 2.15,
+          pureWhiteLight: true,
+        }),
+        'dark',
+        adaptive
+      );
+      expect(patch.colorMode).toBe('solid');
+      expect(patch.solidColor).toBe('#fffdf7');
+      expect(patch.intensity).toBeCloseTo(2.15, 6);
+    }
+
+    // 2. masterIntensity clamping & non-finite fallback to 1.08
+    const bounds: Array<[number, number]> = [
+      [0, 0],
+      [3, 3],
+      [-5, 0],
+      [99, 3],
+      [Number.NaN, 1.08],
+      [Number.POSITIVE_INFINITY, 1.08],
+      [Number.NEGATIVE_INFINITY, 1.08],
+    ];
+    for (const [raw, expected] of bounds) {
+      const pWhite = buildUnifiedPointLightPatch(
+        makeV4Config({ masterIntensity: raw, pureWhiteLight: true }),
+        'dark',
+        null
+      );
+      expect(pWhite.intensity, `pureWhiteLight intensity(${raw})`).toBeCloseTo(expected, 6);
+      const pSect = buildUnifiedPointLightPatch(
+        makeV4Config({ masterIntensity: raw, pureWhiteLight: false }),
+        'dark',
+        null
+      );
+      expect(pSect.intensity, `sectoral intensity(${raw})`).toBeCloseTo(expected, 6);
+    }
+
+    // 3. pureWhiteLight === false returns sectoral with exact angles [0, 60, 120, 180, 240, 300]
+    const activeAdaptivePatch = buildUnifiedPointLightPatch(
+      makeV4Config({
+        mode: 'follow-background',
+        preset: 'cobalt',
+        source: { kind: 'static-image', path: 'C:/bg.png' },
+        masterIntensity: 1.6,
+        pureWhiteLight: false,
+      }),
+      'dark',
+      adaptive
+    );
+    expect(activeAdaptivePatch.colorMode).toBe('sectoral');
+    expect(activeAdaptivePatch.sectorStops?.map((s) => s.angleDeg)).toEqual([
+      0, 60, 120, 180, 240, 300,
+    ]);
+    expect(activeAdaptivePatch.sectorStops?.map((s) => s.color)).toEqual(adaptive.lightStops);
+
+    // 4. Circular immunity reflected in point light patch: aurora-ripple ignores stale adaptive lightStops
+    const immunePatch = buildUnifiedPointLightPatch(
+      makeV4Config({
+        mode: 'follow-background',
+        preset: 'amber',
+        source: { kind: 'aurora-ripple' },
+        pureWhiteLight: false,
+      }),
+      'light',
+      adaptive
+    );
+    expect(immunePatch.colorMode).toBe('sectoral');
+    expect(immunePatch.sectorStops?.map((s) => s.angleDeg)).toEqual([0, 60, 120, 180, 240, 300]);
+    expect(immunePatch.sectorStops?.map((s) => s.color)).toEqual(
+      COLOR_THEME_PRESETS.amber.light.lightStops
+    );
   });
 });

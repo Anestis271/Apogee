@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// Current SSOT configuration schema version (Soft Glass & Adaptive OKLCH Palette).
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+/// Current SSOT configuration schema version (Unified Color Scheme & Stage System).
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 /// Identifies whether a connected renderer target is a primary workbench window
 /// or an isolated sub-panel (`webview` / OOPIF `iframe`, e.g., Swarm UI or artifact pane).
@@ -42,17 +42,47 @@ pub enum PluginTier {
     Ambient,
 }
 
-/// Curated architectural palettes plus OKLCH background-derived adaptive mode.
+/// Unified built-in color themes driving semantic accents, UI gradients,
+/// Plane-3 cursor point-light, and the procedural `AuroraRipple` horizon stage.
+/// Dark/light neutral base surfaces always follow Antigravity's native scheme setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
-pub enum PaletteId {
+pub enum ColorThemePreset {
+    /// Classic Antigravity cobalt accent paired with full 6-stop prism spectrum.
     #[default]
-    ZenithDark,
-    GraphiteWarm,
-    AlabasterLight,
-    PorcelainCool,
-    /// OKLCH background-derived adaptive palette pushed from `apogee-wallpaper`.
-    Auto,
+    Prism,
+    /// Polar teal-cyan accent paired with teal → azure → violet aurora spectrum.
+    Aurora,
+    /// Electric cobalt accent paired with monochromatic deep-cobalt → ice-cyan spectrum.
+    Cobalt,
+    /// Indigo-violet accent paired with indigo → magenta → dusk-peach nebula spectrum.
+    Nebula,
+    /// Warm solar-amber accent paired with warm-gold → copper-amber spectrum.
+    Amber,
+    /// Restrained titanium monochrome accent paired with quiet silver-white light.
+    Mono,
+}
+
+/// Selects whether Apogee's unified color system uses a built-in preset
+/// or extracts accents and spectrum stops automatically from the active media background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColorThemeMode {
+    #[default]
+    Preset,
+    /// Automatically derive accent + UI gradient + luminous stops from active media stages
+    /// (`StaticImage`, `VideoLoop`, `WallpaperEngineBaked`, `WallpaperEngineLive`).
+    /// When the active stage is `None` or `AuroraRipple`, runtime deterministically falls back
+    /// to `ColorSchemeConfig::preset` without circular color dependency.
+    FollowBackground,
+}
+
+/// Unified color scheme preference pairing mode selection with the user's retained built-in preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ColorSchemeConfig {
+    pub mode: ColorThemeMode,
+    pub preset: ColorThemePreset,
 }
 
 /// Complete semantic color token set for a single color scheme (dark or light).
@@ -71,52 +101,45 @@ pub struct PaletteTokenSet {
     pub hairline_strong: String,
     pub gradient_start: String,
     pub gradient_end: String,
+    /// Six scheme-calibrated `#rrggbb` gradient stops for UI controls (Effort Slider, tracks, badges).
+    #[serde(default)]
+    pub ui_gradient_stops: Vec<String>,
 }
 
 /// Dual-scheme adaptive palette computed in pure-Rust OKLCH space by `apogee-wallpaper`.
 /// Emits both `dark` and `light` token sets together so host scheme flips are instant (`0 ms`),
-/// plus six hue-ordered `#rrggbb` cursor point-light stops for `AutoStage`.
+/// plus six luminous hue-ordered `#rrggbb` stops for Plane-3 cursor point-light and emissive layers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AdaptivePalette {
     pub dark: PaletteTokenSet,
     pub light: PaletteTokenSet,
-    /// Six harmonious `#rrggbb` stops at `0°, 60°, 120°, 180°, 240°, 300°` sorted around
-    /// the OKLCH hue wheel for `GlassPointLightEngine`'s `AutoStage` sectoral LUT.
+    /// Six harmonious luminous `#rrggbb` stops at `0°, 60°, 120°, 180°, 240°, 300°` sorted around
+    /// the OKLCH hue wheel for `GlassPointLightEngine`'s sectoral LUT.
     #[serde(default)]
     pub light_stops: Vec<String>,
-}
-
-/// Cursor point-light gradient preset for Soft Glass (`GlassPointLightEngine`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
-#[serde(rename_all = "kebab-case")]
-pub enum LightGradientPreset {
-    #[default]
-    PrismSectoral,
-    AuroraSectoral,
-    WarmGoldSolid,
-    IceCyanSolid,
-    PureWhiteSoftLight,
-    AutoStage,
+    /// True when the sampled media had no salient chromatic clusters (grayscale/monochrome image).
+    #[serde(default)]
+    pub is_monochrome: bool,
 }
 
 /// Minimal exposed controls for Soft Glass (`@apogee/soft-glass`).
-/// All optical refraction/blur/rim defaults remain locked; only cursor point-light
-/// intensity and palette preset are user-configurable.
+/// All 37 optical refraction/blur/rim defaults remain locked; cursor light tint automatically
+/// follows the unified color scheme unless `pure_white_light` is enabled.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SoftGlassConfig {
     /// Cursor point-light master intensity (`0.0` .. `3.0`, default `1.08`).
     pub master_intensity: f32,
-    /// Cursor point-light gradient preset or wallpaper-derived `AutoStage`.
-    pub light_palette: LightGradientPreset,
+    /// Use pure neutral soft white (`#fffdf7`) for Plane-3 cursor point-light instead of the active color scheme gradient.
+    pub pure_white_light: bool,
 }
 
 impl Default for SoftGlassConfig {
     fn default() -> Self {
         Self {
             master_intensity: 1.08,
-            light_palette: LightGradientPreset::PrismSectoral,
+            pure_white_light: false,
         }
     }
 }
@@ -155,8 +178,7 @@ pub enum MotionTier {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ThemeConfig {
-    pub palette: PaletteId,
-    pub follow_host_scheme: bool,
+    pub color_scheme: ColorSchemeConfig,
     pub motion: MotionTier,
     pub smooth_caret: bool,
     pub streaming_ink_fade: bool,
@@ -165,8 +187,7 @@ pub struct ThemeConfig {
 impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
-            palette: PaletteId::ZenithDark,
-            follow_host_scheme: true,
+            color_scheme: ColorSchemeConfig::default(),
             motion: MotionTier::Precision,
             smooth_caret: true,
             streaming_ink_fade: true,
@@ -194,25 +215,53 @@ pub enum WallpaperSource {
         scene_title: String,
     },
     /// Clean-room unified volumetric horizon aurora, 3D perspective dot wave,
-    /// and 2D damped-wave alphanumeric character matrix stage.
+    /// and 2D damped-wave alphanumeric character matrix stage following the active color scheme.
     AuroraRipple,
+}
+
+impl WallpaperSource {
+    /// True when any Plane-0 full-bleed stage (procedural or media) is active.
+    pub const fn is_active(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    /// True when the stage is backed by external media (StaticImage, VideoLoop, Wallpaper Engine)
+    /// rather than solid (`None`) or the color-scheme-driven `AuroraRipple` stage.
+    pub const fn is_media_backed(&self) -> bool {
+        matches!(
+            self,
+            Self::StaticImage { .. }
+                | Self::VideoLoop { .. }
+                | Self::WallpaperEngineBaked { .. }
+                | Self::WallpaperEngineLive { .. }
+        )
+    }
+
+    /// True when `ColorThemeMode::FollowBackground` is eligible for this stage source.
+    pub const fn supports_follow_background(&self) -> bool {
+        self.is_media_backed()
+    }
+
+    /// Returns the local media file path suitable for out-of-process OKLCH extraction, if any.
+    pub fn extractable_media_path(&self) -> Option<&str> {
+        let raw = match self {
+            Self::StaticImage { path } | Self::VideoLoop { path } => path.as_str(),
+            Self::WallpaperEngineBaked {
+                baked_video_path, ..
+            } => baked_video_path.as_str(),
+            Self::None | Self::AuroraRipple | Self::WallpaperEngineLive { .. } => return None,
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
 }
 
 /// Milestone 1+ alias for `WallpaperSource` covering both media and procedural Plane-0 stages.
 pub type StageSource = WallpaperSource;
-
-/// Curated color mood presets for the unified `AuroraRipple` Plane-0 stage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
-#[serde(rename_all = "kebab-case")]
-pub enum AuroraPalettePreset {
-    #[default]
-    FollowTheme,
-    Cobalt,
-    Aurora,
-    Nebula,
-    Amber,
-    Monochrome,
-}
 
 /// Target presentation frame rate for the unified `AuroraRipple` Plane-0 stage.
 /// Controls only the background stage's own refresh cadence (and steady-state
@@ -234,10 +283,10 @@ pub enum AuroraFrameRate {
 
 /// Tuning parameters for the unified `AuroraRipple` Plane-0 procedural stage.
 /// Stored on `WallpaperConfig` so switching temporarily to media stages preserves settings.
+/// Colors are always derived from `ThemeConfig::color_scheme`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AuroraRippleConfig {
-    pub palette: AuroraPalettePreset,
     /// Target presentation cadence (`"native"` | `"60"` | `"30"`, default `"native"`).
     pub frame_rate: AuroraFrameRate,
     /// Volumetric bottom-horizon aurora glow intensity (`0.0..=1.5`, default `1.0`).
@@ -257,7 +306,6 @@ pub struct AuroraRippleConfig {
 impl Default for AuroraRippleConfig {
     fn default() -> Self {
         Self {
-            palette: AuroraPalettePreset::FollowTheme,
             frame_rate: AuroraFrameRate::Native,
             aurora_intensity: 1.0,
             dot_wave_intensity: 0.9,
@@ -272,7 +320,6 @@ impl Default for AuroraRippleConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(default, rename_all = "camelCase")]
 pub struct WallpaperConfig {
-    pub enabled: bool,
     pub source: WallpaperSource,
     pub opacity: f32,
     pub max_fps: u8,
@@ -281,10 +328,16 @@ pub struct WallpaperConfig {
     pub aurora_ripple: AuroraRippleConfig,
 }
 
+impl WallpaperConfig {
+    /// True when the full-bleed Plane-0 stage and Soft Glass are active (`source != None`).
+    pub const fn is_stage_active(&self) -> bool {
+        self.source.is_active()
+    }
+}
+
 impl Default for WallpaperConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
             source: WallpaperSource::None,
             opacity: 1.0,
             max_fps: 30,
@@ -562,31 +615,18 @@ fn clamp_json_u8_field(obj: &mut serde_json::Map<String, serde_json::Value>, key
     }
 }
 
-/// Parses and migrates raw `config.json` text into a sanitized `schema_version: 3` [`ApogeeConfig`].
+/// Parses raw Schema v4 `config.json` text into a sanitized [`ApogeeConfig`].
 ///
-/// - Upgrades `schema_version: 1`/`2` (or unversioned) configs cleanly to v3, ignoring removed
-///   frosted-glass fields (`material`, `theme.canvasScrimOpacity`, `wallpaper.blurPx`,
-///   `wallpaper.sidebarGlass`) while preserving all active sections (`theme`, `softGlass`,
-///   `typography`, `wallpaper`, `mascot`, `i18n`, `telemetry`, `workbench`).
-/// - Recovers valid sibling sections independently if an unrelated section is malformed, and
-///   falls back to [`ApogeeConfig::default`] on non-JSON or non-object input.
-pub fn migrate_config_json(raw: &str) -> ApogeeConfig {
+/// Recovers valid sibling sections independently when a single section is malformed,
+/// clamps out-of-range numeric bounds, and falls back to [`ApogeeConfig::default`] on
+/// non-JSON or non-object input.
+pub fn parse_config_json(raw: &str) -> ApogeeConfig {
     let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str::<serde_json::Value>(raw) else {
         return ApogeeConfig::default();
     };
 
     if let Some(serde_json::Value::Object(wallpaper_map)) = map.get_mut("wallpaper") {
         clamp_json_u8_field(wallpaper_map, "maxFps");
-        if let Some(serde_json::Value::Object(source_map)) = wallpaper_map.get_mut("source")
-            && let Some(kind) = source_map.get("kind").and_then(|v| v.as_str())
-            && matches!(kind, "onboarding-ambient-glow" | "character-sea-ripple")
-        {
-            source_map.clear();
-            source_map.insert(
-                "kind".to_string(),
-                serde_json::Value::String("aurora-ripple".to_string()),
-            );
-        }
         if let Some(ar_val) = wallpaper_map.get("auroraRipple")
             && serde_json::from_value::<AuroraRippleConfig>(ar_val.clone()).is_err()
         {
@@ -694,6 +734,7 @@ impl ActivityState {
 pub struct DaemonCapabilities {
     pub platform: String,
     pub wallpaper_worker_available: bool,
+    pub we_workshop_supported: bool,
     pub we_live_capture_supported: bool,
     pub pure_rust_diff: bool,
     pub subpanel_attach_supported: bool,
@@ -832,6 +873,7 @@ pub enum ServerMessage {
     AdaptivePaletteUpdated {
         palette: AdaptivePalette,
     },
+    AdaptivePaletteCleared,
     TelemetrySnapshot {
         snapshot: TelemetrySnapshot,
     },
@@ -880,77 +922,87 @@ mod tests {
         let mut cfg = ApogeeConfig::default();
         assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
         assert!((cfg.soft_glass.master_intensity - 1.08).abs() < 1e-6);
-        assert_eq!(
-            cfg.soft_glass.light_palette,
-            LightGradientPreset::PrismSectoral
-        );
+        assert!(!cfg.soft_glass.pure_white_light);
+        assert_eq!(cfg.theme.color_scheme.mode, ColorThemeMode::Preset);
+        assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Prism);
+        assert!(!cfg.wallpaper.is_stage_active());
+
         cfg.apply_patch(ApogeeConfigPatch {
+            theme: Some(ThemeConfig {
+                color_scheme: ColorSchemeConfig {
+                    mode: ColorThemeMode::FollowBackground,
+                    preset: ColorThemePreset::Aurora,
+                },
+                ..ThemeConfig::default()
+            }),
             soft_glass: Some(SoftGlassConfig {
                 master_intensity: 9.5,
-                light_palette: LightGradientPreset::AutoStage,
+                pure_white_light: true,
             }),
             typography: Some(TypographyConfig {
                 mono_family: "   ".to_string(),
                 ..TypographyConfig::default()
             }),
             wallpaper: Some(WallpaperConfig {
-                enabled: true,
+                source: WallpaperSource::AuroraRipple,
                 opacity: -1.0,
                 max_fps: 240,
                 ..WallpaperConfig::default()
             }),
             ..Default::default()
         });
+        assert_eq!(cfg.theme.color_scheme.mode, ColorThemeMode::FollowBackground);
+        assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Aurora);
         assert_eq!(cfg.soft_glass.master_intensity, 3.0);
-        assert_eq!(cfg.soft_glass.light_palette, LightGradientPreset::AutoStage);
+        assert!(cfg.soft_glass.pure_white_light);
         assert_eq!(cfg.typography.mono_family, "Maple Mono");
+        assert!(cfg.wallpaper.is_stage_active());
         assert_eq!(cfg.wallpaper.opacity, 0.0);
         assert_eq!(cfg.wallpaper.max_fps, 60);
 
         cfg.apply_patch(ApogeeConfigPatch {
             soft_glass: Some(SoftGlassConfig {
                 master_intensity: f32::NAN,
-                light_palette: LightGradientPreset::IceCyanSolid,
+                pure_white_light: false,
             }),
             ..Default::default()
         });
         assert!((cfg.soft_glass.master_intensity - 1.08).abs() < 1e-6);
-        assert_eq!(
-            cfg.soft_glass.light_palette,
-            LightGradientPreset::IceCyanSolid
-        );
+        assert!(!cfg.soft_glass.pure_white_light);
     }
 
     #[test]
-    fn legacy_v1_and_v2_configs_migrate_to_v3() {
-        let v2 = r#"{
-            "schemaVersion": 2,
+    fn parse_v4_config_recovers_valid_sections_and_clamps() {
+        let v4 = r#"{
+            "schemaVersion": 4,
             "theme": {
-                "palette": "graphite-warm",
-                "followHostScheme": false,
-                "canvasScrimOpacity": 0.72
+                "colorScheme": {
+                    "mode": "follow-background",
+                    "preset": "amber"
+                },
+                "motion": "reduced"
             },
-            "material": {
-                "wellOpacity": 0.80,
-                "shellBlurPx": 28,
-                "blurStrategy": "decoupled-backdrop"
+            "softGlass": {
+                "masterIntensity": 1.8,
+                "pureWhiteLight": true
             },
             "wallpaper": {
-                "enabled": true,
-                "sidebarGlass": "native-backdrop",
-                "blurPx": 28,
+                "source": { "kind": "static-image", "path": "C:\\wall.png" },
                 "maxFps": 45
             },
             "i18n": {
                 "enabled": true
             }
         }"#;
-        let cfg = migrate_config_json(v2);
+        let cfg = parse_config_json(v4);
         assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(cfg.theme.palette, PaletteId::GraphiteWarm);
-        assert!(!cfg.theme.follow_host_scheme);
-        assert_eq!(cfg.soft_glass, SoftGlassConfig::default());
-        assert!(cfg.wallpaper.enabled);
+        assert_eq!(cfg.theme.color_scheme.mode, ColorThemeMode::FollowBackground);
+        assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Amber);
+        assert_eq!(cfg.theme.motion, MotionTier::Reduced);
+        assert!((cfg.soft_glass.master_intensity - 1.8).abs() < 1e-6);
+        assert!(cfg.soft_glass.pure_white_light);
+        assert!(cfg.wallpaper.is_stage_active());
+        assert!(cfg.wallpaper.source.supports_follow_background());
         assert_eq!(cfg.wallpaper.max_fps, 45);
         assert!(cfg.i18n.enabled);
         assert_eq!(cfg.typography, TypographyConfig::default());
@@ -984,16 +1036,16 @@ mod tests {
         SurfaceRole::export_all_to(&out_dir).expect("export SurfaceRole");
         PluginId::export_all_to(&out_dir).expect("export PluginId");
         PluginTier::export_all_to(&out_dir).expect("export PluginTier");
-        PaletteId::export_all_to(&out_dir).expect("export PaletteId");
+        ColorThemePreset::export_all_to(&out_dir).expect("export ColorThemePreset");
+        ColorThemeMode::export_all_to(&out_dir).expect("export ColorThemeMode");
+        ColorSchemeConfig::export_all_to(&out_dir).expect("export ColorSchemeConfig");
         PaletteTokenSet::export_all_to(&out_dir).expect("export PaletteTokenSet");
         AdaptivePalette::export_all_to(&out_dir).expect("export AdaptivePalette");
-        LightGradientPreset::export_all_to(&out_dir).expect("export LightGradientPreset");
         SoftGlassConfig::export_all_to(&out_dir).expect("export SoftGlassConfig");
         TypographyConfig::export_all_to(&out_dir).expect("export TypographyConfig");
         MotionTier::export_all_to(&out_dir).expect("export MotionTier");
         ThemeConfig::export_all_to(&out_dir).expect("export ThemeConfig");
         WallpaperSource::export_all_to(&out_dir).expect("export WallpaperSource");
-        AuroraPalettePreset::export_all_to(&out_dir).expect("export AuroraPalettePreset");
         AuroraFrameRate::export_all_to(&out_dir).expect("export AuroraFrameRate");
         AuroraRippleConfig::export_all_to(&out_dir).expect("export AuroraRippleConfig");
         WallpaperConfig::export_all_to(&out_dir).expect("export WallpaperConfig");

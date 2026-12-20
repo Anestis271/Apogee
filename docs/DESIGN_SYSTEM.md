@@ -5,7 +5,7 @@
 > **Aesthetic Direction: Native Geometry Inheritance + Soft Glass & Adaptive Optics**
 > Preserve Antigravity's native geometry (radii, sizing, padding, layout rhythm) while elevating **Palette**, **Full-Bleed Stage Background**, **Soft Glass Materiality (`@apogee/soft-glass`)**, **Cursor Point-Light Finish**, and **Variable Font Typography** — restrained in everyday use (90%), quietly delightful at intentional touchpoints (10%).
 >
-> **Implementation Status**: Sections are tagged `[Implemented]` or `[Planned M2/M3]` to clearly distinguish current Schema v3 code from remaining Milestone 2–3 features.
+> **Implementation Status**: Sections are tagged `[Implemented]` or `[Planned M2/M3]` to clearly distinguish current Schema v4 code from remaining Milestone 2–3 features.
 
 ---
 
@@ -19,14 +19,14 @@
    - **90% Quiet Architecture**: Low-chroma tonal surfaces, optically crisp refraction, WCAG 2.1 AA/AAA text legibility, zero neon marquees, zero rainbow glowing borders, and zero distracting ambient noise over reading surfaces.
    - **10% Intentional Micro-Moments**: Expressive delight is reserved for active user interactions — cursor-tracked Soft Glass bevel light that sleeps at `0 FPS` when still, tactile spring detents and short-arc OKLCH gradient feedback on the **Reasoning Effort Slider** (with a brief restrained pulse at Max/Ultrathink), **Smooth Caret**, subtle **Streaming Ink Fade**, and an optional **Pixel Companion** that sleeps at `0 FPS` during generation.
 3. **Four Optical Control Dimensions**:
-   - **Palette (配色)**: Curated low-fatigue dark/light palettes plus out-of-process Rust OKLCH background-derived adaptive themes.
-   - **Stage (背景)**: Full-window background media & procedural optical canvases in Plane 0 governed by `PerfGovernor`.
+   - **Color Scheme (配色方案)**: Host-automatic dark/light base (100% synced with Antigravity's native theme setting, zero duplicate toggle) paired with 6 unified built-in accent + 6-stop gradient themes (`Prism`, `Aurora`, `Cobalt`, `Nebula`, `Amber`, `Mono`) or out-of-process Rust OKLCH `Follow Background` extraction for media-backed stages.
+   - **Stage (背景)**: Full-window background media & color-scheme-driven procedural optical canvases in Plane 0 (`None`, `Follow Color Scheme` / `Aurora Ripple`, `Static Image`, `Video Loop`, `Wallpaper Engine`) governed by `PerfGovernor`.
    - **Material (材质 — Soft Glass)**: Shared `@apogee/soft-glass` SVG refractive glass with **all 37 `SOFT_GLASS_BASE_OPTICS` parameters locked as defaults (zero cluttering material sliders)**, strictly non-nested across Plane 1 (Region A L-panel) and Plane 2 (native Antigravity surfaces + Shadow DOM Console).
-   - **Finish (质感 — Under-Content Cursor Point-Light & Flat Accents)**: Native-stacking WebGL2 `GlassPointLightEngine` (Plane 3) illuminating Soft Glass chamfers and interiors strictly **behind UI text, carets, icons, and higher-z host controls** (`prism-sectoral` default or `AutoStage` OKLCH 6-stop sectoral gradient) with only two user controls (`masterIntensity` + `lightPalette`), paired with crisp flat translucent + native hairline accents for controls resting on Soft Glass.
+   - **Finish (质感 — Under-Content Cursor Point-Light & Flat Accents)**: Native-stacking WebGL2 `GlassPointLightEngine` (Plane 3) illuminating Soft Glass chamfers and interiors strictly **behind UI text, carets, icons, and higher-z host controls**, automatically inheriting the unified Color Scheme's 6-stop luminous spectrum with only two user controls (`masterIntensity` + `pureWhiteLight` override), paired with crisp flat translucent + native hairline accents for controls resting on Soft Glass.
 
 ---
 
-## 2. Soft Glass Materiality Model (`@apogee/soft-glass`) `[Implemented — Schema v3]`
+## 2. Soft Glass Materiality Model (`@apogee/soft-glass`) `[Implemented — Schema v4]`
 
 Legacy CSS frosted-glass backdrops are completely replaced by the **Soft Glass** four-plane optical architecture. All optical physics live in shared workspace package `@apogee/soft-glass` (imported by `theme-optics` and `console`, never by `@apogee/kernel`).
 
@@ -54,15 +54,9 @@ Legacy CSS frosted-glass backdrops are completely replaced by the **Soft Glass**
 ### 2.3 Locked Optical Defaults, Minimal Controls & Strict Non-Nesting
 
 - **Locked Optical Parameters (Zero UI Clutter)**: All **37 `SOFT_GLASS_BASE_OPTICS` parameters** (refraction, rim lensing, chamfer sheen, dispersion, blue-noise dither, etc.) and all shape-independent **`prism-sectoral`** point-light physics (`bevelSpecular: 1.25`, `bevelRoughness: 0.22`, `frostedScatter: 0.56`, `rimWidth: 2.1`, `collimation: 0.8` with localized `0` on `l-panel`, `orthogonalDim: 0.12`, `volumetricDodge: 0.8`, `damping: 18`) remain **locked defaults with zero UI sliders**. ONLY per-surface native geometry (dimensions, corner radii, squircle curvature, shape) varies internally.
-- **Minimal User Controls (`ApogeeConfig.softGlass` in `schemaVersion: 3` & Apogee Console)**:
+- **Minimal User Controls (`ApogeeConfig.softGlass` in `schemaVersion: 4` & Apogee Console)**:
   1. **`masterIntensity`**: Cursor point-light master intensity (`0.0..=3.0`, default `1.08`).
-  2. **`lightPalette` (`LightGradientPreset`)**:
-     - `PrismSectoral` (`prism-sectoral`, default 6-stop rainbow sectoral LUT)
-     - `AuroraSectoral` (`aurora-sectoral`)
-     - `WarmGoldSolid` (`warm-gold-solid`)
-     - `IceCyanSolid` (`ice-cyan-solid`)
-     - `PureWhiteSoftLight` (`pure-white-soft-light`)
-     - `AutoStage` (`auto-stage` — 6-stop OKLCH sectoral LUT derived out-of-process from the active Stage media)
+  2. **`pureWhiteLight` (`boolean`, default `false`)**: Optional override switching the cursor point-light from the active unified Color Scheme's 6-stop sectoral spectrum to neutral Soft Glass soft white (`#fffdf7`), while keeping buttons, links, gradients, and `Aurora Ripple` synchronized with the Color Scheme.
 - **Overlapping Allowed, Nesting Strictly Forbidden**: Floating Soft Glass popovers/panels may overlap lower Soft Glass surfaces (e.g., Model Picker over Prompt Composer, `Thinking effort` beside Model Picker, Console over Region A/Overview) and higher-z non-glass controls (scroll-to-bottom `↓`, tooltips, dialogs) cleanly occlude lower glass glows automatically via Chromium's native DOM stacking order. **Nested Soft Glass inside Soft Glass is strictly forbidden**, enforced both structurally and by a runtime ancestor guard.
 
 ### 2.4 Zero-Compromise Dynamic Resize Fidelity & Reusable `SmoothHeight` Motion `[Implemented]`
@@ -82,46 +76,51 @@ Legacy CSS frosted-glass backdrops are completely replaced by the **Soft Glass**
 
 All Stage sources live exclusively in **Plane 0 (`#apogee-bg-stage`)** and obey `PerfGovernor` `0 FPS` suspension during `streaming`, `scrolling`, `blurred`, and `hidden` (enabled by default):
 
-1. **None**: Clean solid/tonal palette surfaces (zero stage overhead).
-2. **Aurora Ripple (极光 + 点阵波浪 + 字符矩阵)**: 100% clean-room single-context WebGL2 multi-pass procedural stage unifying three coupled optical layers (with Canvas 2D fallback):
-   - *Volumetric Bottom-Horizon Aurora*: Linear-light multi-lobe horizon glow + sweeping caustic ribbon with 3-channel TPDF dithering (zero 8-bit banding), dual dark/light tone mapping, and 6 selectable moods (`Follow Theme`, `Cobalt`, `Aurora`, `Nebula`, `Amber`, `Mono`).
-   - *3D Perspective Dotted Particle Ocean*: `128×56` perspective wave mesh undulating across the lower horizon with depth fog, lateral vignette fade, synchronized 4-slot click ring waves, and optional damped cursor wake.
-   - *Alphanumeric Character Matrix & 2D Damped Wave PDE*: Crisp HiDPI monospace cipher field (`0-9a-zA-Z`, `7×15 px` grid) modulated by drifting fractal-noise clouds and horizon-coupled aurora backlighting; primary clicks outside the Console drawer launch physical 2D damped waves ($\partial^2 h/\partial t^2 = c^2 \nabla^2 h - \gamma \partial h/\partial t$) that decay automatically to `0 CPU` at rest.
-   - *Restrained Controls (`WallpaperConfig.auroraRipple`)*: `palette`, `frameRate` (`Native` VSync default / `60 FPS` / `30 FPS`, zero `idle` throttling while focused, with zero-CPU `cellData` dirty-skip on unchanged frames), `auroraIntensity` (`0–150%`), `dotWaveIntensity` (`0–150%`), `matrixOpacity` (`0–100%`), `motionSpeed` (`0–200%`), `clickRipple`, and `interactiveHover`, plus shared `wallpaper.opacity`.
-3. **Static Image**: Local image served via constant-memory streaming `/media/file`.
-4. **Video Loop**: Local MP4/WebM/AV1 via HTTP `206 Range` hardware decode.
-5. **Wallpaper Engine (Video Pass-Through / Scene Capture Bake / Live Capture) `[Planned M2]`**: Steam Workshop scanning (`431960`); WE Video wallpapers stream/remux directly, while WE Scene (`.pkg`) wallpapers capture frames via OS capture (`windows-rs` WGC / `linux-wallpaperengine`) and encode a cross-faded loop using user-installed `ffmpeg` (`PATH`) or OS native hardware encoders (never bundling GPL `ffmpeg`). Native WE is unavailable on macOS (macOS uses local Static/Video/Procedural stages).
+1. **None (`none`)**: Clean solid native workspace (zero stage overhead; disables Plane-0 stage without a separate boolean toggle).
+2. **Follow Color Scheme — `Aurora Ripple` (`aurora-ripple`)**: 100% clean-room single-context WebGL2 multi-pass procedural stage unifying three coupled optical layers (with Canvas 2D fallback), driven directly by the active unified **Color Scheme** (no separate palette sub-picker):
+   - *Volumetric Bottom-Horizon Aurora*: Linear-light multi-lobe horizon glow + sweeping caustic ribbon with full horizontal 6-stop spectral dispersion (`uSpectrum[6]` + `uSpectrumFlow`, so `Prism` flows continuously across the full spectrum), 3-channel TPDF dithering (zero 8-bit banding), and automatic dual dark/light tone mapping.
+   - *3D Perspective Dotted Particle Ocean*: `128×56` perspective wave mesh undulating across the lower horizon with spectral crest tinting, depth fog, lateral vignette fade, synchronized 4-slot click ring waves, and optional damped cursor wake.
+   - *Alphanumeric Character Matrix & 2D Damped Wave PDE*: Crisp HiDPI monospace cipher field (`0-9a-zA-Z`, `7×15 px` grid) modulated by drifting fractal-noise clouds and horizon-coupled spectral backlighting; primary clicks outside the Console drawer launch physical 2D damped waves ($\partial^2 h/\partial t^2 = c^2 \nabla^2 h - \gamma \partial h/\partial t$) that decay automatically to `0 CPU` at rest.
+   - *Restrained Controls (`WallpaperConfig.auroraRipple`)*: `frameRate` (`Native` VSync default / `60 FPS` / `30 FPS`, zero `idle` throttling while focused, with zero-CPU `cellData` dirty-skip on unchanged frames), `auroraIntensity` (`0–150%`), `dotWaveIntensity` (`0–150%`), `matrixOpacity` (`0–100%`), `motionSpeed` (`0–200%`), `clickRipple`, and `interactiveHover`, plus shared `wallpaper.opacity`.
+3. **Static Image (`static-image`)**: Local image served via constant-memory streaming `/media/file`; enables `Follow Background` OKLCH extraction.
+4. **Video Loop (`video-loop`)**: Local MP4/WebM/AV1 via HTTP `206 Range` hardware decode; enables `Follow Background` OKLCH extraction from the decoded frame.
+5. **Wallpaper Engine (`wallpaper-engine-baked` / `wallpaper-engine-live`) `[UI & Schema Ready; Capture Engine Planned M2]`**: Segmented sub-mode (`Baked Loop` vs `Live Capture`), Workshop ID + optional pre-baked loop path, Steam Workshop scanning (`431960`); WE Video wallpapers stream/remux directly, while WE Scene (`.pkg`) wallpapers capture frames via OS capture (`windows-rs` WGC / `linux-wallpaperengine`) and encode a cross-faded loop using user-installed `ffmpeg` (`PATH`) or OS native hardware encoders (never bundling GPL `ffmpeg`). Native WE is unavailable on macOS (macOS displays an explicit notice and uses local Static/Video/Follow Color Scheme stages).
 
 ---
 
-## 4. Color System & Adaptive OKLCH Palette / Point-Light Engine `[Presets & Static/Video-Frame OKLCH Implemented; WE Live Planned M2]`
+## 4. Unified Color Scheme & Adaptive OKLCH Engine `[Implemented — Schema v4; WE Live Planned M2]`
 
-### 4.1 Curated Built-In Presets
-All presets satisfy perceptual lightness separation between the reading canvas and outer chrome frame, automatic dark/light pairing when `followHostScheme` is enabled, and **WCAG 2.1 AA (`>= 4.5:1`)** contrast on accent buttons via explicit `--apogee-on-accent` foreground tokens:
+### 4.1 Automatic Host Dark/Light Base + Unified 6-Theme Catalog (`@apogee/soft-glass/color-themes.ts`)
+Apogee **never** exposes a duplicate dark/light toggle — it automatically tracks Antigravity's live native theme (`document.body` classes, `html` attributes/`style.colorScheme`, and `prefers-color-scheme` fallback) and resolves every built-in theme with dual dark/light **WCAG 2.1 AA (`>= 4.5:1`)** semantic accents (`--primary`, `--cta`, `--ring`, `--link`, `--vscode-button-*`, `--editor-selection-background` injected via lossless `!important` stylesheet rules), scheme-calibrated 6-stop UI gradients (`--apogee-gradient`, `--apogee-gradient-stop-0..5` for future Effort Slider & swatch previews), 6-stop luminous cursor point-light spectra (`--apogee-light-stop-0..5`), and synchronized `Aurora Ripple` stage recipes:
 
-| Palette ID | Tone | Reading Canvas (`zoneA`) | Outer Frame (`zoneB`) | Primary Accent | On-Accent Ink | Hairline |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `zenith-dark` | Cool obsidian ink | `#090A0D` ($L\approx0.144$) | `#12141A` ($L\approx0.193$) | `#5B8CFF` | `#090A0D` | `rgba(255,255,255,0.08)` |
-| `graphite-warm` | Restrained warm carbon | `#0C0C0B` ($L\approx0.145$) | `#171614` ($L\approx0.201$) | `#D99B52` | `#0C0C0B` | `rgba(255,255,255,0.085)` |
-| `alabaster-light` | Archival warm paper | `#FAF9F5` ($L\approx0.982$) | `#EEECE6` ($L\approx0.944$) | `#2D5BFF` | `#FFFFFF` | `rgba(18,20,24,0.09)` |
-| `porcelain-cool` | Crisp daylight slate | `#F7FAFE` ($L\approx0.985$) | `#E9EEF5` ($L\approx0.946$) | `#2463EB` | `#FFFFFF` | `rgba(15,23,42,0.09)` |
+| Preset ID | Character | Dark Accent / On-Accent | Light Accent / On-Accent | Spectrum Flow (`Aurora Ripple`) |
+| :--- | :--- | :--- | :--- | :--- |
+| `prism` *(default)* | Full-spectrum optical prism | `#5B8CFF` / `#090A0D` | `#2563EB` / `#FFFFFF` | `1.00` (full 6-stop horizontal rainbow dispersion) |
+| `aurora` | Polar cyan-emerald-violet | `#38D9C0` / `#071316` | `#0F766E` / `#FFFFFF` | `0.88` (teal → sky → violet → magenta) |
+| `cobalt` | Deep sapphire monochrome-blue | `#5B8CFF` / `#090A0D` | `#2463EB` / `#FFFFFF` | `0.55` (cobalt → azure → ice blue) |
+| `nebula` | Cosmic indigo-orchid-peach | `#A78BFA` / `#0D0A16` | `#7C3AED` / `#FFFFFF` | `0.85` (indigo → orchid → coral → sky) |
+| `amber` | Warm honey-copper carbon | `#E8A855` / `#120D07` | `#B45309` / `#FFFFFF` | `0.55` (warm amber → gold → copper) |
+| `mono` | Achromatic neutral slate | `#CBD5E1` / `#0B0D11` | `#334155` / `#FFFFFF` | `0.35` (neutral silver-slate) |
 
-### 4.2 Adaptive Background Palette & `AutoStage` Cursor Light Engine `[Static/Video-Frame Implemented; WE Live Planned M2]`
-To derive restrained, high-legibility themes and harmonious cursor point-light gradients from Stage media without garish neon artifacts or main-thread stalls:
+### 4.2 `Follow Background` Mode & Out-of-Process OKLCH Engine `[Static/Video-Frame Implemented; WE Live Planned M2]`
+To derive unified accents, UI gradients, and cursor point-light spectra from external media without garish neon artifacts, circular dependencies, or main-thread stalls:
 
+- **Strict Media-Backed Eligibility & Accessible Disabled UX**:
+  - `Follow Background` (`ColorThemeMode::FollowBackground`) is eligible **only** when the active Stage is media-backed (`static-image`, `video-loop`, `wallpaper-engine-baked`, `wallpaper-engine-live`).
+  - When the Stage is `none` or `aurora-ripple` ("Follow Color Scheme"), `resolveColorTheme()` deterministically falls back to `colorScheme.preset` (zero circular color dependency, even if stale adaptive data exists), and Apogee Console renders the `Follow Background` swatch with `aria-disabled="true"` (preserving hover/focus/click access), muted dashed styling, a hover/focus `role="tooltip"` explanation, and a click-triggered inline guide with a one-click `Choose Stage →` / `前往选择背景 →` jump button that switches to the Stage tab and highlights the Stage Source group.
+  - When eligible but awaiting a valid wallpaper (`adaptive === null`), Apogee smoothly falls back to `colorScheme.preset` and surfaces a subtle inline awaiting notice; when `adaptive.isMonochrome === true`, Apogee emits neutral high-contrast tokens and displays an informational monochrome notice.
 - **Zero Renderer Pixel Readbacks**: All sampling and quantization executes inside the out-of-process `apogee-wallpaper` Rust worker using a clean-room **pure-Rust Oklab/OKLCH** implementation (Björn Ottosson exact matrices, zero heavy external color crate stack):
-  - *Static image / Video first frame `[Implemented]`*: Out-of-process `64×36` RGB24 decode (via user `PATH` `ffmpeg`, graceful fallback if absent) → pure-Rust OKLab/OKLCH extraction (`< 1 ms` analysis) cached in `apogee-daemon` and broadcast/replayed over `/ws` via `ServerMessage::AdaptivePaletteUpdated`.
+  - *Static image / Video first frame / Pre-baked WE loop `[Implemented]`*: Out-of-process `64×36` RGB24 decode (via user `PATH` `ffmpeg`, graceful fallback if absent) → pure-Rust OKLab/OKLCH extraction (`< 1 ms` analysis) cached in `apogee-daemon` and broadcast/replayed over `/ws` via `ServerMessage::AdaptivePaletteUpdated`. Whenever the extractable media path changes or switches to a non-media stage (`none`/`aurora-ripple`), `apogee-daemon` clears cached state and broadcasts `ServerMessage::AdaptivePaletteCleared` (and stops `apogee-wallpaper` to `0 B` RAM).
   - *WE Live Capture `[Planned M2]`*: Low-frequency `2–3 s` sample strictly while `PerfGovernor === 'active'`, gated by a perceptual ΔE hysteresis threshold.
-  - *Procedural Stage (`AuroraRipple`)*: Skips pixel sampling to prevent circular color dependencies; when `softGlass.lightPalette === 'auto-stage'`, fixed aurora moods (`Cobalt`, `Aurora`, `Nebula`, `Amber`, `Monochrome`) emit deterministic 6-stop `AURORA_PRESET_LIGHT_STOPS`, while `Follow Theme` follows the active curated palette stops.
-- **Dual Output — Workspace Tokens + 6-Stop `AutoStage` Point-Light Gradient**:
-  - Extract salient chroma-weighted clusters in Oklab, discarding extreme shadows, blown highlights, and near-achromatic noise. For monochrome/grayscale wallpapers (zero chromatic clusters), deterministically fall back to neutral chroma ($C = 0$) with the active baseline preset's accent hue.
-  - **Dual Light/Dark Workspace Tokens**: `apogee-wallpaper` emits BOTH `dark` and `light` validated `PaletteTokenSet`s in a single `AdaptivePalette` payload so `followHostScheme` switching is instant (`0 ms`).
-  - **6-Stop `lightStops` for `AutoStage` Cursor Point-Light**: Emits 6 smooth, vivid, gamut-mapped `#rrggbb` stops ordered around the OKLCH hue wheel (`0°, 60°, 120°, 180°, 240°, 300°`, targeting OKLCH $L \approx 0.74\text{–}0.84,\; C \approx 0.14\text{–}0.20$), fed directly into `GlassPointLightEngine`'s `256×16` linear-RGB sectoral LUT (`< 1 ms` rebuild, zero GPU stalls).
+- **Unified Multi-Channel Output — Accents + Dual UI Gradients + 6-Stop Luminous Point-Light**:
+  - Extract salient chroma-weighted clusters in Oklab, discarding extreme shadows, blown highlights, and near-achromatic noise. For monochrome/grayscale wallpapers (zero chromatic clusters), deterministically set `isMonochrome: true` and fall back to neutral chroma ($C = 0$) with high-contrast monochrome accents and stops.
+  - **Dual Light/Dark Workspace Tokens & `uiGradientStops`**: `apogee-wallpaper` emits BOTH `dark` and `light` validated `PaletteTokenSet`s (each with 6 scheme-calibrated `uiGradientStops` — lighter luminous stops for dark mode, deeper readable stops for light mode) in a single `AdaptivePalette` payload so host dark/light switching is instant (`0 ms`).
+  - **6-Stop `lightStops` for Cursor Point-Light**: Emits 6 smooth, vivid, gamut-mapped `#rrggbb` stops ordered around the OKLCH hue wheel (`0°, 60°, 120°, 180°, 240°, 300°`, targeting OKLCH $L \approx 0.74\text{–}0.84,\; C \approx 0.14\text{–}0.20$), fed directly into `GlassPointLightEngine`'s `256×16` linear-RGB sectoral LUT (`< 1 ms` rebuild, zero GPU stalls) unless `softGlass.pureWhiteLight` is enabled.
   - **Strict Corridors + Mandatory sRGB Gamut Mapping**: Every generated OKLCH color MUST be gamut-mapped into sRGB by reducing chroma $C \le C_{\max}(L, H)$ (preserving hue $H$ and lightness $L$):
     - **Dark Mode**: Reading canvas tinted charcoal ($L \in [0.12, 0.15],\; C \le 0.012$), outer frame lifted charcoal ($L \in [0.17, 0.21],\; C \le 0.016$), Accent target $L \approx 0.68,\; C \le \min(0.15, C_{\max})$.
     - **Light Mode**: Reading canvas ($L \in [0.96, 0.985],\; C \le 0.008$), outer frame ($L \in [0.93, 0.955],\; C \le 0.012$), Accent target $L \approx 0.50,\; C \le \min(0.15, C_{\max})$.
     - **Contrast Guarantee**: Dynamically select `--apogee-on-accent` (dark ink vs `#FFFFFF`) and adjust Accent $L$ until Accent-on-Canvas and On-Accent-on-Accent both satisfy **WCAG 2.1 `>= 4.5:1`** (especially critical for yellow/cyan hues).
-  - **Short-Arc OKLCH Gradients & Zero `:root` Animation Storm**: Gradients for intentional micro-moments (Effort Slider track, focus highlights) interpolate in OKLCH space ($H_1 \to H_2$ or $H_1 \to H_1 + 28^\circ$). Never animate `:root` CSS custom properties with `@property` on high-frequency timers — apply palette updates discretely after ΔE hysteresis.
+  - **Short-Arc OKLCH Gradients & Zero `:root` Animation Storm**: Gradients for intentional micro-moments (Effort Slider track, focus highlights) consume `--apogee-gradient` / `--apogee-gradient-stop-0..5`. Never animate `:root` CSS custom properties with `@property` on high-frequency timers — apply palette updates discretely after ΔE hysteresis.
 
 ---
 

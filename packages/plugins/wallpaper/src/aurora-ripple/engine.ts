@@ -71,7 +71,7 @@ export function createAuroraRippleEngine(
 
   let cfg: ResolvedAuroraConfig = initialCfg;
   let colors: ResolvedAuroraColors = resolveAuroraColors(
-    cfg.palette,
+    cfg.colorPreset,
     cfg.monoFamily,
     doc.documentElement
   );
@@ -453,7 +453,7 @@ export function createAuroraRippleEngine(
     updateConfig(nextCfg: ResolvedAuroraConfig): void {
       if (disposed) return;
       const fontChanged = nextCfg.monoFamily !== cfg.monoFamily;
-      const paletteChanged = nextCfg.palette !== cfg.palette;
+      const paletteChanged = nextCfg.colorPreset !== cfg.colorPreset;
       const matrixOpacityChanged =
         Math.abs(nextCfg.matrixOpacity - cfg.matrixOpacity) > 0.0001;
       const becameStatic =
@@ -465,7 +465,7 @@ export function createAuroraRippleEngine(
         renderer?.invalidateAtlas();
       }
       if (paletteChanged || fontChanged) {
-        colors = resolveAuroraColors(cfg.palette, cfg.monoFamily, doc.documentElement);
+        colors = resolveAuroraColors(cfg.colorPreset, cfg.monoFamily, doc.documentElement);
       }
       if (matrixOpacityChanged || paletteChanged || becameStatic) {
         cellBufferDirty = true;
@@ -502,7 +502,7 @@ export function createAuroraRippleEngine(
 
     refreshTheme(): void {
       if (disposed) return;
-      colors = resolveAuroraColors(cfg.palette, cfg.monoFamily, doc.documentElement);
+      colors = resolveAuroraColors(cfg.colorPreset, cfg.monoFamily, doc.documentElement);
       cellBufferDirty = true;
       stale = true;
       if (suspended || resolveTargetFps() <= 0) {

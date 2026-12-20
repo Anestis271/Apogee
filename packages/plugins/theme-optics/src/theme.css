@@ -1,19 +1,20 @@
 /*
- * Apogee Theme, Soft Glass Four-Plane Layer & VF Typography (Schema v3)
+ * Apogee Unified Color Scheme, Soft Glass Four-Plane Layer & VF Typography (Schema v4)
  *
- * Aesthetic: Native Geometry Inheritance + Soft Glass & Adaptive Optics.
+ * Aesthetic: Native Geometry Inheritance + Unified Color System + Soft Glass & Adaptive Optics.
+ * - Dark/light neutral base always follows Antigravity's native scheme setting.
+ * - Unified accent overrides Antigravity's inline --primary / --cta / --link / --ring / selection
+ *   tokens cleanly via stylesheet !important (zero inline host style mutation, 100% lossless teardown).
  * - Preserves Antigravity's native radii, sizing, padding, and layout flow verbatim.
  * - Plane 0 (#apogee-bg-stage), Plane 1 (#apogee-region-a-glass L-panel),
  *   Plane 2 (non-nested native Soft Glass surfaces + leaf backing plates),
- *   Plane 3 (top-most WebGL2 GlassPointLightEngine overlay).
- * - Zero legacy CSS frosted-glass backdrop-filter blur rules; all optical refraction
- *   executes inside @apogee/soft-glass SVG filters with strict non-nesting.
+ *   Plane 3 (under-content WebGL2 GlassPointLightEngine).
  * - Never animates :root CSS custom properties via @property.
  * - Architectural boundary: ZERO raw host selectors here; all targets are stamped via HostAdapter.
  */
 
 :root[data-apogee-active='1'] {
-  /* Curated Baseline: zenith-dark (docs/DESIGN_SYSTEM.md §4.1) */
+  /* Dark neutral base defaults (overridden dynamically by unified ColorTheme resolver) */
   --apogee-zone-a: #090a0d;
   --apogee-zone-b: #12141a;
   --apogee-bg-canvas: var(--apogee-zone-a);
@@ -23,18 +24,45 @@
   --apogee-ink-muted: #8c95a6;
   --apogee-accent: #5b8cff;
   --apogee-on-accent: #090a0d;
-  --apogee-accent-soft: rgba(91, 140, 255, 0.14);
-  --apogee-hairline: rgba(255, 255, 255, 0.08);
-  --apogee-hairline-strong: rgba(255, 255, 255, 0.14);
+  --apogee-accent-soft: rgba(91, 140, 255, 0.16);
+  --apogee-hairline: rgba(255, 255, 255, 0.085);
+  --apogee-hairline-strong: rgba(255, 255, 255, 0.15);
   --apogee-top-sheen: rgba(255, 255, 255, 0.06);
-  --apogee-gradient-start: #5b8cff;
-  --apogee-gradient-end: #7ca4ff;
+  --apogee-gradient-start: #ff7597;
+  --apogee-gradient-end: #cb7cff;
+  --apogee-gradient-stop-0: #ff7597;
+  --apogee-gradient-stop-1: #f7c25b;
+  --apogee-gradient-stop-2: #7be37d;
+  --apogee-gradient-stop-3: #4fd9d5;
+  --apogee-gradient-stop-4: #6495ff;
+  --apogee-gradient-stop-5: #cb7cff;
+  --apogee-gradient: linear-gradient(90deg, var(--apogee-gradient-stop-0), var(--apogee-gradient-stop-1), var(--apogee-gradient-stop-2), var(--apogee-gradient-stop-3), var(--apogee-gradient-stop-4), var(--apogee-gradient-stop-5));
+  --apogee-light-stop-0: #ff6b8b;
+  --apogee-light-stop-1: #ffca64;
+  --apogee-light-stop-2: #88f27a;
+  --apogee-light-stop-3: #4de8e0;
+  --apogee-light-stop-4: #6e9bff;
+  --apogee-light-stop-5: #d97bff;
 
   /* Platform-aware VF Typography defaults (overridden dynamically from TypographyConfig) */
   --apogee-font-sans: 'Google Sans', 'Google Sans Text', 'Noto Sans SC', 'Noto Sans CJK SC', system-ui, sans-serif;
   --apogee-font-mono: 'Maple Mono', 'Maple Mono NF CN', 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, monospace;
 
-  /* Host workbench & webview semantic token mapping (VS Code / Electron / Tailwind) */
+  /* Unified semantic accent overrides for Antigravity native controls (Send button, radios, switches,
+   * focus rings, links, selections) — beats host inline html.style without mutating host inline styles. */
+  --primary: var(--apogee-accent) !important;
+  --primary-foreground: var(--apogee-on-accent) !important;
+  --cta: var(--apogee-accent) !important;
+  --cta-foreground: var(--apogee-on-accent) !important;
+  --ring: var(--apogee-accent) !important;
+  --link: var(--apogee-accent) !important;
+  --vscode-focusBorder: var(--apogee-accent) !important;
+  --vscode-button-background: var(--apogee-accent) !important;
+  --vscode-button-foreground: var(--apogee-on-accent) !important;
+  --editor-selection-background: color-mix(in srgb, var(--apogee-accent) 36%, transparent) !important;
+  --editor-comment-selection-background: color-mix(in srgb, var(--apogee-accent) 22%, transparent) !important;
+
+  /* Non-!important fallbacks for generic VS Code / webview consumers */
   --vscode-foreground: var(--apogee-ink);
   --vscode-descriptionForeground: var(--apogee-ink-muted);
   --vscode-editor-background: var(--apogee-zone-a);
@@ -64,9 +92,6 @@
   --vscode-input-foreground: var(--apogee-ink);
   --vscode-input-border: var(--apogee-hairline-strong);
   --vscode-widget-border: var(--apogee-hairline);
-  --vscode-focusBorder: var(--apogee-accent);
-  --vscode-button-background: var(--apogee-accent);
-  --vscode-button-foreground: var(--apogee-on-accent);
   --vscode-font-family: var(--apogee-font-sans);
   --vscode-editor-font-family: var(--apogee-font-mono);
 
@@ -80,59 +105,24 @@
   --muted-foreground: var(--apogee-ink-muted);
   --border: var(--apogee-hairline);
   --input: var(--apogee-hairline-strong);
-  --ring: var(--apogee-accent);
-  --primary: var(--apogee-accent);
-  --primary-foreground: var(--apogee-on-accent);
   --font-sans: var(--apogee-font-sans);
   --font-mono: var(--apogee-font-mono);
 }
 
-:root[data-apogee-active='1'][data-apogee-palette='graphite-warm'] {
-  --apogee-zone-a: #0c0c0b;
-  --apogee-zone-b: #171614;
-  --apogee-bg-elevated: #201e1b;
-  --apogee-ink: #f0eee9;
-  --apogee-ink-muted: #9b968d;
-  --apogee-accent: #d99b52;
-  --apogee-on-accent: #0c0c0b;
-  --apogee-accent-soft: rgba(217, 155, 82, 0.15);
-  --apogee-hairline: rgba(255, 255, 255, 0.085);
-  --apogee-hairline-strong: rgba(255, 255, 255, 0.15);
-  --apogee-top-sheen: rgba(255, 255, 255, 0.06);
-  --apogee-gradient-start: #d99b52;
-  --apogee-gradient-end: #e7b574;
-}
-
-:root[data-apogee-active='1'][data-apogee-palette='alabaster-light'] {
-  --apogee-zone-a: #faf9f5;
-  --apogee-zone-b: #eeece6;
+:root[data-apogee-active='1'][data-apogee-scheme='light'] {
+  --apogee-zone-a: #f7f9fc;
+  --apogee-zone-b: #eceff5;
   --apogee-bg-elevated: #ffffff;
-  --apogee-ink: #17191d;
-  --apogee-ink-muted: #5d6470;
-  --apogee-accent: #2d5bff;
+  --apogee-ink: #141820;
+  --apogee-ink-muted: #586171;
+  --apogee-accent: #2563eb;
   --apogee-on-accent: #ffffff;
-  --apogee-accent-soft: rgba(45, 91, 255, 0.1);
-  --apogee-hairline: rgba(18, 20, 24, 0.09);
-  --apogee-hairline-strong: rgba(18, 20, 24, 0.16);
-  --apogee-top-sheen: rgba(255, 255, 255, 0.55);
-  --apogee-gradient-start: #2d5bff;
-  --apogee-gradient-end: #5479ff;
-}
-
-:root[data-apogee-active='1'][data-apogee-palette='porcelain-cool'] {
-  --apogee-zone-a: #f7fafe;
-  --apogee-zone-b: #e9eef5;
-  --apogee-bg-elevated: #ffffff;
-  --apogee-ink: #111827;
-  --apogee-ink-muted: #556277;
-  --apogee-accent: #2463eb;
-  --apogee-on-accent: #ffffff;
-  --apogee-accent-soft: rgba(36, 99, 235, 0.1);
+  --apogee-accent-soft: rgba(37, 99, 235, 0.11);
   --apogee-hairline: rgba(15, 23, 42, 0.09);
   --apogee-hairline-strong: rgba(15, 23, 42, 0.16);
   --apogee-top-sheen: rgba(255, 255, 255, 0.55);
-  --apogee-gradient-start: #2463eb;
-  --apogee-gradient-end: #4e83f4;
+  --apogee-gradient-start: #dc355d;
+  --apogee-gradient-end: #9333ea;
 }
 
 /* Base VF typography inheritance without altering native layout metrics */
@@ -753,20 +743,7 @@
   box-shadow: none !important;
 }
 
-/* Non-stage solid palette surfaces (preserving all native host radii & layout geometry) */
-:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='titlebar'],
-:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='activitybar'],
-:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='sidebar'],
-:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='panel'],
-:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='statusbar'],
-:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='swarm-sidebar'] {
-  background-color: var(--apogee-zone-b);
-}
-
-:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='well'],
-:root[data-apogee-active='1']:not([data-apogee-stage-active='1']) [data-apogee-surface='auxiliarybar'] {
-  background-color: var(--apogee-zone-a);
-}
+/* Non-stage solid mode preserves Antigravity's native dark/light canvas & chrome surfaces */
 
 /* Subtle finish & tabular numeric discipline (zero geometry overrides) */
 :root[data-apogee-active='1'] [data-apogee-surface='statusbar'],

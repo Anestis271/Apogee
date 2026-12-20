@@ -251,7 +251,7 @@ fn extract_chromatic_clusters(rgb24: &[u8]) -> (bool, Vec<HueCluster>) {
             srgb_to_linear(f64::from(px[2]) / 255.0),
         );
         let lch = oklab_to_oklch(lab);
-        if lch.l < MIN_LIGHTNESS || lch.l > MAX_LIGHTNESS || lch.c < MIN_CHROMA {
+        if lch.l < MIN_LIGHTNESS || (lch.l > MAX_LIGHTNESS && lch.c < 0.08) || lch.c < MIN_CHROMA {
             continue;
         }
         let l_weight = (1.0 - ((lch.l - 0.52) / 0.48).powi(2)).clamp(0.15, 1.0);
@@ -356,7 +356,7 @@ fn stop_rgb_for_seed(hue_deg: f64, source_l: f64, source_c: f64) -> [u8; 3] {
     oklch_to_srgb_gamut_mapped(l, c, h)
 }
 
-fn build_light_stops(is_mono: bool, clusters: &[HueCluster]) -> Vec<String> {
+fn build_seed_hues(is_mono: bool, clusters: &[HueCluster]) -> Vec<(f64, f64, f64)> {
     let mut seeds: Vec<(f64, f64, f64)> = Vec::with_capacity(6);
 
     if is_mono || clusters.is_empty() {
@@ -419,10 +419,61 @@ fn build_light_stops(is_mono: bool, clusters: &[HueCluster]) -> Vec<String> {
         }
     }
 
+    seeds
+}
+
+fn build_light_stops(is_mono: bool, clusters: &[HueCluster]) -> Vec<String> {
+    let seeds = build_seed_hues(is_mono, clusters);
     let mut stops: Vec<(f64, [u8; 3])> = seeds
         .into_iter()
-        .map(|(h, l, c)| {
-            let rgb = stop_rgb_for_seed(h, l, c);
+        .enumerate()
+        .map(|(idx, (h, l, c))| {
+            let rgb = if is_mono {
+                // Neutral luminous pearl-silver stops (C <= 0.035, L in [0.76, 0.83])
+                let mono_l = 0.76 + (idx as f64) * 0.014;
+                oklch_to_srgb_gamut_mapped(mono_l, 0.014, h.rem_euclid(360.0))
+            } else {
+                stop_rgb_for_seed(h, l, c)
+            };
+            let actual_h = srgb_u8_to_oklch(rgb[0], rgb[1], rgb[2]).h_deg;
+            (actual_h, rgb)
+        })
+        .collect();
+
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    stops.into_iter().map(|(_, rgb)| rgb_to_hex(rgb)).collect()
+}
+
+fn build_ui_gradient_stops(is_mono: bool, clusters: &[HueCluster], is_dark: bool) -> Vec<String> {
+    let seeds = build_seed_hues(is_mono, clusters);
+    let mut stops: Vec<(f64, [u8; 3])> = seeds
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (h, source_l, source_c))| {
+            let h_norm = h.rem_euclid(360.0);
+            let (l, c) = if is_mono {
+                // Neutral low-chroma slate/silver ramp (C <= 0.035) with dark L > light L
+                if is_dark {
+                    (0.65 + (idx as f64) * 0.016, 0.012)
+                } else {
+                    (0.43 + (idx as f64) * 0.016, 0.012)
+                }
+            } else if is_dark {
+                let l = (0.68 + (source_l - 0.52) * 0.06).clamp(0.63, 0.75);
+                let c = (0.14 + (source_c - 0.08).clamp(0.0, 0.16) * 0.20).clamp(0.13, 0.175);
+                (l, c)
+            } else {
+                // Keep light-mode UI gradient stops legible on light canvases (e.g. Effort Slider track)
+                let yellow_drop = if (55.0..=140.0).contains(&h_norm) {
+                    -0.045
+                } else {
+                    0.0
+                };
+                let l = (0.49 + yellow_drop + (source_l - 0.52) * 0.04).clamp(0.41, 0.55);
+                let c = (0.145 + (source_c - 0.08).clamp(0.0, 0.16) * 0.20).clamp(0.13, 0.18);
+                (l, c)
+            };
+            let rgb = oklch_to_srgb_gamut_mapped(l, c, h_norm);
             let actual_h = srgb_u8_to_oklch(rgb[0], rgb[1], rgb[2]).h_deg;
             (actual_h, rgb)
         })
@@ -470,16 +521,18 @@ fn resolve_accessible_accent(
     (acc, on_acc, fallback_l)
 }
 
-fn build_dark_tokens(h1: f64, h2: f64, is_mono: bool) -> PaletteTokenSet {
+fn build_dark_tokens(h1: f64, h2: f64, is_mono: bool, ui_gradient_stops: Vec<String>) -> PaletteTokenSet {
     let zone_a = oklch_to_srgb_gamut_mapped(0.138, if is_mono { 0.0 } else { 0.010 }, h1);
     let zone_b = oklch_to_srgb_gamut_mapped(0.192, if is_mono { 0.0 } else { 0.014 }, h1);
     let elevated = oklch_to_srgb_gamut_mapped(0.235, if is_mono { 0.0 } else { 0.016 }, h1);
     let ink = oklch_to_srgb_gamut_mapped(0.945, if is_mono { 0.0 } else { 0.006 }, h1);
     let ink_muted = oklch_to_srgb_gamut_mapped(0.705, if is_mono { 0.0 } else { 0.012 }, h1);
 
+    let acc_c = if is_mono { 0.012 } else { 0.15 };
+    let grad_c = if is_mono { 0.012 } else { 0.145 };
     let (accent, on_accent, acc_l) =
-        resolve_accessible_accent(0.68, 0.15, h1, zone_a, zone_a, true);
-    let gradient_end = oklch_to_srgb_gamut_mapped(acc_l.clamp(0.64, 0.78), 0.145, h2);
+        resolve_accessible_accent(0.68, acc_c, h1, zone_a, zone_a, true);
+    let gradient_end = oklch_to_srgb_gamut_mapped(acc_l.clamp(0.64, 0.78), grad_c, h2);
 
     PaletteTokenSet {
         zone_a: rgb_to_hex(zone_a),
@@ -494,18 +547,21 @@ fn build_dark_tokens(h1: f64, h2: f64, is_mono: bool) -> PaletteTokenSet {
         hairline_strong: "rgba(255, 255, 255, 0.16)".to_string(),
         gradient_start: rgb_to_hex(accent),
         gradient_end: rgb_to_hex(gradient_end),
+        ui_gradient_stops,
     }
 }
 
-fn build_light_tokens(h1: f64, h2: f64, is_mono: bool) -> PaletteTokenSet {
+fn build_light_tokens(h1: f64, h2: f64, is_mono: bool, ui_gradient_stops: Vec<String>) -> PaletteTokenSet {
     let zone_a = oklch_to_srgb_gamut_mapped(0.976, if is_mono { 0.0 } else { 0.006 }, h1);
     let zone_b = oklch_to_srgb_gamut_mapped(0.944, if is_mono { 0.0 } else { 0.010 }, h1);
     let elevated = oklch_to_srgb_gamut_mapped(0.992, if is_mono { 0.0 } else { 0.004 }, h1);
     let ink = oklch_to_srgb_gamut_mapped(0.195, if is_mono { 0.0 } else { 0.012 }, h1);
     let ink_muted = oklch_to_srgb_gamut_mapped(0.440, if is_mono { 0.0 } else { 0.015 }, h1);
 
-    let (accent, on_accent, acc_l) = resolve_accessible_accent(0.50, 0.15, h1, zone_a, ink, false);
-    let gradient_end = oklch_to_srgb_gamut_mapped(acc_l.clamp(0.36, 0.56), 0.145, h2);
+    let acc_c = if is_mono { 0.012 } else { 0.15 };
+    let grad_c = if is_mono { 0.012 } else { 0.145 };
+    let (accent, on_accent, acc_l) = resolve_accessible_accent(0.50, acc_c, h1, zone_a, ink, false);
+    let gradient_end = oklch_to_srgb_gamut_mapped(acc_l.clamp(0.36, 0.56), grad_c, h2);
 
     PaletteTokenSet {
         zone_a: rgb_to_hex(zone_a),
@@ -520,11 +576,12 @@ fn build_light_tokens(h1: f64, h2: f64, is_mono: bool) -> PaletteTokenSet {
         hairline_strong: "rgba(18, 20, 24, 0.16)".to_string(),
         gradient_start: rgb_to_hex(accent),
         gradient_end: rgb_to_hex(gradient_end),
+        ui_gradient_stops,
     }
 }
 
-/// Extract dual-scheme `dark` / `light` token sets and 6 hue-ordered `light_stops`
-/// from a raw RGB24 buffer (typically `64×36×3 = 6912` bytes decoded by `ffmpeg`).
+/// Extract dual-scheme `dark` / `light` token sets (including scheme-calibrated `ui_gradient_stops`)
+/// and 6 luminous hue-ordered `light_stops` from a raw RGB24 buffer (typically `64×36×3 = 6912` bytes).
 pub fn extract_adaptive_palette(rgb24: &[u8]) -> AdaptivePalette {
     let (is_mono, clusters) = extract_chromatic_clusters(rgb24);
     let (h1, h2) = if is_mono || clusters.is_empty() {
@@ -538,10 +595,14 @@ pub fn extract_adaptive_palette(rgb24: &[u8]) -> AdaptivePalette {
         (primary, companion)
     };
 
+    let dark_ui_stops = build_ui_gradient_stops(is_mono, &clusters, true);
+    let light_ui_stops = build_ui_gradient_stops(is_mono, &clusters, false);
+
     AdaptivePalette {
-        dark: build_dark_tokens(h1, h2, is_mono),
-        light: build_light_tokens(h1, h2, is_mono),
+        dark: build_dark_tokens(h1, h2, is_mono, dark_ui_stops),
+        light: build_light_tokens(h1, h2, is_mono, light_ui_stops),
         light_stops: build_light_stops(is_mono, &clusters),
+        is_monochrome: is_mono,
     }
 }
 
@@ -753,11 +814,19 @@ mod tests {
                 "light_stop {stop} L={} outside expected [0.72, 0.86]",
                 lch.l
             );
-            assert!(
-                lch.c >= 0.07,
-                "light_stop {stop} chroma C={} too dull",
-                lch.c
-            );
+            if pal.is_monochrome {
+                assert!(
+                    lch.c <= 0.035,
+                    "monochrome light_stop {stop} chroma C={} must stay neutral (<= 0.035)",
+                    lch.c
+                );
+            } else {
+                assert!(
+                    lch.c >= 0.07,
+                    "light_stop {stop} chroma C={} too dull",
+                    lch.c
+                );
+            }
             assert!(
                 lch.h_deg >= prev_h,
                 "light_stops must be sorted ascending around hue wheel: prev={prev_h}, cur={} ({:?})",
@@ -799,6 +868,17 @@ mod tests {
             wcag_contrast_ratio(d_on, d_acc)
         );
 
+        assert_eq!(pal.dark.ui_gradient_stops.len(), 6, "dark must emit 6 ui_gradient_stops");
+        for stop in &pal.dark.ui_gradient_stops {
+            let rgb = assert_valid_hex(stop);
+            let lch = srgb_u8_to_oklch(rgb[0], rgb[1], rgb[2]);
+            assert!(
+                (0.60..=0.78).contains(&lch.l),
+                "dark ui_gradient_stop {stop} L={} outside [0.60, 0.78]",
+                lch.l
+            );
+        }
+
         // Light token corridor + WCAG AA (>= 4.5:1)
         let l_za = assert_valid_hex(&pal.light.zone_a);
         let l_zb = assert_valid_hex(&pal.light.zone_b);
@@ -830,6 +910,16 @@ mod tests {
             "light on_accent on accent failed WCAG AA: {}",
             wcag_contrast_ratio(l_on, l_acc)
         );
+        assert_eq!(pal.light.ui_gradient_stops.len(), 6, "light must emit 6 ui_gradient_stops");
+        for stop in &pal.light.ui_gradient_stops {
+            let rgb = assert_valid_hex(stop);
+            let lch = srgb_u8_to_oklch(rgb[0], rgb[1], rgb[2]);
+            assert!(
+                (0.39..=0.58).contains(&lch.l),
+                "light ui_gradient_stop {stop} L={} outside [0.39, 0.58]",
+                lch.l
+            );
+        }
     }
 
     #[test]
@@ -877,19 +967,28 @@ mod tests {
     fn wcag_contrast_passes_for_all_360_hues_dark_and_light() {
         for deg in 0..360 {
             let h = f64::from(deg);
-            let dark = build_dark_tokens(h, (h + 30.0) % 360.0, false);
-            let light = build_light_tokens(h, (h + 30.0) % 360.0, false);
+            let cluster = [HueCluster {
+                hue_deg: h,
+                mean_l: 0.60,
+                mean_c: 0.16,
+            }];
+            let dark = build_dark_tokens(
+                h,
+                (h + 30.0) % 360.0,
+                false,
+                build_ui_gradient_stops(false, &cluster, true),
+            );
+            let light = build_light_tokens(
+                h,
+                (h + 30.0) % 360.0,
+                false,
+                build_ui_gradient_stops(false, &cluster, false),
+            );
             let pal = AdaptivePalette {
                 dark,
                 light,
-                light_stops: build_light_stops(
-                    false,
-                    &[HueCluster {
-                        hue_deg: h,
-                        mean_l: 0.60,
-                        mean_c: 0.16,
-                    }],
-                ),
+                light_stops: build_light_stops(false, &cluster),
+                is_monochrome: false,
             };
             assert_palette_invariants(&pal);
         }

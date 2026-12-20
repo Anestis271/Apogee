@@ -5,7 +5,7 @@
 > **美学方向：原生几何继承 + 柔光玻璃与自适应光学（Native Geometry Inheritance + Soft Glass & Adaptive Optics）**
 > 完整尊重 Antigravity 原生几何规范（圆角、尺寸、内边距、布局节奏），专注于重塑 **配色（Palette）**、**全窗背景（Stage）**、**柔光玻璃材质（`@apogee/soft-glass`）**、**指针点光源质感（Finish）** 与 **可变字体排版（Typography）** —— 日常 90% 静默克制，关键交互 10% 给予惊喜。
 >
-> **实现状态说明**：各章节均显式标注 `[Implemented]` 或 `[Planned M2/M3]`，严格区分当前 Schema v3 已实现代码与剩余 Milestones 2–3 规划目标。
+> **实现状态说明**：各章节均显式标注 `[Implemented]` 或 `[Planned M2/M3]`，严格区分当前 Schema v4 已实现代码与剩余 Milestones 2–3 规划目标。
 
 ---
 
@@ -19,14 +19,14 @@
    - **90% 克制耐看**：低彩度中性表面、清晰锐利的光学折射、严格守住 WCAG 2.1 AA/AAA 文本对比度；拒绝霓虹跑马灯、彩虹发光双边框以及干扰阅读的常驻粒子特效。
    - **10% 高光触点**：将精致与仪式感集中在用户**主动操作瞬间** —— 随光标游走且静止自动休眠至 `0 FPS` 的柔光玻璃倒角光、**推理深度（Reasoning Effort）阻尼档位滑块**的物理弹簧刻度与短弧 OKLCH 渐变指示（拉至最高档 Max/Ultrathink 时短暂克制光感回弹）、`Smooth Caret`、轻柔 `Streaming Ink Fade`，以及生成时自动打盹（`0 FPS`）的可选像素伴侣。
 3. **四大光学控制维度**
-   - **配色（Palette）**：内置低疲劳精选深/浅色板，以及由进程外纯 Rust OKLCH 提取的背景自适应配色。
-   - **背景（Stage）**：位于 Plane 0 贯穿全窗的背景媒体与程序化光学画布，统一受 `PerfGovernor` 调度治理。
+   - **配色方案（Color Scheme）**：深浅基底 100% 自动跟随 Antigravity 原生设置（控制台零重复深浅切换），叠加 6 套统一主题方案（`Prism`、`Aurora`、`Cobalt`、`Nebula`、`Amber`、`Mono` —— 每套自带深浅双校强调色与绑定 6 色标渐变）或面向媒体背景的进程外纯 Rust OKLCH `跟随背景（Follow Background）`。
+   - **背景（Stage）**：位于 Plane 0 贯穿全窗的 5 类背景源（`无背景`、`跟随配色方案 / Aurora Ripple`、`静态壁纸`、`本地视频`、`Wallpaper Engine`），统一受 `PerfGovernor` 调度治理。
    - **材质（Material — 柔光玻璃）**：基于共享 `@apogee/soft-glass` 的 SVG 折射柔光玻璃，**全部 37 项 `SOFT_GLASS_BASE_OPTICS` 参数锁定默认（零冗杂材质滑块）**，在 Plane 1（Region A L 形外框）与 Plane 2（原生 Antigravity 界面 + Shadow DOM 控制台）间严格执行零嵌套不变量。
-   - **质感（Finish — 下沉原生层叠点光源与平铺高亮）**：原生层叠 WebGL2 `GlassPointLightEngine`（Plane 3）将柔光玻璃倒角与内部散射光严格置于**玻璃背板之上、文字/光标/图标与上层控件之下**（默认 `prism-sectoral` 或 `AutoStage` OKLCH 6 色标扇区渐变），仅暴露两项极简用户控制（`masterIntensity` + `lightPalette`），并规定承载于柔光玻璃之上的强调控件严格使用平铺半透明填充 + 原生发丝边框。
+   - **质感（Finish — 下沉原生层叠点光源与平铺高亮）**：原生层叠 WebGL2 `GlassPointLightEngine`（Plane 3）将柔光玻璃倒角与内部散射光严格置于**玻璃背板之上、文字/光标/图标与上层控件之下**，默认自动继承统一配色方案的 6 色标扇区渐变，仅暴露两项极简用户控制（`masterIntensity` + `pureWhiteLight` 纯白光源覆写开关），并规定承载于柔光玻璃之上的强调控件严格使用平铺半透明填充 + 原生发丝边框。
 
 ---
 
-## 2. 柔光玻璃材质模型（`@apogee/soft-glass`）`[已实现 — Schema v3]`
+## 2. 柔光玻璃材质模型（`@apogee/soft-glass`）`[已实现 — Schema v4]`
 
 历史 CSS 磨砂玻璃背板已彻底废弃，全面替换为 **柔光玻璃** 四平面光学架构。全部光学物理内核收敛于共享工作区包 `@apogee/soft-glass`（供 `theme-optics` 与 `console` 共享引入，严禁 `@apogee/kernel` 引入）。
 
@@ -54,15 +54,9 @@
 ### 2.3 锁定默认光学参数、极简控制与严格反嵌套
 
 - **锁定光学参数（零冗杂滑块）**：全部 **37 项 `SOFT_GLASS_BASE_OPTICS` 参数**（折射、边缘透镜、倒角光泽、色散、蓝噪点抖动等）及形状无关的 **`prism-sectoral`** 点光源物理参数（`bevelSpecular: 1.25`、`bevelRoughness: 0.22`、`frostedScatter: 0.56`、`rimWidth: 2.1`、`collimation: 0.8` 且在 `l-panel` 上局部置 `0`、`orthogonalDim: 0.12`、`volumetricDodge: 0.8`、`damping: 18`）全部**锁定为默认值，不暴露任何调试滑块**；内部仅按宿主组件实际几何（宽高、圆角、超椭圆、形态）自适应调整。
-- **极简用户控制（`schemaVersion: 3` `ApogeeConfig.softGlass` 与控制台）**：
+- **极简用户控制（`schemaVersion: 4` `ApogeeConfig.softGlass` 与控制台）**：
   1. **`masterIntensity`**：指针点光源主强度（`0.0..=3.0`，默认 `1.08`）。
-  2. **`lightPalette`（`LightGradientPreset`）**：
-     - `PrismSectoral`（`prism-sectoral`，默认 6 色标棱镜彩虹扇区 LUT）
-     - `AuroraSectoral`（`aurora-sectoral`）
-     - `WarmGoldSolid`（`warm-gold-solid`）
-     - `IceCyanSolid`（`ice-cyan-solid`）
-     - `PureWhiteSoftLight`（`pure-white-soft-light`）
-     - `AutoStage`（`auto-stage` —— 由进程外纯 Rust OKLCH 提取自当前 Stage 媒体的 6 色标扇区 LUT）
+  2. **`pureWhiteLight`（`boolean`，默认 `false`）**：可选纯白光源开关，开启后将指针点光源切换为中性柔和白光（`#fffdf7`），同时保持按钮强调色、UI 渐变与 `Aurora Ripple` 舞台继续跟随统一配色方案。
 - **允许浮层重叠，严禁玻璃嵌套**：独立悬浮的柔光玻璃弹出层/面板允许覆盖在底层柔光玻璃之上（如 Model Picker 浮于 Prompt Composer 之上、`Thinking effort` 紧邻 Model Picker、Console 浮于 Region A/Overview 之上），更高层级的非玻璃控件（`↓` 滚动到底部按钮、Tooltip、模态框）亦自动经由 Chromium 原生 DOM 层叠顺序自然遮挡底层光晕；**严禁柔光玻璃内部再嵌套柔光玻璃**，由结构约束与运行时祖先守卫双重阻断。
 
 ### 2.4 零妥协动态缩放保真与可复用 `SmoothHeight` 高度动效规范 `[Implemented]`
@@ -82,46 +76,51 @@
 
 所有 Stage 背景源均隔离运行在 **Plane 0（`#apogee-bg-stage`）**，默认在 `PerfGovernor` 进入 `streaming`、`scrolling`、`blurred` 或 `hidden` 状态时硬停帧至 `0 FPS`：
 
-1. **None（无背景）**：纯净色板表面（零舞台开销）。
-2. **Aurora Ripple（极光 + 3D 点阵波浪 + 字符矩阵波纹）**：100% 净室单上下文 WebGL2 多遍程序化舞台（含 Canvas 2D 回退），将三层耦合光学融为一体：
-   - *底部地平线体积极光*：线性光多瓣地平线辉光 + 流动焦散光带，配备 3 通道 TPDF 抖动消除深色 8-bit 色彩断层、深浅色自适应映射与 6 档配色预设（`Follow Theme`、`Cobalt`、`Aurora`、`Nebula`、`Amber`、`Mono`）。
-   - *3D 透视粒子点阵波浪海*：`128×56` 透视点阵波浪在底部地平线柔和起伏，带远景雾化、两侧羽化衰减、4 槽同步点击涟漪扩散环与可选阻尼指针微澜。
-   - *字符矩阵与 2D 阻尼波动方程*：高分 HiDPI 等宽字母数字矩阵（`0-9a-zA-Z`，`7×15 px` 网格），叠加漂移分形云层掩膜与底部极光耦合照亮；在控制台抽屉外点击窗口任意位置即可触发物理 2D 阻尼水波（$\partial^2 h/\partial t^2 = c^2 \nabla^2 h - \gamma \partial h/\partial t$），衰减落地后自动归零 `0 CPU`。
-   - *克制参数面板（`WallpaperConfig.auroraRipple`）*：`palette`、`frameRate`（默认 `Native` 原生最高刷新率 / `60 FPS` / `30 FPS`，聚焦静止不降频，无变化帧零 CPU 跳过 `cellData` 上传）、`auroraIntensity`（`0–150%`）、`dotWaveIntensity`（`0–150%`）、`matrixOpacity`（`0–100%`）、`motionSpeed`（`0–200%`）、`clickRipple`、`interactiveHover`，以及通用 `wallpaper.opacity`。
-3. **Static Image（静态壁纸）**：通过恒定内存流式 `/media/file` 展示本地图片。
-4. **Video Loop（本地视频循环）**：基于 HTTP `206 Range` 硬件解码播放本地 MP4/WebM/AV1。
-5. **Wallpaper Engine（视频直通 / 场景捕获烘焙 / 实时捕获）`[规划于 M2]`**：扫描 Steam 创意工坊（`431960`）；WE Video 壁纸直接流式播放或无损封装；WE Scene（`.pkg`）经由系统捕获（`windows-rs` WGC / `linux-wallpaperengine`）录帧，再调用用户 `PATH` 中的 `ffmpeg` 或 OS 原生硬件编码器烘焙交叉淡化循环（严禁打包 GPL `ffmpeg`）。macOS 无原生 WE 支持（使用本地静态/视频/程序化 Stage）。
+1. **无背景（`none`）**：纯净原生工作区（零舞台开销；直接取代旧的 `wallpaper.enabled` 冗余开关）。
+2. **跟随配色方案 — `Aurora Ripple`（`aurora-ripple`，极光 + 3D 点阵波浪 + 字符矩阵波纹）**：100% 净室单上下文 WebGL2 多遍程序化舞台（含 Canvas 2D 回退），直接受统一**配色方案**驱动（移除独立子色板）：
+   - *底部地平线全光谱体积极光*：线性光多瓣地平线辉光 + 流动焦散光带，接入横向 6 色标全光谱色散（`uSpectrum[6]` + `uSpectrumFlow`，`Prism` 呈现连续横向全光谱流动），配备 3 通道 TPDF 抖动消除深色 8-bit 断层，自动匹配宿主深浅基底。
+   - *3D 透视粒子点阵波浪海*：`128×56` 透视点阵波浪在底部地平线柔和起伏，带光谱波峰着色、远景雾化、两侧羽化衰减、4 槽同步点击涟漪扩散环与可选阻尼指针微澜。
+   - *字符矩阵与 2D 阻尼波动方程*：高分 HiDPI 等宽字母数字矩阵（`0-9a-zA-Z`，`7×15 px` 网格），叠加漂移分形云层掩膜与底部全光谱极光耦合照亮；在控制台抽屉外点击窗口任意位置即可触发物理 2D 阻尼水波（$\partial^2 h/\partial t^2 = c^2 \nabla^2 h - \gamma \partial h/\partial t$），衰减落地后自动归零 `0 CPU`。
+   - *克制参数面板（`WallpaperConfig.auroraRipple`）*：`frameRate`（默认 `Native` 原生最高刷新率 / `60 FPS` / `30 FPS`，聚焦静止不降频，无变化帧零 CPU 跳过 `cellData` 上传）、`auroraIntensity`（`0–150%`）、`dotWaveIntensity`（`0–150%`）、`matrixOpacity`（`0–100%`）、`motionSpeed`（`0–200%`）、`clickRipple`、`interactiveHover`，以及通用 `wallpaper.opacity`。
+3. **静态壁纸（`static-image`）**：通过恒定内存流式 `/media/file` 展示本地图片，并解锁 `跟随背景` OKLCH 自动取色。
+4. **本地视频循环（`video-loop`）**：基于 HTTP `206 Range` 硬件解码播放本地 MP4/WebM/AV1，并从解码帧解锁 `跟随背景` OKLCH 自动取色。
+5. **Wallpaper Engine（`wallpaper-engine-baked` / `wallpaper-engine-live`）`[UI 与协议就绪；捕获引擎规划于 M2]`**：内置 `烘焙循环 / 实时捕获` 分段子模式、Workshop ID 与可选预烘焙路径；扫描 Steam 创意工坊（`431960`）；WE Video 壁纸直接流式播放或无损封装；WE Scene（`.pkg`）经由系统捕获（`windows-rs` WGC / `linux-wallpaperengine`）录帧，再调用用户 `PATH` 中的 `ffmpeg` 或 OS 原生硬件编码器烘焙交叉淡化循环（严禁打包 GPL `ffmpeg`）。macOS 无原生 WE 支持（控制台给出明确提示，使用静态/视频/跟随配色方案 Stage）。
 
 ---
 
-## 4. 色彩体系与自适应 OKLCH 色板 / 点光源引擎 `[预设与静态/视频帧 OKLCH 已实现；WE 实时规划于 M2]`
+## 4. 统一配色方案与自适应 OKLCH 引擎 `[已实现 — Schema v4；WE 实时规划于 M2]`
 
-### 4.1 内置精选克制预设
-全部 4 套预设均严格满足阅读画布与外部框架间的感知亮度分离、`followHostScheme` 自动深浅配对，并通过显式 `--apogee-on-accent` 前景色保障强调按钮达到 **WCAG 2.1 AA（`>= 4.5:1`）** 对比度：
+### 4.1 宿主深浅自动跟随 + 6 套统一内置主题（`@apogee/soft-glass/color-themes.ts`）
+Apogee 控制台**不提供**冗余的深浅模式切换，始终实时追踪 Antigravity 原生深浅设置（`document.body` 类名、`html` 属性与 `style.colorScheme` 及 `prefers-color-scheme` 回退），为每套内置主题同步提供经 **WCAG 2.1 AA（`>= 4.5:1`）** 校验的深/浅双套强调色（通过无损 `!important` 样式表覆写宿主 `--primary`、`--cta`、`--ring`、`--link`、`--vscode-button-*` 与选区高亮）、适配深浅底色的 6 色标 UI 渐变（`--apogee-gradient`、`--apogee-gradient-stop-0..5`，直供后续 Effort 滑块与色卡预览）、6 色标高亮指针点光源光谱（`--apogee-light-stop-0..5`）以及同步的 `Aurora Ripple` 舞台配方：
 
-| 色板 ID | 基调 | 阅读画布（`zoneA`） | 外部框架（`zoneB`） | 主强调色 | 强调前景色 | 发丝分隔线 |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `zenith-dark` | 冷调黑曜石 | `#090A0D`（$L\approx0.144$） | `#12141A`（$L\approx0.193$） | `#5B8CFF` | `#090A0D` | `rgba(255,255,255,0.08)` |
-| `graphite-warm` | 克制暖炭黑 | `#0C0C0B`（$L\approx0.145$） | `#171614`（$L\approx0.201$） | `#D99B52` | `#0C0C0B` | `rgba(255,255,255,0.085)` |
-| `alabaster-light` | 温润纸感浅色 | `#FAF9F5`（$L\approx0.982$） | `#EEECE6`（$L\approx0.944$） | `#2D5BFF` | `#FFFFFF` | `rgba(18,20,24,0.09)` |
-| `porcelain-cool` | 清澈日光石板 | `#F7FAFE`（$L\approx0.985$） | `#E9EEF5`（$L\approx0.946$） | `#2463EB` | `#FFFFFF` | `rgba(15,23,42,0.09)` |
+| 主题 ID | 视觉气质 | 深色强调色 / 前景色 | 浅色强调色 / 前景色 | `Aurora Ripple` 光谱流动度 |
+| :--- | :--- | :--- | :--- | :--- |
+| `prism` *（默认）* | 全光谱棱镜折射 | `#5B8CFF` / `#090A0D` | `#2563EB` / `#FFFFFF` | `1.00`（完整 6 色标横向彩虹色散） |
+| `aurora` | 极地青绿至暮紫 | `#38D9C0` / `#071316` | `#0F766E` / `#FFFFFF` | `0.88`（青绿 → 天青 → 紫罗兰 → 洋红） |
+| `cobalt` | 深邃钴蓝与冰青 | `#5B8CFF` / `#090A0D` | `#2463EB` / `#FFFFFF` | `0.55`（钴蓝 → 蔚蓝 → 冰青） |
+| `nebula` | 星云靛紫与柔桃 | `#A78BFA` / `#0D0A16` | `#7C3AED` / `#FFFFFF` | `0.85`（靛紫 → 兰紫 → 柔桃 → 天青） |
+| `amber` | 克制暖琥珀与炭铜 | `#E8A855` / `#120D07` | `#B45309` / `#FFFFFF` | `0.55`（暖金 → 琥珀 → 赤铜） |
+| `mono` | 无彩中性银灰 | `#CBD5E1` / `#0B0D11` | `#334155` / `#FFFFFF` | `0.35`（中性石板银灰） |
 
-### 4.2 背景自适应色板与 `AutoStage` 指针点光源引擎 `[静态/视频帧已实现；WE 实时规划于 M2]`
-从 Stage 媒体中提取克制耐看、高可读的主题配色与和谐的指针点光源渐变，彻底杜绝刺眼霓虹或主线程卡顿：
+### 4.2 `跟随背景` 模式与进程外 OKLCH 取色引擎 `[静态/视频帧已实现；WE 实时规划于 M2]`
+从外部媒体背景中自动提取克制耐看、高对比度的统一强调色、UI 渐变与指针点光源光谱，杜绝刺眼霓虹、色彩循环依赖与渲染主线程卡顿：
 
+- **严格媒体背景准入与无障碍禁用引导**：
+  - `跟随背景`（`ColorThemeMode::FollowBackground`）**仅在**当前背景源为外部媒体（`static-image`、`video-loop`、`wallpaper-engine-baked`、`wallpaper-engine-live`）时可用。
+  - 当背景源为 `none` 或 `aurora-ripple`（「跟随配色方案」）时，`resolveColorTheme()` 确定性回退至 `colorScheme.preset`（彻底阻断循环依赖，即使存在陈旧自适应数据亦不受影响）；控制台对该选项使用 `aria-disabled="true"`（而非阻断悬停与点击的原生 `disabled`）+ 虚线降饱和视觉态，悬停/聚焦弹出 `role="tooltip"` 提示，点击展开内联引导条并提供一键 `前往选择背景 →` 跳转按钮直达「舞台」页并脉冲高亮背景源选择区。
+  - 当媒体背景尚未配置有效文件（`adaptive === null`）时平滑回退到 `colorScheme.preset` 并展示等待提示；当壁纸为纯黑白/低彩灰度（`adaptive.isMonochrome === true`）时输出高对比度中性色板并给出提示。
 - **渲染线程零像素读取**：全部采样与量化均在独立进程 `apogee-wallpaper` 中通过净室**纯 Rust Oklab/OKLCH** 算法完成（Björn Ottosson 精确矩阵，零重型外部色彩库依赖）：
-  - *静态图 / 视频首帧 `[Implemented]`*：进程外解码 `64×36` RGB24 单帧（调用用户 `PATH` `ffmpeg`，缺失时优雅降级不崩溃）→ 纯 Rust OKLab/OKLCH 提取（`< 1 ms`），经 `apogee-daemon` 缓存并通过 `ServerMessage::AdaptivePaletteUpdated` 向所有客户端广播与新连接重放。
+  - *静态图 / 视频首帧 / 预烘焙 WE 循环 `[Implemented]`*：进程外解码 `64×36` RGB24 单帧（调用用户 `PATH` `ffmpeg`，缺失时优雅降级不崩溃）→ 纯 Rust OKLab/OKLCH 提取（`< 1 ms`），经 `apogee-daemon` 缓存并通过 `ServerMessage::AdaptivePaletteUpdated` 向所有客户端广播与新连接重放；一旦可取色媒体路径变化或切回非媒体背景，`apogee-daemon` 立即清除缓存、广播 `ServerMessage::AdaptivePaletteCleared` 并将 `apogee-wallpaper` 停机至 `0 B` 内存。
   - *WE 实时场景 `[Planned M2]`*：仅在 `PerfGovernor === 'active'` 时以 `2–3 s` 低频采样，并受感知色差 ΔE 滞回阈值门控。
-  - *程序化 Stage（`AuroraRipple`）*：跳过像素采样以避免色彩循环依赖；当 `softGlass.lightPalette === 'auto-stage'` 时，固定极光预设（`Cobalt`、`Aurora`、`Nebula`、`Amber`、`Monochrome`）输出确定性 6 色标 `AURORA_PRESET_LIGHT_STOPS`，`Follow Theme` 则跟随当前主题色标。
-- **双路输出 — 工作台色板 + `AutoStage` 6 色标点光源渐变**：
-  - 在 Oklab 空间提取按彩度加权的显著色簇，过滤极暗、过曝与无彩噪点。若遇到纯黑白/灰度壁纸（无有效彩色簇），确定性退化为中性灰阶（$C = 0$）并沿用当前基线预设的强调色相。
-  - **双套深/浅工作台 Token**：`apogee-wallpaper` 在单次 `AdaptivePalette` 载荷中同时产出已校验的 `dark` 与 `light` 两套 `PaletteTokenSet`，使前端 `followHostScheme` 切换零延迟（`0 ms`）。
-  - **`AutoStage` 指针点光源 6 色标 `lightStops`**：输出 6 个平滑鲜明、经 sRGB 色域映射且按 OKLCH 色相环排列的 `#rrggbb` 色标（`0°, 60°, 120°, 180°, 240°, 300°`，目标 $L \approx 0.74\text{–}0.84,\; C \approx 0.14\text{–}0.20$），直接写入 `GlassPointLightEngine` 的 `256×16` 线性 RGB 扇区 LUT（`< 1 ms` 重建，零 GPU 卡顿）。
+- **多通道统一输出 — 强调色 + 深/浅 UI 渐变 + 6 色标高亮点光源**：
+  - 在 Oklab 空间提取按彩度加权的显著色簇，过滤极暗、过曝与无彩噪点；遇到纯黑白/灰度壁纸（无有效彩色簇）时标记 `isMonochrome: true` 并确定性生成中性高对比度色板与色标。
+  - **深/浅双套工作台 Token 与 `uiGradientStops`**：`apogee-wallpaper` 在单次 `AdaptivePalette` 载荷中同时产出已校验的 `dark` 与 `light` 两套 `PaletteTokenSet`（各含 6 个适配深浅底色的 `uiGradientStops`），令宿主深浅切换零延迟（`0 ms`）。
+  - **指针点光源 6 色标 `lightStops`**：输出 6 个平滑鲜明、经 sRGB 色域映射且按 OKLCH 色相环排列的 `#rrggbb` 色标（`0°, 60°, 120°, 180°, 240°, 300°`，目标 $L \approx 0.74\text{–}0.84,\; C \approx 0.14\text{–}0.20$），在未开启 `pureWhiteLight` 时直接驱动 `GlassPointLightEngine` 的 `256×16` 线性 RGB 扇区 LUT（`< 1 ms` 重建，零 GPU 卡顿）。
   - **克制走廊 + 强制 sRGB 降彩度色域映射**：每个生成的 OKLCH 颜色必须降彩度映射至 sRGB 色域内（$C \le C_{\max}(L, H)$，保色相 $H$ 与亮度 $L$）：
     - **深色模式**：阅读画布低彩炭黑（$L \in [0.12, 0.15],\; C \le 0.012$）、外部框架抬亮炭灰（$L \in [0.17, 0.21],\; C \le 0.016$）、强调色目标 $L \approx 0.68,\; C \le \min(0.15, C_{\max})$。
     - **浅色模式**：阅读画布（$L \in [0.96, 0.985],\; C \le 0.008$）、外部框架（$L \in [0.93, 0.955],\; C \le 0.012$）、强调色目标 $L \approx 0.50,\; C \le \min(0.15, C_{\max})$。
     - **对比度兜底**：动态选择 `--apogee-on-accent`（深墨色或 `#FFFFFF`）并按需微调强调色亮度 $L$，确保「强调色/阅读画布」与「前景色/强调色」均满足 **WCAG 2.1 `>= 4.5:1`**（对黄/青色相尤为关键）。
-  - **OKLCH 短弧渐变与禁止 `:root` 变量过渡风暴**：Effort 滑块轨道与聚焦微光等点缀位采用 OKLCH 短弧插值（$H_1 \to H_2$ 或 $H_1 \to H_1 + 28^\circ$）。严禁在高频定时器上通过 `@property` 连续动画化 `:root` CSS 变量，所有实时取色更新均在 ΔE 滞回后离散应用。
+  - **统一渐变 Token 与禁止 `:root` 变量过渡风暴**：Effort 滑块轨道、聚焦微光等点缀位统一消费 `--apogee-gradient` / `--apogee-gradient-stop-0..5`。严禁在高频定时器上通过 `@property` 连续动画化 `:root` CSS 变量，所有实时取色更新均在 ΔE 滞回后离散应用。
 
 ---
 

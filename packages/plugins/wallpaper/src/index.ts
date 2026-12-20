@@ -1,6 +1,7 @@
 import type { ApogeePlugin, PluginContext } from '@apogee/kernel';
 import { observeReducedMotion, resolveEffectiveMotionTier } from '@apogee/motion';
 import type { ActivityState, ApogeeConfig, WallpaperStatus } from '@apogee/protocol';
+import { isStageActive } from '@apogee/soft-glass';
 import {
   createAuroraRippleEngine,
   type AuroraRippleEngine,
@@ -73,7 +74,7 @@ const wallpaperPlugin: ApogeePlugin = {
     let osReducedMotionOverride: boolean | null = null;
 
     const shouldPauseNow = (): boolean => {
-      if (!latestCfg.wallpaper.enabled) return true;
+      if (!isStageActive(latestCfg.wallpaper.source)) return true;
       if (
         (latestActivity === 'blurred' || latestActivity === 'hidden') &&
         latestCfg.wallpaper.pauseOnBlur
@@ -108,6 +109,7 @@ const wallpaperPlugin: ApogeePlugin = {
     const buildAuroraRuntimeCfg = () =>
       sanitizeAuroraConfig(
         latestCfg.wallpaper.auroraRipple,
+        latestCfg.theme.colorScheme?.preset,
         latestCfg.wallpaper.maxFps,
         resolveEffectiveTier(),
         latestCfg.typography.monoFamily
@@ -145,7 +147,7 @@ const wallpaperPlugin: ApogeePlugin = {
         stage.style.opacity = String(latestCfg.wallpaper.opacity);
         const source = latestCfg.wallpaper.source;
 
-        if (!latestCfg.wallpaper.enabled || source.kind === 'none') {
+        if (source.kind === 'none') {
           teardownAurora();
           teardownVideo();
           activeMode = 'none';
@@ -272,10 +274,10 @@ const wallpaperPlugin: ApogeePlugin = {
       document.addEventListener('mouseleave', onPointerLeave, { passive: true, signal });
     }
 
-    // Re-read palette CSS vars when theme-optics switches palette or scheme.
+    // Re-read unified theme colors when theme-optics switches color theme or host dark/light scheme.
     ctx.domHub.observeMutations(
       document.documentElement,
-      { attributes: true, attributeFilter: ['data-apogee-palette', 'data-apogee-scheme'] },
+      { attributes: true, attributeFilter: ['data-apogee-color-theme', 'data-apogee-scheme'] },
       () => {
         if (activeMode === 'aurora-ripple' && auroraEngine) {
           auroraEngine.refreshTheme();

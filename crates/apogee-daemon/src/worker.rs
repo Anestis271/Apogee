@@ -1,4 +1,4 @@
-use apogee_protocol::{ActivityState, AdaptivePalette, WallpaperConfig, WallpaperStatus};
+use apogee_protocol::{ActivityState, AdaptivePalette, WallpaperConfig, WallpaperSource, WallpaperStatus};
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -15,7 +15,8 @@ pub enum WorkerUpdate {
 }
 
 /// Supervises the physically isolated `apogee-wallpaper` OS child process.
-/// When wallpaper is disabled, no worker process exists (`0 B` RAM, `0%` CPU).
+/// When no media-backed stage is active (`None` or procedural `AuroraRipple`),
+/// no worker process exists (`0 B` RAM, `0%` CPU).
 pub struct WallpaperSupervisor {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
@@ -45,8 +46,19 @@ impl WallpaperSupervisor {
     }
 
     pub async fn sync_config(&mut self, cfg: &WallpaperConfig) {
-        if !cfg.enabled {
-            self.stop().await;
+        if !cfg.source.is_media_backed() {
+            let next_status = match cfg.source {
+                WallpaperSource::AuroraRipple => WallpaperStatus {
+                    worker_running: false,
+                    paused: false,
+                    active_fps: 0,
+                    media_url: None,
+                    backend: "procedural-aurora-ripple".to_string(),
+                    last_error: None,
+                },
+                _ => WallpaperStatus::default(),
+            };
+            self.stop_with_status(next_status).await;
             return;
         }
         if let Some(child) = self.child.as_mut()
@@ -73,7 +85,7 @@ impl WallpaperSupervisor {
     }
 
     pub async fn on_activity(&mut self, state: ActivityState, cfg: &WallpaperConfig) {
-        if !cfg.enabled || self.child.is_none() {
+        if !cfg.source.is_media_backed() || self.child.is_none() {
             return;
         }
         let should_pause = match state {
@@ -158,18 +170,23 @@ impl WallpaperSupervisor {
         }
     }
 
+    async fn stop_with_status(&mut self, next_status: WallpaperStatus) {
+        if self.child.is_some() {
+            info!("stopping apogee-wallpaper worker (0 B idle policy)");
+            self.send_json(&json!({ "cmd": "shutdown" })).await;
+            self.stdin = None;
+            if let Some(mut child) = self.child.take() {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
+                let _ = child.kill().await;
+            }
+        }
+        if self.status != next_status {
+            self.status = next_status;
+            let _ = self.events_tx.send(WorkerUpdate::Status(self.status.clone()));
+        }
+    }
+
     pub async fn stop(&mut self) {
-        if self.child.is_none() {
-            return;
-        }
-        info!("stopping apogee-wallpaper worker (0 B idle policy)");
-        self.send_json(&json!({ "cmd": "shutdown" })).await;
-        self.stdin = None;
-        if let Some(mut child) = self.child.take() {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
-            let _ = child.kill().await;
-        }
-        self.status = WallpaperStatus::default();
-        let _ = self.events_tx.send(WorkerUpdate::Status(self.status.clone()));
+        self.stop_with_status(WallpaperStatus::default()).await;
     }
 }

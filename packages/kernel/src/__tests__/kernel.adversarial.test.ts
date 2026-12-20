@@ -1,8 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AdaptivePalette, ApogeeConfig, PluginId } from '@apogee/protocol';
 import { type BoxRect, DomEventHub } from '../dom-hub';
 import { HostAdapter, type HostSlotId } from '../host-adapter';
 import { GatewayModuleLoader } from '../module-loader';
-import { PerfGovernor, matchesHostWindowTitle } from '../index';
+import {
+  LocalFontLoader,
+  PerfGovernor,
+  PluginRegistry,
+  bootApogee,
+  matchesHostWindowTitle,
+  type ApogeePlugin,
+  type PluginContext,
+} from '../index';
 import { RpcClient } from '../rpc-client';
 
 function el(tag: string, attrs: Record<string, string> = {}, text?: string): HTMLElement {
@@ -2300,5 +2309,519 @@ describe('HostAdapter.collectRegionBBorderTargets — side-panel divider (advers
     expect(adapter.collectRegionBBorderTargets().sidePanelDividers).toContain(
       sideNextToCollapsedMain
     );
+  });
+});
+
+describe('Schema v4: HostAdapter.detectHostColorScheme (adversarial)', () => {
+  const origMatchMedia = window.matchMedia;
+
+  function stubPrefersLight(isLight: boolean): void {
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query.includes('prefers-color-scheme: light') ? isLight : false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(() => true),
+    })) as unknown as typeof window.matchMedia;
+  }
+
+  function resetDomSchemeState(): void {
+    document.documentElement.className = '';
+    document.documentElement.removeAttribute('style');
+    delete document.documentElement.dataset.theme;
+    document.body.className = '';
+    document.body.removeAttribute('style');
+    delete document.body.dataset.theme;
+  }
+
+  beforeEach(() => {
+    resetDomSchemeState();
+    stubPrefersLight(false);
+  });
+
+  afterEach(() => {
+    resetDomSchemeState();
+    window.matchMedia = origMatchMedia;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('detects document.body classes, data-theme, inline colorScheme, and matchMedia fallback', () => {
+    const adapter = new HostAdapter(document);
+
+    // 1. matchMedia fallback when DOM has no explicit scheme markers
+    stubPrefersLight(false);
+    expect(adapter.detectHostColorScheme()).toBe('dark');
+    stubPrefersLight(true);
+    expect(adapter.detectHostColorScheme()).toBe('light');
+
+    // 2. document.body dark classes override matchMedia(light)
+    for (const cls of ['dark', 'dark-theme', 'theme-dark', 'vscode-dark']) {
+      resetDomSchemeState();
+      stubPrefersLight(true);
+      document.body.className = cls;
+      expect(adapter.detectHostColorScheme(), `body.${cls}`).toBe('dark');
+    }
+
+    // 3. document.body light classes override matchMedia(dark)
+    for (const cls of ['light', 'light-theme', 'theme-light', 'vscode-light']) {
+      resetDomSchemeState();
+      stubPrefersLight(false);
+      document.body.className = cls;
+      expect(adapter.detectHostColorScheme(), `body.${cls}`).toBe('light');
+    }
+
+    // 4. document.documentElement data-theme (canonical light/dark)
+    for (const [val, expected] of [
+      ['light', 'light'],
+      ['dark', 'dark'],
+    ] as const) {
+      resetDomSchemeState();
+      stubPrefersLight(expected === 'dark');
+      document.documentElement.dataset.theme = val;
+      expect(adapter.detectHostColorScheme(), `html[data-theme="${val}"]`).toBe(expected);
+    }
+
+    // 5. Inline document.documentElement.style.colorScheme
+    resetDomSchemeState();
+    stubPrefersLight(false);
+    document.documentElement.style.colorScheme = 'light';
+    expect(adapter.detectHostColorScheme()).toBe('light');
+
+    resetDomSchemeState();
+    stubPrefersLight(true);
+    document.documentElement.style.colorScheme = 'dark';
+    expect(adapter.detectHostColorScheme()).toBe('dark');
+  });
+
+  it('detects case-insensitive and prefixed data-theme values (LIGHT, vs-light, Light+, DARK)', () => {
+    const adapter = new HostAdapter(document);
+    for (const [val, expected] of [
+      ['LIGHT', 'light'],
+      ['Light+', 'light'],
+      ['vs-light', 'light'],
+      ['DARK', 'dark'],
+      ['Dark Modern', 'dark'],
+      ['vs-dark', 'dark'],
+    ] as const) {
+      resetDomSchemeState();
+      stubPrefersLight(expected === 'dark');
+      document.documentElement.dataset.theme = val;
+      expect(adapter.detectHostColorScheme(), `html[data-theme="${val}"]`).toBe(expected);
+    }
+  });
+
+  it('detects document.documentElement dark/light classes (including vscode-dark and vscode-light)', () => {
+    const adapter = new HostAdapter(document);
+    for (const cls of ['dark', 'dark-theme', 'theme-dark', 'vscode-dark']) {
+      resetDomSchemeState();
+      stubPrefersLight(true);
+      document.documentElement.className = cls;
+      expect(adapter.detectHostColorScheme(), `html.${cls}`).toBe('dark');
+    }
+    for (const cls of ['light', 'light-theme', 'theme-light', 'vscode-light']) {
+      resetDomSchemeState();
+      stubPrefersLight(false);
+      document.documentElement.className = cls;
+      expect(adapter.detectHostColorScheme(), `html.${cls}`).toBe('light');
+    }
+  });
+
+  it('tracks real Antigravity DOM dark <-> light transitions and resists substring false-positives', () => {
+    const adapter = new HostAdapter(document);
+
+    // Real Antigravity dark DOM
+    document.documentElement.className = 'overlay-scrollbars';
+    document.documentElement.style.colorScheme = 'dark';
+    document.body.className = 'theme-standalone dark dark-theme theme-dark';
+    stubPrefersLight(true); // OS prefers light, host explicitly dark
+    expect(adapter.detectHostColorScheme()).toBe('dark');
+
+    // Host flips to light in real time
+    document.body.className = 'theme-standalone light light-theme theme-light';
+    document.documentElement.style.colorScheme = 'light';
+    stubPrefersLight(false); // OS prefers dark, host explicitly light
+    expect(adapter.detectHostColorScheme()).toBe('light');
+
+    // Substring trap classes MUST NOT falsely trigger light/dark
+    resetDomSchemeState();
+    stubPrefersLight(false);
+    document.documentElement.className = 'overlay-scrollbars spotlight highlight lightweight';
+    document.body.className = 'flight-mode highlight-active';
+    expect(adapter.detectHostColorScheme()).toBe('dark');
+
+    resetDomSchemeState();
+    stubPrefersLight(true);
+    document.documentElement.className = 'darkroom-preview';
+    document.body.className = 'theme-standalone';
+    expect(adapter.detectHostColorScheme()).toBe('light');
+
+    // Empty / whitespace attributes fall through to matchMedia
+    resetDomSchemeState();
+    document.documentElement.dataset.theme = '   ';
+    document.documentElement.style.colorScheme = '';
+    stubPrefersLight(true);
+    expect(adapter.detectHostColorScheme()).toBe('light');
+  });
+
+  it('fails safe to dark without throwing if window.matchMedia throws', () => {
+    const adapter = new HostAdapter(document);
+    resetDomSchemeState();
+    window.matchMedia = vi.fn(() => {
+      throw new Error('matchMedia unavailable');
+    }) as unknown as typeof window.matchMedia;
+    expect(() => adapter.detectHostColorScheme()).not.toThrow();
+    expect(adapter.detectHostColorScheme()).toBe('dark');
+  });
+});
+
+describe('Schema v4: PluginRegistry & bootApogee wallpaper source.kind gating + adaptive_palette_cleared', () => {
+  function makeV4Config(source: ApogeeConfig['wallpaper']['source']): ApogeeConfig {
+    return {
+      schemaVersion: 4,
+      theme: {
+        colorScheme: { mode: 'follow-background', preset: 'prism' },
+        motion: 'precision',
+        smoothCaret: true,
+        streamingInkFade: true,
+      },
+      softGlass: { masterIntensity: 1.08, pureWhiteLight: false },
+      typography: { preferVfCjk: true, useLocalFonts: false, monoFamily: 'Maple Mono' },
+      wallpaper: {
+        source,
+        opacity: 1,
+        maxFps: 30,
+        pauseOnBlur: true,
+        pauseOnStreaming: true,
+        auroraRipple: {
+          frameRate: 'native',
+          auroraIntensity: 1.0,
+          dotWaveIntensity: 0.9,
+          matrixOpacity: 0.38,
+          motionSpeed: 1.0,
+          clickRipple: true,
+          interactiveHover: true,
+        },
+      },
+      mascot: { enabled: false, variant: 'deepy', stackable: true, pauseOnStreaming: true },
+      i18n: { enabled: false, locale: 'auto', localizeSwarm: true },
+      telemetry: { enabled: false, showHomeDashboard: false, showQuotaBar: false },
+      workbench: {
+        effortSlider: false,
+        inlineDiff: false,
+        omniViewer: false,
+        chatMode: false,
+        codeFolding: false,
+        railOutline: false,
+        contextMenuBtw: false,
+        composerDraftGuard: false,
+        projectPartitions: false,
+      },
+    };
+  }
+
+  function makeAdaptive(): AdaptivePalette {
+    return {
+      dark: {
+        zoneA: '#101218',
+        zoneB: '#181c26',
+        elevated: '#222836',
+        ink: '#eef2f7',
+        inkMuted: '#9aa4b6',
+        accent: '#6fa8ff',
+        onAccent: '#090b10',
+        accentSoft: 'rgba(111, 168, 255, 0.16)',
+        hairline: 'rgba(255, 255, 255, 0.08)',
+        hairlineStrong: 'rgba(255, 255, 255, 0.16)',
+        gradientStart: '#6fa8ff',
+        gradientEnd: '#a07cff',
+        uiGradientStops: ['#ff7a90', '#ffc45d', '#6be088', '#3ddfd4', '#6fa8ff', '#cf7dff'],
+      },
+      light: {
+        zoneA: '#f7f9fc',
+        zoneB: '#ebeff6',
+        elevated: '#ffffff',
+        ink: '#141822',
+        inkMuted: '#566072',
+        accent: '#2350d8',
+        onAccent: '#ffffff',
+        accentSoft: 'rgba(35, 80, 216, 0.12)',
+        hairline: 'rgba(15, 23, 42, 0.09)',
+        hairlineStrong: 'rgba(15, 23, 42, 0.16)',
+        gradientStart: '#2350d8',
+        gradientEnd: '#6838d6',
+        uiGradientStops: ['#b8334e', '#996400', '#187c42', '#007378', '#2350d8', '#7d2db8'],
+      },
+      lightStops: ['#ff7799', '#ffd166', '#80f58c', '#4eeae2', '#709eff', '#de7eff'],
+      isMonochrome: false,
+    };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('PluginRegistry delivers onAdaptivePalette(null) with fault isolation and unmounts disabled plugins cleanly', async () => {
+    const host = new HostAdapter(document);
+    const domHub = new DomEventHub();
+    const perf = new PerfGovernor(host);
+    const fontLoader = new LocalFontLoader(
+      { origin: 'http://127.0.0.1:45678', token: 'tok' },
+      { doc: document, fetch: vi.fn() as unknown as typeof fetch }
+    );
+    let adaptive: AdaptivePalette | null = makeAdaptive();
+    let cfg = makeV4Config({ kind: 'static-image', path: 'C:/bg.png' });
+
+    const ctx: PluginContext = {
+      host,
+      domHub,
+      fontLoader,
+      perf,
+      rpc: {} as RpcClient,
+      surfaceRole: 'primary',
+      getConfig: () => cfg,
+      patchConfig: vi.fn(),
+      getCapabilities: () => null,
+      getWallpaperStatus: () => ({
+        workerRunning: false,
+        paused: true,
+        activeFps: 0,
+        mediaUrl: null,
+        backend: 'off',
+        lastError: null,
+      }),
+      getAdaptivePalette: () => adaptive,
+      getTelemetry: () => null,
+      getActivePlugins: () => [],
+      getDiagnostics: () => host.inspectDiagnostics('primary'),
+      onStateChange: () => {},
+    };
+
+    const registry = new PluginRegistry(ctx);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const receivedTheme: Array<AdaptivePalette | null> = [];
+    const receivedConsole: Array<AdaptivePalette | null> = [];
+    let wallpaperAborted = false;
+
+    registry.register('theme-optics', async () => ({
+      default: {
+        id: 'theme-optics',
+        tier: 'core',
+        mount() {},
+        onAdaptivePalette(p) {
+          receivedTheme.push(p);
+          if (p === null) throw new Error('simulated plugin throw on null palette');
+        },
+      },
+    }));
+    registry.register('console', async () => ({
+      default: {
+        id: 'console',
+        tier: 'workbench',
+        mount() {},
+        onAdaptivePalette(p) {
+          receivedConsole.push(p);
+        },
+      },
+    }));
+    registry.register('wallpaper', async () => ({
+      default: {
+        id: 'wallpaper',
+        tier: 'ambient',
+        mount(_c, signal) {
+          signal.addEventListener('abort', () => {
+            wallpaperAborted = true;
+          });
+        },
+      },
+    }));
+
+    try {
+      await registry.reconcile(new Set<PluginId>(['theme-optics', 'console', 'wallpaper']), cfg);
+      expect(registry.activeIds().sort()).toEqual(['console', 'theme-optics', 'wallpaper']);
+      // Replay initial non-null adaptive palette on mount
+      expect(receivedTheme).toHaveLength(1);
+      expect(receivedConsole).toHaveLength(1);
+
+      // Clear adaptive palette -> BOTH plugins receive null despite theme-optics throwing
+      adaptive = null;
+      registry.broadcastAdaptivePalette(null);
+      expect(receivedTheme).toEqual([expect.any(Object), null]);
+      expect(receivedConsole).toEqual([expect.any(Object), null]);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+
+      // Reconcile without wallpaper -> aborts and unmounts wallpaper
+      cfg = makeV4Config({ kind: 'none' });
+      await registry.reconcile(new Set<PluginId>(['theme-optics', 'console']), cfg);
+      expect(wallpaperAborted).toBe(true);
+      expect(registry.activeIds().sort()).toEqual(['console', 'theme-optics']);
+    } finally {
+      registry.disposeAll();
+      domHub.dispose();
+      perf.dispose();
+      fontLoader.dispose();
+    }
+  });
+
+  it('bootApogee mounts/unmounts wallpaper strictly by source.kind !== "none" and clears adaptive state on adaptive_palette_cleared', async () => {
+    class BootMockWebSocket {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+      static latest: BootMockWebSocket | null = null;
+      readyState = BootMockWebSocket.CONNECTING;
+      private readonly listeners = new Map<string, Set<(evt: unknown) => void>>();
+
+      constructor(_url: string) {
+        BootMockWebSocket.latest = this;
+      }
+      addEventListener(type: string, fn: (evt: unknown) => void): void {
+        const set = this.listeners.get(type) ?? new Set();
+        set.add(fn);
+        this.listeners.set(type, set);
+      }
+      send(_data: string): void {}
+      close(): void {
+        this.readyState = BootMockWebSocket.CLOSED;
+      }
+      emitMessage(payload: unknown): void {
+        this.readyState = BootMockWebSocket.OPEN;
+        const evt = { data: JSON.stringify(payload) };
+        for (const fn of this.listeners.get('message') ?? []) fn(evt);
+      }
+    }
+
+    vi.stubGlobal('WebSocket', BootMockWebSocket);
+
+    let capturedThemeCtx: PluginContext | null = null;
+    const themeAdaptiveEvents: Array<AdaptivePalette | null> = [];
+    let stateChanges = 0;
+    let wallpaperMountCount = 0;
+    let wallpaperAbortCount = 0;
+
+    const fakeModules: Record<string, { default: ApogeePlugin }> = {
+      'plugins/theme-optics.js': {
+        default: {
+          id: 'theme-optics',
+          tier: 'core',
+          mount(ctx, signal) {
+            capturedThemeCtx = ctx;
+            ctx.onStateChange(() => {
+              stateChanges += 1;
+            }, signal);
+          },
+          onAdaptivePalette(p) {
+            themeAdaptiveEvents.push(p);
+          },
+        },
+      },
+      'plugins/console.js': {
+        default: {
+          id: 'console',
+          tier: 'workbench',
+          mount() {},
+        },
+      },
+      'plugins/wallpaper.js': {
+        default: {
+          id: 'wallpaper',
+          tier: 'ambient',
+          mount(_ctx, signal) {
+            wallpaperMountCount += 1;
+            signal.addEventListener('abort', () => {
+              wallpaperAbortCount += 1;
+            });
+          },
+        },
+      },
+    };
+
+    vi.spyOn(GatewayModuleLoader.prototype, 'load').mockImplementation(async (relPath: string) => {
+      const mod = fakeModules[relPath];
+      if (!mod) throw new Error(`unexpected plugin load: ${relPath}`);
+      return mod;
+    });
+
+    bootApogee({
+      origin: 'http://127.0.0.1:45678',
+      token: 'v4-tok',
+      epoch: 1,
+      role: 'primary',
+    });
+
+    const ws = BootMockWebSocket.latest!;
+    expect(ws).not.toBeNull();
+
+    try {
+      // 1. Welcome with source.kind === 'none' -> wallpaper MUST NOT mount
+      ws.emitMessage({
+        type: 'welcome',
+        daemon_version: '0.1.0',
+        boot_epoch: 1,
+        config: makeV4Config({ kind: 'none' }),
+        capabilities: {
+          platform: 'windows',
+          wallpaperWorkerAvailable: true,
+          weWorkshopSupported: true,
+          weLiveCaptureSupported: false,
+          pureRustDiff: true,
+          subpanelAttachSupported: true,
+        },
+        wallpaper: {
+          workerRunning: false,
+          paused: true,
+          activeFps: 0,
+          mediaUrl: null,
+          backend: 'off',
+          lastError: null,
+        },
+      });
+      await flushMicrotasks(12);
+      expect(capturedThemeCtx).not.toBeNull();
+      expect(wallpaperMountCount).toBe(0);
+      expect(capturedThemeCtx!.getActivePlugins()).not.toContain('wallpaper');
+
+      // 2. Switch to non-none source -> wallpaper mounts cleanly
+      ws.emitMessage({
+        type: 'config_updated',
+        revision: 2,
+        config: makeV4Config({ kind: 'static-image', path: 'C:/bg.avif' }),
+      });
+      await flushMicrotasks(12);
+      expect(wallpaperMountCount).toBe(1);
+      expect(wallpaperAbortCount).toBe(0);
+      expect(capturedThemeCtx!.getActivePlugins()).toContain('wallpaper');
+
+      // 3. Deliver adaptive_palette_updated, then adaptive_palette_cleared
+      const pal = makeAdaptive();
+      ws.emitMessage({ type: 'adaptive_palette_updated', palette: pal });
+      expect(capturedThemeCtx!.getAdaptivePalette()).toEqual(pal);
+      expect(themeAdaptiveEvents).toEqual([pal]);
+
+      const stateBeforeClear = stateChanges;
+      ws.emitMessage({ type: 'adaptive_palette_cleared' });
+      expect(capturedThemeCtx!.getAdaptivePalette()).toBeNull();
+      expect(themeAdaptiveEvents).toEqual([pal, null]);
+      expect(stateChanges).toBeGreaterThan(stateBeforeClear);
+
+      // 4. Switch back to source.kind === 'none' -> wallpaper unmounts immediately
+      ws.emitMessage({
+        type: 'config_updated',
+        revision: 3,
+        config: makeV4Config({ kind: 'none' }),
+      });
+      await flushMicrotasks(12);
+      expect(wallpaperAbortCount).toBe(1);
+      expect(capturedThemeCtx!.getActivePlugins()).not.toContain('wallpaper');
+    } finally {
+      ws.emitMessage({ type: 'shutdown', reason: 'test-cleanup' });
+      await flushMicrotasks(6);
+    }
   });
 });

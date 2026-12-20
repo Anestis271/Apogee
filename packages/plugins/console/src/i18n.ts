@@ -11,20 +11,20 @@ export interface ConsoleMessages {
     readonly workbench: string;
     readonly system: string;
   };
-  readonly palettes: {
-    readonly zenithDark: string;
-    readonly graphiteWarm: string;
-    readonly alabasterLight: string;
-    readonly porcelainCool: string;
-    readonly auto: string;
-  };
-  readonly lightPalettes: {
-    readonly prismSectoral: string;
-    readonly auroraSectoral: string;
-    readonly warmGoldSolid: string;
-    readonly iceCyanSolid: string;
-    readonly pureWhiteSoftLight: string;
-    readonly autoStage: string;
+  readonly colorThemes: {
+    readonly prism: string;
+    readonly aurora: string;
+    readonly cobalt: string;
+    readonly nebula: string;
+    readonly amber: string;
+    readonly mono: string;
+    readonly followBackground: string;
+    readonly schemeAria: string;
+    readonly followBgDisabledTooltip: string;
+    readonly followBgGuideDesc: string;
+    readonly followBgGuideAction: string;
+    readonly followBgAwaitingHint: string;
+    readonly followBgMonoHint: string;
   };
   readonly motionTiers: {
     readonly precision: string;
@@ -36,14 +36,18 @@ export interface ConsoleMessages {
     readonly auroraRipple: string;
     readonly staticImage: string;
     readonly videoLoop: string;
+    readonly wallpaperEngine: string;
   };
-  readonly auroraPalettes: {
-    readonly followTheme: string;
-    readonly cobalt: string;
-    readonly aurora: string;
-    readonly nebula: string;
-    readonly amber: string;
-    readonly monochrome: string;
+  readonly wallpaperEngine: {
+    readonly modeLabel: string;
+    readonly baked: string;
+    readonly live: string;
+    readonly macUnsupported: string;
+    readonly m2Notice: string;
+    readonly bakedPathLabel: string;
+    readonly bakedPathPlaceholder: string;
+    readonly workshopIdLabel: string;
+    readonly workshopIdPlaceholder: string;
   };
   readonly frameRates: {
     readonly native: string;
@@ -51,7 +55,7 @@ export interface ConsoleMessages {
     readonly fps30: string;
   };
   readonly sections: {
-    readonly palette: string;
+    readonly colorScheme: string;
     readonly softGlass: string;
     readonly typography: string;
     readonly opticalPipeline: string;
@@ -64,10 +68,9 @@ export interface ConsoleMessages {
     readonly hostDiagnostics: string;
   };
   readonly optics: {
-    readonly followHostScheme: string;
-    readonly followHostSchemeDesc: string;
     readonly masterIntensity: string;
-    readonly lightGradientPalette: string;
+    readonly pureWhiteLight: string;
+    readonly pureWhiteLightDesc: string;
     readonly monospaceFamily: string;
     readonly customMonoAria: string;
     readonly preferVfCjk: string;
@@ -81,8 +84,6 @@ export interface ConsoleMessages {
     readonly streamingInkFadeDesc: string;
   };
   readonly stage: {
-    readonly enableStage: string;
-    readonly enableStageDesc: string;
     readonly stageSource: string;
     readonly stageOpacity: string;
     readonly localMediaPath: string;
@@ -93,8 +94,6 @@ export interface ConsoleMessages {
     readonly pauseOnStreamingDesc: string;
     readonly pauseOnBlur: string;
     readonly pauseOnBlurDesc: string;
-    readonly horizonPalette: string;
-    readonly auroraPaletteAria: string;
     readonly frameRate: string;
     readonly auroraGlow: string;
     readonly dotWave: string;
@@ -160,20 +159,21 @@ const MESSAGES_EN: ConsoleMessages = {
     workbench: 'Tools',
     system: 'Core',
   },
-  palettes: {
-    zenithDark: 'Zenith',
-    graphiteWarm: 'Graphite',
-    alabasterLight: 'Alabaster',
-    porcelainCool: 'Porcelain',
-    auto: 'Auto',
-  },
-  lightPalettes: {
-    prismSectoral: 'Prism',
-    auroraSectoral: 'Aurora',
-    warmGoldSolid: 'Warm Gold',
-    iceCyanSolid: 'Ice Cyan',
-    pureWhiteSoftLight: 'Soft Light',
-    autoStage: 'Auto',
+  colorThemes: {
+    prism: 'Prism',
+    aurora: 'Aurora',
+    cobalt: 'Cobalt',
+    nebula: 'Nebula',
+    amber: 'Amber',
+    mono: 'Mono',
+    followBackground: 'Follow Background',
+    schemeAria: 'Unified Color Scheme',
+    followBgDisabledTooltip: 'Select Static Image, Video Loop, or Wallpaper Engine in Stage first',
+    followBgGuideDesc:
+      'Follow Background derives accents and spectrum from a Static Image, Video Loop, or Wallpaper Engine stage.',
+    followBgGuideAction: 'Choose Stage →',
+    followBgAwaitingHint: 'Waiting for a valid wallpaper — temporarily using {preset}.',
+    followBgMonoHint: 'Monochrome wallpaper detected — using neutral contrast palette.',
   },
   motionTiers: {
     precision: 'Precision',
@@ -182,17 +182,22 @@ const MESSAGES_EN: ConsoleMessages = {
   },
   stageSources: {
     none: 'None (Solid)',
-    auroraRipple: 'Aurora Ripple',
+    auroraRipple: 'Follow Color Scheme',
     staticImage: 'Static Image',
     videoLoop: 'Video Loop',
+    wallpaperEngine: 'Wallpaper Engine',
   },
-  auroraPalettes: {
-    followTheme: 'Follow Theme',
-    cobalt: 'Cobalt',
-    aurora: 'Aurora',
-    nebula: 'Nebula',
-    amber: 'Amber',
-    monochrome: 'Mono',
+  wallpaperEngine: {
+    modeLabel: 'Capture Mode',
+    baked: 'Baked Loop',
+    live: 'Live Capture',
+    macUnsupported:
+      'Wallpaper Engine is unavailable on macOS. Use Static Image, Video Loop, or Follow Color Scheme.',
+    m2Notice: 'Steam Workshop scanning and Baked/Live capture engines arrive in Milestone 2.',
+    bakedPathLabel: 'Pre-Baked Video Path (Optional)',
+    bakedPathPlaceholder: 'C:\\path\\to\\baked-loop.mp4',
+    workshopIdLabel: 'Workshop ID',
+    workshopIdPlaceholder: 'e.g. 2849103842',
   },
   frameRates: {
     native: 'Native',
@@ -200,7 +205,7 @@ const MESSAGES_EN: ConsoleMessages = {
     fps30: '30 FPS',
   },
   sections: {
-    palette: 'Palette',
+    colorScheme: 'Color Scheme',
     softGlass: 'Soft Glass',
     typography: 'Typography',
     opticalPipeline: 'Optical Pipeline',
@@ -213,10 +218,9 @@ const MESSAGES_EN: ConsoleMessages = {
     hostDiagnostics: 'Host Surface Diagnostics',
   },
   optics: {
-    followHostScheme: 'Follow Host Scheme',
-    followHostSchemeDesc: 'Auto-pair curated dark/light preset with Antigravity',
     masterIntensity: 'Master Intensity',
-    lightGradientPalette: 'Light Gradient Palette',
+    pureWhiteLight: 'Pure White Light',
+    pureWhiteLightDesc: 'Use neutral soft white cursor glow instead of the color scheme gradient',
     monospaceFamily: 'Monospace Family',
     customMonoAria: 'Custom monospace font family',
     preferVfCjk: 'Prefer VF CJK',
@@ -230,8 +234,6 @@ const MESSAGES_EN: ConsoleMessages = {
     streamingInkFadeDesc: 'CSS.highlights zero-DOM-mutation text fade',
   },
   stage: {
-    enableStage: 'Enable Stage',
-    enableStageDesc: 'Full-bleed Plane 0 stage & Soft Glass',
     stageSource: 'Stage Source',
     stageOpacity: 'Stage Opacity',
     localMediaPath: 'Local Media Path',
@@ -242,8 +244,6 @@ const MESSAGES_EN: ConsoleMessages = {
     pauseOnStreamingDesc: 'Hard-pauses stage rendering to 0 FPS during activity',
     pauseOnBlur: 'Pause on Window Blur',
     pauseOnBlurDesc: 'Zero GPU draw while Antigravity is unfocused',
-    horizonPalette: 'Horizon Palette',
-    auroraPaletteAria: 'Aurora Palette',
     frameRate: 'Frame Rate',
     auroraGlow: 'Aurora Glow',
     dotWave: 'Dot Wave',
@@ -309,20 +309,20 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
     workbench: '工具',
     system: '核心',
   },
-  palettes: {
-    zenithDark: '深空',
-    graphiteWarm: '石墨',
-    alabasterLight: '雪花石',
-    porcelainCool: '冷瓷',
-    auto: '自动',
-  },
-  lightPalettes: {
-    prismSectoral: '棱镜',
-    auroraSectoral: '极光',
-    warmGoldSolid: '暖金',
-    iceCyanSolid: '冰青',
-    pureWhiteSoftLight: '柔光',
-    autoStage: '自动',
+  colorThemes: {
+    prism: '棱镜',
+    aurora: '极光',
+    cobalt: '钴蓝',
+    nebula: '星云',
+    amber: '琥珀',
+    mono: '钛银',
+    followBackground: '跟随背景',
+    schemeAria: '统一配色方案',
+    followBgDisabledTooltip: '请先在「舞台」中选择静态壁纸、动态视频或 Wallpaper Engine',
+    followBgGuideDesc: '「跟随背景」需先在舞台中选用静态壁纸、动态视频或 Wallpaper Engine。',
+    followBgGuideAction: '前往选择背景 →',
+    followBgAwaitingHint: '等待有效壁纸取色，当前暂用「{preset}」。',
+    followBgMonoHint: '检测到黑白/无彩色壁纸，已启用中性对比色板。',
   },
   motionTiers: {
     precision: '精密',
@@ -330,18 +330,22 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
     off: '关闭',
   },
   stageSources: {
-    none: '无（纯色）',
-    auroraRipple: '极光波纹',
-    staticImage: '静态图片',
-    videoLoop: '循环视频',
+    none: '无背景（纯色）',
+    auroraRipple: '跟随配色方案',
+    staticImage: '静态壁纸',
+    videoLoop: '动态视频',
+    wallpaperEngine: 'Wallpaper Engine',
   },
-  auroraPalettes: {
-    followTheme: '跟随主题',
-    cobalt: '钴蓝',
-    aurora: '极光',
-    nebula: '星云',
-    amber: '琥珀',
-    monochrome: '单色',
+  wallpaperEngine: {
+    modeLabel: '捕获模式',
+    baked: '离线烘焙',
+    live: '实时捕获',
+    macUnsupported: 'macOS 暂不支持 Wallpaper Engine，请改用静态壁纸、动态视频或跟随配色方案。',
+    m2Notice: 'Steam 创意工坊扫描与离线烘焙 / 实时捕获引擎将在 Milestone 2 落地。',
+    bakedPathLabel: '预烘焙视频路径（可选）',
+    bakedPathPlaceholder: 'C:\\path\\to\\baked-loop.mp4',
+    workshopIdLabel: '创意工坊 ID',
+    workshopIdPlaceholder: '例如 2849103842',
   },
   frameRates: {
     native: '原生',
@@ -349,7 +353,7 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
     fps30: '30 FPS',
   },
   sections: {
-    palette: '调色板',
+    colorScheme: '配色方案',
     softGlass: '柔光玻璃',
     typography: '排版字体',
     opticalPipeline: '视觉与动效',
@@ -362,10 +366,9 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
     hostDiagnostics: '宿主表面诊断',
   },
   optics: {
-    followHostScheme: '跟随宿主明暗',
-    followHostSchemeDesc: '自动匹配 Antigravity 的深色 / 浅色外观',
     masterIntensity: '光源主强度',
-    lightGradientPalette: '光源渐变色卡',
+    pureWhiteLight: '纯净柔白光',
+    pureWhiteLightDesc: '鼠标光源使用纯净柔白光，不随配色方案着色',
     monospaceFamily: '等宽字体',
     customMonoAria: '自定义等宽字体家族',
     preferVfCjk: '优先可变中文字体',
@@ -379,8 +382,6 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
     streamingInkFadeDesc: '基于 CSS.highlights 的零 DOM 变更文本渐显',
   },
   stage: {
-    enableStage: '启用背景舞台',
-    enableStageDesc: '全窗口 Plane 0 背景层与柔光玻璃',
     stageSource: '背景源',
     stageOpacity: '背景不透明度',
     localMediaPath: '本地媒体路径',
@@ -391,8 +392,6 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
     pauseOnStreamingDesc: '活跃输出或滚动期间将背景渲染硬暂停至 0 FPS',
     pauseOnBlur: '窗口失焦时暂停',
     pauseOnBlurDesc: 'Antigravity 处于后台时零 GPU 渲染开销',
-    horizonPalette: '地平线色板',
-    auroraPaletteAria: '极光色板',
     frameRate: '帧率',
     auroraGlow: '极光辉光',
     dotWave: '点阵波浪',
@@ -458,20 +457,20 @@ const MESSAGES_ZH_TW: ConsoleMessages = {
     workbench: '工具',
     system: '核心',
   },
-  palettes: {
-    zenithDark: '深空',
-    graphiteWarm: '石墨',
-    alabasterLight: '雪花石',
-    porcelainCool: '冷瓷',
-    auto: '自動',
-  },
-  lightPalettes: {
-    prismSectoral: '稜鏡',
-    auroraSectoral: '極光',
-    warmGoldSolid: '暖金',
-    iceCyanSolid: '冰青',
-    pureWhiteSoftLight: '柔光',
-    autoStage: '自動',
+  colorThemes: {
+    prism: '稜鏡',
+    aurora: '極光',
+    cobalt: '鈷藍',
+    nebula: '星雲',
+    amber: '琥珀',
+    mono: '鈦銀',
+    followBackground: '跟隨背景',
+    schemeAria: '統一配色方案',
+    followBgDisabledTooltip: '請先在「舞台」中選擇靜態桌布、動態影片或 Wallpaper Engine',
+    followBgGuideDesc: '「跟隨背景」需先在舞台中選用靜態桌布、動態影片或 Wallpaper Engine。',
+    followBgGuideAction: '前往選擇背景 →',
+    followBgAwaitingHint: '等待有效桌布取色，目前暫用「{preset}」。',
+    followBgMonoHint: '偵測到黑白／無彩色桌布，已啟用中性對比色板。',
   },
   motionTiers: {
     precision: '精密',
@@ -479,18 +478,22 @@ const MESSAGES_ZH_TW: ConsoleMessages = {
     off: '關閉',
   },
   stageSources: {
-    none: '無（純色）',
-    auroraRipple: '極光波紋',
-    staticImage: '靜態圖片',
-    videoLoop: '循環影片',
+    none: '無背景（純色）',
+    auroraRipple: '跟隨配色方案',
+    staticImage: '靜態桌布',
+    videoLoop: '動態影片',
+    wallpaperEngine: 'Wallpaper Engine',
   },
-  auroraPalettes: {
-    followTheme: '跟隨主題',
-    cobalt: '鈷藍',
-    aurora: '極光',
-    nebula: '星雲',
-    amber: '琥珀',
-    monochrome: '單色',
+  wallpaperEngine: {
+    modeLabel: '擷取模式',
+    baked: '離線烘焙',
+    live: '即時擷取',
+    macUnsupported: 'macOS 暫不支援 Wallpaper Engine，請改用靜態桌布、動態影片或跟隨配色方案。',
+    m2Notice: 'Steam 工作坊掃描與離線烘焙／即時擷取引擎將於 Milestone 2 落地。',
+    bakedPathLabel: '預烘焙影片路徑（可選）',
+    bakedPathPlaceholder: 'C:\\path\\to\\baked-loop.mp4',
+    workshopIdLabel: '工作坊 ID',
+    workshopIdPlaceholder: '例如 2849103842',
   },
   frameRates: {
     native: '原生',
@@ -498,7 +501,7 @@ const MESSAGES_ZH_TW: ConsoleMessages = {
     fps30: '30 FPS',
   },
   sections: {
-    palette: '調色板',
+    colorScheme: '配色方案',
     softGlass: '柔光玻璃',
     typography: '排版字體',
     opticalPipeline: '視覺與動效',
@@ -511,10 +514,9 @@ const MESSAGES_ZH_TW: ConsoleMessages = {
     hostDiagnostics: '宿主表面診斷',
   },
   optics: {
-    followHostScheme: '跟隨宿主明暗',
-    followHostSchemeDesc: '自動配對 Antigravity 的深色 / 淺色外觀',
     masterIntensity: '光源主強度',
-    lightGradientPalette: '光源漸層色卡',
+    pureWhiteLight: '純淨柔白光',
+    pureWhiteLightDesc: '滑鼠光源使用純淨柔白光，不隨配色方案著色',
     monospaceFamily: '等寬字體',
     customMonoAria: '自訂等寬字體家族',
     preferVfCjk: '優先可變中文字體',
@@ -528,8 +530,6 @@ const MESSAGES_ZH_TW: ConsoleMessages = {
     streamingInkFadeDesc: '基於 CSS.highlights 的零 DOM 變更文字漸顯',
   },
   stage: {
-    enableStage: '啟用背景舞台',
-    enableStageDesc: '全視窗 Plane 0 背景層與柔光玻璃',
     stageSource: '背景來源',
     stageOpacity: '背景不透明度',
     localMediaPath: '本機媒體路徑',
@@ -540,8 +540,6 @@ const MESSAGES_ZH_TW: ConsoleMessages = {
     pauseOnStreamingDesc: '活躍輸出或捲動期間將背景渲染硬暫停至 0 FPS',
     pauseOnBlur: '視窗失焦時暫停',
     pauseOnBlurDesc: 'Antigravity 處於背景時零 GPU 渲染開銷',
-    horizonPalette: '地平線色板',
-    auroraPaletteAria: '極光色板',
     frameRate: '影格率',
     auroraGlow: '極光輝光',
     dotWave: '點陣波浪',

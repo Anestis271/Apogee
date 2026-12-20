@@ -120,17 +120,18 @@ CDP 调用永久限定在以下 **精确 8 个方法**内：
 3. 并行对全部已挂载目标执行 `Page.removeScriptToEvaluateOnNewDocument`、`Runtime.evaluate(__apogeeTeardown)` 与 `Target.detachFromTarget`（1.5 秒有界超时）；
 4. 停止 `apogee-wallpaper` 子进程（退出后 `0 B` 残留）。
 
-### 3.5 RPC、协议与 Schema v3 配置迁移（`apogee-protocol`）`[Implemented]`
+### 3.5 RPC、协议与 Schema v4 统一配置（`apogee-protocol`）`[Implemented]`
 所有 Rust 结构体均派生 `Serialize`、`Deserialize` 与 `ts_rs::TS`（`cargo test -p apogee-protocol export_bindings` 在重新导出并生成 `index.ts` 前会先清理 `packages/generated-types/src/` 中的陈旧 `.ts` 文件）：
 - **客户端 → 守护进程（`ClientMessage`）**：`hello { window_id, kernel_version, surface_role? }`、`get_config`、`patch_config { patch }`、`activity_changed { state }`、`wallpaper_command { command }`、`request_diff { request_id, repo_root, file_path, base_text }`、`ping { seq }`。
-- **守护进程 → 客户端（`ServerMessage`）**：`welcome`、`config_updated`、`wallpaper_state`、`adaptive_palette_updated`、`telemetry_snapshot`、`diff_result`、`pong`、`error`、`shutdown { reason }`。
-- **Schema v3（`CURRENT_SCHEMA_VERSION = 3`）— 彻底替换旧毛玻璃配置**：
-  - 彻底移除全部历史磨砂玻璃材质字段与状态字段。
-  - 新增 `ApogeeConfig.softGlass`（`SoftGlassConfig`，`#[serde(default, rename_all = "camelCase")]`）：
+- **守护进程 → 客户端（`ServerMessage`）**：`welcome`、`config_updated`、`wallpaper_state`、`adaptive_palette_updated`、`adaptive_palette_cleared`、`telemetry_snapshot`、`diff_result`、`host_focus_changed`、`host_pointer_moved`、`pong`、`error`、`shutdown { reason }`。
+- **Schema v4（`CURRENT_SCHEMA_VERSION = 4`）— 统一配色方案与背景舞台架构**：
+  - **统一配色方案（`ThemeConfig.colorScheme`）**：以单一 `ColorSchemeConfig { mode: ColorThemeMode ("preset" | "follow-background"), preset: ColorThemePreset ("prism" | "aurora" | "cobalt" | "nebula" | "amber" | "mono") }` 彻底替代零散的 `PaletteId`、`followHostScheme`、`LightGradientPreset` 与 `AuroraPalettePreset`；深浅基底 100% 自动跟随 Antigravity 原生设置。
+  - **极简柔光玻璃控制（`ApogeeConfig.softGlass`）**：
     - `masterIntensity: f32` —— 指针点光源主强度，钳位在 `0.0..=3.0`（默认 `1.08`，`NaN` 自动规范化为 `1.08`）。
-    - `lightPalette: LightGradientPreset`（`kebab-case`）：`PrismSectoral`（默认）、`AuroraSectoral`、`WarmGoldSolid`、`IceCyanSolid`、`PureWhiteSoftLight`、`AutoStage`。
-  - 扩展 `AdaptivePalette` 增加 `lightStops: Vec<String>`（按 OKLCH 色相环 `0°, 60°, 120°, 180°, 240°, 300°` 排列的 6 个和谐 sRGB 色域内 `#rrggbb` 色标，供 `AutoStage` 指针点光源使用），配合 `dark`/`light` 双套 `PaletteTokenSet`、`StageSource`（`WallpaperSource`，含统一的 `AuroraRipple` 程序化舞台）、`WallpaperConfig.auroraRipple`（`AuroraRippleConfig` + `AuroraPalettePreset`：`FollowTheme`、`Cobalt`、`Aurora`、`Nebula`、`Amber`、`Monochrome` + `AuroraFrameRate`：`"native"` | `"60"` | `"30"`）、`PaletteId::Auto` 与 `TypographyConfig`。
-- **Schema 迁移契约（`migrate_config_json`）**：配置结构每层标注 `#[serde(default)]`。`migrate_config_json()` 将旧 `schemaVersion: 1` / `2`（或无版本号）的 `config.json` 平滑升级为 `schemaVersion: 3`，自动将历史程序化源（`"onboarding-ambient-glow"` / `"character-sea-ripple"`）无缝迁移为 `"aurora-ripple"`、忽略已废弃毛玻璃字段，并在不相关分段或嵌套 `auroraRipple` 畸形时独立保留其余合法配置段（`theme`、`typography`、`wallpaper`、`mascot`、`i18n`、`telemetry`、`workbench`）。
+    - `pureWhiteLight: bool`（默认 `false`）—— 可选纯白光源覆写开关，开启后将指针点光源切换为中性柔和白光（`#fffdf7`），同时保持按钮强调色、UI 渐变与 `Aurora Ripple` 舞台继续同步统一配色方案。
+  - **统一背景舞台源（`WallpaperConfig.source`）**：移除冗余的 `wallpaper.enabled` 开关，以 `WallpaperSource::None` 表达关闭舞台，以 `AuroraRipple`（跟随配色方案）、`StaticImage`、`VideoLoop`、`WallpaperEngineBaked` 与 `WallpaperEngineLive` 激活舞台（提供 `is_active()`、`is_media_backed()`、`supports_follow_background()`、`extractable_media_path()` 语义辅助）；`WallpaperConfig.auroraRipple` 移除独立 `palette`，保留 `frameRate`（`"native"` | `"60"` | `"30"`）、强度/速度滑块与交互开关。
+  - **扩展 `AdaptivePalette` 与清理生命周期**：新增 `PaletteTokenSet.ui_gradient_stops`（深/浅各自 6 色标 `#rrggbb`）、`AdaptivePalette.is_monochrome`、`DaemonCapabilities.we_workshop_supported` 与 `ServerMessage::AdaptivePaletteCleared`（可取色媒体路径变更或切回 `None`/`AuroraRipple` 时立即清除缓存、广播清零事件并将 `apogee-wallpaper` 停机至 `0 B` 内存）。
+- **纯净解析契约（`parse_config_json`）**：配置结构每层标注 `#[serde(default)]`。`parse_config_json()` 直接解析 Schema v4 `config.json`（零历史 v1/v2/v3 迁移分支），自动忽略未知/已移除字段、钳位越界或 `NaN` 数值，并在单一分段畸形时独立保留其余合法配置段（`theme`、`softGlass`、`typography`、`wallpaper`、`mascot`、`i18n`、`telemetry`、`workbench`）。
 
 ---
 
@@ -173,8 +174,8 @@ CDP 调用永久限定在以下 **精确 8 个方法**内：
 Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 CSS 磨砂玻璃方案，构建**四个严格解耦的光学平面**。
 
 ### 5.1 共享工作区包（`packages/soft-glass` / `@apogee/soft-glass`）`[Implemented]`
-- **核心模块**：`types.ts`、`sdf-maps.ts`、`svg-glass-filter.ts`、`point-light.ts`、`smooth-height.ts`、`index.ts`（刻意不移植 Plane-0 WebGPU 舞台渲染器，实现零 `@webgpu/types` 外部依赖，Plane 0 始终由 `packages/plugins/wallpaper` 独占）。
-- **锁定默认光学参数**：完整保留全部 **37 项 `SOFT_GLASS_BASE_OPTICS` 参数** 以及形状无关的 **`prism-sectoral`** 点光源物理默认值（**零额外 UI 旋钮**）；仅在内部按各原生宿主组件适配几何尺寸/圆角/超椭圆/形态，对外仅暴露 `softGlass.masterIntensity`（`0.0..=3.0`，默认 `1.08`）与 `softGlass.lightPalette` 两项控制。
+- **核心模块**：`types.ts`、`color-themes.ts`（统一 6 主题 SSOT、`resolveColorTheme()` 与 `buildUnifiedPointLightPatch()`）、`sdf-maps.ts`、`svg-glass-filter.ts`、`point-light.ts`、`smooth-height.ts`、`index.ts`（刻意不移植 Plane-0 WebGPU 舞台渲染器，实现零 `@webgpu/types` 外部依赖，Plane 0 始终由 `packages/plugins/wallpaper` 独占）。
+- **锁定默认光学参数**：完整保留全部 **37 项 `SOFT_GLASS_BASE_OPTICS` 参数** 以及形状无关的 **`prism-sectoral`** 点光源物理默认值（**零额外 UI 旋钮**）；仅在内部按各原生宿主组件适配几何尺寸/圆角/超椭圆/形态，对外仅暴露 `softGlass.masterIntensity`（`0.0..=3.0`，默认 `1.08`）与 `softGlass.pureWhiteLight` 两项控制（点光源色标自动继承统一 `theme.colorScheme`）。
 - **多插件单例共享**：导出按 `Document` 引用计数的 `getSharedSoftGlassEngine(doc)` / `releaseSharedSoftGlassEngine(doc)`，使 `theme-optics` 与 `console` 在零跨插件引用的前提下共享唯一 `SoftGlassEngine` 与唯一 `GlassPointLightEngine` WebGL2 覆层，并在最后一个持有插件释放时彻底销毁。
 - **边界与生命周期纪律**：所有注入的 `<svg>` 定义容器与点光源 `<canvas>` 均标注 `data-apogee-owned="1"`，全部 SVG 滤镜节点通过 `document.createElementNS` 构造，导出 `clearSoftGlassModuleCaches()` 保障 Vitest 测试隔离，并在无 WebGL2 的 `happy-dom`/无头环境下优雅降级。
 
@@ -201,7 +202,7 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
    - 将指针点光源从全局顶层彻底下沉至**每块玻璃自身的「玻璃之上、文字与上层控件之下」**（Apogee 运行时 `document.body` 上**零**顶层 `z-index: 2147483009/2147483010` 覆层画布；独立 `'overlay'` 模式仅保留给库级调用者惰性启用），从根本上消除光晕压盖原生控件与文字抗锯齿发粗/发虚问题：
      - **Plane 1 根级底层（`pointLightLayer: 'root-underlay'`）**：紧跟 `#apogee-region-a-glass` 之后在 `z-index: -1`（严格位于 `#root` `z-index: 0+` 之前）挂载**单一**全视口 WebGL2 画布（`sg-point-light-root-overlay`，`mix-blend-mode: normal`），执行与 Plane 2 / Console **完全一致的单遍 `uRenderRole == 3` 预乘硬件叠加着色器**（彻底消除 `color-dodge` 在纯黑/亮灰背景下的明暗反转差异、减少 1 个全屏 WebGL2 上下文、零 `backdrop-filter` 失效且彻底隔绝侧栏/标题栏文字与悬浮 Tooltip）。
      - **Plane 2 与 Shadow DOM 局部底层（`pointLightLayer: 'local-underlay'`）**：由**全局唯一 1 个离屏共享 WebGL2 渲染器**（绝不触碰 Chromium 8–16 个 WebGL 上下文上限）以单遍 `uRenderRole == 3` 预乘硬件叠加模式（`mix-blend-mode: normal`，`RGB > 0, A = 0` —— 绝不触发非根层叠上下文内 Blink 的 `kIsolateCompositedDescendants` 隐式 Backdrop Root 破坏 `backdrop-filter`）同步 GPU-to-GPU 拷贝至仅处于光标半径内的 1–3 块面板的兄弟 `<canvas class="sg-point-light-local">`（`z-index: -1`，离场即 `display: none` 零合成器开销）；所有上层控件（`↓` 滚动到底部按钮、Tooltip、菜单、模态框）自动通过 Chromium 原生 DOM 层叠顺序实现像素级精确遮挡。
-   - 默认运行锁定物理参数的 **`prism-sectoral`** 预设，仅响应用户配置 `masterIntensity`（`0.0..=3.0`，默认 `1.08`）与 `lightPalette`（5 套精选预设或 `< 1 ms` 重建 256×16 扇区 LUT 的 `AutoStage` 6 色标 OKLCH 配色）。
+   - 默认运行锁定物理参数的 **`prism-sectoral`** 物理核，由 `softGlass.masterIntensity`（`0.0..=3.0`，默认 `1.08`）、`softGlass.pureWhiteLight`（纯白柔和光源覆写开关）以及当前统一 `theme.colorScheme` 的 6 色标扇区光谱（内置主题或媒体自适应 `AdaptivePalette.lightStops`，`< 1 ms` 重建 `256×16` 扇区 LUT）共同驱动。
    - **全形态解析 GLSL SDF、中轴线准直投影、内部 TIR 导光与 4× RGSS 外扩微光**：在 WebGL2 片元着色器中逐像素解析计算 `rect`（`uShapeKind == 3`）、`hollow-rect`（`uShapeKind == 1`）与 `l-panel`（`uShapeKind == 2`）的精确 SDF、外法线与 `uOpenEdges`；将凸矩形准直质心投影至中轴线以锁定宽/高长条边缘光斑中心；通过 `uLightInside` 门控的玻璃内部全反射导光 + 3D 越边平滑桥接实现指针位于面板内部时的自然边缘点亮；并在轮廓 $\pm 3\text{px}$ 窄带启用 4× RGSS 解析超采样、`peakD = 0.85` / `fwidth` 抗锯齿与 `6px` 纯色外扩微光（`uQuadPad = 6`），在 `dpr = 1.0` 下彻底消除圆角光照锯齿。
    - **OS + DOM 双源统一指针追踪与 `0 FPS` 静止休眠**：由 `@apogee/kernel` 的 `HostPointerHub` 统一驱动（`setExternalPointerControlled(true)`，零重复 DOM 监听、彻底移除旧 `window.blur` 熄灭），在 `0ms` 捕获阶段 DOM `pointermove` 与 `apogee-daemon` 只读 OS 窗口指针流（`HostPointerTracker` -> `watch` 合并通道 -> `ServerMessage::HostPointerMoved`，无主窗 `0 Hz` 休眠、静默 `30 Hz`、活跃位移 `120 Hz` 差量推送；Windows Win32 FFI 已落地，macOS/Linux 原生探针缺口见 [CROSS_PLATFORM.zh-CN.md](./CROSS_PLATFORM.zh-CN.md)）之间无缝仲裁；自动屏蔽进入 `-webkit-app-region: drag` 标题栏、Swarm 跨源 `<iframe>` 与内置浏览器 `WebContentsView` 时的虚假 `pointerleave`/`mouseout`，支持窗口未聚焦悬停点亮，并通过指数阻尼（`damping: 18`）在光标趋稳、移出窗口或 `hidden`/`motion: off` 挂起时自动取消 `requestAnimationFrame`（`0 FPS`）。
 
@@ -221,9 +222,9 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
 
 ### 5.3 独立媒体与纯 Rust OKLCH 取色工人（`apogee-wallpaper`）`[OKLCH 已落地；WE 规划于 M2]`
 隐藏在统一的 Rust `WallpaperProvider` Trait 之后（渲染主线程零 `getImageData` 回读）：
-- **静态图与视频首帧 OKLCH 提取器 `[Implemented]`**：当 `WallpaperSource::StaticImage { path }` 或 `VideoLoop { path }` 指向经规范化的安全媒体路径时，`apogee-wallpaper` 在进程外解码单帧 `64×36` RGB24（调用用户 `PATH` 中的 `ffmpeg`，若缺失或解码失败则优雅降级不崩溃），并运行净室纯 Rust **sRGB → 线性 RGB → OKLab/OKLCH** 分析（Björn Ottosson 精确矩阵）：
-  - 提取按彩度加权的显著色簇（过滤极暗/极亮噪点），执行 sRGB 色域映射与 WCAG `>= 4.5:1` 对比度校验（`onAccent`），同时输出 `dark` 与 `light` 两套 `PaletteTokenSet` 以及按色相环 `0°, 60°, 120°, 180°, 240°, 300°` 排序的 6 色标 **`lightStops`**（供 `GlassPointLightEngine` `AutoStage` 扇区 LUT 使用）。
-  - 经 Stdio JSON-lines IPC 发回 `apogee-daemon` 缓存为 `latest_adaptive_palette`，向全部在线 WS 客户端广播 `ServerMessage::AdaptivePaletteUpdated` 并向新连入客户端自动重放。
+- **静态图、视频首帧与预烘焙循环 OKLCH 提取器 `[Implemented]`**：当 `WallpaperSource::extractable_media_path()` 解析到非空规范化安全媒体路径（`StaticImage`、`VideoLoop` 或 `WallpaperEngineBaked`）时，`apogee-wallpaper` 在进程外解码单帧 `64×36` RGB24（调用用户 `PATH` 中的 `ffmpeg`，若缺失或解码失败则优雅降级不崩溃），并运行净室纯 Rust **sRGB → 线性 RGB → OKLab/OKLCH** 分析（Björn Ottosson 精确矩阵）：
+  - 提取按彩度加权的显著色簇（过滤极暗/极亮噪点），识别纯黑白/低彩灰度壁纸（`isMonochrome`），执行 sRGB 色域映射与 WCAG `>= 4.5:1` 对比度校验（`onAccent`），同时输出 `dark` 与 `light` 两套 `PaletteTokenSet`（各带 6 个适配深浅底色的 `uiGradientStops`）以及按色相环 `0°, 60°, 120°, 180°, 240°, 300°` 排序的 6 色标 **`lightStops`**（供 `GlassPointLightEngine` 扇区 LUT 使用）。
+  - 经 Stdio JSON-lines IPC 发回 `apogee-daemon` 缓存为 `latest_adaptive_palette`，向全部在线 WS 客户端广播 `ServerMessage::AdaptivePaletteUpdated` 并向新连入客户端自动重放；当背景切离已取色媒体路径或切至非媒体源（`None`/`AuroraRipple`）时，`apogee-daemon` 立即清除缓存、广播 `ServerMessage::AdaptivePaletteCleared` 并将 `apogee-wallpaper` 停机至 `0 B` 内存。
 - **静态图与本地视频流式服务 `[Implemented]`**：恒定内存流式 `/media/file`（`200 OK` / `206 Range`）。
 - **Wallpaper Engine 管线 `[Planned M2]`**：
   - *WE Video*：扫描 Steam 创意工坊（`workshop/content/431960`）→ 直接流式播放或无损重封装。
@@ -240,7 +241,7 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
 4. **像素伴侣（`packages/plugins/mascot`）`[Stub -> M3]`**：独立 `OffscreenCanvas` Worker / `<canvas>` 通过 `DomEventHub` 视口坐标锚定输入框上方，繁忙/失焦 `0 FPS` 停帧。
 5. **宿主汉化（`packages/plugins/host-i18n` + `@apogee/kernel/host-locale`）`[Implemented]`**：全新安装默认跟随操作系统语言（`i18n.enabled = true`、`i18n.locale = "auto"`、`localizeSwarm = true`）并对 `locale` 执行严格 BCP-47 安全清洗。在 `Primary` 主工作台通过零混淆名依赖的结构化发现定位 Antigravity 内置 React `useSyncExternalStore` `i18n` 控制器（零 `app.asar` 修改、零宿主存储写入），同源拉取宿主官方 `/i18n/<locale>.json?v=...` 29 语言完整词典并无损桥接 `window.chrome.i18n` 与语言快照（保持原生设置页语言入口隐藏，方案 B）；一旦未来官方开启 `enable-i18n`（`officialEnabled === true`），Apogee 自动退让并隐藏控制台语言控制、全程跟随官方语言。Apogee 自有界面（控制台 + `SubPanel` Swarm UI 容器剪枝 `WeakMap` 译者，跳过 `.msg-body`/`.md`/代码块/Monaco/输入区）内置 `zh-CN`/`zh-TW`/`en` 词典，其余宿主语种统一回退为英语；`theme-optics` 与 `console` 监听 `html[lang]`，在 React 切语言重挂载后自动无缝重绑柔光玻璃与标题栏 `A` 按钮。
 6. **被动本地遥测（`crates/apogee-telemetry`）`[Stub -> M3]`**：严格只读本地采集（本地宿主状态/日志只读快照或经 `HostAdapter` 的被动 DOM 读取 —— 严禁写锁宿主 SQLite，严禁使用 `Network.*` CDP）。
-7. **原生嵌入式标题栏触发按钮与 Shadow DOM 柔光玻璃控制台（`packages/plugins/console`）`[Implemented]`**：在 Antigravity 标题栏右侧操作组中嵌入单字母 `A` 图标按钮（`-webkit-app-region: no-drag`，对齐原生 `28×28px` 圆形按钮样式，位于 `⋮` / Overview 开关最右侧，并通过 `HostAdapter` 锚点定位与 `DomEventHub` 变更重挂在新建对话视图保持存在，仅在锚点缺失时降级为 `no-drag` 固定按钮）；Console 抽屉 `.ap-rail` 隔离于 Shadow DOM 内，经共享 `@apogee/soft-glass` 引擎（ShadowRoot 内按 `TreeScope` 挂载 SVG `<defs>`）呈现 柔光玻璃，除色板/背景/排版设置外**仅**暴露极简点光源控件（`masterIntensity` 与 `lightPalette`），并在卸载时零残留移除全部注入节点。
+7. **原生嵌入式标题栏触发按钮与 Shadow DOM 柔光玻璃控制台（`packages/plugins/console`）`[Implemented]`**：在 Antigravity 标题栏右侧操作组中嵌入单字母 `A` 图标按钮（`-webkit-app-region: no-drag`，对齐原生 `28×28px` 圆形按钮样式，位于 `⋮` / Overview 开关最右侧，并通过 `HostAdapter` 锚点定位与 `DomEventHub` 变更重挂在新建对话视图保持存在，仅在锚点缺失时降级为 `no-drag` 固定按钮）；Console 抽屉 `.ap-rail` 隔离于 Shadow DOM 内，经共享 `@apogee/soft-glass` 引擎（ShadowRoot 内按 `TreeScope` 挂载 SVG `<defs>`）呈现 柔光玻璃，提供统一 6 主题 + `跟随背景` 色卡面板（非媒体背景时提供无障碍 `aria-disabled` 提示与一键跳转舞台引导）、极简点光源控件（`masterIntensity` 与 `pureWhiteLight`）、5 源背景选择器（含 Wallpaper Engine 烘焙/实时子模式）、排版与汉化设置，并在卸载时零残留移除全部注入节点。
 
 ---
 
@@ -248,11 +249,11 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
 
 | 功能模块 | 实现状态 | 架构归属 |
 | :--- | :--- | :--- |
-| 原生几何主题、柔光玻璃（`@apogee/soft-glass`）与 VF 字体栈 | **已实现（Schema v3）** | `packages/soft-glass` + `plugins/theme-optics` + `ui-kit` |
-| 进程外纯 Rust 静态图/视频帧 OKLCH 自适应色板与 6 色标点光源 LUT | **已实现（M2 核心）** | `apogee-wallpaper` + `apogee-daemon` + `plugins/theme-optics` |
-| 全窗 Stage（静态图 / 本地视频 / 引导页光效 / 字符海波纹） | **已实现** | `apogee-wallpaper` + `plugins/wallpaper` |
-| Wallpaper Engine（创意工坊扫描 / 场景捕获烘焙 / 实时捕获） | **规划中（M2）** | `apogee-wallpaper` + `plugins/wallpaper` |
-| Apogee 控制中心（`Alt+Shift+A` 与标题栏 `A` 按钮，Shadow DOM 柔光玻璃） | **已实现（Schema v3）** | `plugins/console` + `packages/soft-glass` |
+| 原生几何主题、统一配色方案、柔光玻璃（`@apogee/soft-glass`）与 VF 字体栈 | **已实现（Schema v4）** | `packages/soft-glass` + `plugins/theme-optics` + `ui-kit` |
+| 进程外纯 Rust 静态图/视频帧 OKLCH 自适应色板与 6 色标点光源 / UI 渐变 LUT | **已实现（M2 核心）** | `apogee-wallpaper` + `apogee-daemon` + `plugins/theme-optics` |
+| 全窗 Stage（`无背景` / 全光谱 `Aurora Ripple` / `静态壁纸` / `本地视频`） | **已实现** | `apogee-wallpaper` + `plugins/wallpaper` |
+| Wallpaper Engine（创意工坊扫描 / 场景捕获烘焙 / 实时捕获） | **UI 与协议就绪；捕获规划中（M2）** | `apogee-wallpaper` + `plugins/wallpaper` |
+| Apogee 控制中心（`Alt+Shift+A` 与标题栏 `A` 按钮，Shadow DOM 柔光玻璃） | **已实现（Schema v4）** | `plugins/console` + `packages/soft-glass` |
 | 像素伴侣 / 可堆叠桌面吉祥物 | **空桩（M3 精灵/Worker）** | `plugins/mascot` |
 | 宿主与 Swarm 汉化（i18n） | **已实现（官方入口桥接 + Swarm 词典）** | `packages/kernel/host-locale` + `plugins/host-i18n` + `plugins/console` |
 | 额度与上下文遥测 HUD + Home Dashboard | **后端桩（M3 前端）** | `apogee-telemetry` + `plugins/telemetry-hud` |
@@ -266,10 +267,10 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
 
 ## 8. 实施里程碑（Milestones 1–4）
 
-1. **Milestone 1 — Antigravity 实机挂载、Schema v3 与柔光玻璃架构 `[Implemented]`**
-   - 将 `apogee-protocol` 升级至 `schemaVersion: 3`（`SoftGlassConfig` 含 `masterIntensity` 与 `lightPalette`、`LightGradientPreset`、`AdaptivePalette.lightStops`、v1/v2→v3 干净迁移、`export_bindings` 清理陈旧绑定）；落地共享包 `@apogee/soft-glass`（锁定 37 项 `SOFT_GLASS_BASE_OPTICS`、按 `TreeScope` 挂载的 ShadowRoot SVG `<defs>`、具备 `l-panel` 解析 GLSL SDF 与 ShadowRoot/层叠上下文遮挡的顶层 WebGL2 `GlassPointLightEngine`、量化气泡滤镜池、`0 FPS` 静止休眠）；将 `theme-optics` + `console` + `HostAdapter` 迁移至四平面柔光玻璃拓扑（Plane 1 `#apogee-region-a-glass`、无发丝边框的贴边 Region B、扁平化单层 Prompt 输入框 + 独立新建对话设备/项目胶囊、用户消息气泡、Overview 互斥、Model Picker 叶级背板、Shadow DOM 控制台）、多窗口 `WindowActivityAggregator`、流式 `/fonts/*` + `LocalFontLoader` 与程序化 `wallpaper` 舞台。
+1. **Milestone 1 — Antigravity 实机挂载、Schema v4 统一配色/背景与柔光玻璃架构 `[Implemented]`**
+   - 将 `apogee-protocol` 升级至 `schemaVersion: 4`（`ColorSchemeConfig`、`ColorThemePreset`、`ColorThemeMode`、`SoftGlassConfig` 含 `masterIntensity` 与 `pureWhiteLight`、移除冗余 `wallpaper.enabled` 的统一 `WallpaperSource`、`PaletteTokenSet.ui_gradient_stops`、`AdaptivePalette.is_monochrome`、`ServerMessage::AdaptivePaletteCleared`、纯净 `parse_config_json`、`export_bindings` 清理陈旧绑定）；落地共享包 `@apogee/soft-glass`（统一 6 主题真源 `color-themes.ts`、锁定 37 项 `SOFT_GLASS_BASE_OPTICS`、按 `TreeScope` 挂载的 ShadowRoot SVG `<defs>`、下沉原生层叠 WebGL2 `GlassPointLightEngine`、参数化不变瓦片原地缩放与 `SmoothHeightController`、`0 FPS` 静止休眠）；将 `theme-optics`（自动追踪宿主深浅设置 + 无损 `!important` 宿主原生强调色覆写）+ `console` + `HostAdapter` 迁移至四平面柔光玻璃拓扑，并落地多窗口 `WindowActivityAggregator`、流式 `/fonts/*` + `LocalFontLoader` 与全光谱 `Aurora Ripple` 程序化舞台。
 2. **Milestone 2 — 进程外 OKLCH 提取 `[Implemented]` 与 Wallpaper Engine 管线 `[Remaining]`**
-   - *已实现*：`apogee-wallpaper` 进程外 `64×36` RGB24 纯 Rust OKLab/OKLCH 提取器，生成 `dark`/`light` 双套 `PaletteTokenSet` 与 6 色标 `lightStops`，经 `apogee-daemon` WS 广播/重放驱动 `AutoStage` 指针点光源与 `PaletteId::Auto`。
+   - *已实现*：`apogee-wallpaper` 进程外 `64×36` RGB24 纯 Rust OKLab/OKLCH 提取器，生成 `dark`/`light` 双套 `PaletteTokenSet`（含 6 色标 `uiGradientStops`）、`isMonochrome` 与 6 色标 `lightStops`，经 `apogee-daemon` WS 广播/重放/清零（`AdaptivePaletteCleared`）驱动 `ColorThemeMode::FollowBackground`。
    - *待完成*：Steam 创意工坊扫描（`431960`）、WE Video 直通播放与 WE Scene WGC/`linux-wallpaperengine` 捕帧 + 用户 `PATH` `ffmpeg`/原生硬件编码器交叉淡化烘焙，以及可选 WE 实时捕获。
 3. **Milestone 3 — 高价值工作台、交互微惊喜与完整汉化**
    - *已实现*：Antigravity 官方运行期 `i18n` 入口桥接（`packages/kernel/src/host-locale.ts` + `packages/plugins/host-i18n`）、默认 `auto` 跟随系统语言、官方开启 `enable-i18n` 后自动退让、Swarm 子面板容器剪枝翻译、`html[lang]` 切语言重挂载自动重绑柔光玻璃与控制台触发按钮，以及完整 `zh-CN`/`zh-TW`/`en` 控制台多语言（其余宿主语种回退英语）。

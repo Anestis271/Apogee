@@ -441,21 +441,6 @@ export const DEFAULT_POINT_LIGHT_CONFIG: SoftGlassPointLightConfig = freezePoint
   sectorStops: POINT_LIGHT_PRESETS['prism-sectoral'].sectorStops.map((stop) => ({ ...stop })),
 });
 
-export type AuroraStageMoodPreset = 'cobalt' | 'aurora' | 'nebula' | 'amber' | 'monochrome';
-
-/**
- * Deterministic 6-stop OKLCH-balanced cursor point-light stops matching each fixed
- * `AuroraRipple` mood preset (used by `AutoStage` when no pixel-sampled media is active).
- */
-export const AURORA_PRESET_LIGHT_STOPS: Readonly<Record<AuroraStageMoodPreset, readonly string[]>> =
-  Object.freeze({
-    cobalt: Object.freeze(['#4f8dff', '#3bb4ff', '#6de4ff', '#7aa7ff', '#627eff', '#589cff']),
-    aurora: Object.freeze(['#45e0c8', '#38bdf8', '#7898ff', '#a78bfa', '#e879c8', '#52d6e8']),
-    nebula: Object.freeze(['#7c83ff', '#b078ff', '#ec6fd0', '#f6a868', '#5cc8ff', '#8b74ff']),
-    amber: Object.freeze(['#f0b36a', '#f6cd84', '#e39660', '#c8a684', '#e9be7c', '#f2aa6c']),
-    monochrome: Object.freeze(['#c6d0de', '#d8e0ec', '#b4c0d0', '#cfd7e3', '#bac5d4', '#dce3ee']),
-  });
-
 type NumericParamKey = Exclude<keyof SoftGlassParams, 'linearLight' | 'tintColor'>;
 
 const NUMERIC_BOUNDS: Record<NumericParamKey, readonly [number, number, boolean?]> = {

@@ -1,15 +1,19 @@
 import type {
   AuroraFrameRate,
-  AuroraPalettePreset,
   AuroraRippleConfig,
+  ColorThemePreset,
   MotionTier,
 } from '@apogee/protocol';
+import { isColorThemePreset } from '@apogee/soft-glass';
 
 /** Normalized RGB tuple in `[0, 1]` sRGB space for GPU uniforms and 2D fallback. */
 export type Rgb01 = readonly [number, number, number];
 
 /** 8-bit RGB tuple in `[0, 255]` space. */
 export type Rgb255 = readonly [number, number, number];
+
+/** Six normalized RGB spectrum stops ordered across the horizontal horizon / wave field. */
+export type Rgb01Spectrum = readonly [Rgb01, Rgb01, Rgb01, Rgb01, Rgb01, Rgb01];
 
 /** Complete resolved color set for one frame of the unified Aurora Ripple stage. */
 export interface ResolvedAuroraColors {
@@ -32,6 +36,10 @@ export interface ResolvedAuroraColors {
   readonly glyphInk: Rgb01;
   /** Active click-wave / aurora-coupled glyph highlight ink (`[0, 1]`). */
   readonly glyphWave: Rgb01;
+  /** Six horizontal spectrum stops synchronized with the unified color theme. */
+  readonly spectrumStops: Rgb01Spectrum;
+  /** Horizontal multi-stop spectrum flow intensity (`0..1`). */
+  readonly spectrumFlow: number;
   /** Active monospace font family CSS stack for glyph atlas rendering. */
   readonly fontFamily: string;
 }
@@ -50,7 +58,7 @@ export interface StageImpulse {
 
 /** Sanitized runtime parameters passed into the Aurora Ripple engine. */
 export interface ResolvedAuroraConfig {
-  readonly palette: AuroraPalettePreset;
+  readonly colorPreset: ColorThemePreset;
   readonly frameRate: AuroraFrameRate;
   readonly auroraIntensity: number;
   readonly dotWaveIntensity: number;
@@ -96,6 +104,7 @@ export interface AuroraStageRenderer {
 
 export function sanitizeAuroraConfig(
   raw: AuroraRippleConfig | null | undefined,
+  rawColorPreset: ColorThemePreset | null | undefined,
   maxFps: number,
   motionTier: MotionTier,
   monoFamily: string
@@ -104,15 +113,10 @@ export function sanitizeAuroraConfig(
     if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
     return Math.max(min, Math.min(max, v));
   };
-  const palette: AuroraPalettePreset =
-    raw?.palette === 'cobalt' ||
-    raw?.palette === 'aurora' ||
-    raw?.palette === 'nebula' ||
-    raw?.palette === 'amber' ||
-    raw?.palette === 'monochrome' ||
-    raw?.palette === 'follow-theme'
-      ? raw.palette
-      : 'follow-theme';
+
+  const colorPreset: ColorThemePreset = isColorThemePreset(rawColorPreset)
+    ? rawColorPreset
+    : 'prism';
 
   const frameRate: AuroraFrameRate =
     raw?.frameRate === 'native' || raw?.frameRate === '60' || raw?.frameRate === '30'
@@ -120,7 +124,7 @@ export function sanitizeAuroraConfig(
       : 'native';
 
   return {
-    palette,
+    colorPreset,
     frameRate,
     auroraIntensity: clamp(raw?.auroraIntensity, 0, 1.5, 1.0),
     dotWaveIntensity: clamp(raw?.dotWaveIntensity, 0, 1.5, 0.9),

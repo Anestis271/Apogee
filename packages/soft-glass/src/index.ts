@@ -1,4 +1,5 @@
 export * from './types';
+export * from './color-themes';
 export * from './svg-glass-filter';
 export {
   SmoothHeightController,

@@ -9,12 +9,9 @@ import type {
   AdaptivePalette,
   ApogeeConfig,
   AuroraFrameRate,
-  AuroraPalettePreset,
   AuroraRippleConfig,
-  LightGradientPreset,
+  ColorThemePreset,
   MotionTier,
-  PaletteId,
-  PaletteTokenSet,
   WallpaperSource,
 } from '@apogee/protocol';
 import {
@@ -26,15 +23,18 @@ import {
   type GlidingIndicatorHandle,
 } from '@apogee/motion';
 import {
-  AURORA_PRESET_LIGHT_STOPS,
-  POINT_LIGHT_PRESETS,
+  COLOR_THEME_PRESETS,
+  COLOR_THEME_PRESET_ORDER,
+  buildLinearGradientCss,
+  buildUnifiedPointLightPatch,
+  canFollowBackground,
   getSharedSoftGlassEngine,
+  isStageActive,
   releaseSharedSoftGlassEngine,
-  type AuroraStageMoodPreset,
-  type PointLightColorStop,
-  type PointLightPresetName,
+  resolveColorTheme,
+  type HostColorScheme,
+  type ResolvedColorTheme,
   type SoftGlassEngine,
-  type SoftGlassPointLightConfig,
   type SurfaceHandle,
 } from '@apogee/soft-glass';
 import {
@@ -115,34 +115,22 @@ function normalizeSelectedLocaleValue(
   return exact ?? 'auto';
 }
 
-const LIGHT_PRESET_MAP: Record<Exclude<LightGradientPreset, 'auto-stage'>, PointLightPresetName> = {
-  'prism-sectoral': 'prism-sectoral',
-  'aurora-sectoral': 'aurora-sectoral',
-  'warm-gold-solid': 'warm-gold-solid',
-  'ice-cyan-solid': 'ice-cyan-solid',
-  'pure-white-soft-light': 'pure-white-soft',
-};
-
-const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
-const FALLBACK_AUTO_STOPS: readonly string[] = [
-  '#6e9bff',
-  '#5bb8ff',
-  '#6de6dc',
-  '#8cb8ff',
-  '#a892ff',
-  '#7ca4ff',
-];
-
 const MONO_PRESETS: readonly { value: string; label: string }[] = [
   { value: 'Maple Mono', label: 'Maple Mono' },
   { value: 'JetBrains Mono', label: 'JetBrains' },
   { value: 'Cascadia Code', label: 'Cascadia' },
 ];
 
-type SelectableStageKind = 'none' | 'aurora-ripple' | 'static-image' | 'video-loop';
+type SelectableStageKind =
+  | 'none'
+  | 'aurora-ripple'
+  | 'static-image'
+  | 'video-loop'
+  | 'wallpaper-engine';
+
+type WallpaperEngineCaptureMode = 'wallpaper-engine-baked' | 'wallpaper-engine-live';
 
 const DEFAULT_AURORA_RIPPLE: AuroraRippleConfig = {
-  palette: 'follow-theme',
   frameRate: 'native',
   auroraIntensity: 1.0,
   dotWaveIntensity: 0.9,
@@ -157,18 +145,16 @@ function readAuroraRippleConfig(cfg: ApogeeConfig): AuroraRippleConfig {
   return ar ? { ...DEFAULT_AURORA_RIPPLE, ...ar } : DEFAULT_AURORA_RIPPLE;
 }
 
-const ADAPTIVE_HOST_PROPS: readonly string[] = [
-  '--ap-surface-0',
-  '--ap-surface-1',
-  '--ap-ink-primary',
-  '--ap-ink-muted',
-  '--ap-accent',
-  '--ap-on-accent',
-  '--ap-accent-muted',
-  '--ap-hairline',
-  '--ap-hairline-strong',
-  '--ap-top-sheen',
-];
+function isWallpaperEngineSource(source: WallpaperSource): boolean {
+  return source.kind === 'wallpaper-engine-baked' || source.kind === 'wallpaper-engine-live';
+}
+
+function toSelectableStageKind(source: WallpaperSource): SelectableStageKind {
+  if (source.kind === 'wallpaper-engine-baked' || source.kind === 'wallpaper-engine-live') {
+    return 'wallpaper-engine';
+  }
+  return source.kind;
+}
 
 interface SoftGlassDiagnosticView {
   readonly surfaces: number;
@@ -251,11 +237,28 @@ export function inferMediaSourceKind(
 }
 
 function extractMediaPath(source: WallpaperSource): string {
-  return source.kind === 'static-image' || source.kind === 'video-loop' ? source.path : '';
+  if (source.kind === 'static-image' || source.kind === 'video-loop') return source.path;
+  if (source.kind === 'wallpaper-engine-baked') return source.baked_video_path;
+  return '';
 }
 
-function buildSourceForKind(kind: SelectableStageKind, current: WallpaperSource): WallpaperSource {
-  const existingPath = extractMediaPath(current);
+function extractWorkshopId(source: WallpaperSource): string {
+  if (source.kind === 'wallpaper-engine-baked' || source.kind === 'wallpaper-engine-live') {
+    return source.workshop_id;
+  }
+  return '';
+}
+
+function buildSourceForKind(
+  kind: SelectableStageKind,
+  current: WallpaperSource,
+  preferredWeMode: WallpaperEngineCaptureMode = 'wallpaper-engine-baked'
+): WallpaperSource {
+  const existingPath =
+    current.kind === 'static-image' || current.kind === 'video-loop' ? current.path : '';
+  const existingBakedPath =
+    current.kind === 'wallpaper-engine-baked' ? current.baked_video_path : '';
+  const existingWorkshopId = extractWorkshopId(current);
   switch (kind) {
     case 'none':
       return { kind: 'none' };
@@ -265,88 +268,36 @@ function buildSourceForKind(kind: SelectableStageKind, current: WallpaperSource)
       return { kind: 'static-image', path: existingPath };
     case 'video-loop':
       return { kind: 'video-loop', path: existingPath };
+    case 'wallpaper-engine':
+      if (current.kind === 'wallpaper-engine-baked' || current.kind === 'wallpaper-engine-live') {
+        return current;
+      }
+      return preferredWeMode === 'wallpaper-engine-live'
+        ? { kind: 'wallpaper-engine-live', workshop_id: existingWorkshopId, scene_title: '' }
+        : {
+            kind: 'wallpaper-engine-baked',
+            workshop_id: existingWorkshopId,
+            baked_video_path: existingBakedPath,
+          };
   }
 }
 
-function buildConsolePointLightPatch(
-  cfg: ApogeeConfig,
-  adaptive: AdaptivePalette | null
-): Partial<SoftGlassPointLightConfig> {
-  const rawIntensity = cfg.softGlass?.masterIntensity;
-  const intensity =
-    typeof rawIntensity === 'number' && Number.isFinite(rawIntensity)
-      ? Math.max(0, Math.min(3, rawIntensity))
-      : 1.08;
-  const enabled = intensity > 0.001;
-  const preset = cfg.softGlass?.lightPalette ?? 'prism-sectoral';
-
-  if (preset === 'auto-stage') {
-    const valid = (adaptive?.lightStops ?? [])
-      .map((s) => (typeof s === 'string' ? s.trim().toLowerCase() : ''))
-      .filter((s) => HEX_COLOR_RE.test(s));
-    let list: readonly string[];
-    if (valid.length >= 2) {
-      list = valid;
-    } else if (
-      cfg.wallpaper?.enabled &&
-      cfg.wallpaper?.source?.kind === 'aurora-ripple' &&
-      cfg.wallpaper?.auroraRipple?.palette &&
-      cfg.wallpaper.auroraRipple.palette !== 'follow-theme'
-    ) {
-      const mood = cfg.wallpaper.auroraRipple.palette as AuroraStageMoodPreset;
-      list = AURORA_PRESET_LIGHT_STOPS[mood] ?? FALLBACK_AUTO_STOPS;
-    } else {
-      list = FALLBACK_AUTO_STOPS;
-    }
-    const count = Math.min(6, list.length);
-    const step = 360 / count;
-    const sectorStops: PointLightColorStop[] = [];
-    for (let i = 0; i < count; i += 1) {
-      sectorStops.push({ angleDeg: Math.round(i * step), color: list[i] });
-    }
-    return {
-      ...POINT_LIGHT_PRESETS['prism-sectoral'],
-      enabled,
-      intensity,
-      colorMode: 'sectoral',
-      sectorStops,
-    };
-  }
-
-  const mapped = LIGHT_PRESET_MAP[preset] ?? 'prism-sectoral';
-  const base = POINT_LIGHT_PRESETS[mapped];
-  return {
-    ...base,
-    enabled,
-    intensity,
-    sectorStops: base.sectorStops.map((s) => ({ ...s })),
-  };
-}
-
-function applyAdaptiveHostTokens(
-  hostEl: HTMLElement,
-  tokens: PaletteTokenSet,
-  scheme: 'dark' | 'light'
-): void {
-  hostEl.style.setProperty('--ap-surface-0', tokens.zoneA);
-  hostEl.style.setProperty('--ap-surface-1', tokens.zoneB);
-  hostEl.style.setProperty('--ap-ink-primary', tokens.ink);
-  hostEl.style.setProperty('--ap-ink-muted', tokens.inkMuted);
-  hostEl.style.setProperty('--ap-accent', tokens.accent);
-  hostEl.style.setProperty('--ap-on-accent', tokens.onAccent);
-  hostEl.style.setProperty('--ap-accent-muted', tokens.accentSoft);
-  hostEl.style.setProperty('--ap-hairline', tokens.hairline);
-  hostEl.style.setProperty('--ap-hairline-strong', tokens.hairlineStrong);
-  hostEl.style.setProperty(
-    '--ap-top-sheen',
-    scheme === 'light' ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.06)'
+function applyResolvedHostTokens(hostEl: HTMLElement, resolved: ResolvedColorTheme): void {
+  hostEl.setAttribute('data-scheme', resolved.scheme);
+  hostEl.setAttribute(
+    'data-color-theme',
+    resolved.source === 'follow-background' ? 'follow-background' : resolved.preset
   );
-}
-
-function clearAdaptiveHostTokens(hostEl: HTMLElement): void {
-  for (const prop of ADAPTIVE_HOST_PROPS) {
-    hostEl.style.removeProperty(prop);
-  }
+  hostEl.style.setProperty('--ap-surface-0', resolved.zoneA);
+  hostEl.style.setProperty('--ap-surface-1', resolved.zoneB);
+  hostEl.style.setProperty('--ap-ink-primary', resolved.ink);
+  hostEl.style.setProperty('--ap-ink-muted', resolved.inkMuted);
+  hostEl.style.setProperty('--ap-accent', resolved.accent);
+  hostEl.style.setProperty('--ap-on-accent', resolved.onAccent);
+  hostEl.style.setProperty('--ap-accent-muted', resolved.accentSoft);
+  hostEl.style.setProperty('--ap-hairline', resolved.hairline);
+  hostEl.style.setProperty('--ap-hairline-strong', resolved.hairlineStrong);
+  hostEl.style.setProperty('--ap-top-sheen', resolved.topSheen);
 }
 
 const TRIGGER_STYLE_ID = 'apogee-console-trigger-css';
@@ -411,7 +362,8 @@ function ensureTriggerStyle(): HTMLStyleElement {
 /**
  * Apogee Console (远地点控制中心) — Native-geometry-mirrored Shadow DOM Soft Glass rail
  * triggered by a native-embedded `A` titlebar button (`-webkit-app-region: no-drag`).
- * Exposes ONLY minimal Soft Glass controls (Master Intensity + Light Gradient Palette).
+ * Exposes the unified Color Scheme grid, minimal Soft Glass controls
+ * (Master Intensity + Pure White Light), and unified 5-source Stage selector.
  */
 const consolePlugin: ApogeePlugin = {
   id: 'console',
@@ -421,13 +373,24 @@ const consolePlugin: ApogeePlugin = {
     const initialCfg = ctx.getConfig();
     let lastSyncedMediaPath = extractMediaPath(initialCfg.wallpaper.source);
     let mediaInputFocused = false;
+    let lastSyncedWorkshopId = extractWorkshopId(initialCfg.wallpaper.source);
+    let workshopInputFocused = false;
     let lastSyncedMonoFamily = initialCfg.typography.monoFamily;
     let monoInputFocused = false;
+    let lastObservedHostScheme: HostColorScheme = ctx.host.detectHostColorScheme();
+    let preferredWeMode: WallpaperEngineCaptureMode =
+      initialCfg.wallpaper.source.kind === 'wallpaper-engine-live'
+        ? 'wallpaper-engine-live'
+        : 'wallpaper-engine-baked';
 
     const [open, setOpen] = createSignal(false);
     const [embeddedTriggerActive, setEmbeddedTriggerActive] = createSignal(false);
     const [tab, setTab] = createSignal<TabId>('appearance');
     const [cfg, setCfg] = createSignal<ApogeeConfig>(initialCfg);
+    const [hostScheme, setHostScheme] = createSignal<HostColorScheme>(lastObservedHostScheme);
+    const [adaptiveSig, setAdaptiveSig] = createSignal<AdaptivePalette | null>(
+      ctx.getAdaptivePalette()
+    );
     const [hostLocale, setHostLocale] = createSignal<HostLocaleState>(
       readHostLocaleState(ctx, initialCfg)
     );
@@ -435,7 +398,11 @@ const consolePlugin: ApogeePlugin = {
       resolveEffectiveMotionTier(initialCfg.theme.motion, window)
     );
     const [mediaPathDraft, setMediaPathDraft] = createSignal<string>(lastSyncedMediaPath);
+    const [workshopIdDraft, setWorkshopIdDraft] = createSignal<string>(lastSyncedWorkshopId);
     const [monoFamilyDraft, setMonoFamilyDraft] = createSignal<string>(lastSyncedMonoFamily);
+    const [followBgTooltipOpen, setFollowBgTooltipOpen] = createSignal(false);
+    const [followBgGuideOpen, setFollowBgGuideOpen] = createSignal(false);
+    const [stageSourceHighlight, setStageSourceHighlight] = createSignal(false);
     const [activity, setActivity] = createSignal(ctx.perf.state);
     const [wpStatus, setWpStatus] = createSignal(ctx.getWallpaperStatus());
     const [telemetry, setTelemetry] = createSignal(ctx.getTelemetry());
@@ -447,6 +414,25 @@ const consolePlugin: ApogeePlugin = {
       uniqueFilters: 0,
       pointLight: 'off',
     });
+
+    let followBgTooltipTimer: ReturnType<typeof setTimeout> | null = null;
+    let followBgGuideTimer: ReturnType<typeof setTimeout> | null = null;
+    let stageHighlightTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearFollowBgTimers = () => {
+      if (followBgTooltipTimer !== null) {
+        clearTimeout(followBgTooltipTimer);
+        followBgTooltipTimer = null;
+      }
+      if (followBgGuideTimer !== null) {
+        clearTimeout(followBgGuideTimer);
+        followBgGuideTimer = null;
+      }
+      if (stageHighlightTimer !== null) {
+        clearTimeout(stageHighlightTimer);
+        stageHighlightTimer = null;
+      }
+    };
 
     const initialMsg = getConsoleMessages(hostLocale().uiLocale);
     const triggerStyleEl = ensureTriggerStyle();
@@ -571,7 +557,9 @@ const consolePlugin: ApogeePlugin = {
         railEngine = getSharedSoftGlassEngine(document);
         ownsEngineRef = true;
       }
-      railEngine.updatePointLight(buildConsolePointLightPatch(cfg(), latestAdaptive));
+      railEngine.updatePointLight(
+        buildUnifiedPointLightPatch(cfg(), ctx.host.detectHostColorScheme(), latestAdaptive)
+      );
 
       if (!railHandle) {
         railEl.setAttribute('data-apogee-soft-glass', '1');
@@ -742,44 +730,21 @@ const consolePlugin: ApogeePlugin = {
     const syncPaletteAttr = (nextCfg: ApogeeConfig) => {
       if (!hostEl) return;
       const scheme = ctx.host.detectHostColorScheme();
-      const chosen = nextCfg.theme.palette;
+      lastObservedHostScheme = scheme;
+      setHostScheme(scheme);
       const effectiveTier = resolveEffectiveMotionTier(nextCfg.theme.motion, window);
       setMotionTier(effectiveTier);
       applyMotionTier(hostEl, effectiveTier);
 
       hostEl.style.setProperty('--ap-font-mono', buildConsoleMonoStack(nextCfg.typography.monoFamily));
-      if (nextCfg.wallpaper.enabled) {
+      if (isStageActive(nextCfg.wallpaper.source)) {
         hostEl.setAttribute('data-stage-active', '1');
       } else {
         hostEl.removeAttribute('data-stage-active');
       }
 
-      if (chosen === 'auto') {
-        if (latestAdaptive) {
-          hostEl.setAttribute('data-palette', 'auto');
-          applyAdaptiveHostTokens(
-            hostEl,
-            scheme === 'light' ? latestAdaptive.light : latestAdaptive.dark,
-            scheme
-          );
-          return;
-        }
-        clearAdaptiveHostTokens(hostEl);
-        hostEl.setAttribute('data-palette', scheme === 'light' ? 'porcelain-cool' : 'zenith-dark');
-        return;
-      }
-
-      clearAdaptiveHostTokens(hostEl);
-      let effective: Exclude<PaletteId, 'auto'> = chosen;
-      if (nextCfg.theme.followHostScheme) {
-        const isLight = chosen === 'alabaster-light' || chosen === 'porcelain-cool';
-        if (scheme === 'light' && !isLight) {
-          effective = chosen === 'graphite-warm' ? 'alabaster-light' : 'porcelain-cool';
-        } else if (scheme === 'dark' && isLight) {
-          effective = chosen === 'alabaster-light' ? 'graphite-warm' : 'zenith-dark';
-        }
-      }
-      hostEl.setAttribute('data-palette', effective);
+      const resolved = resolveColorTheme(nextCfg, scheme, latestAdaptive);
+      applyResolvedHostTokens(hostEl, resolved);
     };
 
     const syncDraftsFromConfig = (nextCfg: ApogeeConfig) => {
@@ -789,6 +754,21 @@ const consolePlugin: ApogeePlugin = {
           setMediaPathDraft(nextMediaPath);
         }
         lastSyncedMediaPath = nextMediaPath;
+      }
+
+      const nextWorkshopId = extractWorkshopId(nextCfg.wallpaper.source);
+      if (nextWorkshopId !== lastSyncedWorkshopId) {
+        if (!workshopInputFocused) {
+          setWorkshopIdDraft(nextWorkshopId);
+        }
+        lastSyncedWorkshopId = nextWorkshopId;
+      }
+
+      if (
+        nextCfg.wallpaper.source.kind === 'wallpaper-engine-baked' ||
+        nextCfg.wallpaper.source.kind === 'wallpaper-engine-live'
+      ) {
+        preferredWeMode = nextCfg.wallpaper.source.kind;
       }
 
       const nextMonoFamily = nextCfg.typography.monoFamily;
@@ -804,6 +784,7 @@ const consolePlugin: ApogeePlugin = {
       const nextCfg = ctx.getConfig();
       const nextLocale = readHostLocaleState(ctx, nextCfg);
       latestAdaptive = ctx.getAdaptivePalette();
+      setAdaptiveSig(latestAdaptive);
       setCfg(nextCfg);
       setHostLocale(nextLocale);
       syncTriggerLocalization(nextLocale);
@@ -857,29 +838,55 @@ const consolePlugin: ApogeePlugin = {
       () => {
         const c = cfg;
         const msg = createMemo(() => getConsoleMessages(hostLocale().uiLocale));
-        const paletteOptions = createMemo((): readonly { value: PaletteId; label: string }[] => {
-          const m = msg().palettes;
-          return [
-            { value: 'zenith-dark', label: m.zenithDark },
-            { value: 'graphite-warm', label: m.graphiteWarm },
-            { value: 'alabaster-light', label: m.alabasterLight },
-            { value: 'porcelain-cool', label: m.porcelainCool },
-            { value: 'auto', label: m.auto },
-          ];
-        });
-        const lightPaletteOptions = createMemo(
-          (): readonly { value: LightGradientPreset; label: string }[] => {
-            const m = msg().lightPalettes;
-            return [
-              { value: 'prism-sectoral', label: m.prismSectoral },
-              { value: 'aurora-sectoral', label: m.auroraSectoral },
-              { value: 'warm-gold-solid', label: m.warmGoldSolid },
-              { value: 'ice-cyan-solid', label: m.iceCyanSolid },
-              { value: 'pure-white-soft-light', label: m.pureWhiteSoftLight },
-              { value: 'auto-stage', label: m.autoStage },
-            ];
-          }
+        const resolvedTheme = createMemo(() =>
+          resolveColorTheme(c(), hostScheme(), adaptiveSig())
         );
+        const canFollowBg = createMemo(() => canFollowBackground(c().wallpaper.source));
+        const activeColorSelection = createMemo((): ColorThemePreset | 'follow-background' => {
+          const cs = c().theme.colorScheme;
+          if (cs.mode === 'follow-background' && canFollowBg()) {
+            return 'follow-background';
+          }
+          return cs.preset;
+        });
+
+        const colorPresetOptions = createMemo(() => {
+          const labels = msg().colorThemes;
+          const scheme = hostScheme();
+          return COLOR_THEME_PRESET_ORDER.map((id) => {
+            const tokens = COLOR_THEME_PRESETS[id][scheme];
+            return {
+              id,
+              label: labels[id],
+              accent: tokens.accent,
+              gradient: buildLinearGradientCss(tokens.uiGradientStops),
+            };
+          });
+        });
+
+        const followBgPreview = createMemo(() => {
+          const scheme = hostScheme();
+          const adaptive = adaptiveSig();
+          if (adaptive) {
+            const tok = scheme === 'light' ? adaptive.light : adaptive.dark;
+            const stops =
+              tok.uiGradientStops && tok.uiGradientStops.length >= 2
+                ? tok.uiGradientStops
+                : adaptive.lightStops && adaptive.lightStops.length >= 2
+                  ? adaptive.lightStops
+                  : [tok.accent, tok.gradientEnd];
+            return {
+              accent: tok.accent,
+              gradient: buildLinearGradientCss(stops),
+            };
+          }
+          const fallback = COLOR_THEME_PRESETS[c().theme.colorScheme.preset][scheme];
+          return {
+            accent: fallback.accent,
+            gradient: buildLinearGradientCss(fallback.uiGradientStops),
+          };
+        });
+
         const motionTierOptions = createMemo(
           (): readonly { value: MotionTier; label: string }[] => {
             const m = msg().motionTiers;
@@ -898,19 +905,16 @@ const consolePlugin: ApogeePlugin = {
               { value: 'aurora-ripple', label: m.auroraRipple },
               { value: 'static-image', label: m.staticImage },
               { value: 'video-loop', label: m.videoLoop },
+              { value: 'wallpaper-engine', label: m.wallpaperEngine, fullWidth: true },
             ];
           }
         );
-        const auroraPaletteOptions = createMemo(
-          (): readonly { value: AuroraPalettePreset; label: string }[] => {
-            const m = msg().auroraPalettes;
+        const weModeOptions = createMemo(
+          (): readonly { value: WallpaperEngineCaptureMode; label: string }[] => {
+            const w = msg().wallpaperEngine;
             return [
-              { value: 'follow-theme', label: m.followTheme },
-              { value: 'cobalt', label: m.cobalt },
-              { value: 'aurora', label: m.aurora },
-              { value: 'nebula', label: m.nebula },
-              { value: 'amber', label: m.amber },
-              { value: 'monochrome', label: m.monochrome },
+              { value: 'wallpaper-engine-baked', label: w.baked },
+              { value: 'wallpaper-engine-live', label: w.live },
             ];
           }
         );
@@ -924,6 +928,11 @@ const consolePlugin: ApogeePlugin = {
             ];
           }
         );
+        const isMacHost = createMemo(() => {
+          const capPlatform = ctx.getCapabilities()?.platform;
+          if (capPlatform) return capPlatform === 'macos';
+          return /mac/i.test(navigator.platform || navigator.userAgent || '');
+        });
         const tabItems = createMemo((): readonly (readonly [TabId, string])[] => {
           const t = msg().tabs;
           return [
@@ -957,8 +966,16 @@ const consolePlugin: ApogeePlugin = {
         };
 
         let mediaInputEl: HTMLInputElement | null = null;
+        let workshopInputEl: HTMLInputElement | null = null;
         let monoInputEl: HTMLInputElement | null = null;
         let localeSelectEl: HTMLSelectElement | null = null;
+
+        createEffect(() => {
+          if (canFollowBg()) {
+            setFollowBgTooltipOpen(false);
+            setFollowBgGuideOpen(false);
+          }
+        });
 
         createEffect(() => {
           const targetVal = selectedLocaleValue();
@@ -972,19 +989,66 @@ const consolePlugin: ApogeePlugin = {
         };
         const applyMediaPath = (rawOverride?: string) => {
           const src = c().wallpaper.source;
-          if (src.kind !== 'static-image' && src.kind !== 'video-loop') return;
+          if (
+            src.kind !== 'static-image' &&
+            src.kind !== 'video-loop' &&
+            src.kind !== 'wallpaper-engine-baked'
+          ) {
+            return;
+          }
           const raw = rawOverride ?? mediaInputEl?.value ?? mediaPathDraft();
           const normalized = normalizeMediaPathInput(raw);
           setMediaPathDraft(normalized);
           if (mediaInputEl && mediaInputEl.value !== normalized) {
             mediaInputEl.value = normalized;
           }
+          if (src.kind === 'wallpaper-engine-baked') {
+            ctx.patchConfig({
+              wallpaper: {
+                ...c().wallpaper,
+                source: {
+                  kind: 'wallpaper-engine-baked',
+                  workshop_id: src.workshop_id,
+                  baked_video_path: normalized,
+                },
+              },
+            });
+            return;
+          }
           const kind = inferMediaSourceKind(normalized, src.kind);
           ctx.patchConfig({
             wallpaper: {
               ...c().wallpaper,
-              enabled: true,
               source: { kind, path: normalized },
+            },
+          });
+        };
+        const applyWorkshopId = (rawOverride?: string) => {
+          const src = c().wallpaper.source;
+          if (src.kind !== 'wallpaper-engine-baked' && src.kind !== 'wallpaper-engine-live') {
+            return;
+          }
+          const nextId = (rawOverride ?? workshopInputEl?.value ?? workshopIdDraft()).trim();
+          setWorkshopIdDraft(nextId);
+          if (workshopInputEl && workshopInputEl.value !== nextId) {
+            workshopInputEl.value = nextId;
+          }
+          const nextSource: WallpaperSource =
+            src.kind === 'wallpaper-engine-baked'
+              ? {
+                  kind: 'wallpaper-engine-baked',
+                  workshop_id: nextId,
+                  baked_video_path: src.baked_video_path,
+                }
+              : {
+                  kind: 'wallpaper-engine-live',
+                  workshop_id: nextId,
+                  scene_title: src.scene_title,
+                };
+          ctx.patchConfig({
+            wallpaper: {
+              ...c().wallpaper,
+              source: nextSource,
             },
           });
         };
@@ -1246,6 +1310,8 @@ const consolePlugin: ApogeePlugin = {
                         aria-selected={tab() === id ? 'true' : 'false'}
                         onClick={() => {
                           if (tab() === id) return;
+                          setFollowBgTooltipOpen(false);
+                          setFollowBgGuideOpen(false);
                           setTab(id);
                           playTabBodyTransition(id);
                           if (id === 'system') syncGeometry();
@@ -1270,25 +1336,185 @@ const consolePlugin: ApogeePlugin = {
                   >
                   <Switch>
                     <Match when={tab() === 'appearance'}>
-                      <HairlineSection title={msg().sections.palette}>
-                        <div class="ap-seg-wrap">
-                          <Segmented
-                            options={paletteOptions()}
-                            value={c().theme.palette}
-                            motionTier={motionTier()}
-                            onChange={(palette) =>
-                              ctx.patchConfig({ theme: { ...c().theme, palette } })
-                            }
-                          />
+                      <HairlineSection title={msg().sections.colorScheme}>
+                        <div
+                          class="ap-color-grid"
+                          role="group"
+                          aria-label={msg().colorThemes.schemeAria}
+                        >
+                          <For each={colorPresetOptions()}>
+                            {(opt) => (
+                              <button
+                                type="button"
+                                class="ap-color-chip"
+                                data-apogee-color-option={opt.id}
+                                aria-pressed={activeColorSelection() === opt.id ? 'true' : 'false'}
+                                onClick={() => {
+                                  setFollowBgTooltipOpen(false);
+                                  setFollowBgGuideOpen(false);
+                                  ctx.patchConfig({
+                                    theme: {
+                                      ...c().theme,
+                                      colorScheme: { mode: 'preset', preset: opt.id },
+                                    },
+                                  });
+                                }}
+                              >
+                                <span class="ap-color-chip-head">
+                                  <span
+                                    class="ap-color-dot"
+                                    style={{ background: opt.accent }}
+                                    aria-hidden="true"
+                                  />
+                                  <span class="ap-color-label">{opt.label}</span>
+                                </span>
+                                <span
+                                  class="ap-color-bar"
+                                  style={{ background: opt.gradient }}
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            )}
+                          </For>
+
+                          <div class="ap-tooltip-wrap">
+                            <Show when={!canFollowBg() && followBgTooltipOpen()}>
+                              <div
+                                id="ap-follow-bg-tooltip"
+                                class="ap-tooltip"
+                                role="tooltip"
+                              >
+                                {msg().colorThemes.followBgDisabledTooltip}
+                              </div>
+                            </Show>
+                            <button
+                              type="button"
+                              class="ap-color-chip"
+                              data-apogee-color-option="follow-background"
+                              aria-pressed={
+                                activeColorSelection() === 'follow-background' ? 'true' : 'false'
+                              }
+                              aria-disabled={canFollowBg() ? undefined : 'true'}
+                              aria-describedby={
+                                !canFollowBg() && followBgTooltipOpen()
+                                  ? 'ap-follow-bg-tooltip'
+                                  : undefined
+                              }
+                              onMouseEnter={() => {
+                                if (canFollowBg()) return;
+                                if (followBgTooltipTimer !== null) {
+                                  clearTimeout(followBgTooltipTimer);
+                                }
+                                followBgTooltipTimer = setTimeout(() => {
+                                  followBgTooltipTimer = null;
+                                  if (!canFollowBg()) setFollowBgTooltipOpen(true);
+                                }, 180);
+                              }}
+                              onMouseLeave={() => {
+                                if (followBgTooltipTimer !== null) {
+                                  clearTimeout(followBgTooltipTimer);
+                                  followBgTooltipTimer = null;
+                                }
+                                setFollowBgTooltipOpen(false);
+                              }}
+                              onFocus={() => {
+                                if (!canFollowBg()) setFollowBgTooltipOpen(true);
+                              }}
+                              onBlur={() => {
+                                setFollowBgTooltipOpen(false);
+                              }}
+                              onClick={() => {
+                                if (!canFollowBg()) {
+                                  setFollowBgGuideOpen(true);
+                                  if (followBgGuideTimer !== null) {
+                                    clearTimeout(followBgGuideTimer);
+                                  }
+                                  followBgGuideTimer = setTimeout(() => {
+                                    followBgGuideTimer = null;
+                                    setFollowBgGuideOpen(false);
+                                  }, 6000);
+                                  return;
+                                }
+                                setFollowBgTooltipOpen(false);
+                                setFollowBgGuideOpen(false);
+                                ctx.patchConfig({
+                                  theme: {
+                                    ...c().theme,
+                                    colorScheme: {
+                                      mode: 'follow-background',
+                                      preset: c().theme.colorScheme.preset,
+                                    },
+                                  },
+                                });
+                              }}
+                            >
+                              <span class="ap-color-chip-head">
+                                <span
+                                  class="ap-color-dot"
+                                  style={{ background: followBgPreview().accent }}
+                                  aria-hidden="true"
+                                />
+                                <span class="ap-color-label">
+                                  {msg().colorThemes.followBackground}
+                                </span>
+                                <Show when={!canFollowBg()}>
+                                  <span class="ap-color-lock" aria-hidden="true">
+                                    ⊘
+                                  </span>
+                                </Show>
+                              </span>
+                              <span
+                                class="ap-color-bar"
+                                style={{ background: followBgPreview().gradient }}
+                                aria-hidden="true"
+                              />
+                            </button>
+                          </div>
                         </div>
-                        <ToggleRow
-                          title={msg().optics.followHostScheme}
-                          description={msg().optics.followHostSchemeDesc}
-                          checked={c().theme.followHostScheme}
-                          onChange={(followHostScheme) =>
-                            ctx.patchConfig({ theme: { ...c().theme, followHostScheme } })
+
+                        <Show when={!canFollowBg() && followBgGuideOpen()}>
+                          <div class="ap-inline-guide" role="status">
+                            <span>{msg().colorThemes.followBgGuideDesc}</span>
+                            <button
+                              type="button"
+                              class="ap-inline-guide-btn"
+                              onClick={() => {
+                                clearFollowBgTimers();
+                                setFollowBgTooltipOpen(false);
+                                setFollowBgGuideOpen(false);
+                                setTab('background');
+                                playTabBodyTransition('background');
+                                setStageSourceHighlight(true);
+                                stageHighlightTimer = setTimeout(() => {
+                                  stageHighlightTimer = null;
+                                  setStageSourceHighlight(false);
+                                }, 1400);
+                              }}
+                            >
+                              {msg().colorThemes.followBgGuideAction}
+                            </button>
+                          </div>
+                        </Show>
+
+                        <Show when={resolvedTheme().awaitingAdaptive}>
+                          <div class="ap-hint-note" role="status">
+                            {msg().colorThemes.followBgAwaitingHint.replace(
+                              '{preset}',
+                              msg().colorThemes[resolvedTheme().preset]
+                            )}
+                          </div>
+                        </Show>
+
+                        <Show
+                          when={
+                            resolvedTheme().source === 'follow-background' &&
+                            resolvedTheme().isMonochromeAdaptive
                           }
-                        />
+                        >
+                          <div class="ap-hint-note" role="status">
+                            {msg().colorThemes.followBgMonoHint}
+                          </div>
+                        </Show>
                       </HairlineSection>
 
                       <HairlineSection title={msg().sections.softGlass}>
@@ -1305,32 +1531,16 @@ const consolePlugin: ApogeePlugin = {
                             })
                           }
                         />
-
-                        <div class="ap-subhead">{msg().optics.lightGradientPalette}</div>
-                        <div
-                          class="ap-light-grid"
-                          role="group"
-                          aria-label={msg().optics.lightGradientPalette}
-                        >
-                          <For each={lightPaletteOptions()}>
-                            {(opt) => (
-                              <button
-                                type="button"
-                                class="ap-light-chip"
-                                aria-pressed={
-                                  c().softGlass.lightPalette === opt.value ? 'true' : 'false'
-                                }
-                                onClick={() =>
-                                  ctx.patchConfig({
-                                    softGlass: { ...c().softGlass, lightPalette: opt.value },
-                                  })
-                                }
-                              >
-                                {opt.label}
-                              </button>
-                            )}
-                          </For>
-                        </div>
+                        <ToggleRow
+                          title={msg().optics.pureWhiteLight}
+                          description={msg().optics.pureWhiteLightDesc}
+                          checked={c().softGlass.pureWhiteLight}
+                          onChange={(pureWhiteLight) =>
+                            ctx.patchConfig({
+                              softGlass: { ...c().softGlass, pureWhiteLight },
+                            })
+                          }
+                        />
                       </HairlineSection>
 
                       <HairlineSection title={msg().sections.typography}>
@@ -1454,17 +1664,10 @@ const consolePlugin: ApogeePlugin = {
 
                     <Match when={tab() === 'background'}>
                       <HairlineSection title={msg().sections.fullBleedStage}>
-                        <ToggleRow
-                          title={msg().stage.enableStage}
-                          description={msg().stage.enableStageDesc}
-                          checked={c().wallpaper.enabled}
-                          onChange={(enabled) =>
-                            ctx.patchConfig({ wallpaper: { ...c().wallpaper, enabled } })
-                          }
-                        />
                         <div class="ap-subhead">{msg().stage.stageSource}</div>
                         <div
                           class="ap-source-grid"
+                          data-apogee-highlight={stageSourceHighlight() ? '1' : undefined}
                           role="group"
                           aria-label={msg().stage.stageSource}
                         >
@@ -1477,19 +1680,21 @@ const consolePlugin: ApogeePlugin = {
                                     ? 'ap-source-chip ap-source-chip-full'
                                     : 'ap-source-chip'
                                 }
+                                data-apogee-stage-option={opt.value}
                                 aria-pressed={
-                                  c().wallpaper.source.kind === opt.value ? 'true' : 'false'
+                                  toSelectableStageKind(c().wallpaper.source) === opt.value
+                                    ? 'true'
+                                    : 'false'
                                 }
                                 onClick={() => {
                                   const source = buildSourceForKind(
                                     opt.value,
-                                    c().wallpaper.source
+                                    c().wallpaper.source,
+                                    preferredWeMode
                                   );
                                   ctx.patchConfig({
                                     wallpaper: {
                                       ...c().wallpaper,
-                                      enabled:
-                                        opt.value === 'none' ? c().wallpaper.enabled : true,
                                       source,
                                     },
                                   });
@@ -1500,6 +1705,179 @@ const consolePlugin: ApogeePlugin = {
                             )}
                           </For>
                         </div>
+
+                        <Show when={isWallpaperEngineSource(c().wallpaper.source)}>
+                          <div class="ap-we-panel">
+                            <div class="ap-field-row">
+                              <span class="ap-row-title">{msg().wallpaperEngine.modeLabel}</span>
+                              <div class="ap-seg-wrap">
+                                <Segmented
+                                  options={weModeOptions()}
+                                  value={
+                                    c().wallpaper.source.kind === 'wallpaper-engine-live'
+                                      ? 'wallpaper-engine-live'
+                                      : 'wallpaper-engine-baked'
+                                  }
+                                  motionTier={motionTier()}
+                                  onChange={(mode) => {
+                                    preferredWeMode = mode;
+                                    const cur = c().wallpaper.source;
+                                    const workshopId = extractWorkshopId(cur);
+                                    const nextSource: WallpaperSource =
+                                      mode === 'wallpaper-engine-live'
+                                        ? {
+                                            kind: 'wallpaper-engine-live',
+                                            workshop_id: workshopId,
+                                            scene_title:
+                                              cur.kind === 'wallpaper-engine-live'
+                                                ? cur.scene_title
+                                                : '',
+                                          }
+                                        : {
+                                            kind: 'wallpaper-engine-baked',
+                                            workshop_id: workshopId,
+                                            baked_video_path:
+                                              cur.kind === 'wallpaper-engine-baked'
+                                                ? cur.baked_video_path
+                                                : '',
+                                          };
+                                    ctx.patchConfig({
+                                      wallpaper: {
+                                        ...c().wallpaper,
+                                        source: nextSource,
+                                      },
+                                    });
+                                  }}
+                                />
+                              </div>
+                            </div>
+
+                            <Show
+                              when={isMacHost()}
+                              fallback={
+                                <>
+                                  <Show when={!ctx.getCapabilities()?.weWorkshopSupported}>
+                                    <div class="ap-we-notice" role="status">
+                                      {msg().wallpaperEngine.m2Notice}
+                                    </div>
+                                  </Show>
+                                  <div class="ap-field-row">
+                                    <span class="ap-row-desc">
+                                      {msg().wallpaperEngine.workshopIdLabel}
+                                    </span>
+                                    <div class="ap-input-group">
+                                      <input
+                                        ref={(el) => {
+                                          workshopInputEl = el;
+                                          onCleanup(() => {
+                                            workshopInputFocused = false;
+                                            if (workshopInputEl === el) workshopInputEl = null;
+                                          });
+                                        }}
+                                        type="text"
+                                        class="ap-input"
+                                        aria-label={msg().wallpaperEngine.workshopIdLabel}
+                                        placeholder={msg().wallpaperEngine.workshopIdPlaceholder}
+                                        value={workshopIdDraft()}
+                                        on:focus={() => {
+                                          workshopInputFocused = true;
+                                        }}
+                                        on:blur={() => {
+                                          workshopInputFocused = false;
+                                        }}
+                                        on:input={(e) => setWorkshopIdDraft(e.currentTarget.value)}
+                                        on:keydown={(e) => {
+                                          e.stopPropagation();
+                                          if (e.key === 'Escape') {
+                                            e.preventDefault();
+                                            e.currentTarget.blur();
+                                          } else if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            applyWorkshopId(e.currentTarget.value);
+                                          }
+                                        }}
+                                        on:keyup={stopInputEvent}
+                                        on:keypress={stopInputEvent}
+                                        on:paste={stopInputEvent}
+                                        on:copy={stopInputEvent}
+                                        on:cut={stopInputEvent}
+                                      />
+                                      <button
+                                        type="button"
+                                        class="ap-apply-btn"
+                                        onClick={() => applyWorkshopId()}
+                                      >
+                                        {msg().stage.apply}
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <Show
+                                    when={
+                                      c().wallpaper.source.kind === 'wallpaper-engine-baked'
+                                    }
+                                  >
+                                    <div class="ap-field-row">
+                                      <span class="ap-row-desc">
+                                        {msg().wallpaperEngine.bakedPathLabel}
+                                      </span>
+                                      <div class="ap-input-group">
+                                        <input
+                                          ref={(el) => {
+                                            mediaInputEl = el;
+                                            onCleanup(() => {
+                                              mediaInputFocused = false;
+                                              if (mediaInputEl === el) mediaInputEl = null;
+                                            });
+                                          }}
+                                          type="text"
+                                          class="ap-input"
+                                          aria-label={msg().wallpaperEngine.bakedPathLabel}
+                                          placeholder={msg().wallpaperEngine.bakedPathPlaceholder}
+                                          value={mediaPathDraft()}
+                                          on:focus={() => {
+                                            mediaInputFocused = true;
+                                          }}
+                                          on:blur={() => {
+                                            mediaInputFocused = false;
+                                          }}
+                                          on:input={(e) =>
+                                            setMediaPathDraft(e.currentTarget.value)
+                                          }
+                                          on:keydown={(e) => {
+                                            e.stopPropagation();
+                                            if (e.key === 'Escape') {
+                                              e.preventDefault();
+                                              e.currentTarget.blur();
+                                            } else if (e.key === 'Enter') {
+                                              e.preventDefault();
+                                              applyMediaPath(e.currentTarget.value);
+                                            }
+                                          }}
+                                          on:keyup={stopInputEvent}
+                                          on:keypress={stopInputEvent}
+                                          on:paste={stopInputEvent}
+                                          on:copy={stopInputEvent}
+                                          on:cut={stopInputEvent}
+                                        />
+                                        <button
+                                          type="button"
+                                          class="ap-apply-btn"
+                                          onClick={() => applyMediaPath()}
+                                        >
+                                          {msg().stage.apply}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </Show>
+                                </>
+                              }
+                            >
+                              <div class="ap-we-notice" role="status">
+                                {msg().wallpaperEngine.macUnsupported}
+                              </div>
+                            </Show>
+                          </div>
+                        </Show>
 
                         <Show when={c().wallpaper.source.kind !== 'none'}>
                           <RangeRow
@@ -1578,57 +1956,28 @@ const consolePlugin: ApogeePlugin = {
                           </div>
                         </Show>
 
-                        <ToggleRow
-                          title={msg().stage.pauseOnStreaming}
-                          description={msg().stage.pauseOnStreamingDesc}
-                          checked={c().wallpaper.pauseOnStreaming}
-                          onChange={(pauseOnStreaming) =>
-                            ctx.patchConfig({ wallpaper: { ...c().wallpaper, pauseOnStreaming } })
-                          }
-                        />
-                        <ToggleRow
-                          title={msg().stage.pauseOnBlur}
-                          description={msg().stage.pauseOnBlurDesc}
-                          checked={c().wallpaper.pauseOnBlur}
-                          onChange={(pauseOnBlur) =>
-                            ctx.patchConfig({ wallpaper: { ...c().wallpaper, pauseOnBlur } })
-                          }
-                        />
+                        <Show when={c().wallpaper.source.kind !== 'none'}>
+                          <ToggleRow
+                            title={msg().stage.pauseOnStreaming}
+                            description={msg().stage.pauseOnStreamingDesc}
+                            checked={c().wallpaper.pauseOnStreaming}
+                            onChange={(pauseOnStreaming) =>
+                              ctx.patchConfig({ wallpaper: { ...c().wallpaper, pauseOnStreaming } })
+                            }
+                          />
+                          <ToggleRow
+                            title={msg().stage.pauseOnBlur}
+                            description={msg().stage.pauseOnBlurDesc}
+                            checked={c().wallpaper.pauseOnBlur}
+                            onChange={(pauseOnBlur) =>
+                              ctx.patchConfig({ wallpaper: { ...c().wallpaper, pauseOnBlur } })
+                            }
+                          />
+                        </Show>
                       </HairlineSection>
 
                       <Show when={c().wallpaper.source.kind === 'aurora-ripple'}>
                         <HairlineSection title={msg().sections.auroraRipple}>
-                          <div class="ap-subhead">{msg().stage.horizonPalette}</div>
-                          <div
-                            class="ap-light-grid"
-                            role="group"
-                            aria-label={msg().stage.auroraPaletteAria}
-                          >
-                            <For each={auroraPaletteOptions()}>
-                              {(opt) => (
-                                <button
-                                  type="button"
-                                  class="ap-light-chip"
-                                  aria-pressed={
-                                    readAuroraRippleConfig(c()).palette === opt.value
-                                      ? 'true'
-                                      : 'false'
-                                  }
-                                  onClick={() => {
-                                    const ar = readAuroraRippleConfig(c());
-                                    ctx.patchConfig({
-                                      wallpaper: {
-                                        ...c().wallpaper,
-                                        auroraRipple: { ...ar, palette: opt.value },
-                                      },
-                                    });
-                                  }}
-                                >
-                                  {opt.label}
-                                </button>
-                              )}
-                            </For>
-                          </div>
                           <div class="ap-field-row">
                             <span class="ap-row-title">{msg().stage.frameRate}</span>
                             <div class="ap-seg-wrap">
@@ -2013,16 +2362,24 @@ const consolePlugin: ApogeePlugin = {
     syncEmbeddedTrigger();
     ctx.domHub.observeMutations(
       document.documentElement,
-      { attributes: true, attributeFilter: ['class', 'data-theme', 'data-apogee-palette', 'lang'] },
+      {
+        attributes: true,
+        attributeFilter: ['class', 'data-theme', 'data-apogee-color-theme', 'data-apogee-scheme', 'lang', 'style'],
+      },
       (records) => {
         let paletteDirty = false;
+        let styleDirty = false;
         let langDirty = false;
         for (const r of records) {
           if (r.type !== 'attributes') continue;
           if (r.attributeName === 'lang') langDirty = true;
+          else if (r.attributeName === 'style') styleDirty = true;
           else paletteDirty = true;
         }
-        if (paletteDirty) syncPaletteAttr(ctx.getConfig());
+        if (paletteDirty || (styleDirty && ctx.host.detectHostColorScheme() !== lastObservedHostScheme)) {
+          syncPaletteAttr(ctx.getConfig());
+          if (railMounted && railEl) syncRailGlass();
+        }
         if (langDirty) handleLocaleRemount();
       },
       signal
@@ -2031,7 +2388,10 @@ const consolePlugin: ApogeePlugin = {
       ctx.domHub.observeMutations(
         document.body,
         { attributes: true, attributeFilter: ['class'] },
-        () => syncPaletteAttr(ctx.getConfig()),
+        () => {
+          syncPaletteAttr(ctx.getConfig());
+          if (railMounted && railEl) syncRailGlass();
+        },
         signal
       );
       ctx.domHub.observeMutations(
@@ -2040,6 +2400,24 @@ const consolePlugin: ApogeePlugin = {
         () => syncEmbeddedTrigger(),
         signal
       );
+    }
+
+    try {
+      const mql = window.matchMedia?.('(prefers-color-scheme: light)');
+      if (mql && typeof mql.addEventListener === 'function') {
+        mql.addEventListener(
+          'change',
+          () => {
+            if (!signal.aborted) {
+              syncPaletteAttr(ctx.getConfig());
+              if (railMounted && railEl) syncRailGlass();
+            }
+          },
+          { signal }
+        );
+      }
+    } catch {
+      // Ignore environments without matchMedia listener support.
     }
 
     const stopReducedMotionWatch = observeReducedMotion(() => {
@@ -2069,6 +2447,7 @@ const consolePlugin: ApogeePlugin = {
     this.onAdaptivePalette = (palette) => {
       if (signal.aborted) return;
       latestAdaptive = palette;
+      setAdaptiveSig(palette);
       syncPaletteAttr(ctx.getConfig());
       if (railMounted && railEl) {
         syncRailGlass();
@@ -2082,6 +2461,7 @@ const consolePlugin: ApogeePlugin = {
         this.onConfig = undefined;
         this.onWallpaperStatus = undefined;
         this.onAdaptivePalette = undefined;
+        clearFollowBgTimers();
         if (localeRemountTimer !== null) {
           clearTimeout(localeRemountTimer);
           localeRemountTimer = null;

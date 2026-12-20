@@ -1,9 +1,9 @@
 use apogee_protocol::{
     ActivityState, AdaptivePalette, ApogeeConfig, ApogeeConfigPatch, AuroraFrameRate,
-    AuroraPalettePreset, AuroraRippleConfig, CURRENT_SCHEMA_VERSION, ClientMessage, I18nConfig,
-    LightGradientPreset, MascotConfig, MotionTier, PaletteId, PaletteTokenSet, ServerMessage,
-    SoftGlassConfig, StageSource, TelemetryConfig, ThemeConfig, TypographyConfig, WallpaperConfig,
-    WallpaperSource, WallpaperStatus, WorkbenchConfig, migrate_config_json,
+    AuroraRippleConfig, CURRENT_SCHEMA_VERSION, ClientMessage, ColorSchemeConfig, ColorThemeMode,
+    ColorThemePreset, DaemonCapabilities, I18nConfig, MascotConfig, MotionTier, PaletteTokenSet,
+    ServerMessage, SoftGlassConfig, StageSource, TelemetryConfig, ThemeConfig, TypographyConfig,
+    WallpaperConfig, WallpaperSource, WallpaperStatus, WorkbenchConfig, parse_config_json,
 };
 
 fn sample_token_set(seed: &str) -> PaletteTokenSet {
@@ -20,6 +20,14 @@ fn sample_token_set(seed: &str) -> PaletteTokenSet {
         hairline_strong: "rgba(255, 255, 255, 0.16)".to_string(),
         gradient_start: format!("#{seed}08"),
         gradient_end: format!("#{seed}09"),
+        ui_gradient_stops: vec![
+            format!("#{seed}10"),
+            format!("#{seed}11"),
+            format!("#{seed}12"),
+            format!("#{seed}13"),
+            format!("#{seed}14"),
+            format!("#{seed}15"),
+        ],
     }
 }
 
@@ -78,24 +86,30 @@ fn assert_config_invariants(cfg: &ApogeeConfig) {
 }
 
 #[test]
-fn migrate_v1_full_config_upgrades_to_v3_and_ignores_legacy_frosted_fields() {
-    let v1_json = r#"{
-        "schemaVersion": 1,
+fn parse_v4_full_config_preserves_all_active_sections() {
+    let v4_json = r#"{
+        "schemaVersion": 4,
         "theme": {
-            "palette": "alabaster-light",
-            "followHostScheme": false,
+            "colorScheme": {
+                "mode": "follow-background",
+                "preset": "aurora"
+            },
             "motion": "reduced",
-            "horizonAura": false,
             "smoothCaret": false,
-            "streamingInkFade": false,
-            "canvasScrimOpacity": 0.63
+            "streamingInkFade": false
+        },
+        "softGlass": {
+            "masterIntensity": 2.25,
+            "pureWhiteLight": true
+        },
+        "typography": {
+            "preferVfCjk": false,
+            "useLocalFonts": true,
+            "monoFamily": "Cascadia Code"
         },
         "wallpaper": {
-            "enabled": true,
             "source": { "kind": "video-loop", "path": "C:/Media/bg.mp4" },
-            "sidebarGlass": "flat",
             "opacity": 0.91,
-            "blurPx": 34,
             "maxFps": 45,
             "pauseOnBlur": false,
             "pauseOnStreaming": false
@@ -129,26 +143,20 @@ fn migrate_v1_full_config_upgrades_to_v3_and_ignores_legacy_frosted_fields() {
         }
     }"#;
 
-    let cfg = migrate_config_json(v1_json);
+    let cfg = parse_config_json(v4_json);
     assert_config_invariants(&cfg);
 
     assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
-    assert_eq!(cfg.theme.palette, PaletteId::AlabasterLight);
-    assert!(!cfg.theme.follow_host_scheme);
+    assert_eq!(cfg.theme.color_scheme.mode, ColorThemeMode::FollowBackground);
+    assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Aurora);
     assert_eq!(cfg.theme.motion, MotionTier::Reduced);
     assert!(!cfg.theme.smooth_caret);
     assert!(!cfg.theme.streaming_ink_fade);
-
-    // Removed frosted fields do not affect v3 SoftGlass defaults
-    assert_eq!(cfg.soft_glass, SoftGlassConfig::default());
-    assert!((cfg.soft_glass.master_intensity - 1.08).abs() < 1e-6);
-    assert_eq!(
-        cfg.soft_glass.light_palette,
-        LightGradientPreset::PrismSectoral
-    );
-
-    // Preserved wallpaper fields
-    assert!(cfg.wallpaper.enabled);
+    assert!((cfg.soft_glass.master_intensity - 2.25).abs() < 1e-6);
+    assert!(cfg.soft_glass.pure_white_light);
+    assert!(!cfg.typography.prefer_vf_cjk);
+    assert_eq!(cfg.typography.mono_family, "Cascadia Code");
+    assert!(cfg.wallpaper.is_stage_active());
     assert_eq!(
         cfg.wallpaper.source,
         WallpaperSource::VideoLoop {
@@ -160,7 +168,6 @@ fn migrate_v1_full_config_upgrades_to_v3_and_ignores_legacy_frosted_fields() {
     assert!(!cfg.wallpaper.pause_on_blur);
     assert!(!cfg.wallpaper.pause_on_streaming);
 
-    // Preserved mascot, i18n, telemetry, workbench
     assert_eq!(
         cfg.mascot,
         MascotConfig {
@@ -200,94 +207,36 @@ fn migrate_v1_full_config_upgrades_to_v3_and_ignores_legacy_frosted_fields() {
             project_partitions: true,
         }
     );
-    assert_eq!(cfg.typography, TypographyConfig::default());
 }
 
 #[test]
-fn migrate_v2_and_unversioned_configs_upgrade_to_v3_and_drop_material() {
-    let v2_with_material = r#"{
-        "schemaVersion": 2,
-        "theme": {
-            "palette": "auto",
-            "canvasScrimOpacity": 0.12
-        },
-        "material": {
-            "wellOpacity": 0.95,
-            "wellBlurPx": 4,
-            "shellOpacity": 0.64,
-            "shellBlurPx": 12,
-            "surfaceOpacity": 0.72,
-            "surfaceBlurPx": 12,
-            "blurStrategy": "gpu-downsampled-blur"
-        },
-        "typography": {
-            "preferVfCjk": false,
-            "useLocalFonts": true,
-            "monoFamily": "Cascadia Code"
-        },
-        "wallpaper": {
-            "enabled": true,
-            "blurPx": 48,
-            "sidebarGlass": "flat",
-            "maxFps": 24
-        }
-    }"#;
-
-    let cfg = migrate_config_json(v2_with_material);
-    assert_config_invariants(&cfg);
-    assert_eq!(cfg.schema_version, 3);
-    assert_eq!(cfg.theme.palette, PaletteId::Auto);
-    assert_eq!(cfg.soft_glass, SoftGlassConfig::default());
-    assert!(!cfg.typography.prefer_vf_cjk);
-    assert_eq!(cfg.typography.mono_family, "Cascadia Code");
-    assert!(cfg.wallpaper.enabled);
-    assert_eq!(cfg.wallpaper.max_fps, 24);
-
-    // Unversioned config also upgrades cleanly to schemaVersion 3
-    let unversioned = r#"{
-        "theme": { "palette": "graphite-warm", "canvasScrimOpacity": 0.55 },
-        "material": { "wellOpacity": 0.5 },
-        "wallpaper": { "sidebarGlass": "prebaked", "blurPx": 18, "opacity": 0.85 }
-    }"#;
-    let cfg2 = migrate_config_json(unversioned);
-    assert_config_invariants(&cfg2);
-    assert_eq!(cfg2.schema_version, 3);
-    assert_eq!(cfg2.theme.palette, PaletteId::GraphiteWarm);
-    assert_eq!(cfg2.soft_glass, SoftGlassConfig::default());
-    assert!((cfg2.wallpaper.opacity - 0.85).abs() < 1e-6);
-}
-
-#[test]
-fn migrate_v3_soft_glass_config_preserved_and_partial_defaults_applied() {
-    let partial_palette = r#"{
-        "schemaVersion": 3,
+fn parse_v4_soft_glass_config_preserved_and_partial_defaults_applied() {
+    let partial_white = r#"{
+        "schemaVersion": 4,
         "softGlass": {
-            "lightPalette": "auto-stage"
+            "pureWhiteLight": true
         }
     }"#;
-    let cfg = migrate_config_json(partial_palette);
+    let cfg = parse_config_json(partial_white);
     assert_config_invariants(&cfg);
-    assert_eq!(cfg.schema_version, 3);
+    assert_eq!(cfg.schema_version, 4);
     assert!((cfg.soft_glass.master_intensity - 1.08).abs() < 1e-6);
-    assert_eq!(cfg.soft_glass.light_palette, LightGradientPreset::AutoStage);
+    assert!(cfg.soft_glass.pure_white_light);
 
     let partial_intensity = r#"{
-        "schemaVersion": 3,
+        "schemaVersion": 4,
         "softGlass": {
             "masterIntensity": 2.25
         }
     }"#;
-    let cfg2 = migrate_config_json(partial_intensity);
+    let cfg2 = parse_config_json(partial_intensity);
     assert_config_invariants(&cfg2);
     assert!((cfg2.soft_glass.master_intensity - 2.25).abs() < 1e-6);
-    assert_eq!(
-        cfg2.soft_glass.light_palette,
-        LightGradientPreset::PrismSectoral
-    );
+    assert!(!cfg2.soft_glass.pure_white_light);
 }
 
 #[test]
-fn migrate_corrupt_empty_and_non_object_json_falls_back_to_default() {
+fn parse_corrupt_empty_and_non_object_json_falls_back_to_default() {
     let malformed_inputs = [
         "",
         "   \r\n\t  ",
@@ -300,7 +249,7 @@ fn migrate_corrupt_empty_and_non_object_json_falls_back_to_default() {
         "[]",
         "[1, 2, 3]",
         "{",
-        "{\"schemaVersion\": 1",
+        "{\"schemaVersion\": 4",
         "{invalid json}",
         "NaN",
         "Infinity",
@@ -308,7 +257,7 @@ fn migrate_corrupt_empty_and_non_object_json_falls_back_to_default() {
 
     let expected = ApogeeConfig::default();
     for raw in malformed_inputs {
-        let cfg = migrate_config_json(raw);
+        let cfg = parse_config_json(raw);
         assert_config_invariants(&cfg);
         assert_eq!(
             cfg, expected,
@@ -318,14 +267,14 @@ fn migrate_corrupt_empty_and_non_object_json_falls_back_to_default() {
 }
 
 #[test]
-fn migrate_partial_json_and_corrupt_sibling_sections_preserve_valid_sections() {
+fn parse_partial_json_and_corrupt_sibling_sections_preserve_valid_sections() {
     let partial_corrupt = r#"{
-        "schemaVersion": 2,
+        "schemaVersion": 4,
         "theme": {
-            "palette": "nonexistent-palette-v99"
+            "colorScheme": { "mode": "nonexistent-mode", "preset": "nonexistent-v99" }
         },
         "softGlass": {
-            "lightPalette": "invalid-preset"
+            "pureWhiteLight": "not-a-bool"
         },
         "wallpaper": "totally-wrong-type",
         "typography": {
@@ -343,7 +292,7 @@ fn migrate_partial_json_and_corrupt_sibling_sections_preserve_valid_sections() {
         }
     }"#;
 
-    let cfg = migrate_config_json(partial_corrupt);
+    let cfg = parse_config_json(partial_corrupt);
     assert_config_invariants(&cfg);
     assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(cfg.theme, ThemeConfig::default());
@@ -362,36 +311,33 @@ fn migrate_partial_json_and_corrupt_sibling_sections_preserve_valid_sections() {
 }
 
 #[test]
-fn migrate_adversarial_numbers_and_blank_mono_family_are_clamped_and_sanitized() {
+fn parse_adversarial_numbers_and_blank_mono_family_are_clamped_and_sanitized() {
     let adversarial = r#"{
-        "schemaVersion": 3,
+        "schemaVersion": 4,
         "softGlass": {
             "masterIntensity": 999.0,
-            "lightPalette": "aurora-sectoral"
+            "pureWhiteLight": true
         },
         "typography": {
             "monoFamily": "   \t\n  "
         },
         "wallpaper": {
-            "enabled": true,
+            "source": { "kind": "aurora-ripple" },
             "opacity": 1e308,
             "maxFps": 0
         }
     }"#;
 
-    let cfg = migrate_config_json(adversarial);
+    let cfg = parse_config_json(adversarial);
     assert_config_invariants(&cfg);
     assert_eq!(cfg.soft_glass.master_intensity, 3.0);
-    assert_eq!(
-        cfg.soft_glass.light_palette,
-        LightGradientPreset::AuroraSectoral
-    );
+    assert!(cfg.soft_glass.pure_white_light);
     assert_eq!(cfg.typography.mono_family, "Maple Mono");
     assert_eq!(cfg.wallpaper.opacity, 1.0);
     assert_eq!(cfg.wallpaper.max_fps, 1);
 
     let extremes = r#"{
-        "schemaVersion": 3,
+        "schemaVersion": 4,
         "softGlass": {
             "masterIntensity": -1e308
         },
@@ -400,7 +346,7 @@ fn migrate_adversarial_numbers_and_blank_mono_family_are_clamped_and_sanitized()
             "maxFps": 999
         }
     }"#;
-    let cfg2 = migrate_config_json(extremes);
+    let cfg2 = parse_config_json(extremes);
     assert_config_invariants(&cfg2);
     assert_eq!(cfg2.soft_glass.master_intensity, 0.0);
     assert_eq!(cfg2.wallpaper.opacity, 0.0);
@@ -408,19 +354,19 @@ fn migrate_adversarial_numbers_and_blank_mono_family_are_clamped_and_sanitized()
 }
 
 #[test]
-fn migrate_ignores_unknown_extra_fields_at_root_and_nested_sections() {
+fn parse_ignores_unknown_extra_fields_at_root_and_nested_sections() {
     let raw = r#"{
-        "schemaVersion": 3,
+        "schemaVersion": 4,
         "unknownRootField": { "nested": [1, 2, 3] },
         "thirdPartyAiKey": "should-be-ignored",
         "material": { "wellOpacity": 0.75 },
         "theme": {
-            "palette": "porcelain-cool",
+            "colorScheme": { "mode": "preset", "preset": "cobalt" },
             "futureThemeFlag": true
         },
         "softGlass": {
             "masterIntensity": 1.75,
-            "lightPalette": "warm-gold-solid",
+            "pureWhiteLight": true,
             "futureOpticsKnob": 42
         },
         "typography": {
@@ -428,8 +374,7 @@ fn migrate_ignores_unknown_extra_fields_at_root_and_nested_sections() {
             "futureFontFallback": "Comic Sans"
         },
         "wallpaper": {
-            "enabled": true,
-            "source": { "kind": "onboarding-ambient-glow" },
+            "source": { "kind": "aurora-ripple" },
             "futureWallpaperOpt": "abc"
         },
         "mascot": { "enabled": true, "extraMascot": 1 },
@@ -438,14 +383,11 @@ fn migrate_ignores_unknown_extra_fields_at_root_and_nested_sections() {
         "workbench": { "chatMode": true, "extraWorkbench": {} }
     }"#;
 
-    let cfg = migrate_config_json(raw);
+    let cfg = parse_config_json(raw);
     assert_config_invariants(&cfg);
-    assert_eq!(cfg.theme.palette, PaletteId::PorcelainCool);
+    assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Cobalt);
     assert!((cfg.soft_glass.master_intensity - 1.75).abs() < 1e-6);
-    assert_eq!(
-        cfg.soft_glass.light_palette,
-        LightGradientPreset::WarmGoldSolid
-    );
+    assert!(cfg.soft_glass.pure_white_light);
     assert_eq!(cfg.typography.mono_family, "Cascadia Code");
     assert_eq!(cfg.wallpaper.source, WallpaperSource::AuroraRipple);
     assert!(cfg.mascot.enabled);
@@ -461,7 +403,7 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
     cfg.apply_patch(ApogeeConfigPatch {
         soft_glass: Some(SoftGlassConfig {
             master_intensity: f32::NAN,
-            light_palette: LightGradientPreset::PureWhiteSoftLight,
+            pure_white_light: true,
         }),
         typography: Some(TypographyConfig {
             prefer_vf_cjk: false,
@@ -469,7 +411,7 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
             mono_family: "   ".to_string(),
         }),
         wallpaper: Some(WallpaperConfig {
-            enabled: true,
+            source: WallpaperSource::AuroraRipple,
             opacity: f32::NEG_INFINITY,
             max_fps: 0,
             ..WallpaperConfig::default()
@@ -479,10 +421,7 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
 
     assert_config_invariants(&cfg);
     assert!((cfg.soft_glass.master_intensity - 1.08).abs() < 1e-6);
-    assert_eq!(
-        cfg.soft_glass.light_palette,
-        LightGradientPreset::PureWhiteSoftLight
-    );
+    assert!(cfg.soft_glass.pure_white_light);
     assert_eq!(cfg.typography.mono_family, "Maple Mono");
     assert_eq!(cfg.wallpaper.opacity, 0.0);
     assert_eq!(cfg.wallpaper.max_fps, 1);
@@ -490,7 +429,7 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
     cfg.apply_patch(ApogeeConfigPatch {
         soft_glass: Some(SoftGlassConfig {
             master_intensity: f32::INFINITY,
-            light_palette: LightGradientPreset::IceCyanSolid,
+            pure_white_light: false,
         }),
         typography: Some(TypographyConfig {
             prefer_vf_cjk: true,
@@ -507,10 +446,7 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
 
     assert_config_invariants(&cfg);
     assert_eq!(cfg.soft_glass.master_intensity, 3.0);
-    assert_eq!(
-        cfg.soft_glass.light_palette,
-        LightGradientPreset::IceCyanSolid
-    );
+    assert!(!cfg.soft_glass.pure_white_light);
     assert_eq!(cfg.typography.mono_family, "Maple Mono NF CN");
     assert_eq!(cfg.wallpaper.opacity, WallpaperConfig::default().opacity);
     assert_eq!(cfg.wallpaper.max_fps, 60);
@@ -518,7 +454,7 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
     cfg.apply_patch(ApogeeConfigPatch {
         soft_glass: Some(SoftGlassConfig {
             master_intensity: f32::NEG_INFINITY,
-            light_palette: LightGradientPreset::PrismSectoral,
+            pure_white_light: false,
         }),
         ..Default::default()
     });
@@ -529,52 +465,49 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
 #[test]
 fn apply_patch_empty_preserves_untouched_sections() {
     let mut cfg = ApogeeConfig::default();
-    cfg.theme.palette = PaletteId::GraphiteWarm;
+    cfg.theme.color_scheme = ColorSchemeConfig {
+        mode: ColorThemeMode::FollowBackground,
+        preset: ColorThemePreset::Amber,
+    };
     cfg.soft_glass.master_intensity = 1.65;
-    cfg.soft_glass.light_palette = LightGradientPreset::AutoStage;
+    cfg.soft_glass.pure_white_light = true;
     cfg.typography.mono_family = "Cascadia Code".to_string();
     cfg.wallpaper.max_fps = 24;
 
     cfg.apply_patch(ApogeeConfigPatch::default());
-    assert_eq!(cfg.theme.palette, PaletteId::GraphiteWarm);
+    assert_eq!(cfg.theme.color_scheme.mode, ColorThemeMode::FollowBackground);
+    assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Amber);
     assert!((cfg.soft_glass.master_intensity - 1.65).abs() < 1e-6);
-    assert_eq!(cfg.soft_glass.light_palette, LightGradientPreset::AutoStage);
+    assert!(cfg.soft_glass.pure_white_light);
     assert_eq!(cfg.typography.mono_family, "Cascadia Code");
     assert_eq!(cfg.wallpaper.max_fps, 24);
 }
 
 #[test]
-fn serde_roundtrips_for_v3_enums_unions_and_adaptive_palette_message() {
-    // LightGradientPreset
+fn serde_roundtrips_for_v4_enums_unions_and_adaptive_palette_messages() {
     for (variant, expected_json) in [
-        (LightGradientPreset::PrismSectoral, "\"prism-sectoral\""),
-        (LightGradientPreset::AuroraSectoral, "\"aurora-sectoral\""),
-        (LightGradientPreset::WarmGoldSolid, "\"warm-gold-solid\""),
-        (LightGradientPreset::IceCyanSolid, "\"ice-cyan-solid\""),
-        (
-            LightGradientPreset::PureWhiteSoftLight,
-            "\"pure-white-soft-light\"",
-        ),
-        (LightGradientPreset::AutoStage, "\"auto-stage\""),
+        (ColorThemePreset::Prism, "\"prism\""),
+        (ColorThemePreset::Aurora, "\"aurora\""),
+        (ColorThemePreset::Cobalt, "\"cobalt\""),
+        (ColorThemePreset::Nebula, "\"nebula\""),
+        (ColorThemePreset::Amber, "\"amber\""),
+        (ColorThemePreset::Mono, "\"mono\""),
     ] {
-        let json = serde_json::to_string(&variant).expect("serialize LightGradientPreset");
+        let json = serde_json::to_string(&variant).expect("serialize ColorThemePreset");
         assert_eq!(json, expected_json);
-        let decoded: LightGradientPreset =
-            serde_json::from_str(&json).expect("deserialize LightGradientPreset");
+        let decoded: ColorThemePreset =
+            serde_json::from_str(&json).expect("deserialize ColorThemePreset");
         assert_eq!(decoded, variant);
     }
 
-    // PaletteId::Auto + built-ins
     for (variant, expected_json) in [
-        (PaletteId::ZenithDark, "\"zenith-dark\""),
-        (PaletteId::GraphiteWarm, "\"graphite-warm\""),
-        (PaletteId::AlabasterLight, "\"alabaster-light\""),
-        (PaletteId::PorcelainCool, "\"porcelain-cool\""),
-        (PaletteId::Auto, "\"auto\""),
+        (ColorThemeMode::Preset, "\"preset\""),
+        (ColorThemeMode::FollowBackground, "\"follow-background\""),
     ] {
-        let json = serde_json::to_string(&variant).expect("serialize PaletteId");
+        let json = serde_json::to_string(&variant).expect("serialize ColorThemeMode");
         assert_eq!(json, expected_json);
-        let decoded: PaletteId = serde_json::from_str(&json).expect("deserialize PaletteId");
+        let decoded: ColorThemeMode =
+            serde_json::from_str(&json).expect("deserialize ColorThemeMode");
         assert_eq!(decoded, variant);
     }
 
@@ -622,7 +555,7 @@ fn serde_roundtrips_for_v3_enums_unions_and_adaptive_palette_message() {
         assert_eq!(decoded, src);
     }
 
-    // AdaptivePalette with lightStops + ServerMessage::AdaptivePaletteUpdated
+    // AdaptivePalette with uiGradientStops + lightStops + isMonochrome
     let palette = AdaptivePalette {
         dark: sample_token_set("1a2b"),
         light: sample_token_set("e4f5"),
@@ -634,9 +567,11 @@ fn serde_roundtrips_for_v3_enums_unions_and_adaptive_palette_message() {
             "#6e9bff".to_string(),
             "#d97bff".to_string(),
         ],
+        is_monochrome: false,
     };
     let pal_json = serde_json::to_value(&palette).expect("serialize AdaptivePalette");
     assert!(pal_json.get("dark").and_then(|d| d.get("zoneA")).is_some());
+    assert!(pal_json.get("dark").and_then(|d| d.get("uiGradientStops")).is_some());
     assert!(pal_json.get("light").and_then(|l| l.get("onAccent")).is_some());
     assert_eq!(
         pal_json
@@ -648,6 +583,17 @@ fn serde_roundtrips_for_v3_enums_unions_and_adaptive_palette_message() {
     let pal_decoded: AdaptivePalette =
         serde_json::from_value(pal_json).expect("deserialize AdaptivePalette");
     assert_eq!(pal_decoded, palette);
+
+    // ServerMessage::AdaptivePaletteCleared roundtrip
+    let cleared = ServerMessage::AdaptivePaletteCleared;
+    let cleared_val = serde_json::to_value(&cleared).expect("serialize AdaptivePaletteCleared");
+    assert_eq!(
+        cleared_val.get("type").and_then(|v| v.as_str()),
+        Some("adaptive_palette_cleared")
+    );
+    let cleared_decoded: ServerMessage =
+        serde_json::from_value(cleared_val).expect("deserialize AdaptivePaletteCleared");
+    assert!(matches!(cleared_decoded, ServerMessage::AdaptivePaletteCleared));
 
     // Back-compat: AdaptivePalette missing lightStops defaults to empty Vec
     let legacy_pal_json = serde_json::json!({
@@ -781,40 +727,48 @@ fn soft_glass_sanitize_and_migrate_edge_cases_recover_cleanly() {
 
     // 2. Weird schemaVersion variants & malformed softGlass field types
     let weird_cases = [
-        (r#"{"schemaVersion": 0, "theme": {"palette": "graphite-warm"}}"#, 3, PaletteId::GraphiteWarm),
-        (r#"{"schemaVersion": -5, "theme": {"palette": "alabaster-light"}}"#, 3, PaletteId::AlabasterLight),
-        (r#"{"schemaVersion": "3", "theme": {"palette": "porcelain-cool"}}"#, 3, PaletteId::PorcelainCool),
-        (r#"{"schemaVersion": 18446744073709551615, "theme": {"palette": "auto"}}"#, 3, PaletteId::Auto),
+        (r#"{"schemaVersion": 0, "theme": {"colorScheme": {"mode": "preset", "preset": "amber"}}}"#, 4, ColorThemePreset::Amber),
+        (r#"{"schemaVersion": -5, "theme": {"colorScheme": {"mode": "preset", "preset": "aurora"}}}"#, 4, ColorThemePreset::Aurora),
+        (r#"{"schemaVersion": "4", "theme": {"colorScheme": {"mode": "preset", "preset": "cobalt"}}}"#, 4, ColorThemePreset::Cobalt),
+        (r#"{"schemaVersion": 18446744073709551615, "theme": {"colorScheme": {"mode": "follow-background", "preset": "mono"}}}"#, 4, ColorThemePreset::Mono),
     ];
-    for (raw, expected_ver, expected_palette) in weird_cases {
-        let cfg = migrate_config_json(raw);
+    for (raw, expected_ver, expected_preset) in weird_cases {
+        let cfg = parse_config_json(raw);
         assert_eq!(cfg.schema_version, expected_ver);
-        assert_eq!(cfg.theme.palette, expected_palette);
+        assert_eq!(cfg.theme.color_scheme.preset, expected_preset);
         assert_config_invariants(&cfg);
     }
 
     // 3. Malformed softGlass field type preserves valid sibling sections
     let bad_soft_glass = r#"{
-        "schemaVersion": 3,
-        "softGlass": { "masterIntensity": "not-a-number", "lightPalette": 123 },
-        "theme": { "palette": "graphite-warm", "smoothCaret": false, "horizonAura": false },
-        "wallpaper": { "enabled": true, "maxFps": 240.6 }
+        "schemaVersion": 4,
+        "softGlass": { "masterIntensity": "not-a-number", "pureWhiteLight": 123 },
+        "theme": { "colorScheme": {"mode": "preset", "preset": "amber"}, "smoothCaret": false },
+        "wallpaper": { "source": {"kind": "aurora-ripple"}, "maxFps": 240.6 }
     }"#;
-    let cfg = migrate_config_json(bad_soft_glass);
+    let cfg = parse_config_json(bad_soft_glass);
     assert_config_invariants(&cfg);
     assert_eq!(cfg.soft_glass, SoftGlassConfig::default());
-    assert_eq!(cfg.theme.palette, PaletteId::GraphiteWarm);
+    assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Amber);
     assert!(!cfg.theme.smooth_caret);
-    assert!(cfg.wallpaper.enabled);
+    assert!(cfg.wallpaper.is_stage_active());
     assert_eq!(cfg.wallpaper.max_fps, 60);
 }
 
 #[test]
-fn horizon_aura_permanently_removed_from_protocol_json_and_generated_types() {
+fn removed_v3_and_horizon_aura_symbols_are_permanently_absent_from_protocol_and_generated_types() {
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let lib_rs = std::fs::read_to_string(manifest_dir.join("src/lib.rs"))
         .expect("read crates/apogee-protocol/src/lib.rs");
-    for forbidden in ["horizon_aura", "horizonAura"] {
+    for forbidden in [
+        "horizon_aura",
+        "horizonAura",
+        "PaletteId",
+        "LightGradientPreset",
+        "AuroraPalettePreset",
+        "follow_host_scheme",
+        "followHostScheme",
+    ] {
         assert!(
             !lib_rs.contains(forbidden),
             "removed identifier '{forbidden}' must be absent from apogee-protocol/src/lib.rs"
@@ -822,8 +776,10 @@ fn horizon_aura_permanently_removed_from_protocol_json_and_generated_types() {
     }
 
     let custom_theme = ThemeConfig {
-        palette: PaletteId::GraphiteWarm,
-        follow_host_scheme: false,
+        color_scheme: ColorSchemeConfig {
+            mode: ColorThemeMode::FollowBackground,
+            preset: ColorThemePreset::Amber,
+        },
         motion: MotionTier::Reduced,
         smooth_caret: false,
         streaming_ink_fade: false,
@@ -836,25 +792,13 @@ fn horizon_aura_permanently_removed_from_protocol_json_and_generated_types() {
         assert_eq!(
             keys,
             vec![
-                "followHostScheme",
+                "colorScheme",
                 "motion",
-                "palette",
                 "smoothCaret",
                 "streamingInkFade",
             ],
-            "ThemeConfig JSON keys must match exact v3 contract without horizonAura"
+            "ThemeConfig JSON keys must match exact v4 contract"
         );
-        let raw = serde_json::to_string(&theme).expect("serialize ThemeConfig string");
-        assert!(!raw.contains("horizonAura"));
-        assert!(!raw.contains("horizon_aura"));
-    }
-
-    let mut custom_cfg = ApogeeConfig::default();
-    custom_cfg.theme = custom_theme;
-    for cfg in [ApogeeConfig::default(), custom_cfg] {
-        let raw = serde_json::to_string(&cfg).expect("serialize ApogeeConfig string");
-        assert!(!raw.contains("horizonAura"));
-        assert!(!raw.contains("horizon_aura"));
     }
 
     let gen_dir = manifest_dir.join("../../packages/generated-types/src");
@@ -862,13 +806,23 @@ fn horizon_aura_permanently_removed_from_protocol_json_and_generated_types() {
         gen_dir.is_dir(),
         "generated-types/src directory must exist (run export_bindings first)"
     );
+    for stale in [
+        "PaletteId.ts",
+        "LightGradientPreset.ts",
+        "AuroraPalettePreset.ts",
+    ] {
+        assert!(
+            !gen_dir.join(stale).exists(),
+            "stale generated binding '{stale}' must be purged"
+        );
+    }
     let mut ts_file_count = 0usize;
     for entry in std::fs::read_dir(&gen_dir).expect("read generated-types/src") {
         let path = entry.expect("dir entry").path();
         if path.extension().and_then(|e| e.to_str()) == Some("ts") {
             ts_file_count += 1;
             let text = std::fs::read_to_string(&path).expect("read generated .ts");
-            for forbidden in ["horizonAura", "horizon_aura"] {
+            for forbidden in ["horizonAura", "horizon_aura", "followHostScheme", "lightPalette"] {
                 assert!(
                     !text.contains(forbidden),
                     "removed identifier '{forbidden}' must be absent from {}",
@@ -881,186 +835,39 @@ fn horizon_aura_permanently_removed_from_protocol_json_and_generated_types() {
 }
 
 #[test]
-fn migrate_legacy_v1_v2_v3_with_arbitrary_horizon_aura_preserves_valid_theme_fields() {
-    let schema_versions: [Option<u32>; 4] = [None, Some(1), Some(2), Some(3)];
-    let adversarial_values = [
-        serde_json::json!(true),
-        serde_json::json!(false),
-        serde_json::json!("malformed"),
-        serde_json::json!(123),
-        serde_json::json!(null),
-        serde_json::json!({}),
-        serde_json::json!({ "nested": [1, "bad"] }),
-        serde_json::json!([true, 42]),
-    ];
+fn apply_patch_ignores_stray_removed_fields_without_corrupting_defaults() {
+    let mut cfg = ApogeeConfig::default();
+    cfg.soft_glass.master_intensity = 1.75;
+    cfg.soft_glass.pure_white_light = true;
+    cfg.typography.mono_family = "Cascadia Code".to_string();
+    cfg.wallpaper.max_fps = 24;
 
-    for version in schema_versions {
-        for raw_horizon in &adversarial_values {
-            let mut root = serde_json::json!({
-                "theme": {
-                    "palette": "graphite-warm",
-                    "followHostScheme": false,
-                    "motion": "reduced",
-                    "smoothCaret": false,
-                    "streamingInkFade": false,
-                    "horizonAura": raw_horizon,
-                    "horizon_aura": raw_horizon,
-                },
-                "softGlass": {
-                    "masterIntensity": 1.6,
-                    "lightPalette": "aurora-sectoral"
-                }
-            });
-            if let Some(v) = version {
-                root["schemaVersion"] = serde_json::json!(v);
-            }
-
-            let raw_str = serde_json::to_string(&root).expect("serialize legacy fixture");
-            let cfg = migrate_config_json(&raw_str);
-            assert_config_invariants(&cfg);
-            assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
-            assert_eq!(
-                cfg.theme,
-                ThemeConfig {
-                    palette: PaletteId::GraphiteWarm,
-                    follow_host_scheme: false,
-                    motion: MotionTier::Reduced,
-                    smooth_caret: false,
-                    streaming_ink_fade: false,
-                },
-                "migration failed to preserve sibling theme fields for schema={version:?}, horizonAura={raw_horizon}"
-            );
-            assert!((cfg.soft_glass.master_intensity - 1.6).abs() < 1e-6);
-            assert_eq!(
-                cfg.soft_glass.light_palette,
-                LightGradientPreset::AuroraSectoral
-            );
-
-            let reserialized =
-                serde_json::to_string(&cfg).expect("reserialize migrated ApogeeConfig");
-            assert!(!reserialized.contains("horizonAura"));
-            assert!(!reserialized.contains("horizon_aura"));
-
-            // Direct ThemeConfig deserialization with ONLY removed horizonAura yields clean defaults
-            let only_horizon = serde_json::json!({ "horizonAura": raw_horizon });
-            let theme_only: ThemeConfig = serde_json::from_value(only_horizon)
-                .expect("ThemeConfig should ignore removed horizonAura");
-            assert_eq!(theme_only, ThemeConfig::default());
-        }
-    }
-}
-
-#[test]
-fn apply_patch_with_removed_horizon_aura_applies_valid_fields_without_corrupting_defaults() {
-    let adversarial_values = [
-        serde_json::json!(true),
-        serde_json::json!(false),
-        serde_json::json!("malformed"),
-        serde_json::json!(123),
-        serde_json::json!(null),
-        serde_json::json!({}),
-    ];
-
-    for raw_horizon in &adversarial_values {
-        let mut cfg = ApogeeConfig::default();
-        cfg.soft_glass.master_intensity = 1.75;
-        cfg.soft_glass.light_palette = LightGradientPreset::WarmGoldSolid;
-        cfg.typography.mono_family = "Cascadia Code".to_string();
-        cfg.wallpaper.max_fps = 24;
-
-        let patch_json = serde_json::json!({
-            "theme": {
-                "palette": "alabaster-light",
-                "motion": "off",
-                "smoothCaret": false,
-                "horizonAura": raw_horizon,
-            }
-        });
-        let patch: ApogeeConfigPatch = serde_json::from_value(patch_json)
-            .expect("ApogeeConfigPatch with removed horizonAura must deserialize cleanly");
-        cfg.apply_patch(patch);
-
-        assert_config_invariants(&cfg);
-        assert_eq!(cfg.theme.palette, PaletteId::AlabasterLight);
-        assert_eq!(cfg.theme.motion, MotionTier::Off);
-        assert!(!cfg.theme.smooth_caret);
-        // Omitted theme fields retain clean ThemeConfig defaults
-        assert_eq!(
-            cfg.theme.follow_host_scheme,
-            ThemeConfig::default().follow_host_scheme
-        );
-        assert_eq!(
-            cfg.theme.streaming_ink_fade,
-            ThemeConfig::default().streaming_ink_fade
-        );
-        // Untouched sibling sections remain intact
-        assert!((cfg.soft_glass.master_intensity - 1.75).abs() < 1e-6);
-        assert_eq!(
-            cfg.soft_glass.light_palette,
-            LightGradientPreset::WarmGoldSolid
-        );
-        assert_eq!(cfg.typography.mono_family, "Cascadia Code");
-        assert_eq!(cfg.wallpaper.max_fps, 24);
-
-        let reserialized = serde_json::to_string(&cfg).expect("serialize patched ApogeeConfig");
-        assert!(!reserialized.contains("horizonAura"));
-        assert!(!reserialized.contains("horizon_aura"));
-    }
-
-    // Wire ClientMessage::PatchConfig envelope with removed horizonAura alongside valid fields
-    let wire_msg = serde_json::json!({
-        "type": "patch_config",
-        "patch": {
-            "theme": {
-                "palette": "porcelain-cool",
-                "followHostScheme": false,
-                "streamingInkFade": false,
-                "horizonAura": { "legacy": true }
-            }
+    let patch_json = serde_json::json!({
+        "theme": {
+            "colorScheme": { "mode": "preset", "preset": "nebula" },
+            "motion": "off",
+            "smoothCaret": false,
+            "horizonAura": "ignored"
         }
     });
-    let decoded: ClientMessage = serde_json::from_value(wire_msg)
-        .expect("ClientMessage::PatchConfig with removed horizonAura must deserialize cleanly");
-    let mut cfg = ApogeeConfig::default();
-    match decoded {
-        ClientMessage::PatchConfig { patch } => cfg.apply_patch(patch),
-        other => panic!("expected PatchConfig, got {other:?}"),
-    }
-    assert_config_invariants(&cfg);
-    assert_eq!(cfg.theme.palette, PaletteId::PorcelainCool);
-    assert!(!cfg.theme.follow_host_scheme);
-    assert_eq!(cfg.theme.motion, MotionTier::Precision);
-    assert!(cfg.theme.smooth_caret);
-    assert!(!cfg.theme.streaming_ink_fade);
+    let patch: ApogeeConfigPatch = serde_json::from_value(patch_json)
+        .expect("ApogeeConfigPatch with stray removed field must deserialize cleanly");
+    cfg.apply_patch(patch);
 
-    // Partial theme patch containing ONLY removed horizonAura resets theme cleanly to defaults
-    let only_removed_patch: ApogeeConfigPatch =
-        serde_json::from_str(r#"{"theme":{"horizonAura":"malformed"}}"#)
-            .expect("patch with only horizonAura must deserialize cleanly");
-    cfg.apply_patch(only_removed_patch);
     assert_config_invariants(&cfg);
-    assert_eq!(cfg.theme, ThemeConfig::default());
+    assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Nebula);
+    assert_eq!(cfg.theme.motion, MotionTier::Off);
+    assert!(!cfg.theme.smooth_caret);
+    assert!((cfg.soft_glass.master_intensity - 1.75).abs() < 1e-6);
+    assert!(cfg.soft_glass.pure_white_light);
+    assert_eq!(cfg.typography.mono_family, "Cascadia Code");
+    assert_eq!(cfg.wallpaper.max_fps, 24);
 }
 
 #[test]
-fn aurora_ripple_presets_config_defaults_and_camel_case_serde_roundtrip() {
-    for (variant, expected_json) in [
-        (AuroraPalettePreset::FollowTheme, "\"follow-theme\""),
-        (AuroraPalettePreset::Cobalt, "\"cobalt\""),
-        (AuroraPalettePreset::Aurora, "\"aurora\""),
-        (AuroraPalettePreset::Nebula, "\"nebula\""),
-        (AuroraPalettePreset::Amber, "\"amber\""),
-        (AuroraPalettePreset::Monochrome, "\"monochrome\""),
-    ] {
-        let json = serde_json::to_string(&variant).expect("serialize AuroraPalettePreset");
-        assert_eq!(json, expected_json);
-        let decoded: AuroraPalettePreset =
-            serde_json::from_str(&json).expect("deserialize AuroraPalettePreset");
-        assert_eq!(decoded, variant);
-    }
-
+fn aurora_ripple_config_defaults_and_camel_case_serde_roundtrip() {
     let def = AuroraRippleConfig::default();
-    assert_eq!(def.palette, AuroraPalettePreset::FollowTheme);
+    assert_eq!(def.frame_rate, AuroraFrameRate::Native);
     assert!((def.aurora_intensity - 1.0).abs() < 1e-6);
     assert!((def.dot_wave_intensity - 0.9).abs() < 1e-6);
     assert!((def.matrix_opacity - 0.38).abs() < 1e-6);
@@ -1084,14 +891,12 @@ fn aurora_ripple_presets_config_defaults_and_camel_case_serde_roundtrip() {
             "interactiveHover",
             "matrixOpacity",
             "motionSpeed",
-            "palette",
         ]
     );
 
     // Partial AuroraRippleConfig JSON inherits omitted defaults
-    let partial: AuroraRippleConfig = serde_json::from_str(r#"{"palette":"nebula","motionSpeed":0.25}"#)
+    let partial: AuroraRippleConfig = serde_json::from_str(r#"{"motionSpeed":0.25}"#)
         .expect("deserialize partial AuroraRippleConfig");
-    assert_eq!(partial.palette, AuroraPalettePreset::Nebula);
     assert!((partial.motion_speed - 0.25).abs() < 1e-6);
     assert!((partial.aurora_intensity - 1.0).abs() < 1e-6);
     assert!((partial.dot_wave_intensity - 0.9).abs() < 1e-6);
@@ -1100,9 +905,9 @@ fn aurora_ripple_presets_config_defaults_and_camel_case_serde_roundtrip() {
     assert!(partial.interactive_hover);
 
     // WallpaperConfig omitting auroraRipple defaults cleanly via #[serde(default)]
-    let wp: WallpaperConfig = serde_json::from_str(r#"{"enabled":true,"source":{"kind":"aurora-ripple"}}"#)
+    let wp: WallpaperConfig = serde_json::from_str(r#"{"source":{"kind":"aurora-ripple"}}"#)
         .expect("deserialize WallpaperConfig without auroraRipple");
-    assert!(wp.enabled);
+    assert!(wp.is_stage_active());
     assert_eq!(wp.source, WallpaperSource::AuroraRipple);
     assert_eq!(wp.aurora_ripple, AuroraRippleConfig::default());
 }
@@ -1115,10 +920,8 @@ fn aurora_ripple_sanitize_and_apply_patch_clamp_nan_infinity_and_out_of_bounds_f
     let mut cfg = ApogeeConfig::default();
     cfg.apply_patch(ApogeeConfigPatch {
         wallpaper: Some(WallpaperConfig {
-            enabled: true,
             source: WallpaperSource::AuroraRipple,
             aurora_ripple: AuroraRippleConfig {
-                palette: AuroraPalettePreset::Nebula,
                 aurora_intensity: f32::NAN,
                 dot_wave_intensity: f32::NAN,
                 matrix_opacity: f32::NAN,
@@ -1132,7 +935,6 @@ fn aurora_ripple_sanitize_and_apply_patch_clamp_nan_infinity_and_out_of_bounds_f
         ..Default::default()
     });
     assert_config_invariants(&cfg);
-    assert_eq!(cfg.wallpaper.aurora_ripple.palette, AuroraPalettePreset::Nebula);
     assert!((cfg.wallpaper.aurora_ripple.aurora_intensity - def.aurora_intensity).abs() < 1e-6);
     assert!((cfg.wallpaper.aurora_ripple.dot_wave_intensity - def.dot_wave_intensity).abs() < 1e-6);
     assert!((cfg.wallpaper.aurora_ripple.matrix_opacity - def.matrix_opacity).abs() < 1e-6);
@@ -1143,10 +945,8 @@ fn aurora_ripple_sanitize_and_apply_patch_clamp_nan_infinity_and_out_of_bounds_f
     // 2. All 4 floats poisoned with +INFINITY -> clamp to exact upper bounds
     cfg.apply_patch(ApogeeConfigPatch {
         wallpaper: Some(WallpaperConfig {
-            enabled: true,
             source: WallpaperSource::AuroraRipple,
             aurora_ripple: AuroraRippleConfig {
-                palette: AuroraPalettePreset::Amber,
                 aurora_intensity: f32::INFINITY,
                 dot_wave_intensity: f32::INFINITY,
                 matrix_opacity: f32::INFINITY,
@@ -1168,10 +968,8 @@ fn aurora_ripple_sanitize_and_apply_patch_clamp_nan_infinity_and_out_of_bounds_f
     // 3. All 4 floats poisoned with -INFINITY -> clamp to exact lower bounds (0.0)
     cfg.apply_patch(ApogeeConfigPatch {
         wallpaper: Some(WallpaperConfig {
-            enabled: true,
             source: WallpaperSource::AuroraRipple,
             aurora_ripple: AuroraRippleConfig {
-                palette: AuroraPalettePreset::Monochrome,
                 aurora_intensity: f32::NEG_INFINITY,
                 dot_wave_intensity: f32::NEG_INFINITY,
                 matrix_opacity: f32::NEG_INFINITY,
@@ -1190,10 +988,9 @@ fn aurora_ripple_sanitize_and_apply_patch_clamp_nan_infinity_and_out_of_bounds_f
     assert_eq!(cfg.wallpaper.aurora_ripple.matrix_opacity, 0.0);
     assert_eq!(cfg.wallpaper.aurora_ripple.motion_speed, 0.0);
 
-    // 4. Finite negative and oversized bounds via direct sanitize() and migrate_config_json()
+    // 4. Finite negative and oversized bounds via direct sanitize() and parse_config_json()
     let mut cfg_bounds = ApogeeConfig::default();
     cfg_bounds.wallpaper.aurora_ripple = AuroraRippleConfig {
-        palette: AuroraPalettePreset::Cobalt,
         aurora_intensity: 1.5001,
         dot_wave_intensity: -0.0001,
         matrix_opacity: 42.0,
@@ -1210,12 +1007,10 @@ fn aurora_ripple_sanitize_and_apply_patch_clamp_nan_infinity_and_out_of_bounds_f
     assert_eq!(cfg_bounds.wallpaper.aurora_ripple.motion_speed, 0.0);
 
     let json_extremes_high = r#"{
-        "schemaVersion": 3,
+        "schemaVersion": 4,
         "wallpaper": {
-            "enabled": true,
             "source": { "kind": "aurora-ripple" },
             "auroraRipple": {
-                "palette": "aurora",
                 "auroraIntensity": 1e308,
                 "dotWaveIntensity": 999.5,
                 "matrixOpacity": 1e308,
@@ -1223,21 +1018,18 @@ fn aurora_ripple_sanitize_and_apply_patch_clamp_nan_infinity_and_out_of_bounds_f
             }
         }
     }"#;
-    let migrated_high = migrate_config_json(json_extremes_high);
-    assert_config_invariants(&migrated_high);
-    assert_eq!(migrated_high.wallpaper.aurora_ripple.palette, AuroraPalettePreset::Aurora);
-    assert_eq!(migrated_high.wallpaper.aurora_ripple.aurora_intensity, 1.5);
-    assert_eq!(migrated_high.wallpaper.aurora_ripple.dot_wave_intensity, 1.5);
-    assert_eq!(migrated_high.wallpaper.aurora_ripple.matrix_opacity, 1.0);
-    assert_eq!(migrated_high.wallpaper.aurora_ripple.motion_speed, 2.0);
+    let parsed_high = parse_config_json(json_extremes_high);
+    assert_config_invariants(&parsed_high);
+    assert_eq!(parsed_high.wallpaper.aurora_ripple.aurora_intensity, 1.5);
+    assert_eq!(parsed_high.wallpaper.aurora_ripple.dot_wave_intensity, 1.5);
+    assert_eq!(parsed_high.wallpaper.aurora_ripple.matrix_opacity, 1.0);
+    assert_eq!(parsed_high.wallpaper.aurora_ripple.motion_speed, 2.0);
 
     let json_extremes_low = r#"{
-        "schemaVersion": 3,
+        "schemaVersion": 4,
         "wallpaper": {
-            "enabled": true,
             "source": { "kind": "aurora-ripple" },
             "auroraRipple": {
-                "palette": "cobalt",
                 "auroraIntensity": -1e308,
                 "dotWaveIntensity": -5.0,
                 "matrixOpacity": -1e308,
@@ -1245,75 +1037,22 @@ fn aurora_ripple_sanitize_and_apply_patch_clamp_nan_infinity_and_out_of_bounds_f
             }
         }
     }"#;
-    let migrated_low = migrate_config_json(json_extremes_low);
-    assert_config_invariants(&migrated_low);
-    assert_eq!(migrated_low.wallpaper.aurora_ripple.palette, AuroraPalettePreset::Cobalt);
-    assert_eq!(migrated_low.wallpaper.aurora_ripple.aurora_intensity, 0.0);
-    assert_eq!(migrated_low.wallpaper.aurora_ripple.dot_wave_intensity, 0.0);
-    assert_eq!(migrated_low.wallpaper.aurora_ripple.matrix_opacity, 0.0);
-    assert_eq!(migrated_low.wallpaper.aurora_ripple.motion_speed, 0.0);
+    let parsed_low = parse_config_json(json_extremes_low);
+    assert_config_invariants(&parsed_low);
+    assert_eq!(parsed_low.wallpaper.aurora_ripple.aurora_intensity, 0.0);
+    assert_eq!(parsed_low.wallpaper.aurora_ripple.dot_wave_intensity, 0.0);
+    assert_eq!(parsed_low.wallpaper.aurora_ripple.matrix_opacity, 0.0);
+    assert_eq!(parsed_low.wallpaper.aurora_ripple.motion_speed, 0.0);
 }
 
 #[test]
-fn migrate_legacy_procedural_sources_and_recover_malformed_nested_aurora_ripple() {
-    // 1. Both legacy procedural source kinds (bare and with arbitrary stray keys) upgrade to AuroraRipple
-    let legacy_sources = [
-        serde_json::json!({ "kind": "onboarding-ambient-glow" }),
-        serde_json::json!({
-            "kind": "onboarding-ambient-glow",
-            "intensity": 0.9,
-            "path": "/stray/ignored.png",
-            "nested": { "legacy": [1, 2, 3] }
-        }),
-        serde_json::json!({ "kind": "character-sea-ripple" }),
-        serde_json::json!({
-            "kind": "character-sea-ripple",
-            "density": 42,
-            "speed": 99.5,
-            "extraFlag": true
-        }),
-    ];
-
-    for version in [None, Some(1u32), Some(2u32), Some(3u32)] {
-        for raw_source in &legacy_sources {
-            let mut root = serde_json::json!({
-                "theme": { "palette": "graphite-warm", "followHostScheme": false },
-                "wallpaper": {
-                    "enabled": true,
-                    "source": raw_source,
-                    "opacity": 0.82,
-                    "maxFps": 45,
-                    "pauseOnBlur": false,
-                    "pauseOnStreaming": false
-                }
-            });
-            if let Some(v) = version {
-                root["schemaVersion"] = serde_json::json!(v);
-            }
-            let raw = serde_json::to_string(&root).expect("serialize legacy stage fixture");
-            let cfg = migrate_config_json(&raw);
-            assert_config_invariants(&cfg);
-            assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
-            assert_eq!(cfg.theme.palette, PaletteId::GraphiteWarm);
-            assert!(cfg.wallpaper.enabled);
-            assert_eq!(cfg.wallpaper.source, WallpaperSource::AuroraRipple);
-            assert!((cfg.wallpaper.opacity - 0.82).abs() < 1e-6);
-            assert_eq!(cfg.wallpaper.max_fps, 45);
-            assert!(!cfg.wallpaper.pause_on_blur);
-            assert!(!cfg.wallpaper.pause_on_streaming);
-            assert_eq!(cfg.wallpaper.aurora_ripple, AuroraRippleConfig::default());
-        }
-    }
-
-    // 2. Malformed nested wallpaper.auroraRipple recovers default AuroraRippleConfig while preserving
-    //    valid wallpaper fields (including migrated source) AND sibling sections
+fn parse_recovers_malformed_nested_aurora_ripple_while_preserving_siblings() {
     let malformed_aurora_blocks = [
         serde_json::json!("not-an-object"),
         serde_json::json!(12345),
         serde_json::json!(true),
         serde_json::json!(null),
         serde_json::json!([1, 2, 3]),
-        serde_json::json!({ "palette": "nonexistent-mood" }),
         serde_json::json!({ "auroraIntensity": "very-bright" }),
         serde_json::json!({ "dotWaveIntensity": null }),
         serde_json::json!({ "matrixOpacity": {} }),
@@ -1324,13 +1063,12 @@ fn migrate_legacy_procedural_sources_and_recover_malformed_nested_aurora_ripple(
 
     for bad_ar in &malformed_aurora_blocks {
         let raw_doc = serde_json::json!({
-            "schemaVersion": 3,
-            "theme": { "palette": "porcelain-cool", "motion": "reduced" },
-            "softGlass": { "masterIntensity": 1.65, "lightPalette": "auto-stage" },
+            "schemaVersion": 4,
+            "theme": { "colorScheme": { "mode": "preset", "preset": "cobalt" }, "motion": "reduced" },
+            "softGlass": { "masterIntensity": 1.65, "pureWhiteLight": true },
             "typography": { "monoFamily": "JetBrains Mono", "preferVfCjk": false },
             "wallpaper": {
-                "enabled": true,
-                "source": { "kind": "character-sea-ripple", "stray": "drop-me" },
+                "source": { "kind": "aurora-ripple" },
                 "opacity": 0.77,
                 "maxFps": 24,
                 "pauseOnBlur": false,
@@ -1341,84 +1079,24 @@ fn migrate_legacy_procedural_sources_and_recover_malformed_nested_aurora_ripple(
             "i18n": { "enabled": true, "locale": "ja-JP" }
         });
         let raw = serde_json::to_string(&raw_doc).expect("serialize malformed auroraRipple fixture");
-        let cfg = migrate_config_json(&raw);
+        let cfg = parse_config_json(&raw);
         assert_config_invariants(&cfg);
-
-        // Nested auroraRipple recovers cleanly to defaults
-        assert_eq!(
-            cfg.wallpaper.aurora_ripple,
-            AuroraRippleConfig::default(),
-            "malformed auroraRipple={bad_ar} must recover defaults"
-        );
-        // Valid wallpaper sibling fields survive intact
-        assert!(cfg.wallpaper.enabled);
+        assert_eq!(cfg.wallpaper.aurora_ripple, AuroraRippleConfig::default());
         assert_eq!(cfg.wallpaper.source, WallpaperSource::AuroraRipple);
         assert!((cfg.wallpaper.opacity - 0.77).abs() < 1e-6);
         assert_eq!(cfg.wallpaper.max_fps, 24);
         assert!(!cfg.wallpaper.pause_on_blur);
         assert!(cfg.wallpaper.pause_on_streaming);
-
-        // Valid root sibling sections survive intact
-        assert_eq!(cfg.theme.palette, PaletteId::PorcelainCool);
+        assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Cobalt);
         assert_eq!(cfg.theme.motion, MotionTier::Reduced);
         assert!((cfg.soft_glass.master_intensity - 1.65).abs() < 1e-6);
-        assert_eq!(cfg.soft_glass.light_palette, LightGradientPreset::AutoStage);
+        assert!(cfg.soft_glass.pure_white_light);
         assert_eq!(cfg.typography.mono_family, "JetBrains Mono");
         assert!(!cfg.typography.prefer_vf_cjk);
         assert!(cfg.mascot.enabled);
         assert_eq!(cfg.mascot.variant, "kestrel");
         assert!(cfg.i18n.enabled);
         assert_eq!(cfg.i18n.locale, "ja-JP");
-    }
-
-    // 3. Removed legacy procedural variants must NOT deserialize directly into WallpaperSource
-    //    and must be permanently absent from generated TS types
-    assert!(
-        serde_json::from_str::<WallpaperSource>(r#"{"kind":"onboarding-ambient-glow"}"#).is_err()
-    );
-    assert!(
-        serde_json::from_str::<WallpaperSource>(r#"{"kind":"character-sea-ripple"}"#).is_err()
-    );
-
-    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let gen_dir = manifest_dir.join("../../packages/generated-types/src");
-    assert!(gen_dir.is_dir(), "generated-types/src must exist");
-
-    let ws_ts = std::fs::read_to_string(gen_dir.join("WallpaperSource.ts"))
-        .expect("read packages/generated-types/src/WallpaperSource.ts");
-    assert!(
-        ws_ts.contains("\"aurora-ripple\""),
-        "WallpaperSource.ts must include \"aurora-ripple\""
-    );
-    for removed in [
-        "onboarding-ambient-glow",
-        "OnboardingAmbientGlow",
-        "character-sea-ripple",
-        "CharacterSeaRipple",
-    ] {
-        assert!(
-            !ws_ts.contains(removed),
-            "removed variant '{removed}' must be permanently absent from WallpaperSource.ts"
-        );
-    }
-
-    for entry in std::fs::read_dir(&gen_dir).expect("read generated-types/src") {
-        let path = entry.expect("dir entry").path();
-        if path.extension().and_then(|e| e.to_str()) == Some("ts") {
-            let text = std::fs::read_to_string(&path).expect("read generated .ts");
-            for removed in [
-                "onboarding-ambient-glow",
-                "OnboardingAmbientGlow",
-                "character-sea-ripple",
-                "CharacterSeaRipple",
-            ] {
-                assert!(
-                    !text.contains(removed),
-                    "removed variant '{removed}' leaked into {}",
-                    path.display()
-                );
-            }
-        }
     }
 }
 
@@ -1495,7 +1173,6 @@ fn aurora_frame_rate_serde_defaults_legacy_omission_and_patch_roundtrip() {
     // 3. Partial AuroraRippleConfig omitting frameRate defaults to Native while preserving other fields
     let partial: AuroraRippleConfig = serde_json::from_str(
         r#"{
-            "palette": "amber",
             "auroraIntensity": 1.35,
             "dotWaveIntensity": 0.6,
             "matrixOpacity": 0.55,
@@ -1506,7 +1183,6 @@ fn aurora_frame_rate_serde_defaults_legacy_omission_and_patch_roundtrip() {
     )
     .expect("deserialize AuroraRippleConfig omitting frameRate");
     assert_eq!(partial.frame_rate, AuroraFrameRate::Native);
-    assert_eq!(partial.palette, AuroraPalettePreset::Amber);
     assert!((partial.aurora_intensity - 1.35).abs() < 1e-6);
     assert!((partial.dot_wave_intensity - 0.6).abs() < 1e-6);
     assert!((partial.matrix_opacity - 0.55).abs() < 1e-6);
@@ -1514,83 +1190,35 @@ fn aurora_frame_rate_serde_defaults_legacy_omission_and_patch_roundtrip() {
     assert!(!partial.click_ripple);
     assert!(!partial.interactive_hover);
 
-    // 4. Existing config.json files (v1/v2/v3/unversioned) omitting frameRate default to "native"
-    //    while preserving all custom auroraRipple and wallpaper sibling fields
-    for version in [None, Some(1u32), Some(2u32), Some(3u32)] {
-        let mut root = serde_json::json!({
-            "wallpaper": {
-                "enabled": true,
-                "source": { "kind": "aurora-ripple" },
-                "opacity": 0.84,
-                "maxFps": 45,
-                "pauseOnBlur": false,
-                "pauseOnStreaming": true,
-                "auroraRipple": {
-                    "palette": "nebula",
-                    "auroraIntensity": 1.2,
-                    "dotWaveIntensity": 0.7,
-                    "matrixOpacity": 0.48,
-                    "motionSpeed": 1.4,
-                    "clickRipple": false,
-                    "interactiveHover": true
-                }
-            }
-        });
-        if let Some(v) = version {
-            root["schemaVersion"] = serde_json::json!(v);
-        }
-        let cfg = migrate_config_json(&serde_json::to_string(&root).unwrap());
-        assert_config_invariants(&cfg);
-        assert_eq!(cfg.wallpaper.aurora_ripple.frame_rate, AuroraFrameRate::Native);
-        assert_eq!(cfg.wallpaper.aurora_ripple.palette, AuroraPalettePreset::Nebula);
-        assert!((cfg.wallpaper.aurora_ripple.aurora_intensity - 1.2).abs() < 1e-6);
-        assert!((cfg.wallpaper.aurora_ripple.dot_wave_intensity - 0.7).abs() < 1e-6);
-        assert!((cfg.wallpaper.aurora_ripple.matrix_opacity - 0.48).abs() < 1e-6);
-        assert!((cfg.wallpaper.aurora_ripple.motion_speed - 1.4).abs() < 1e-6);
-        assert!(!cfg.wallpaper.aurora_ripple.click_ripple);
-        assert!(cfg.wallpaper.aurora_ripple.interactive_hover);
-        assert!(cfg.wallpaper.enabled);
-        assert_eq!(cfg.wallpaper.source, WallpaperSource::AuroraRipple);
-        assert!((cfg.wallpaper.opacity - 0.84).abs() < 1e-6);
-        assert_eq!(cfg.wallpaper.max_fps, 45);
-        assert!(!cfg.wallpaper.pause_on_blur);
-        assert!(cfg.wallpaper.pause_on_streaming);
-    }
-
-    // 5. Valid frameRate values migrate intact AND roundtrip through ClientMessage::PatchConfig
+    // 4. Valid frameRate values parse intact AND roundtrip through ClientMessage::PatchConfig
     for (raw_rate, expected_rate) in [
         ("native", AuroraFrameRate::Native),
         ("60", AuroraFrameRate::Fps60),
         ("30", AuroraFrameRate::Fps30),
     ] {
-        let migrated = migrate_config_json(
+        let parsed = parse_config_json(
             &serde_json::json!({
-                "schemaVersion": 3,
+                "schemaVersion": 4,
                 "wallpaper": {
-                    "enabled": true,
                     "source": { "kind": "aurora-ripple" },
                     "maxFps": 24,
                     "auroraRipple": {
-                        "palette": "cobalt",
                         "frameRate": raw_rate
                     }
                 }
             })
             .to_string(),
         );
-        assert_config_invariants(&migrated);
-        assert_eq!(migrated.wallpaper.aurora_ripple.frame_rate, expected_rate);
-        assert_eq!(migrated.wallpaper.aurora_ripple.palette, AuroraPalettePreset::Cobalt);
-        assert_eq!(migrated.wallpaper.max_fps, 24);
+        assert_config_invariants(&parsed);
+        assert_eq!(parsed.wallpaper.aurora_ripple.frame_rate, expected_rate);
+        assert_eq!(parsed.wallpaper.max_fps, 24);
 
         let wire = serde_json::json!({
             "type": "patch_config",
             "patch": {
                 "wallpaper": {
-                    "enabled": true,
                     "source": { "kind": "aurora-ripple" },
                     "auroraRipple": {
-                        "palette": "aurora",
                         "frameRate": raw_rate
                     }
                 }
@@ -1605,7 +1233,6 @@ fn aurora_frame_rate_serde_defaults_legacy_omission_and_patch_roundtrip() {
         }
         assert_config_invariants(&cfg);
         assert_eq!(cfg.wallpaper.aurora_ripple.frame_rate, expected_rate);
-        assert_eq!(cfg.wallpaper.aurora_ripple.palette, AuroraPalettePreset::Aurora);
     }
 
     // 6. Generated TypeScript bindings export AuroraFrameRate and AuroraRippleConfig.frameRate
@@ -1679,26 +1306,21 @@ fn migrate_malformed_aurora_frame_rate_recovers_aurora_defaults_while_preserving
                 path: "D:/Clips/loop.mp4".to_string(),
             },
         ),
-        (
-            serde_json::json!({ "kind": "character-sea-ripple", "stray": true }),
-            WallpaperSource::AuroraRipple,
-        ),
     ];
 
     for (raw_source, expected_source) in &source_cases {
         for bad_rate in &malformed_frame_rates {
             let raw_doc = serde_json::json!({
-                "schemaVersion": 3,
+                "schemaVersion": 4,
                 "theme": {
-                    "palette": "graphite-warm",
-                    "followHostScheme": false,
+                    "colorScheme": { "mode": "preset", "preset": "amber" },
                     "motion": "reduced",
                     "smoothCaret": false,
                     "streamingInkFade": false
                 },
                 "softGlass": {
                     "masterIntensity": 1.85,
-                    "lightPalette": "warm-gold-solid"
+                    "pureWhiteLight": true
                 },
                 "typography": {
                     "preferVfCjk": false,
@@ -1706,14 +1328,12 @@ fn migrate_malformed_aurora_frame_rate_recovers_aurora_defaults_while_preserving
                     "monoFamily": "Cascadia Code"
                 },
                 "wallpaper": {
-                    "enabled": true,
                     "source": raw_source,
                     "opacity": 0.73,
                     "maxFps": 48,
                     "pauseOnBlur": false,
                     "pauseOnStreaming": false,
                     "auroraRipple": {
-                        "palette": "nebula",
                         "frameRate": bad_rate,
                         "auroraIntensity": 1.4,
                         "dotWaveIntensity": 0.5,
@@ -1729,10 +1349,9 @@ fn migrate_malformed_aurora_frame_rate_recovers_aurora_defaults_while_preserving
                 "workbench": { "chatMode": true }
             });
 
-            let cfg = migrate_config_json(&serde_json::to_string(&raw_doc).unwrap());
+            let cfg = parse_config_json(&serde_json::to_string(&raw_doc).unwrap());
             assert_config_invariants(&cfg);
 
-            // Malformed frameRate recovers AuroraRippleConfig::default() (including Native)
             assert_eq!(
                 cfg.wallpaper.aurora_ripple,
                 AuroraRippleConfig::default(),
@@ -1742,36 +1361,16 @@ fn migrate_malformed_aurora_frame_rate_recovers_aurora_defaults_while_preserving
                 cfg.wallpaper.aurora_ripple.frame_rate,
                 AuroraFrameRate::Native
             );
-
-            // All valid sibling wallpaper fields MUST survive intact
-            assert!(
-                cfg.wallpaper.enabled,
-                "wallpaper.enabled lost for bad frameRate={bad_rate}"
-            );
-            assert_eq!(
-                &cfg.wallpaper.source, expected_source,
-                "wallpaper.source lost for bad frameRate={bad_rate}"
-            );
-            assert!(
-                (cfg.wallpaper.opacity - 0.73).abs() < 1e-6,
-                "wallpaper.opacity lost for bad frameRate={bad_rate}"
-            );
-            assert_eq!(
-                cfg.wallpaper.max_fps, 48,
-                "wallpaper.max_fps lost for bad frameRate={bad_rate}"
-            );
+            assert!(cfg.wallpaper.is_stage_active());
+            assert_eq!(&cfg.wallpaper.source, expected_source);
+            assert!((cfg.wallpaper.opacity - 0.73).abs() < 1e-6);
+            assert_eq!(cfg.wallpaper.max_fps, 48);
             assert!(!cfg.wallpaper.pause_on_blur);
             assert!(!cfg.wallpaper.pause_on_streaming);
-
-            // All valid root sibling sections MUST survive intact
-            assert_eq!(cfg.theme.palette, PaletteId::GraphiteWarm);
-            assert!(!cfg.theme.follow_host_scheme);
+            assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Amber);
             assert_eq!(cfg.theme.motion, MotionTier::Reduced);
             assert!((cfg.soft_glass.master_intensity - 1.85).abs() < 1e-6);
-            assert_eq!(
-                cfg.soft_glass.light_palette,
-                LightGradientPreset::WarmGoldSolid
-            );
+            assert!(cfg.soft_glass.pure_white_light);
             assert_eq!(cfg.typography.mono_family, "Cascadia Code");
             assert!(cfg.mascot.enabled);
             assert_eq!(cfg.i18n.locale, "zh-TW");
@@ -2046,9 +1645,9 @@ fn i18n_locale_sanitization_across_sanitize_apply_patch_and_migrate() {
         assert!(!patched.i18n.enabled);
         assert!(!patched.i18n.localize_swarm);
 
-        // 3. migrate_config_json()
+        // 3. parse_config_json()
         let json = serde_json::json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "i18n": {
                 "enabled": false,
                 "locale": raw,
@@ -2056,14 +1655,14 @@ fn i18n_locale_sanitization_across_sanitize_apply_patch_and_migrate() {
             }
         })
         .to_string();
-        let migrated = migrate_config_json(&json);
-        assert_config_invariants(&migrated);
+        let parsed = parse_config_json(&json);
+        assert_config_invariants(&parsed);
         assert_eq!(
-            migrated.i18n.locale, expected,
-            "migrate_config_json() failed for valid/auto locale {raw:?}"
+            parsed.i18n.locale, expected,
+            "parse_config_json() failed for valid/auto locale {raw:?}"
         );
-        assert!(!migrated.i18n.enabled);
-        assert!(!migrated.i18n.localize_swarm);
+        assert!(!parsed.i18n.enabled);
+        assert!(!parsed.i18n.localize_swarm);
     }
 
     // Malformed / adversarial locales MUST ALL sanitize to "auto"
@@ -2167,9 +1766,9 @@ fn i18n_locale_sanitization_across_sanitize_apply_patch_and_migrate() {
         );
         assert!(!patched.i18n.enabled && !patched.i18n.localize_swarm);
 
-        // 3. migrate_config_json()
+        // 3. parse_config_json()
         let json = serde_json::json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "i18n": {
                 "enabled": false,
                 "locale": bad,
@@ -2177,34 +1776,33 @@ fn i18n_locale_sanitization_across_sanitize_apply_patch_and_migrate() {
             }
         })
         .to_string();
-        let migrated = migrate_config_json(&json);
-        assert_config_invariants(&migrated);
+        let parsed = parse_config_json(&json);
+        assert_config_invariants(&parsed);
         assert_eq!(
-            migrated.i18n.locale, "auto",
-            "migrate_config_json() must reject adversarial locale {bad:?} -> \"auto\""
+            parsed.i18n.locale, "auto",
+            "parse_config_json() must reject adversarial locale {bad:?} -> \"auto\""
         );
-        assert!(!migrated.i18n.enabled && !migrated.i18n.localize_swarm);
+        assert!(!parsed.i18n.enabled && !parsed.i18n.localize_swarm);
     }
 }
 
 #[test]
-fn migrate_config_json_preserves_explicit_i18n_disable_and_locales_across_versions() {
-    // 1. Existing v1/v2/v3/unversioned configs with explicit enabled: false and valid locales
+fn parse_config_json_preserves_explicit_i18n_disable_and_locales() {
     for (raw, expected_enabled, expected_locale, expected_swarm) in [
         (
-            r#"{"schemaVersion": 1, "i18n": {"enabled": false, "locale": "zh-TW", "localizeSwarm": false}}"#,
+            r#"{"schemaVersion": 4, "i18n": {"enabled": false, "locale": "zh-TW", "localizeSwarm": false}}"#,
             false,
             "zh-TW",
             false,
         ),
         (
-            r#"{"schemaVersion": 2, "i18n": {"enabled": false, "locale": "ja"}}"#,
+            r#"{"schemaVersion": 4, "i18n": {"enabled": false, "locale": "ja"}}"#,
             false,
             "ja",
             true,
         ),
         (
-            r#"{"schemaVersion": 3, "i18n": {"enabled": false, "locale": "  es-419  ", "localizeSwarm": true}}"#,
+            r#"{"schemaVersion": 4, "i18n": {"enabled": false, "locale": "  es-419  ", "localizeSwarm": true}}"#,
             false,
             "es-419",
             true,
@@ -2216,13 +1814,13 @@ fn migrate_config_json_preserves_explicit_i18n_disable_and_locales_across_versio
             false,
         ),
         (
-            r#"{"schemaVersion": 2, "i18n": {"enabled": false}}"#,
+            r#"{"schemaVersion": 4, "i18n": {"enabled": false}}"#,
             false,
             "auto",
             true,
         ),
     ] {
-        let cfg = migrate_config_json(raw);
+        let cfg = parse_config_json(raw);
         assert_config_invariants(&cfg);
         assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(cfg.i18n.enabled, expected_enabled, "raw={raw}");
@@ -2230,28 +1828,26 @@ fn migrate_config_json_preserves_explicit_i18n_disable_and_locales_across_versio
         assert_eq!(cfg.i18n.localize_swarm, expected_swarm, "raw={raw}");
     }
 
-    // 2. Missing i18n section upgrades to default { enabled: true, locale: "auto", localizeSwarm: true }
-    let missing_i18n = r#"{"schemaVersion": 2, "theme": {"palette": "graphite-warm"}}"#;
-    let cfg_missing = migrate_config_json(missing_i18n);
+    let missing_i18n = r#"{"schemaVersion": 4, "theme": {"colorScheme": {"mode": "preset", "preset": "amber"}}}"#;
+    let cfg_missing = parse_config_json(missing_i18n);
     assert_config_invariants(&cfg_missing);
     assert_eq!(cfg_missing.i18n, I18nConfig::default());
-    assert_eq!(cfg_missing.theme.palette, PaletteId::GraphiteWarm);
+    assert_eq!(cfg_missing.theme.color_scheme.preset, ColorThemePreset::Amber);
 
-    // 3. Corrupt i18n section falls back cleanly to default while preserving valid sibling sections
     for corrupt_i18n in [
-        r#"{"schemaVersion": 3, "i18n": "zh-CN", "theme": {"palette": "porcelain-cool"}}"#,
-        r#"{"schemaVersion": 3, "i18n": 42, "theme": {"palette": "porcelain-cool"}}"#,
-        r#"{"schemaVersion": 3, "i18n": {"enabled": "false", "locale": "ja"}, "theme": {"palette": "porcelain-cool"}}"#,
-        r#"{"schemaVersion": 3, "i18n": {"enabled": false, "locale": 123}, "theme": {"palette": "porcelain-cool"}}"#,
+        r#"{"schemaVersion": 4, "i18n": "zh-CN", "theme": {"colorScheme": {"mode": "preset", "preset": "cobalt"}}}"#,
+        r#"{"schemaVersion": 4, "i18n": 42, "theme": {"colorScheme": {"mode": "preset", "preset": "cobalt"}}}"#,
+        r#"{"schemaVersion": 4, "i18n": {"enabled": "false", "locale": "ja"}, "theme": {"colorScheme": {"mode": "preset", "preset": "cobalt"}}}"#,
+        r#"{"schemaVersion": 4, "i18n": {"enabled": false, "locale": 123}, "theme": {"colorScheme": {"mode": "preset", "preset": "cobalt"}}}"#,
     ] {
-        let cfg = migrate_config_json(corrupt_i18n);
+        let cfg = parse_config_json(corrupt_i18n);
         assert_config_invariants(&cfg);
         assert_eq!(
             cfg.i18n,
             I18nConfig::default(),
             "corrupt i18n must fall back to default for {corrupt_i18n}"
         );
-        assert_eq!(cfg.theme.palette, PaletteId::PorcelainCool);
+        assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Cobalt);
     }
 }
 
@@ -2409,4 +2005,441 @@ fn host_pointer_moved_wire_format_roundtrip_defaults_rejection_and_ts_binding() 
         text.contains(expected_member),
         "ServerMessage.ts must contain exact host_pointer_moved union member:\n  expected: {expected_member}\n  actual:   {text}"
     );
+}
+
+#[test]
+fn schema_v4_rejects_legacy_migration_resurrection_and_verifies_clean_ts_bindings() {
+    assert_eq!(CURRENT_SCHEMA_VERSION, 4);
+
+    // 1. Removed symbols & migration entrypoint MUST be absent from Rust protocol and generated TS bindings.
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let lib_rs = std::fs::read_to_string(manifest_dir.join("src/lib.rs"))
+        .expect("read crates/apogee-protocol/src/lib.rs");
+    for forbidden in [
+        "migrate_config_json",
+        "PaletteId",
+        "LightGradientPreset",
+        "AuroraPalettePreset",
+        "follow_host_scheme",
+        "followHostScheme",
+        "light_palette",
+        "lightPalette",
+    ] {
+        assert!(
+            !lib_rs.contains(forbidden),
+            "legacy v1/v2/v3 symbol '{forbidden}' must not exist in crates/apogee-protocol/src/lib.rs"
+        );
+    }
+
+    let gen_dir = manifest_dir.join("../../packages/generated-types/src");
+    assert!(gen_dir.is_dir(), "generated-types/src must exist");
+
+    // Verify removed files do not exist and exact v4 fields exist in generated TS files.
+    for removed_file in [
+        "PaletteId.ts",
+        "LightGradientPreset.ts",
+        "AuroraPalettePreset.ts",
+    ] {
+        assert!(
+            !gen_dir.join(removed_file).exists(),
+            "removed binding '{removed_file}' must not exist"
+        );
+    }
+
+    let theme_ts = std::fs::read_to_string(gen_dir.join("ThemeConfig.ts")).expect("ThemeConfig.ts");
+    assert!(theme_ts.contains("colorScheme: ColorSchemeConfig"));
+    assert!(!theme_ts.contains("palette:"));
+    assert!(!theme_ts.contains("followHostScheme"));
+
+    let sg_ts =
+        std::fs::read_to_string(gen_dir.join("SoftGlassConfig.ts")).expect("SoftGlassConfig.ts");
+    assert!(sg_ts.contains("masterIntensity: number"));
+    assert!(sg_ts.contains("pureWhiteLight: boolean"));
+    assert!(!sg_ts.contains("lightPalette"));
+
+    let wp_ts =
+        std::fs::read_to_string(gen_dir.join("WallpaperConfig.ts")).expect("WallpaperConfig.ts");
+    assert!(wp_ts.contains("source: WallpaperSource"));
+    assert!(!wp_ts.contains("enabled:"));
+
+    let ar_ts = std::fs::read_to_string(gen_dir.join("AuroraRippleConfig.ts"))
+        .expect("AuroraRippleConfig.ts");
+    assert!(!ar_ts.contains("palette:"));
+
+    let pts_ts =
+        std::fs::read_to_string(gen_dir.join("PaletteTokenSet.ts")).expect("PaletteTokenSet.ts");
+    assert!(pts_ts.contains("uiGradientStops: Array<string>"));
+
+    let ap_ts =
+        std::fs::read_to_string(gen_dir.join("AdaptivePalette.ts")).expect("AdaptivePalette.ts");
+    assert!(ap_ts.contains("isMonochrome: boolean"));
+    assert!(ap_ts.contains("lightStops: Array<string>"));
+
+    let caps_ts = std::fs::read_to_string(gen_dir.join("DaemonCapabilities.ts"))
+        .expect("DaemonCapabilities.ts");
+    assert!(caps_ts.contains("weWorkshopSupported: boolean"));
+
+    let srv_ts =
+        std::fs::read_to_string(gen_dir.join("ServerMessage.ts")).expect("ServerMessage.ts");
+    assert!(srv_ts.contains(r#"{ "type": "adaptive_palette_cleared" }"#));
+
+    // 2. Legacy v1/v2/v3 payloads MUST be safely ignored without resurrecting legacy migration branches.
+    for old_ver in [1, 2, 3] {
+        let legacy_json = serde_json::json!({
+            "schemaVersion": old_ver,
+            "theme": {
+                "palette": "graphite-warm",
+                "followHostScheme": false,
+                "motion": "reduced"
+            },
+            "softGlass": {
+                "masterIntensity": 1.4,
+                "lightPalette": "pure-white-soft"
+            },
+            "wallpaper": {
+                "enabled": true,
+                "source": { "kind": "none" },
+                "auroraRipple": {
+                    "palette": "violet-drift",
+                    "motionSpeed": 0.5
+                }
+            }
+        })
+        .to_string();
+
+        let cfg = parse_config_json(&legacy_json);
+        assert_config_invariants(&cfg);
+        assert_eq!(cfg.schema_version, 4);
+        // Legacy theme.palette must NOT migrate into colorScheme.preset (remains Prism default)
+        assert_eq!(cfg.theme.color_scheme.mode, ColorThemeMode::Preset);
+        assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Prism);
+        assert_eq!(cfg.theme.motion, MotionTier::Reduced);
+        // Legacy softGlass.lightPalette: "pure-white-soft" must NOT migrate into pureWhiteLight: true
+        assert!(!cfg.soft_glass.pure_white_light);
+        assert!((cfg.soft_glass.master_intensity - 1.4).abs() < 1e-6);
+        // Legacy wallpaper.enabled: true with source: none must NOT activate stage
+        assert!(!cfg.wallpaper.is_stage_active());
+        assert_eq!(cfg.wallpaper.source, WallpaperSource::None);
+        assert!((cfg.wallpaper.aurora_ripple.motion_speed - 0.5).abs() < 1e-6);
+    }
+
+    // Conversely, legacy wallpaper.enabled: false MUST NOT deactivate an explicit v4 non-none source!
+    let legacy_disabled_flag = r#"{
+        "schemaVersion": 3,
+        "wallpaper": {
+            "enabled": false,
+            "source": { "kind": "aurora-ripple" }
+        }
+    }"#;
+    let cfg_active = parse_config_json(legacy_disabled_flag);
+    assert_config_invariants(&cfg_active);
+    assert_eq!(cfg_active.schema_version, 4);
+    assert!(cfg_active.wallpaper.is_stage_active());
+    assert_eq!(cfg_active.wallpaper.source, WallpaperSource::AuroraRipple);
+}
+
+#[test]
+fn wallpaper_source_helpers_enforce_exact_v4_invariants_across_all_variants_and_whitespace() {
+    let matrix: Vec<(WallpaperSource, bool, bool, bool, Option<&str>)> = vec![
+        // (source, is_active, is_media_backed, supports_follow_background, extractable_media_path)
+        (WallpaperSource::None, false, false, false, None),
+        (WallpaperSource::AuroraRipple, true, false, false, None),
+        (
+            WallpaperSource::StaticImage {
+                path: "  C:/Walls/hero.avif \t".to_string(),
+            },
+            true,
+            true,
+            true,
+            Some("C:/Walls/hero.avif"),
+        ),
+        (
+            WallpaperSource::StaticImage {
+                path: "".to_string(),
+            },
+            true,
+            true,
+            true,
+            None,
+        ),
+        (
+            WallpaperSource::StaticImage {
+                path: "   \t\r\n  ".to_string(),
+            },
+            true,
+            true,
+            true,
+            None,
+        ),
+        (
+            WallpaperSource::VideoLoop {
+                path: "\n/mnt/media/loop.mp4  ".to_string(),
+            },
+            true,
+            true,
+            true,
+            Some("/mnt/media/loop.mp4"),
+        ),
+        (
+            WallpaperSource::VideoLoop {
+                path: " \t ".to_string(),
+            },
+            true,
+            true,
+            true,
+            None,
+        ),
+        (
+            WallpaperSource::WallpaperEngineBaked {
+                workshop_id: "123456789".to_string(),
+                baked_video_path: "  D:\\WE\\baked.mp4\r\n".to_string(),
+            },
+            true,
+            true,
+            true,
+            Some("D:\\WE\\baked.mp4"),
+        ),
+        (
+            WallpaperSource::WallpaperEngineBaked {
+                workshop_id: "123456789".to_string(),
+                baked_video_path: "".to_string(),
+            },
+            true,
+            true,
+            true,
+            None,
+        ),
+        (
+            WallpaperSource::WallpaperEngineBaked {
+                workshop_id: "123456789".to_string(),
+                baked_video_path: "   \t\n ".to_string(),
+            },
+            true,
+            true,
+            true,
+            None,
+        ),
+        // WallpaperEngineLive MUST NEVER return an extractable media path, even with path-like strings!
+        (
+            WallpaperSource::WallpaperEngineLive {
+                workshop_id: "C:/fake/id.mp4".to_string(),
+                scene_title: "D:/fake/scene.png".to_string(),
+            },
+            true,
+            true,
+            true,
+            None,
+        ),
+        (
+            WallpaperSource::WallpaperEngineLive {
+                workshop_id: "".to_string(),
+                scene_title: "".to_string(),
+            },
+            true,
+            true,
+            true,
+            None,
+        ),
+    ];
+
+    for (src, exp_active, exp_media, exp_follow, exp_path) in matrix {
+        assert_eq!(
+            src.is_active(),
+            exp_active,
+            "is_active() mismatch for {src:?}"
+        );
+        assert_eq!(
+            src.is_media_backed(),
+            exp_media,
+            "is_media_backed() mismatch for {src:?}"
+        );
+        assert_eq!(
+            src.supports_follow_background(),
+            exp_follow,
+            "supports_follow_background() mismatch for {src:?}"
+        );
+        assert_eq!(
+            src.extractable_media_path(),
+            exp_path,
+            "extractable_media_path() mismatch for {src:?}"
+        );
+
+        let wp_cfg = WallpaperConfig {
+            source: src.clone(),
+            ..WallpaperConfig::default()
+        };
+        assert_eq!(
+            wp_cfg.is_stage_active(),
+            exp_active,
+            "WallpaperConfig::is_stage_active() mismatch for {src:?}"
+        );
+    }
+}
+
+#[test]
+fn v4_color_scheme_partial_json_unknown_variants_and_wire_messages_strictly_validated() {
+    // 1. Default values
+    assert_eq!(ColorThemePreset::default(), ColorThemePreset::Prism);
+    assert_eq!(ColorThemeMode::default(), ColorThemeMode::Preset);
+    assert_eq!(
+        ColorSchemeConfig::default(),
+        ColorSchemeConfig {
+            mode: ColorThemeMode::Preset,
+            preset: ColorThemePreset::Prism,
+        }
+    );
+    assert!((SoftGlassConfig::default().master_intensity - 1.08).abs() < 1e-6);
+    assert!(!SoftGlassConfig::default().pure_white_light);
+
+    // 2. Partial ColorSchemeConfig inherits missing field defaults
+    let only_mode: ColorSchemeConfig =
+        serde_json::from_str(r#"{"mode":"follow-background"}"#).expect("partial mode");
+    assert_eq!(only_mode.mode, ColorThemeMode::FollowBackground);
+    assert_eq!(only_mode.preset, ColorThemePreset::Prism);
+
+    let only_preset: ColorSchemeConfig =
+        serde_json::from_str(r#"{"preset":"mono"}"#).expect("partial preset");
+    assert_eq!(only_preset.mode, ColorThemeMode::Preset);
+    assert_eq!(only_preset.preset, ColorThemePreset::Mono);
+
+    // 3. Reject unknown / miscased enum values for ColorThemeMode & ColorThemePreset
+    for bad_mode in [
+        "\"Preset\"",
+        "\"FollowBackground\"",
+        "\"followBackground\"",
+        "\"follow_background\"",
+        "\"auto\"",
+        "\"\"",
+        "null",
+        "0",
+    ] {
+        assert!(
+            serde_json::from_str::<ColorThemeMode>(bad_mode).is_err(),
+            "ColorThemeMode must reject {bad_mode}"
+        );
+    }
+    for bad_preset in [
+        "\"Prism\"",
+        "\"AURORA\"",
+        "\"zenith-dark\"",
+        "\"prism-sectoral\"",
+        "\"cobalt \"",
+        "\"\"",
+        "null",
+        "42",
+    ] {
+        assert!(
+            serde_json::from_str::<ColorThemePreset>(bad_preset).is_err(),
+            "ColorThemePreset must reject {bad_preset}"
+        );
+    }
+
+    // 4. Malformed WallpaperSource (unknown kind or missing required fields) isolates only wallpaper section
+    for bad_source in [
+        serde_json::json!({ "kind": "unknown-stage" }),
+        serde_json::json!({ "kind": "static-image" }),
+        serde_json::json!({ "kind": "video-loop", "path": 123 }),
+        serde_json::json!({ "kind": "wallpaper-engine-baked", "workshop_id": "1" }),
+        serde_json::json!({ "kind": "wallpaper-engine-live", "workshop_id": "1" }),
+        serde_json::json!("aurora-ripple"),
+    ] {
+        let raw = serde_json::json!({
+            "schemaVersion": 4,
+            "theme": { "colorScheme": { "mode": "preset", "preset": "nebula" } },
+            "softGlass": { "masterIntensity": 1.9, "pureWhiteLight": true },
+            "wallpaper": { "source": bad_source }
+        })
+        .to_string();
+        let cfg = parse_config_json(&raw);
+        assert_config_invariants(&cfg);
+        assert_eq!(cfg.wallpaper, WallpaperConfig::default());
+        assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Nebula);
+        assert!(cfg.soft_glass.pure_white_light);
+        assert!((cfg.soft_glass.master_intensity - 1.9).abs() < 1e-6);
+    }
+
+    // 5. ServerMessage::AdaptivePaletteCleared exact JSON string & malformed tag rejection
+    let cleared_str =
+        serde_json::to_string(&ServerMessage::AdaptivePaletteCleared).expect("serialize cleared");
+    assert_eq!(cleared_str, r#"{"type":"adaptive_palette_cleared"}"#);
+    let cleared_back: ServerMessage =
+        serde_json::from_str(&cleared_str).expect("deserialize cleared");
+    assert!(matches!(cleared_back, ServerMessage::AdaptivePaletteCleared));
+    for bad_cleared in [
+        r#"{"type":"AdaptivePaletteCleared"}"#,
+        r#"{"type":"adaptive-palette-cleared"}"#,
+        r#"{"type":"adaptivePaletteCleared"}"#,
+    ] {
+        assert!(serde_json::from_str::<ServerMessage>(bad_cleared).is_err());
+    }
+
+    // 6. AdaptivePalette isMonochrome default=false & true roundtrip; uiGradientStops default=[]
+    let minimal_pal_json = serde_json::json!({
+        "dark": {
+            "zoneA": "#000000",
+            "zoneB": "#111111",
+            "elevated": "#222222",
+            "ink": "#ffffff",
+            "inkMuted": "#cccccc",
+            "accent": "#5b8cff",
+            "onAccent": "#000000",
+            "accentSoft": "rgba(91,140,255,0.16)",
+            "hairline": "rgba(255,255,255,0.1)",
+            "hairlineStrong": "rgba(255,255,255,0.2)",
+            "gradientStart": "#5b8cff",
+            "gradientEnd": "#8a6bff"
+        },
+        "light": {
+            "zoneA": "#ffffff",
+            "zoneB": "#f0f0f0",
+            "elevated": "#ffffff",
+            "ink": "#111111",
+            "inkMuted": "#555555",
+            "accent": "#2563eb",
+            "onAccent": "#ffffff",
+            "accentSoft": "rgba(37,99,235,0.12)",
+            "hairline": "rgba(0,0,0,0.1)",
+            "hairlineStrong": "rgba(0,0,0,0.2)",
+            "gradientStart": "#2563eb",
+            "gradientEnd": "#4f46e5"
+        }
+    });
+    let minimal_pal: AdaptivePalette =
+        serde_json::from_value(minimal_pal_json).expect("deserialize minimal AdaptivePalette");
+    assert!(!minimal_pal.is_monochrome);
+    assert!(minimal_pal.dark.ui_gradient_stops.is_empty());
+    assert!(minimal_pal.light.ui_gradient_stops.is_empty());
+
+    let mono_pal = AdaptivePalette {
+        dark: sample_token_set("1122"),
+        light: sample_token_set("eeff"),
+        light_stops: vec!["#e5e7eb".to_string(); 6],
+        is_monochrome: true,
+    };
+    let mono_val = serde_json::to_value(&mono_pal).expect("serialize mono AdaptivePalette");
+    assert_eq!(mono_val.get("isMonochrome"), Some(&serde_json::json!(true)));
+    let mono_back: AdaptivePalette = serde_json::from_value(mono_val).expect("roundtrip mono");
+    assert!(mono_back.is_monochrome);
+    assert_eq!(mono_back.dark.ui_gradient_stops.len(), 6);
+    assert_eq!(mono_back.light.ui_gradient_stops.len(), 6);
+
+    // 7. DaemonCapabilities includes weWorkshopSupported roundtrip
+    for supported in [true, false] {
+        let caps = DaemonCapabilities {
+            platform: if supported { "windows" } else { "macos" }.to_string(),
+            wallpaper_worker_available: true,
+            we_workshop_supported: supported,
+            we_live_capture_supported: supported,
+            pure_rust_diff: true,
+            subpanel_attach_supported: true,
+        };
+        let v = serde_json::to_value(&caps).expect("serialize DaemonCapabilities");
+        assert_eq!(
+            v.get("weWorkshopSupported").and_then(|x| x.as_bool()),
+            Some(supported)
+        );
+        let back: DaemonCapabilities =
+            serde_json::from_value(v).expect("roundtrip DaemonCapabilities");
+        assert_eq!(back, caps);
+    }
 }

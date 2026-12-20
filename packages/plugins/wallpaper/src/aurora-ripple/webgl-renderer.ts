@@ -87,6 +87,8 @@ interface AuroraProgramUniforms {
   uAuroraPrimary: WebGLUniformLocation | null;
   uAuroraSecondary: WebGLUniformLocation | null;
   uAuroraCore: WebGLUniformLocation | null;
+  uSpectrum: WebGLUniformLocation | null;
+  uSpectrumFlow: WebGLUniformLocation | null;
   uImpulses: WebGLUniformLocation | null;
 }
 
@@ -101,6 +103,8 @@ interface DotProgramUniforms {
   uDotShadow: WebGLUniformLocation | null;
   uDotCrest: WebGLUniformLocation | null;
   uAuroraCore: WebGLUniformLocation | null;
+  uSpectrum: WebGLUniformLocation | null;
+  uSpectrumFlow: WebGLUniformLocation | null;
   uImpulses: WebGLUniformLocation | null;
 }
 
@@ -120,6 +124,8 @@ interface MatrixProgramUniforms {
   uGlyphInk: WebGLUniformLocation | null;
   uGlyphWave: WebGLUniformLocation | null;
   uAuroraCore: WebGLUniformLocation | null;
+  uSpectrum: WebGLUniformLocation | null;
+  uSpectrumFlow: WebGLUniformLocation | null;
 }
 
 /**
@@ -187,6 +193,7 @@ export function createWebGL2AuroraRenderer(
   }
 
   const impulseVec = new Float32Array(16);
+  const spectrumVec = new Float32Array(18);
   const dotGridVerts = buildDotGridVertices();
 
   function buildResources(): void {
@@ -207,6 +214,8 @@ export function createWebGL2AuroraRenderer(
       uAuroraPrimary: gl.getUniformLocation(auroraProgram, 'uAuroraPrimary'),
       uAuroraSecondary: gl.getUniformLocation(auroraProgram, 'uAuroraSecondary'),
       uAuroraCore: gl.getUniformLocation(auroraProgram, 'uAuroraCore'),
+      uSpectrum: gl.getUniformLocation(auroraProgram, 'uSpectrum[0]'),
+      uSpectrumFlow: gl.getUniformLocation(auroraProgram, 'uSpectrumFlow'),
       uImpulses: gl.getUniformLocation(auroraProgram, 'uImpulses[0]'),
     };
 
@@ -221,6 +230,8 @@ export function createWebGL2AuroraRenderer(
       uDotShadow: gl.getUniformLocation(dotProgram, 'uDotShadow'),
       uDotCrest: gl.getUniformLocation(dotProgram, 'uDotCrest'),
       uAuroraCore: gl.getUniformLocation(dotProgram, 'uAuroraCore'),
+      uSpectrum: gl.getUniformLocation(dotProgram, 'uSpectrum[0]'),
+      uSpectrumFlow: gl.getUniformLocation(dotProgram, 'uSpectrumFlow'),
       uImpulses: gl.getUniformLocation(dotProgram, 'uImpulses[0]'),
     };
 
@@ -240,6 +251,8 @@ export function createWebGL2AuroraRenderer(
       uGlyphInk: gl.getUniformLocation(matrixProgram, 'uGlyphInk'),
       uGlyphWave: gl.getUniformLocation(matrixProgram, 'uGlyphWave'),
       uAuroraCore: gl.getUniformLocation(matrixProgram, 'uAuroraCore'),
+      uSpectrum: gl.getUniformLocation(matrixProgram, 'uSpectrum[0]'),
+      uSpectrumFlow: gl.getUniformLocation(matrixProgram, 'uSpectrumFlow'),
     };
 
     emptyVao = gl.createVertexArray();
@@ -400,6 +413,13 @@ export function createWebGL2AuroraRenderer(
 
       const c = frame.colors;
       const isLightF = c.isLight ? 1.0 : 0.0;
+      for (let i = 0; i < 6; i += 1) {
+        const stop = c.spectrumStops[i];
+        const base = i * 3;
+        spectrumVec[base] = stop[0];
+        spectrumVec[base + 1] = stop[1];
+        spectrumVec[base + 2] = stop[2];
+      }
 
       gl.viewport(0, 0, w, h);
 
@@ -428,6 +448,10 @@ export function createWebGL2AuroraRenderer(
         c.auroraSecondary[2]
       );
       gl.uniform3f(auroraUniforms.uAuroraCore, c.auroraCore[0], c.auroraCore[1], c.auroraCore[2]);
+      if (typeof gl.uniform3fv === 'function') {
+        gl.uniform3fv(auroraUniforms.uSpectrum, spectrumVec);
+      }
+      gl.uniform1f(auroraUniforms.uSpectrumFlow, c.spectrumFlow);
       gl.uniform4fv(auroraUniforms.uImpulses, impulseVec);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -449,6 +473,10 @@ export function createWebGL2AuroraRenderer(
         gl.uniform3f(dotUniforms.uDotShadow, c.dotShadow[0], c.dotShadow[1], c.dotShadow[2]);
         gl.uniform3f(dotUniforms.uDotCrest, c.dotCrest[0], c.dotCrest[1], c.dotCrest[2]);
         gl.uniform3f(dotUniforms.uAuroraCore, c.auroraCore[0], c.auroraCore[1], c.auroraCore[2]);
+        if (typeof gl.uniform3fv === 'function') {
+          gl.uniform3fv(dotUniforms.uSpectrum, spectrumVec);
+        }
+        gl.uniform1f(dotUniforms.uSpectrumFlow, c.spectrumFlow);
         gl.uniform4fv(dotUniforms.uImpulses, impulseVec);
         gl.drawArrays(gl.POINTS, 0, DOT_VERTEX_COUNT);
       }
@@ -512,6 +540,10 @@ export function createWebGL2AuroraRenderer(
         gl.uniform3f(matrixUniforms.uGlyphInk, c.glyphInk[0], c.glyphInk[1], c.glyphInk[2]);
         gl.uniform3f(matrixUniforms.uGlyphWave, c.glyphWave[0], c.glyphWave[1], c.glyphWave[2]);
         gl.uniform3f(matrixUniforms.uAuroraCore, c.auroraCore[0], c.auroraCore[1], c.auroraCore[2]);
+        if (typeof gl.uniform3fv === 'function') {
+          gl.uniform3fv(matrixUniforms.uSpectrum, spectrumVec);
+        }
+        gl.uniform1f(matrixUniforms.uSpectrumFlow, c.spectrumFlow);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
 

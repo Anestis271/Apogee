@@ -51,7 +51,7 @@ export interface ApogeePlugin {
   onConfig?(config: ApogeeConfig): void;
   onActivity?(state: ActivityState): void;
   onWallpaperStatus?(status: WallpaperStatus): void;
-  onAdaptivePalette?(palette: AdaptivePalette): void;
+  onAdaptivePalette?(palette: AdaptivePalette | null): void;
 }
 
 export type PluginLoader = () => Promise<{ default: ApogeePlugin }>;
@@ -145,7 +145,7 @@ export class PluginRegistry {
     }
   }
 
-  broadcastAdaptivePalette(palette: AdaptivePalette): void {
+  broadcastAdaptivePalette(palette: AdaptivePalette | null): void {
     for (const { plugin } of this.mounted.values()) {
       try {
         plugin.onAdaptivePalette?.(palette);

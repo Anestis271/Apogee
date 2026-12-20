@@ -16,19 +16,19 @@ import type {
   ActivityState,
   AdaptivePalette,
   ApogeeConfig,
-  PaletteId,
+  ColorThemePreset,
   SurfaceRole,
   WallpaperStatus,
 } from '@apogee/protocol';
 import {
-  AURORA_PRESET_LIGHT_STOPS,
+  COLOR_THEME_PRESET_ORDER,
+  COLOR_THEME_PRESETS,
   GlassPointLightEngine,
   SoftGlassEngine,
   clearSoftGlassModuleCaches,
   getSharedSoftGlassEngine,
   getSharedSoftGlassRefCount,
   releaseSharedSoftGlassEngine,
-  type AuroraStageMoodPreset,
   type SurfaceHandle,
 } from '@apogee/soft-glass';
 import themeOpticsPlugin, { buildBrowserHoleCutoutClipPath } from '../index';
@@ -47,10 +47,12 @@ function makeDefaultConfig(overrides?: {
   wallpaper?: Partial<ApogeeConfig['wallpaper']>;
 }): ApogeeConfig {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     theme: {
-      palette: 'zenith-dark',
-      followHostScheme: false,
+      colorScheme: {
+        mode: 'preset',
+        preset: 'prism',
+      },
       motion: 'precision',
       smoothCaret: true,
       streamingInkFade: true,
@@ -58,7 +60,7 @@ function makeDefaultConfig(overrides?: {
     },
     softGlass: {
       masterIntensity: 1.08,
-      lightPalette: 'prism-sectoral',
+      pureWhiteLight: false,
       ...overrides?.softGlass,
     },
     typography: {
@@ -68,14 +70,12 @@ function makeDefaultConfig(overrides?: {
       ...overrides?.typography,
     },
     wallpaper: {
-      enabled: false,
       source: { kind: 'none' },
       opacity: 1,
       maxFps: 30,
       pauseOnBlur: true,
       pauseOnStreaming: true,
       auroraRipple: {
-        palette: 'follow-theme',
         frameRate: 'native',
         auroraIntensity: 1.0,
         dotWaveIntensity: 0.9,
@@ -131,6 +131,7 @@ function makeAdaptivePalette(): AdaptivePalette {
       hairlineStrong: 'rgba(255, 255, 255, 0.15)',
       gradientStart: '#7aa2ff',
       gradientEnd: '#a48bff',
+      uiGradientStops: ['#ff9574', '#e3bc35', '#6ddb8e', '#00d4c2', '#00cce9', '#5ab7ff'],
     },
     light: {
       zoneA: '#f8f9fc',
@@ -145,8 +146,10 @@ function makeAdaptivePalette(): AdaptivePalette {
       hairlineStrong: 'rgba(15, 23, 42, 0.16)',
       gradientStart: '#2b59e6',
       gradientEnd: '#5a7df0',
+      uiGradientStops: ['#c7492b', '#a87c00', '#1d8a4d', '#007d85', '#0072a8', '#2b59e6'],
     },
     lightStops: ['#ff9574', '#e3bc35', '#6ddb8e', '#00d4c2', '#00cce9', '#5ab7ff'],
+    isMonochrome: false,
   };
 }
 
@@ -547,7 +550,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
   it('2. mounts Plane 1 #apogee-region-a-glass after #apogee-bg-stage, unlocks scroll ancestors, flattens composer, and collapses to top-bar when sidebar closes', () => {
     const dom = mountAntigravityWorkbenchDom();
     const cfg = makeDefaultConfig({
-      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      wallpaper: { source: { kind: 'aurora-ripple' } },
     });
     const h = trackHarness({ config: cfg });
     const wpAc = trackAc();
@@ -643,7 +646,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     document.body.appendChild(portal);
 
     const cfg = makeDefaultConfig({
-      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      wallpaper: { source: { kind: 'aurora-ripple' } },
     });
     const h = trackHarness({ config: cfg });
     const ac = trackAc();
@@ -689,13 +692,13 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     }
   });
 
-  it('4. syncs masterIntensity, all 6 LightGradientPresets (incl. AutoStage lightStops & pure-white-soft-light), and PerfGovernor suspension', () => {
+  it('4. syncs masterIntensity, Follow Background adaptive lightStops, pureWhiteLight toggle, and PerfGovernor suspension', () => {
     mountAntigravityWorkbenchDom();
     const adaptive = makeAdaptivePalette();
     const cfg = makeDefaultConfig({
-      theme: { palette: 'auto' },
-      softGlass: { masterIntensity: 1.5, lightPalette: 'auto-stage' },
-      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      theme: { colorScheme: { mode: 'follow-background', preset: 'prism' } },
+      softGlass: { masterIntensity: 1.5, pureWhiteLight: false },
+      wallpaper: { source: { kind: 'static-image', path: 'C:/wall.png' } },
     });
     const h = trackHarness({ config: cfg, adaptivePalette: adaptive });
     const ac = trackAc();
@@ -709,10 +712,10 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       expect(plAuto.colorMode).toBe('sectoral');
       expect(plAuto.sectorStops.map((s) => s.color)).toEqual(adaptive.lightStops);
 
-      // Switch to pure-white-soft-light (maps to pure-white-soft solid preset)
+      // Enable pureWhiteLight (maps to pure-white-soft solid preset)
       const softLightCfg = makeDefaultConfig({
-        softGlass: { masterIntensity: 0.75, lightPalette: 'pure-white-soft-light' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        softGlass: { masterIntensity: 0.75, pureWhiteLight: true },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       h.setConfig(softLightCfg);
       themeOpticsPlugin.onConfig?.(softLightCfg);
@@ -738,7 +741,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       // motion: 'off' suspends point light even when active
       const motionOff = makeDefaultConfig({
         theme: { motion: 'off' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       h.setConfig(motionOff);
       themeOpticsPlugin.onConfig?.(motionOff);
@@ -749,7 +752,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     }
   });
 
-  it('5. never mounts Soft Glass on sub-panel, keeps curated/adaptive palettes + VF typography, and leaves 0 residue on disable/abort', () => {
+  it('5. never mounts Soft Glass on sub-panel, keeps unified 6 presets + follow-background + VF typography, and leaves 0 residue on disable/abort', () => {
     document.documentElement.dataset.theme = 'dark';
     restoreNav = setNavigatorPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
     const dom = mountAntigravityWorkbenchDom();
@@ -758,7 +761,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
     // Verify sub-panel never spawns SoftGlassEngine or Region A
     const subCfg = makeDefaultConfig({
-      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      wallpaper: { source: { kind: 'aurora-ripple' } },
     });
     const hSub = trackHarness({ config: subCfg, surfaceRole: 'sub-panel' });
     const acSub = trackAc();
@@ -769,10 +772,10 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBe('1');
     acSub.abort();
 
-    // Verify primary mount -> all 4 curated palettes + adaptive + zero-residue teardown
+    // Verify primary mount -> follow-background on media stage + all 6 unified presets + zero-residue teardown
     const primaryCfg = makeDefaultConfig({
-      theme: { palette: 'auto' },
-      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      theme: { colorScheme: { mode: 'follow-background', preset: 'prism' } },
+      wallpaper: { source: { kind: 'static-image', path: 'C:/wall.png' } },
     });
     const h = trackHarness({
       config: primaryCfg,
@@ -787,18 +790,15 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     expect(document.documentElement.style.getPropertyValue('--apogee-font-mono')).toMatch(/^'Maple Mono'/);
     expect(document.documentElement.style.getPropertyValue('--apogee-on-accent')).toBe(adaptive.dark.onAccent);
 
-    const curatedPalettes: Array<Exclude<PaletteId, 'auto'>> = [
-      'zenith-dark',
-      'graphite-warm',
-      'alabaster-light',
-      'porcelain-cool',
-    ];
-    for (const id of curatedPalettes) {
-      const next = makeDefaultConfig({ theme: { palette: id }, wallpaper: { enabled: true } });
+    for (const id of COLOR_THEME_PRESET_ORDER) {
+      const next = makeDefaultConfig({
+        theme: { colorScheme: { mode: 'preset', preset: id } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
       h.setConfig(next);
       themeOpticsPlugin.onConfig?.(next);
       raf!.flushAll();
-      expect(document.documentElement.getAttribute('data-apogee-palette')).toBe(id);
+      expect(document.documentElement.getAttribute('data-apogee-color-theme')).toBe(id);
     }
 
     // Abort -> zero DOM/attribute/engine residue anywhere
@@ -830,7 +830,6 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       canvasMock = installMockCanvas2D();
       const cfg = makeDefaultConfig({
         wallpaper: {
-          enabled: true,
           source: { kind: stageKind },
           maxFps: 30,
           pauseOnBlur: true,
@@ -909,7 +908,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     document.body.appendChild(overviewHost);
 
     const cfg = makeDefaultConfig({
-      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      wallpaper: { source: { kind: 'aurora-ripple' } },
     });
     const h = trackHarness({ config: cfg });
     const ac = trackAc();
@@ -1018,7 +1017,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       sidebarSplit.append(leftPane, dom.sheet);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -1243,7 +1242,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     const attachSpy = vi.spyOn(SoftGlassEngine.prototype, 'attachSurface');
 
     const cfg = makeDefaultConfig({
-      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      wallpaper: { source: { kind: 'aurora-ripple' } },
     });
     const h = trackHarness({ config: cfg });
     const ac = trackAc();
@@ -1411,7 +1410,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       const attachSpy = vi.spyOn(SoftGlassEngine.prototype, 'attachSurface');
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -1761,7 +1760,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         });
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -2262,7 +2261,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         });
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const wpAc = trackAc();
@@ -2428,7 +2427,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         expect(modelMenu.querySelector(':scope > [data-apogee-glass-plate="1"]')).not.toBeNull();
 
         // 7. Disabling stage via onConfig tears down ALL plates, auto-z, root-underlay & local-underlay cleanly
-        const disabledCfg = makeDefaultConfig({ wallpaper: { enabled: false, source: { kind: 'none' } } });
+        const disabledCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
         h.setConfig(disabledCfg);
         themeOpticsPlugin.onConfig?.(disabledCfg);
         raf!.flushAll();
@@ -2577,7 +2576,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       });
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const themeAc = trackAc();
@@ -2735,7 +2734,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.appendChild(existingPortal);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -3014,7 +3013,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.appendChild(portal);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -3189,7 +3188,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.appendChild(portal);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -3244,7 +3243,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       const motionOffCfg = makeDefaultConfig({
         theme: { motion: 'off' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       h.setConfig(motionOffCfg);
       themeOpticsPlugin.onConfig?.(motionOffCfg);
@@ -3328,7 +3327,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       await flushMicrotasks();
       expect(enteringMenu.getAttribute('data-apogee-popup-phase')).toBe('entering');
 
-      const disabledCfg = makeDefaultConfig({ wallpaper: { enabled: false, source: { kind: 'none' } } });
+      const disabledCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
       h.setConfig(disabledCfg);
       themeOpticsPlugin.onConfig?.(disabledCfg);
       raf!.flushAll(10);
@@ -3397,7 +3396,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.appendChild(portal);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -3530,7 +3529,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.appendChild(portal);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -3589,7 +3588,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.appendChild(portal);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -3670,7 +3669,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.appendChild(portal);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -3717,7 +3716,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.appendChild(portal);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -3821,7 +3820,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.appendChild(portal);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -4002,7 +4001,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.appendChild(portal);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -4205,7 +4204,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.appendChild(portal);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -4462,7 +4461,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       sidebarSplit.append(leftPane, dom.sheet);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -4598,7 +4597,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       sidebarSplit.append(leftPane, dom.sheet);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -4803,7 +4802,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       const cfg = makeDefaultConfig({
         theme: { motion: 'precision' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -4931,7 +4930,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       const motionOnCfg = makeDefaultConfig({
         theme: { motion: 'precision' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: motionOnCfg });
       const ac = trackAc();
@@ -4955,7 +4954,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       // 2. Switch cfg.theme.motion -> 'off': immediately cancels both & restores inline styles/attrs
       const motionOffCfg = makeDefaultConfig({
         theme: { motion: 'off' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       h.setConfig(motionOffCfg);
       themeOpticsPlugin.onConfig?.(motionOffCfg);
@@ -5311,7 +5310,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       const cfg = makeDefaultConfig({
         theme: { motion: 'precision' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -5560,7 +5559,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       });
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const wpAc = trackAc();
@@ -5725,7 +5724,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       const cfg = makeDefaultConfig({
         theme: { motion: 'precision' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -5961,7 +5960,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       const cfg = makeDefaultConfig({
         theme: { motion: 'precision' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -6195,8 +6194,8 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     const subDoc2 = document.implementation.createHTMLDocument('sub-frame-2');
 
     const cfg = makeDefaultConfig({
-      theme: { palette: 'zenith-dark', motion: 'precision' },
-      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      theme: { colorScheme: { mode: 'preset', preset: 'prism' }, motion: 'precision' },
+      wallpaper: { source: { kind: 'aurora-ripple' } },
     });
     const h = trackHarness({
       config: cfg,
@@ -6325,8 +6324,8 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       // 3. theme.motion === 'off' MUST keep GlassPointLightEngine suspended even across 'active' & all non-blur states
       const motionOffCfg = makeDefaultConfig({
-        theme: { palette: 'zenith-dark', motion: 'off' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        theme: { colorScheme: { mode: 'preset', preset: 'prism' }, motion: 'off' },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       h.setConfig(motionOffCfg);
       themeOpticsPlugin.onConfig?.(motionOffCfg);
@@ -6358,8 +6357,8 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       // Re-enabling motion while hidden must keep suspension until 'active' arrives; while blurred resumes immediately
       themeOpticsPlugin.onActivity?.('hidden');
       const motionOnCfg = makeDefaultConfig({
-        theme: { palette: 'zenith-dark', motion: 'precision' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        theme: { colorScheme: { mode: 'preset', preset: 'prism' }, motion: 'precision' },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       h.setConfig(motionOnCfg);
       themeOpticsPlugin.onConfig?.(motionOnCfg);
@@ -6402,7 +6401,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       const hPre = trackHarness({
         config: makeDefaultConfig({
           theme: { motion: 'precision' },
-          wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+          wallpaper: { source: { kind: 'aurora-ripple' } },
         }),
       });
       const acPre = trackAc();
@@ -6425,7 +6424,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     // 6. Verify sub-panel mode & wallpaper-disabled primary mode also never stamp forbidden attributes
     for (const role of ['primary', 'sub-panel'] as const) {
       const h2 = trackHarness({
-        config: makeDefaultConfig({ wallpaper: { enabled: false } }),
+        config: makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } }),
         surfaceRole: role,
         sameOriginFrames: [subDoc1],
       });
@@ -6571,7 +6570,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       const cfg = makeDefaultConfig({
         theme: { motion: 'precision' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -6793,7 +6792,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       const cfg = makeDefaultConfig({
         theme: { motion: 'precision' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -7026,7 +7025,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       const cfg = makeDefaultConfig({
         theme: { motion: 'precision' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -7247,7 +7246,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         const h = trackHarness({
           config: makeDefaultConfig({
             theme: { motion: 'precision' },
-            wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+            wallpaper: { source: { kind: 'aurora-ripple' } },
           }),
         });
         const ac = trackAc();
@@ -7615,7 +7614,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         const h = trackHarness({
           config: makeDefaultConfig({
             theme: { motion: 'reduced' },
-            wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+            wallpaper: { source: { kind: 'aurora-ripple' } },
           }),
         });
         const ac = trackAc();
@@ -7691,7 +7690,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       const h = trackHarness({
         config: makeDefaultConfig({
           theme: { motion: 'precision' },
-          wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+          wallpaper: { source: { kind: 'aurora-ripple' } },
         }),
       });
       const ac = trackAc();
@@ -7944,7 +7943,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       const h = trackHarness({
         config: makeDefaultConfig({
           theme: { motion: 'precision' },
-          wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+          wallpaper: { source: { kind: 'aurora-ripple' } },
         }),
       });
       const ac = trackAc();
@@ -8083,7 +8082,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       const h = trackHarness({
         config: makeDefaultConfig({
           theme: { motion: 'precision' },
-          wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+          wallpaper: { source: { kind: 'aurora-ripple' } },
         }),
       });
       const ac = trackAc();
@@ -8208,39 +8207,30 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     }
   });
 
-  it('46. validates AURORA_PRESET_LIGHT_STOPS contract and enforces AutoStage stop precedence (media adaptive > fixed aurora mood > curated fallback)', () => {
-    const fixedMoods: readonly AuroraStageMoodPreset[] = [
-      'cobalt',
-      'aurora',
-      'nebula',
-      'amber',
-      'monochrome',
-    ];
+  it('46. validates COLOR_THEME_PRESETS contract and enforces unified point-light stop precedence (pureWhiteLight > follow-background media adaptive > preset fallback)', () => {
+    const allPresets: readonly ColorThemePreset[] = COLOR_THEME_PRESET_ORDER;
 
-    // 1. Validate shared AURORA_PRESET_LIGHT_STOPS contract
-    expect(Object.keys(AURORA_PRESET_LIGHT_STOPS).sort()).toEqual([...fixedMoods].sort());
-    expect('follow-theme' in AURORA_PRESET_LIGHT_STOPS).toBe(false);
+    // 1. Validate shared COLOR_THEME_PRESETS contract
+    expect(Object.keys(COLOR_THEME_PRESETS).sort()).toEqual([...allPresets].sort());
     const stopSignatures = new Set<string>();
-    for (const mood of fixedMoods) {
-      const stops = AURORA_PRESET_LIGHT_STOPS[mood];
+    for (const preset of allPresets) {
+      const stops = COLOR_THEME_PRESETS[preset].dark.lightStops;
       expect(stops).toHaveLength(6);
       for (const color of stops) {
         expect(color).toMatch(/^#[0-9a-fA-F]{6}$/);
       }
       stopSignatures.add(stops.join(','));
     }
-    expect(stopSignatures.size).toBe(fixedMoods.length);
+    expect(stopSignatures.size).toBe(allPresets.length);
 
-    // 2. Mount theme-optics with AutoStage + aurora-ripple and no media adaptive palette
+    // 2. Mount theme-optics with unified preset + aurora-ripple
     mountAntigravityWorkbenchDom();
     const initialCfg = makeDefaultConfig({
-      theme: { palette: 'graphite-warm', followHostScheme: false },
-      softGlass: { masterIntensity: 1.3, lightPalette: 'auto-stage' },
+      theme: { colorScheme: { mode: 'preset', preset: 'cobalt' } },
+      softGlass: { masterIntensity: 1.3, pureWhiteLight: false },
       wallpaper: {
-        enabled: true,
         source: { kind: 'aurora-ripple' },
         auroraRipple: {
-          palette: 'cobalt',
           frameRate: 'native',
           auroraIntensity: 1.0,
           dotWaveIntensity: 0.9,
@@ -8258,18 +8248,13 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
     const engine = getSharedSoftGlassEngine(document);
     try {
-      // 2a. Every fixed mood preset populates AutoStage with exact AURORA_PRESET_LIGHT_STOPS[mood]
-      for (const mood of fixedMoods) {
+      // 2a. Every unified preset populates point-light with exact COLOR_THEME_PRESETS[preset].lightStops
+      for (const preset of allPresets) {
         const next = makeDefaultConfig({
-          theme: { palette: 'graphite-warm', followHostScheme: false },
-          softGlass: { masterIntensity: 1.3, lightPalette: 'auto-stage' },
+          theme: { colorScheme: { mode: 'preset', preset } },
+          softGlass: { masterIntensity: 1.3, pureWhiteLight: false },
           wallpaper: {
-            enabled: true,
             source: { kind: 'aurora-ripple' },
-            auroraRipple: {
-              ...initialCfg.wallpaper.auroraRipple,
-              palette: mood,
-            },
           },
         });
         h.setConfig(next);
@@ -8279,126 +8264,54 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         const pl = engine.getPointLightConfig();
         expect(pl.colorMode).toBe('sectoral');
         expect(pl.intensity).toBeCloseTo(1.3, 2);
-        expect(pl.sectorStops.map((s) => s.color)).toEqual(AURORA_PRESET_LIGHT_STOPS[mood]);
+        expect(pl.sectorStops.map((s) => s.color)).toEqual(COLOR_THEME_PRESETS[preset].dark.lightStops);
         expect(pl.sectorStops.map((s) => s.angleDeg)).toEqual([0, 60, 120, 180, 240, 300]);
       }
 
-      // 2b. Switching auroraRipple.palette to 'follow-theme' falls back to curated theme-derived stops
-      const followWarmCfg = makeDefaultConfig({
-        theme: { palette: 'graphite-warm', followHostScheme: false },
-        softGlass: { masterIntensity: 1.3, lightPalette: 'auto-stage' },
-        wallpaper: {
-          enabled: true,
-          source: { kind: 'aurora-ripple' },
-          auroraRipple: {
-            ...initialCfg.wallpaper.auroraRipple,
-            palette: 'follow-theme',
-          },
-        },
-      });
-      h.setConfig(followWarmCfg);
-      themeOpticsPlugin.onConfig?.(followWarmCfg);
-      raf!.flushAll();
-
-      const curatedWarmStops = engine.getPointLightConfig().sectorStops.map((s) => s.color);
-      expect(curatedWarmStops).toHaveLength(6);
-      for (const c of curatedWarmStops) {
-        expect(c).toMatch(/^#[0-9a-fA-F]{6}$/);
-      }
-      expect(curatedWarmStops).not.toEqual(AURORA_PRESET_LIGHT_STOPS.monochrome);
-      expect(curatedWarmStops).not.toEqual(AURORA_PRESET_LIGHT_STOPS.cobalt);
-
-      // Switching curated theme palette under 'follow-theme' updates curated stops
-      const followZenithCfg = makeDefaultConfig({
-        theme: { palette: 'zenith-dark', followHostScheme: false },
-        softGlass: { masterIntensity: 1.3, lightPalette: 'auto-stage' },
-        wallpaper: {
-          enabled: true,
-          source: { kind: 'aurora-ripple' },
-          auroraRipple: {
-            ...initialCfg.wallpaper.auroraRipple,
-            palette: 'follow-theme',
-          },
-        },
-      });
-      h.setConfig(followZenithCfg);
-      themeOpticsPlugin.onConfig?.(followZenithCfg);
-      raf!.flushAll();
-      const curatedZenithStops = engine.getPointLightConfig().sectorStops.map((s) => s.color);
-      expect(curatedZenithStops).toHaveLength(6);
-      expect(curatedZenithStops).not.toEqual(curatedWarmStops);
-
-      // 2c. Fixed mood preset with wallpaper.enabled === false OR source.kind !== 'aurora-ripple'
-      //     MUST NOT use AURORA_PRESET_LIGHT_STOPS[mood]; falls back to curated stops
-      const disabledWallpaperCfg = makeDefaultConfig({
-        theme: { palette: 'graphite-warm', followHostScheme: false },
-        softGlass: { masterIntensity: 1.3, lightPalette: 'auto-stage' },
-        wallpaper: {
-          enabled: false,
-          source: { kind: 'aurora-ripple' },
-          auroraRipple: {
-            ...initialCfg.wallpaper.auroraRipple,
-            palette: 'nebula',
-          },
-        },
-      });
-      h.setConfig(disabledWallpaperCfg);
-      themeOpticsPlugin.onConfig?.(disabledWallpaperCfg);
-      raf!.flushAll();
-      const disabledStops = engine.getPointLightConfig().sectorStops.map((s) => s.color);
-      expect(disabledStops).toHaveLength(6);
-      for (const c of disabledStops) expect(c).toMatch(/^#[0-9a-fA-F]{6}$/);
-      expect(disabledStops).not.toEqual(AURORA_PRESET_LIGHT_STOPS.nebula);
-
-      const staticSourceCfg = makeDefaultConfig({
-        theme: { palette: 'graphite-warm', followHostScheme: false },
-        softGlass: { masterIntensity: 1.3, lightPalette: 'auto-stage' },
-        wallpaper: {
-          enabled: true,
-          source: { kind: 'static-image', path: 'C:/wall.png' },
-          auroraRipple: {
-            ...initialCfg.wallpaper.auroraRipple,
-            palette: 'nebula',
-          },
-        },
-      });
-      h.setConfig(staticSourceCfg);
-      themeOpticsPlugin.onConfig?.(staticSourceCfg);
-      raf!.flushAll();
-      const staticStops = engine.getPointLightConfig().sectorStops.map((s) => s.color);
-      expect(staticStops).toHaveLength(6);
-      for (const c of staticStops) expect(c).toMatch(/^#[0-9a-fA-F]{6}$/);
-      expect(staticStops).not.toEqual(AURORA_PRESET_LIGHT_STOPS.nebula);
-
-      // 2d. Active media adaptive.lightStops takes strict priority over AURORA_PRESET_LIGHT_STOPS
-      const activeNebulaCfg = makeDefaultConfig({
-        theme: { palette: 'graphite-warm', followHostScheme: false },
-        softGlass: { masterIntensity: 1.3, lightPalette: 'auto-stage' },
-        wallpaper: {
-          enabled: true,
-          source: { kind: 'aurora-ripple' },
-          auroraRipple: {
-            ...initialCfg.wallpaper.auroraRipple,
-            palette: 'nebula',
-          },
-        },
-      });
-      h.setConfig(activeNebulaCfg);
-      themeOpticsPlugin.onConfig?.(activeNebulaCfg);
-      raf!.flushAll();
-      expect(engine.getPointLightConfig().sectorStops.map((s) => s.color)).toEqual(
-        AURORA_PRESET_LIGHT_STOPS.nebula
-      );
-
+      // 2b. Circular dependency guard: follow-background on non-media stage ('aurora-ripple' or 'none')
+      //     MUST fall back to preset stops even if a stale adaptivePalette exists
       const adaptive = makeAdaptivePalette();
       h.setAdaptive(adaptive);
       themeOpticsPlugin.onAdaptivePalette?.(adaptive);
+      const circularCfg = makeDefaultConfig({
+        theme: { colorScheme: { mode: 'follow-background', preset: 'nebula' } },
+        softGlass: { masterIntensity: 1.3, pureWhiteLight: false },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      h.setConfig(circularCfg);
+      themeOpticsPlugin.onConfig?.(circularCfg);
+      raf!.flushAll();
+      expect(engine.getPointLightConfig().sectorStops.map((s) => s.color)).toEqual(
+        COLOR_THEME_PRESETS.nebula.dark.lightStops
+      );
+
+      // 2c. Media-backed Follow Background uses adaptive.lightStops
+      const mediaFollowCfg = makeDefaultConfig({
+        theme: { colorScheme: { mode: 'follow-background', preset: 'nebula' } },
+        softGlass: { masterIntensity: 1.3, pureWhiteLight: false },
+        wallpaper: { source: { kind: 'static-image', path: 'C:/wall.png' } },
+      });
+      h.setConfig(mediaFollowCfg);
+      themeOpticsPlugin.onConfig?.(mediaFollowCfg);
       raf!.flushAll();
       expect(engine.getPointLightConfig().sectorStops.map((s) => s.color)).toEqual(
         adaptive.lightStops
       );
 
-      // 2e. Malformed / empty adaptive.lightStops gracefully yields back to AURORA_PRESET_LIGHT_STOPS
+      // 2d. pureWhiteLight overrides both preset and adaptive stops into solid soft-white light
+      const whiteCfg = makeDefaultConfig({
+        theme: { colorScheme: { mode: 'follow-background', preset: 'nebula' } },
+        softGlass: { masterIntensity: 1.3, pureWhiteLight: true },
+        wallpaper: { source: { kind: 'static-image', path: 'C:/wall.png' } },
+      });
+      h.setConfig(whiteCfg);
+      themeOpticsPlugin.onConfig?.(whiteCfg);
+      raf!.flushAll();
+      expect(engine.getPointLightConfig().colorMode).toBe('solid');
+
+      // 2e. Malformed / empty adaptive.lightStops gracefully yields back to preset lightStops
+      h.setConfig(mediaFollowCfg);
+      themeOpticsPlugin.onConfig?.(mediaFollowCfg);
       const emptyStopsAdaptive: AdaptivePalette = {
         ...adaptive,
         lightStops: ['not-a-hex', 'rgb(1,2,3)'],
@@ -8407,7 +8320,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       themeOpticsPlugin.onAdaptivePalette?.(emptyStopsAdaptive);
       raf!.flushAll();
       expect(engine.getPointLightConfig().sectorStops.map((s) => s.color)).toEqual(
-        AURORA_PRESET_LIGHT_STOPS.nebula
+        COLOR_THEME_PRESETS.nebula.dark.lightStops
       );
     } finally {
       releaseSharedSoftGlassEngine(document);
@@ -8468,7 +8381,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       const cfg = makeDefaultConfig({
         theme: { motion: 'precision' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -8626,7 +8539,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     dom.sheet.appendChild(sidePanelBody);
 
     const cfg = makeDefaultConfig({
-      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      wallpaper: { source: { kind: 'aurora-ripple' } },
     });
     const h = trackHarness({ config: cfg });
     const ac = trackAc();
@@ -8720,7 +8633,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     document.body.appendChild(ownedTrap);
 
     const cfg = makeDefaultConfig({
-      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      wallpaper: { source: { kind: 'aurora-ripple' } },
     });
     const h = trackHarness({ config: cfg });
     const ac = trackAc();
@@ -8776,7 +8689,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
     // Disabling stage clears stage-clear and region-b-body across all slots/rims
     const disabledCfg = makeDefaultConfig({
-      wallpaper: { enabled: false, source: { kind: 'aurora-ripple' } },
+      wallpaper: { source: { kind: 'none' } },
     });
     h.setConfig(disabledCfg);
     themeOpticsPlugin.onConfig?.(disabledCfg);
@@ -8806,7 +8719,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
   it('49. zero-flash microtask pre-stamp marks newly mounted Forked banner, sidecar-iframe-slot, hoisted rim, tiling pane, and composer synchronously BEFORE any rAF callback executes, with 0 residue on disable and abort', async () => {
     const dom = mountAntigravityWorkbenchDom();
     const cfg = makeDefaultConfig({
-      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      wallpaper: { source: { kind: 'aurora-ripple' } },
     });
     const h = trackHarness({ config: cfg });
     const ac = trackAc();
@@ -8899,7 +8812,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
     // Disable wallpaper BEFORE the queued rAF runs -> MUST clear ALL microtask-pre-stamped attributes with 0 residue!
     const disabledCfg = makeDefaultConfig({
-      wallpaper: { enabled: false, source: { kind: 'aurora-ripple' } },
+      wallpaper: { source: { kind: 'none' } },
     });
     h.setConfig(disabledCfg);
     themeOpticsPlugin.onConfig?.(disabledCfg);
@@ -8985,8 +8898,8 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.appendChild(rootEl);
 
       const enabledCfg = makeDefaultConfig({
-        theme: { palette: 'zenith-dark' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        theme: { colorScheme: { mode: 'preset', preset: 'prism' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: enabledCfg, surfaceRole: 'sub-panel' });
       const ac = trackAc();
@@ -8997,34 +8910,34 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       expect(document.documentElement.getAttribute('data-apogee-active')).toBe('1');
       expect(document.documentElement.getAttribute('data-apogee-surface-role')).toBe('sub-panel');
       expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBe('1');
-      expect(document.documentElement.getAttribute('data-apogee-palette')).toBe('zenith-dark');
+      expect(document.documentElement.getAttribute('data-apogee-color-theme')).toBe('prism');
       expect(document.getElementById(STYLE_ID)).not.toBeNull();
       expect(swarmRoot.getAttribute('data-apogee-stage-clear')).toBe('1');
       expect(initialOpaqueChild.getAttribute('data-apogee-stage-clear')).toBe('1');
       expect(getSharedSoftGlassRefCount(document)).toBe(0);
       expect(document.getElementById(REGION_A_GLASS_ID)).toBeNull();
 
-      // 2. onConfig updates with rAF still suspended -> disable & re-enable passthrough + palette switch!
+      // 2. onConfig updates with rAF still suspended -> disable & re-enable passthrough + theme switch!
       const disabledLightCfg = makeDefaultConfig({
-        theme: { palette: 'alabaster-light' },
-        wallpaper: { enabled: false, source: { kind: 'aurora-ripple' } },
+        theme: { colorScheme: { mode: 'preset', preset: 'aurora' } },
+        wallpaper: { source: { kind: 'none' } },
       });
       h.setConfig(disabledLightCfg);
       themeOpticsPlugin.onConfig?.(disabledLightCfg);
 
-      expect(document.documentElement.getAttribute('data-apogee-palette')).toBe('alabaster-light');
+      expect(document.documentElement.getAttribute('data-apogee-color-theme')).toBe('aurora');
       expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBeNull();
       expect(swarmRoot.getAttribute('data-apogee-stage-clear')).toBeNull();
       expect(initialOpaqueChild.getAttribute('data-apogee-stage-clear')).toBeNull();
 
       const reEnabledCfg = makeDefaultConfig({
-        theme: { palette: 'graphite-warm' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        theme: { colorScheme: { mode: 'preset', preset: 'amber' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       h.setConfig(reEnabledCfg);
       themeOpticsPlugin.onConfig?.(reEnabledCfg);
 
-      expect(document.documentElement.getAttribute('data-apogee-palette')).toBe('graphite-warm');
+      expect(document.documentElement.getAttribute('data-apogee-color-theme')).toBe('amber');
       expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBe('1');
       expect(swarmRoot.getAttribute('data-apogee-stage-clear')).toBe('1');
       expect(initialOpaqueChild.getAttribute('data-apogee-stage-clear')).toBe('1');
@@ -9054,7 +8967,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       expect(document.documentElement.getAttribute('data-apogee-active')).toBeNull();
       expect(document.documentElement.getAttribute('data-apogee-surface-role')).toBeNull();
       expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBeNull();
-      expect(document.documentElement.getAttribute('data-apogee-palette')).toBeNull();
+      expect(document.documentElement.getAttribute('data-apogee-color-theme')).toBeNull();
       expect(document.documentElement.getAttribute('data-apogee-motion')).toBeNull();
       expect(document.getElementById(STYLE_ID)).toBeNull();
       expect(document.querySelectorAll('[data-apogee-stage-clear]')).toHaveLength(0);
@@ -9082,7 +8995,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.appendChild(rootEl);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
       const ac = trackAc();
@@ -9480,7 +9393,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.prepend(stage);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -9668,7 +9581,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.prepend(stage1);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -9745,10 +9658,10 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.prepend(stage);
 
       const enabledCfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const disabledCfg = makeDefaultConfig({
-        wallpaper: { enabled: false, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'none' } },
       });
       const h = trackHarness({ config: enabledCfg });
       const ac = trackAc();
@@ -9894,7 +9807,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       document.body.appendChild(holeEl);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
       const ac = trackAc();
@@ -9922,7 +9835,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       expect(stage.style.clipPath).toBe('inset(1px)');
 
       const disabledCfg = makeDefaultConfig({
-        wallpaper: { enabled: false, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'none' } },
       });
       h.setConfig(disabledCfg);
       themeOpticsPlugin.onConfig?.(disabledCfg);
@@ -9955,7 +9868,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       const dom1 = mountWorkbenchIntoRoot();
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg });
       const ac = trackAc();
@@ -10082,7 +9995,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     dom.sheet.append(sidePanelBody, sidePanelStrip, tilingPane, hoistedSlotRim);
 
     const cfg = makeDefaultConfig({
-      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      wallpaper: { source: { kind: 'aurora-ripple' } },
     });
     const h = trackHarness({ config: cfg });
     const ac = trackAc();
@@ -10264,7 +10177,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     );
 
     const cfg = makeDefaultConfig({
-      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      wallpaper: { source: { kind: 'aurora-ripple' } },
     });
     const h = trackHarness({ config: cfg });
     const ac = trackAc();
@@ -10413,10 +10326,10 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
     // 1. sub-panel role MUST NEVER stamp data-apogee-side-panel-divider
     const enabledCfg = makeDefaultConfig({
-      wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+      wallpaper: { source: { kind: 'aurora-ripple' } },
     });
     const disabledCfg = makeDefaultConfig({
-      wallpaper: { enabled: false, source: { kind: 'aurora-ripple' } },
+      wallpaper: { source: { kind: 'none' } },
     });
     const hSub = trackHarness({ config: enabledCfg, surfaceRole: 'sub-panel' });
     const acSub = trackAc();
@@ -10504,7 +10417,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       expect(pointer.state.inside).toBe(true);
 
       const cfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg, pointer });
       const ac = trackAc();
@@ -10586,7 +10499,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     try {
       const cfg = makeDefaultConfig({
         theme: { motion: 'precision' },
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const h = trackHarness({ config: cfg, pointer });
       const ac = trackAc();
@@ -10628,7 +10541,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         const updatedWhileBlurred = makeDefaultConfig({
           theme: { motion: 'precision' },
           softGlass: { masterIntensity: 1.5 },
-          wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+          wallpaper: { source: { kind: 'aurora-ripple' } },
         });
         h.setConfig(updatedWhileBlurred);
         themeOpticsPlugin.onConfig?.(updatedWhileBlurred);
@@ -10649,7 +10562,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         expect(shared.isSuspended()).toBe(false);
         const motionOffCfg = makeDefaultConfig({
           theme: { motion: 'off' },
-          wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+          wallpaper: { source: { kind: 'aurora-ripple' } },
         });
         h.setConfig(motionOffCfg);
         themeOpticsPlugin.onConfig?.(motionOffCfg);
@@ -10663,7 +10576,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         // Restoring motion to 'reduced' or 'precision' resumes point light
         const motionReducedCfg = makeDefaultConfig({
           theme: { motion: 'reduced' },
-          wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+          wallpaper: { source: { kind: 'aurora-ripple' } },
         });
         h.setConfig(motionReducedCfg);
         themeOpticsPlugin.onConfig?.(motionReducedCfg);
@@ -10686,10 +10599,10 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
     const pointer = new HostPointerHub(document);
     try {
       const enabledCfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
       });
       const disabledCfg = makeDefaultConfig({
-        wallpaper: { enabled: false, source: { kind: 'aurora-ripple' } },
+        wallpaper: { source: { kind: 'none' } },
       });
 
       // Keep a peer ref alive (simulating Apogee Console) so the shared engine survives teardown
@@ -10771,6 +10684,396 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       expect(getSharedSoftGlassRefCount(document)).toBe(0);
     } finally {
       pointer.dispose();
+    }
+  });
+});
+
+describe('Schema v4 Unified Color System: theme-optics native accent overrides, live host scheme sync & lossless teardown', () => {
+  const activeControllers: AbortController[] = [];
+  const activeHarnesses: Array<ReturnType<typeof createHarness>> = [];
+  let raf: RafController | null = null;
+  let origMatchMedia: typeof window.matchMedia | null = null;
+
+  beforeEach(() => {
+    origMatchMedia = window.matchMedia;
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    document.documentElement.removeAttribute('style');
+    document.documentElement.className = '';
+    delete document.documentElement.dataset.theme;
+    document.body.className = '';
+    for (const attr of Array.from(document.documentElement.attributes)) {
+      if (attr.name.startsWith('data-apogee-')) {
+        document.documentElement.removeAttribute(attr.name);
+      }
+    }
+    setViewportSize(1440, 900);
+    raf = installManualRaf();
+  });
+
+  afterEach(() => {
+    for (const ac of activeControllers.splice(0)) ac.abort();
+    for (const h of activeHarnesses.splice(0)) h.dispose();
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    raf?.restore();
+    raf = null;
+    if (origMatchMedia) {
+      window.matchMedia = origMatchMedia;
+      origMatchMedia = null;
+    }
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    document.documentElement.removeAttribute('style');
+    document.documentElement.className = '';
+    delete document.documentElement.dataset.theme;
+    document.body.className = '';
+  });
+
+  function installSchemeMatchMedia(initialLight = false) {
+    let prefersLight = initialLight;
+    const listeners = new Set<(ev: MediaQueryListEvent) => void>();
+
+    window.matchMedia = vi.fn((query: string) => {
+      const isLightQ = query.includes('prefers-color-scheme: light');
+      return {
+        get matches() {
+          return isLightQ ? prefersLight : false;
+        },
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(
+          (
+            _t: string,
+            cb: EventListenerOrEventListenerObject,
+            opts?: boolean | AddEventListenerOptions
+          ) => {
+            if (typeof cb !== 'function') return;
+            const fn = cb as (ev: MediaQueryListEvent) => void;
+            const sig = typeof opts === 'object' && opts !== null ? opts.signal : undefined;
+            if (sig?.aborted) return;
+            listeners.add(fn);
+            sig?.addEventListener('abort', () => listeners.delete(fn), { once: true });
+          }
+        ),
+        removeEventListener: vi.fn((_t: string, cb: EventListenerOrEventListenerObject) => {
+          if (typeof cb === 'function') listeners.delete(cb as (ev: MediaQueryListEvent) => void);
+        }),
+        addListener: vi.fn((cb: (ev: MediaQueryListEvent) => void) => listeners.add(cb)),
+        removeListener: vi.fn((cb: (ev: MediaQueryListEvent) => void) => listeners.delete(cb)),
+        dispatchEvent: vi.fn(() => true),
+      } as unknown as MediaQueryList;
+    });
+
+    return {
+      setPrefersLight(next: boolean) {
+        prefersLight = next;
+        const ev = { matches: next, media: '(prefers-color-scheme: light)' } as MediaQueryListEvent;
+        for (const fn of Array.from(listeners)) fn(ev);
+      },
+      listenerCount: () => listeners.size,
+    };
+  }
+
+  it('theme.css overrides all 10 native Antigravity accent tokens with !important, zero border-radius, and zero legacy v3 palette selectors', () => {
+    const rawNoComments = stripCssComments(REAL_THEME_CSS);
+    const minified = new TextDecoder().decode(
+      lightningTransform({
+        filename: 'theme.css',
+        code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+        minify: true,
+      }).code
+    );
+
+    const requiredNativeAccentTokens = [
+      '--primary',
+      '--primary-foreground',
+      '--cta',
+      '--cta-foreground',
+      '--ring',
+      '--link',
+      '--vscode-focusBorder',
+      '--vscode-button-background',
+      '--vscode-button-foreground',
+      '--editor-selection-background',
+    ];
+
+    for (const [label, css] of [
+      ['raw', rawNoComments],
+      ['minified', minified],
+    ] as const) {
+      expect(css, `${label} must have zero border-radius declarations`).not.toMatch(
+        /border-radius\s*:/i
+      );
+      for (const legacy of [
+        'zenith-dark',
+        'graphite-warm',
+        'alabaster-light',
+        'porcelain-cool',
+        'data-apogee-palette',
+      ]) {
+        expect(css, `${label} must not contain legacy selector/token ${legacy}`).not.toContain(
+          legacy
+        );
+      }
+      for (const tok of requiredNativeAccentTokens) {
+        const escaped = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(`${escaped}\\s*:[^;{}]+!important`, 'i');
+        expect(css, `${label} must override ${tok} with !important`).toMatch(re);
+      }
+    }
+  });
+
+  it('writes --apogee-gradient, stop-0..5, light-stop-0..5, data-apogee-color-theme & data-apogee-scheme without mutating host inline --primary, and tears down with zero residue', () => {
+    document.body.className = 'theme-standalone dark dark-theme theme-dark';
+    document.documentElement.style.colorScheme = 'dark';
+    document.documentElement.style.setProperty('--primary', '#2F71E3');
+    document.documentElement.style.setProperty('--cta', '#1B64F2');
+
+    const cfg = makeDefaultConfig({
+      theme: { colorScheme: { mode: 'preset', preset: 'aurora' } },
+      wallpaper: { source: { kind: 'aurora-ripple' } },
+    });
+    const h = createHarness({ config: cfg });
+    activeHarnesses.push(h);
+    const ac = new AbortController();
+    activeControllers.push(ac);
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    const html = document.documentElement;
+    // Host inline native tokens MUST NOT be mutated inline
+    expect(html.style.getPropertyValue('--primary').trim()).toBe('#2F71E3');
+    expect(html.style.getPropertyValue('--cta').trim()).toBe('#1B64F2');
+
+    // v4 attributes & custom properties populated cleanly
+    expect(html.getAttribute('data-apogee-scheme')).toBe('dark');
+    expect(html.getAttribute('data-apogee-color-theme')).toBe('aurora');
+    expect(html.style.getPropertyValue('--apogee-gradient')).toMatch(/^linear-gradient\(/i);
+
+    const auroraDark = COLOR_THEME_PRESETS.aurora.dark;
+    for (let i = 0; i < 6; i += 1) {
+      expect(html.style.getPropertyValue(`--apogee-gradient-stop-${i}`).trim()).toBe(
+        auroraDark.uiGradientStops[i]
+      );
+      expect(html.style.getPropertyValue(`--apogee-light-stop-${i}`).trim()).toBe(
+        auroraDark.lightStops[i]
+      );
+    }
+
+    // Switch to follow-background on media stage with adaptive palette -> updates stops & attributes
+    const adaptive = makeAdaptivePalette();
+    const mediaCfg = makeDefaultConfig({
+      theme: { colorScheme: { mode: 'follow-background', preset: 'cobalt' } },
+      wallpaper: { source: { kind: 'static-image', path: 'C:/wall.png' } },
+    });
+    h.setConfig(mediaCfg);
+    h.setAdaptive(adaptive);
+    themeOpticsPlugin.onConfig?.(mediaCfg);
+    themeOpticsPlugin.onAdaptivePalette?.(adaptive);
+    raf!.flushAll();
+
+    expect(html.style.getPropertyValue('--primary').trim()).toBe('#2F71E3');
+    for (let i = 0; i < 6; i += 1) {
+      expect(html.style.getPropertyValue(`--apogee-gradient-stop-${i}`).trim()).toBe(
+        adaptive.dark.uiGradientStops[i]
+      );
+      expect(html.style.getPropertyValue(`--apogee-light-stop-${i}`).trim()).toBe(
+        adaptive.lightStops[i]
+      );
+    }
+
+    // Teardown via abort() MUST remove ALL v4 vars & attributes while preserving host inline styles
+    ac.abort();
+    raf!.flushAll();
+
+    expect(html.getAttribute('data-apogee-color-theme')).toBeNull();
+    expect(html.getAttribute('data-apogee-scheme')).toBeNull();
+    expect(html.style.getPropertyValue('--apogee-gradient')).toBe('');
+    for (let i = 0; i < 6; i += 1) {
+      expect(html.style.getPropertyValue(`--apogee-gradient-stop-${i}`)).toBe('');
+      expect(html.style.getPropertyValue(`--apogee-light-stop-${i}`)).toBe('');
+    }
+    expect(html.style.getPropertyValue('--apogee-accent')).toBe('');
+    expect(html.style.getPropertyValue('--apogee-on-accent')).toBe('');
+
+    // Pre-existing host inline styles preserved intact!
+    expect(html.style.getPropertyValue('--primary').trim()).toBe('#2F71E3');
+    expect(html.style.getPropertyValue('--cta').trim()).toBe('#1B64F2');
+    expect(html.style.colorScheme).toBe('dark');
+  });
+
+  it('reacts in real time to host dark <-> light switches (body.className, html.style.colorScheme, matchMedia) with ZERO infinite MutationObserver feedback loop and ZERO post-abort re-writes', async () => {
+    const mm = installSchemeMatchMedia(false);
+    document.documentElement.className = 'overlay-scrollbars';
+    document.documentElement.style.colorScheme = 'dark';
+    document.body.className = 'theme-standalone dark dark-theme theme-dark';
+
+    const cfg = makeDefaultConfig({
+      theme: { colorScheme: { mode: 'preset', preset: 'cobalt' } },
+      wallpaper: { source: { kind: 'none' } },
+    });
+    const h = createHarness({ config: cfg });
+    activeHarnesses.push(h);
+    const ac = new AbortController();
+    activeControllers.push(ac);
+
+    const setPropSpy = vi.spyOn(document.documentElement.style, 'setProperty');
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+    await Promise.resolve();
+    raf!.flushAll();
+
+    expect(document.documentElement.getAttribute('data-apogee-scheme')).toBe('dark');
+    expect(document.documentElement.style.getPropertyValue('--apogee-accent').trim()).toBe(
+      COLOR_THEME_PRESETS.cobalt.dark.accent
+    );
+    expect(document.documentElement.style.getPropertyValue('--apogee-gradient-stop-0').trim()).toBe(
+      COLOR_THEME_PRESETS.cobalt.dark.uiGradientStops[0]
+    );
+
+    // Verify settling produces zero feedback loop when theme-optics itself mutated html.style
+    const writesAfterMount = setPropSpy.mock.calls.length;
+    for (let i = 0; i < 10; i += 1) {
+      await Promise.resolve();
+      raf!.flushAll();
+    }
+    expect(
+      setPropSpy.mock.calls.length,
+      'theme-optics writing --apogee-* onto html.style must not re-trigger an infinite MutationObserver loop'
+    ).toBe(writesAfterMount);
+
+    // 1. Live host switch to light via body class + html.style.colorScheme
+    setPropSpy.mockClear();
+    document.body.className = 'theme-standalone light light-theme theme-light';
+    document.documentElement.style.colorScheme = 'light';
+    await Promise.resolve();
+    await Promise.resolve();
+    raf!.flushAll();
+
+    expect(document.documentElement.getAttribute('data-apogee-scheme')).toBe('light');
+    expect(document.documentElement.style.getPropertyValue('--apogee-accent').trim()).toBe(
+      COLOR_THEME_PRESETS.cobalt.light.accent
+    );
+    expect(document.documentElement.style.getPropertyValue('--apogee-gradient-stop-0').trim()).toBe(
+      COLOR_THEME_PRESETS.cobalt.light.uiGradientStops[0]
+    );
+
+    // Ensure loop settles cleanly after flip (finite writes, 0 runaway)
+    const writesAfterLightFlip = setPropSpy.mock.calls.length;
+    expect(writesAfterLightFlip).toBeGreaterThan(0);
+    expect(writesAfterLightFlip).toBeLessThan(120);
+    for (let i = 0; i < 10; i += 1) {
+      await Promise.resolve();
+      raf!.flushAll();
+    }
+    expect(setPropSpy.mock.calls.length).toBe(writesAfterLightFlip);
+
+    // 2. Live switch via html.style.colorScheme alone (after clearing body classes)
+    document.body.className = '';
+    document.documentElement.style.colorScheme = 'dark';
+    await Promise.resolve();
+    await Promise.resolve();
+    raf!.flushAll();
+    expect(document.documentElement.getAttribute('data-apogee-scheme')).toBe('dark');
+    expect(document.documentElement.style.getPropertyValue('--apogee-accent').trim()).toBe(
+      COLOR_THEME_PRESETS.cobalt.dark.accent
+    );
+
+    // 3. Live switch via matchMedia('(prefers-color-scheme: light)') when DOM attributes are cleared
+    document.documentElement.style.removeProperty('color-scheme');
+    mm.setPrefersLight(true);
+    await Promise.resolve();
+    raf!.flushAll();
+    expect(document.documentElement.getAttribute('data-apogee-scheme')).toBe('light');
+    expect(document.documentElement.style.getPropertyValue('--apogee-accent').trim()).toBe(
+      COLOR_THEME_PRESETS.cobalt.light.accent
+    );
+
+    // 4. Abort -> post-abort mutations & matchMedia flips must NOT re-write anything!
+    ac.abort();
+    raf!.flushAll();
+    expect(mm.listenerCount()).toBe(0);
+
+    document.body.className = 'theme-standalone dark dark-theme';
+    mm.setPrefersLight(false);
+    await Promise.resolve();
+    raf!.flushAll();
+    expect(document.documentElement.getAttribute('data-apogee-scheme')).toBeNull();
+    expect(document.documentElement.style.getPropertyValue('--apogee-accent')).toBe('');
+  });
+
+  it('reverts CSS accent/gradient/light stops and Point Light sectoral stops to preset immediately on onAdaptivePalette(null) and enforces circular-dependency immunity on aurora-ripple', () => {
+    document.body.className = 'theme-standalone dark dark-theme';
+    mountAntigravityWorkbenchDom();
+    const adaptive = makeAdaptivePalette();
+
+    const cfg = makeDefaultConfig({
+      theme: { colorScheme: { mode: 'follow-background', preset: 'amber' } },
+      softGlass: { masterIntensity: 1.25, pureWhiteLight: false },
+      wallpaper: { source: { kind: 'static-image', path: 'C:/hero.avif' } },
+    });
+    const h = createHarness({ config: cfg, adaptivePalette: adaptive });
+    activeHarnesses.push(h);
+    const ac = new AbortController();
+    activeControllers.push(ac);
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    const html = document.documentElement;
+    expect(html.style.getPropertyValue('--apogee-accent').trim()).toBe(adaptive.dark.accent);
+    expect(html.style.getPropertyValue('--apogee-gradient-stop-0').trim()).toBe(
+      adaptive.dark.uiGradientStops[0]
+    );
+    expect(html.style.getPropertyValue('--apogee-light-stop-0').trim()).toBe(adaptive.lightStops[0]);
+
+    const engine = getSharedSoftGlassEngine(document);
+    try {
+      expect(engine.getPointLightConfig().sectorStops.map((s) => s.color)).toEqual(
+        adaptive.lightStops
+      );
+
+      // Deliver adaptive_palette_cleared -> onAdaptivePalette(null) MUST immediately clear stale adaptive tokens back to amber preset!
+      h.setAdaptive(null);
+      themeOpticsPlugin.onAdaptivePalette?.(null);
+      raf!.flushAll();
+
+      const amberDark = COLOR_THEME_PRESETS.amber.dark;
+      expect(html.style.getPropertyValue('--apogee-accent').trim()).toBe(amberDark.accent);
+      expect(html.style.getPropertyValue('--apogee-gradient-stop-0').trim()).toBe(
+        amberDark.uiGradientStops[0]
+      );
+      expect(html.style.getPropertyValue('--apogee-light-stop-0').trim()).toBe(
+        amberDark.lightStops[0]
+      );
+      expect(engine.getPointLightConfig().sectorStops.map((s) => s.color)).toEqual(
+        amberDark.lightStops
+      );
+
+      // Even if a stale adaptive object is still present in context, switching stage to aurora-ripple MUST stay locked to amber preset!
+      h.setAdaptive(adaptive);
+      const auroraCfg = makeDefaultConfig({
+        theme: { colorScheme: { mode: 'follow-background', preset: 'amber' } },
+        softGlass: { masterIntensity: 1.25, pureWhiteLight: false },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      h.setConfig(auroraCfg);
+      themeOpticsPlugin.onConfig?.(auroraCfg);
+      themeOpticsPlugin.onAdaptivePalette?.(adaptive);
+      raf!.flushAll();
+
+      expect(html.style.getPropertyValue('--apogee-accent').trim()).toBe(amberDark.accent);
+      expect(engine.getPointLightConfig().sectorStops.map((s) => s.color)).toEqual(
+        amberDark.lightStops
+      );
+    } finally {
+      releaseSharedSoftGlassEngine(document);
     }
   });
 });

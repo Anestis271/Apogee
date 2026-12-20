@@ -410,10 +410,9 @@ function makeDefaultConfig(overrides?: {
   wallpaper?: Partial<ApogeeConfig['wallpaper']>;
 }): ApogeeConfig {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     theme: {
-      palette: 'zenith-dark',
-      followHostScheme: false,
+      colorScheme: { mode: 'preset', preset: 'prism' },
       motion: 'precision',
       smoothCaret: true,
       streamingInkFade: true,
@@ -421,7 +420,7 @@ function makeDefaultConfig(overrides?: {
     },
     softGlass: {
       masterIntensity: 1.08,
-      lightPalette: 'prism-sectoral',
+      pureWhiteLight: false,
       ...overrides?.softGlass,
     },
     typography: {
@@ -430,14 +429,12 @@ function makeDefaultConfig(overrides?: {
       monoFamily: 'Maple Mono',
     },
     wallpaper: {
-      enabled: true,
       source: { kind: 'aurora-ripple' },
       opacity: 1,
       maxFps: 30,
       pauseOnBlur: true,
       pauseOnStreaming: true,
       auroraRipple: {
-        palette: 'follow-theme',
         frameRate: 'native',
         auroraIntensity: 1.0,
         dotWaveIntensity: 0.9,
@@ -2083,7 +2080,9 @@ describe('Adversarial Integration: HostAdapter & theme-optics Popup Motion + Lif
 
     portal.append(cleanMenu, floatingMenu);
 
-    const h = createPluginHarness(makeDefaultConfig({ wallpaper: { enabled: true } }));
+    const h = createPluginHarness(
+      makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } })
+    );
     const ac = new AbortController();
     themeOpticsPlugin.mount(h.ctx, ac.signal);
 

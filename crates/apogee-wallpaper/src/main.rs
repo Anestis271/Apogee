@@ -2,7 +2,7 @@
 //! plus out-of-process pure-Rust OKLCH dominant color extraction.
 //!
 //! Design invariants:
-//! - Spawned lazily by `apogee-daemon` ONLY when `config.wallpaper.enabled == true`.
+//! - Spawned lazily by `apogee-daemon` ONLY when a media-backed `WallpaperSource` is active.
 //! - Killed cleanly when disabled (`0 B` RAM, `0%` CPU).
 //! - Immediately drops to `0 FPS` on receiving `WorkerCommand::Pause` (driven by `PerfGovernor`
 //!   during chat streaming, scrolling, or window blur).
@@ -91,7 +91,7 @@ impl UnifiedWallpaperProvider {
             WallpaperSource::AuroraRipple => ("procedural-aurora-ripple".to_string(), None),
         };
 
-        let active_fps = if !self.config.enabled
+        let active_fps = if !self.config.is_stage_active()
             || self.paused
             || matches!(
                 self.config.source,
@@ -106,7 +106,7 @@ impl UnifiedWallpaperProvider {
 
         WallpaperStatus {
             worker_running: true,
-            paused: self.paused || !self.config.enabled,
+            paused: self.paused || !self.config.is_stage_active(),
             active_fps,
             media_url,
             backend,
@@ -128,7 +128,7 @@ impl WallpaperProvider for UnifiedWallpaperProvider {
 
     fn configure(&mut self, cfg: &WallpaperConfig) -> WallpaperStatus {
         self.config = cfg.clone();
-        if !cfg.enabled {
+        if !cfg.is_stage_active() {
             self.paused = true;
         }
         self.build_status()
@@ -141,20 +141,7 @@ impl WallpaperProvider for UnifiedWallpaperProvider {
 }
 
 fn extractable_media_path(cfg: &WallpaperConfig) -> Option<&str> {
-    if !cfg.enabled {
-        return None;
-    }
-    match &cfg.source {
-        WallpaperSource::StaticImage { path } | WallpaperSource::VideoLoop { path } => {
-            Some(path.as_str())
-        }
-        WallpaperSource::WallpaperEngineBaked {
-            baked_video_path, ..
-        } => Some(baked_video_path.as_str()),
-        WallpaperSource::None
-        | WallpaperSource::WallpaperEngineLive { .. }
-        | WallpaperSource::AuroraRipple => None,
-    }
+    cfg.source.extractable_media_path()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,7 +210,7 @@ async fn main() {
         &mut stdout,
         &WorkerEvent::Ready {
             platform: apogee_platform::platform_id().to_string(),
-            live_capture: cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos")),
+            live_capture: false,
         },
     )
     .await;

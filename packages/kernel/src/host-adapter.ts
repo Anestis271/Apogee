@@ -632,13 +632,66 @@ export class HostAdapter {
   detectHostColorScheme(): 'dark' | 'light' {
     const h = this.doc.documentElement;
     const b = this.doc.body;
-    if (h.classList.contains('dark') || h.dataset.theme === 'dark' || b?.classList.contains('vscode-dark')) {
+
+    const classifyThemeAttr = (raw: string | undefined): 'dark' | 'light' | null => {
+      const normalized = raw?.trim().toLowerCase() ?? '';
+      if (!normalized) return null;
+      const hasLight = /(?:^|[\s_-])light(?:$|[\s_+-])/.test(normalized);
+      const hasDark = /(?:^|[\s_-])dark(?:$|[\s_+-])/.test(normalized);
+      if (hasLight && !hasDark) return 'light';
+      if (hasDark && !hasLight) return 'dark';
+      return null;
+    };
+
+    const htmlAttrScheme = classifyThemeAttr(h.dataset.theme);
+    const isHtmlDark =
+      h.classList.contains('dark') ||
+      h.classList.contains('dark-theme') ||
+      h.classList.contains('theme-dark') ||
+      h.classList.contains('vscode-dark') ||
+      htmlAttrScheme === 'dark';
+    const isHtmlLight =
+      h.classList.contains('light') ||
+      h.classList.contains('light-theme') ||
+      h.classList.contains('theme-light') ||
+      h.classList.contains('vscode-light') ||
+      htmlAttrScheme === 'light';
+    if (isHtmlLight && !isHtmlDark) return 'light';
+    if (isHtmlDark && !isHtmlLight) return 'dark';
+
+    const bodyAttrScheme = classifyThemeAttr(b?.dataset.theme);
+    const isBodyDark = Boolean(
+      b &&
+        (b.classList.contains('dark') ||
+          b.classList.contains('dark-theme') ||
+          b.classList.contains('theme-dark') ||
+          b.classList.contains('vscode-dark') ||
+          bodyAttrScheme === 'dark')
+    );
+    const isBodyLight = Boolean(
+      b &&
+        (b.classList.contains('light') ||
+          b.classList.contains('light-theme') ||
+          b.classList.contains('theme-light') ||
+          b.classList.contains('vscode-light') ||
+          bodyAttrScheme === 'light')
+    );
+    if (isBodyLight && !isBodyDark) return 'light';
+    if (isBodyDark && !isBodyLight) return 'dark';
+
+    const inlineScheme = h.style?.colorScheme?.trim().toLowerCase() ?? '';
+    if (inlineScheme === 'light') return 'light';
+    if (inlineScheme === 'dark') return 'dark';
+
+    const computedScheme = this.safeComputedStyle(h)?.colorScheme?.trim().toLowerCase() ?? '';
+    if (computedScheme === 'light') return 'light';
+    if (computedScheme === 'dark') return 'dark';
+
+    try {
+      return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    } catch {
       return 'dark';
     }
-    if (h.classList.contains('light') || h.dataset.theme === 'light' || b?.classList.contains('vscode-light')) {
-      return 'light';
-    }
-    return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
   }
 
   private safeComputedStyle(el: Element | null): CSSStyleDeclaration | null {

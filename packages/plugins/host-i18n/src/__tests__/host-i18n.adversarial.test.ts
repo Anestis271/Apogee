@@ -17,17 +17,16 @@ import { translateSwarmOrFallbackText } from '../swarm-dict';
 
 function makeConfig(i18nOverrides?: Partial<ApogeeConfig['i18n']>): ApogeeConfig {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     theme: {
-      palette: 'zenith-dark',
-      followHostScheme: true,
+      colorScheme: { mode: 'preset', preset: 'prism' },
       motion: 'precision',
       smoothCaret: true,
       streamingInkFade: true,
     },
     softGlass: {
       masterIntensity: 1.08,
-      lightPalette: 'prism-sectoral',
+      pureWhiteLight: false,
     },
     typography: {
       preferVfCjk: true,
@@ -35,14 +34,12 @@ function makeConfig(i18nOverrides?: Partial<ApogeeConfig['i18n']>): ApogeeConfig
       monoFamily: 'Maple Mono',
     },
     wallpaper: {
-      enabled: false,
       source: { kind: 'none' },
       opacity: 1,
       maxFps: 30,
       pauseOnBlur: true,
       pauseOnStreaming: true,
       auroraRipple: {
-        palette: 'follow-theme',
         frameRate: 'native',
         auroraIntensity: 1.0,
         dotWaveIntensity: 0.9,

@@ -2,7 +2,7 @@ use apogee_protocol::AdaptivePalette;
 use apogee_wallpaper::oklch::{
     SAMPLE_HEIGHT, SAMPLE_RGB24_BYTES, SAMPLE_WIDTH, extract_adaptive_palette,
     extract_adaptive_palette_from_file, oklch_to_srgb_gamut_mapped, parse_hex_rgb,
-    srgb_u8_to_oklch, wcag_contrast_ratio,
+    relative_luminance, srgb_u8_to_oklch, wcag_contrast_ratio,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -279,6 +279,224 @@ async fn extract_from_file_rejects_traversal_disallowed_extensions_missing_and_u
         assert!(
             err.contains("rejected"),
             "expected symlink extension rejection, got: {err}"
+        );
+    }
+}
+
+fn fill_rgb24(rgb: [u8; 3]) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(SAMPLE_RGB24_BYTES);
+    for _ in 0..(SAMPLE_WIDTH * SAMPLE_HEIGHT) {
+        buf.extend_from_slice(&rgb);
+    }
+    buf
+}
+
+fn assert_v4_adaptive_palette_contract(pal: &AdaptivePalette, label: &str) {
+    assert_adaptive_palette_invariants(pal, label);
+
+    // 1. Both dark.ui_gradient_stops and light.ui_gradient_stops MUST have exactly 6 valid #rrggbb stops
+    assert_eq!(
+        pal.dark.ui_gradient_stops.len(),
+        6,
+        "[{label}] dark.ui_gradient_stops must have 6 stops, got {:?}",
+        pal.dark.ui_gradient_stops
+    );
+    assert_eq!(
+        pal.light.ui_gradient_stops.len(),
+        6,
+        "[{label}] light.ui_gradient_stops must have 6 stops, got {:?}",
+        pal.light.ui_gradient_stops
+    );
+
+    let mut dark_l_sum = 0.0_f64;
+    let mut light_l_sum = 0.0_f64;
+    let mut dark_lum_sum = 0.0_f64;
+    let mut light_lum_sum = 0.0_f64;
+    for i in 0..6 {
+        let d_rgb = assert_strict_hex_rrggbb(&pal.dark.ui_gradient_stops[i]);
+        let l_rgb = assert_strict_hex_rrggbb(&pal.light.ui_gradient_stops[i]);
+        let d_lch = srgb_u8_to_oklch(d_rgb[0], d_rgb[1], d_rgb[2]);
+        let l_lch = srgb_u8_to_oklch(l_rgb[0], l_rgb[1], l_rgb[2]);
+        assert!(
+            d_lch.l.is_finite() && d_lch.c.is_finite() && d_lch.h_deg.is_finite(),
+            "[{label}] non-finite dark ui_gradient_stops[{i}]"
+        );
+        assert!(
+            l_lch.l.is_finite() && l_lch.c.is_finite() && l_lch.h_deg.is_finite(),
+            "[{label}] non-finite light ui_gradient_stops[{i}]"
+        );
+        assert!(
+            d_lch.l > l_lch.l,
+            "[{label}] dark.ui_gradient_stops[{i}] ({}, L={:.3}) must be perceptually lighter than light.ui_gradient_stops[{i}] ({}, L={:.3})",
+            pal.dark.ui_gradient_stops[i],
+            d_lch.l,
+            pal.light.ui_gradient_stops[i],
+            l_lch.l
+        );
+        dark_l_sum += d_lch.l;
+        light_l_sum += l_lch.l;
+        dark_lum_sum += relative_luminance(d_rgb);
+        light_lum_sum += relative_luminance(l_rgb);
+    }
+    assert!(
+        dark_l_sum / 6.0 > light_l_sum / 6.0 + 0.08,
+        "[{label}] dark UI gradient mean L ({:.3}) must be meaningfully higher than light UI gradient mean L ({:.3})",
+        dark_l_sum / 6.0,
+        light_l_sum / 6.0
+    );
+    assert!(
+        dark_lum_sum / 6.0 > light_lum_sum / 6.0,
+        "[{label}] dark UI gradient mean relative luminance ({:.3}) must exceed light ({:.3})",
+        dark_lum_sum / 6.0,
+        light_lum_sum / 6.0
+    );
+
+    // 2. light_stops must be 6 valid luminous #rrggbb stops
+    for (i, stop) in pal.light_stops.iter().enumerate() {
+        let rgb = assert_strict_hex_rrggbb(stop);
+        let lch = srgb_u8_to_oklch(rgb[0], rgb[1], rgb[2]);
+        assert!(
+            lch.l >= 0.65,
+            "[{label}] light_stops[{i}] ({stop}) should be luminous (OKLCH L >= 0.65), got L={:.3}",
+            lch.l
+        );
+    }
+
+    // 3. WCAG 2.1 AA (>= 4.5:1) for BOTH dark and light: accent vs on_accent, ink vs zone_a, ink vs zone_b
+    for (scheme_name, tok) in [("dark", &pal.dark), ("light", &pal.light)] {
+        let zone_a = assert_strict_hex_rrggbb(&tok.zone_a);
+        let zone_b = assert_strict_hex_rrggbb(&tok.zone_b);
+        let ink = assert_strict_hex_rrggbb(&tok.ink);
+        let accent = assert_strict_hex_rrggbb(&tok.accent);
+        let on_accent = assert_strict_hex_rrggbb(&tok.on_accent);
+
+        let r_accent = wcag_contrast_ratio(accent, on_accent);
+        assert!(
+            r_accent >= 4.5,
+            "[{label}/{scheme_name}] accent vs on_accent failed WCAG AA: {r_accent:.3}"
+        );
+        let r_ink_a = wcag_contrast_ratio(ink, zone_a);
+        assert!(
+            r_ink_a >= 4.5,
+            "[{label}/{scheme_name}] ink {} vs zone_a {} failed WCAG AA: {r_ink_a:.3}",
+            tok.ink,
+            tok.zone_a
+        );
+        let r_ink_b = wcag_contrast_ratio(ink, zone_b);
+        assert!(
+            r_ink_b >= 4.5,
+            "[{label}/{scheme_name}] ink {} vs zone_b {} failed WCAG AA: {r_ink_b:.3}",
+            tok.ink,
+            tok.zone_b
+        );
+    }
+}
+
+#[test]
+fn oklch_v4_monochrome_images_emit_is_monochrome_neutral_stops_and_wcag_aa() {
+    let mut checkerboard = Vec::with_capacity(SAMPLE_RGB24_BYTES);
+    for i in 0..(SAMPLE_WIDTH * SAMPLE_HEIGHT) {
+        let v = if i % 2 == 0 { 24 } else { 232 };
+        checkerboard.extend_from_slice(&[v, v, v]);
+    }
+
+    let mut grayscale_gradient = Vec::with_capacity(SAMPLE_RGB24_BYTES);
+    for i in 0..(SAMPLE_WIDTH * SAMPLE_HEIGHT) {
+        let v = ((i * 255) / (SAMPLE_WIDTH * SAMPLE_HEIGHT - 1)) as u8;
+        grayscale_gradient.extend_from_slice(&[v, v, v]);
+    }
+
+    let mono_cases: Vec<(&str, Vec<u8>)> = vec![
+        ("pure-black", fill_rgb24([0, 0, 0])),
+        ("pure-white", fill_rgb24([255, 255, 255])),
+        ("dark-gray", fill_rgb24([32, 32, 32])),
+        ("mid-gray", fill_rgb24([128, 128, 128])),
+        ("light-gray", fill_rgb24([220, 220, 220])),
+        ("low-chroma-cool-gray", fill_rgb24([120, 122, 125])),
+        ("low-chroma-warm-gray", fill_rgb24([130, 127, 124])),
+        ("mono-checkerboard", checkerboard),
+        ("mono-gradient", grayscale_gradient),
+        ("empty-fallback", vec![]),
+        ("truncated-fallback", vec![128, 128]),
+    ];
+
+    for (name, buf) in mono_cases {
+        let pal = extract_adaptive_palette(&buf);
+        assert_v4_adaptive_palette_contract(&pal, name);
+        assert!(
+            pal.is_monochrome,
+            "[{name}] monochrome/achromatic image MUST set is_monochrome == true"
+        );
+
+        // All ui_gradient_stops (dark & light) and light_stops MUST be neutral low-chroma
+        for (group, stops) in [
+            ("dark.ui_gradient_stops", &pal.dark.ui_gradient_stops),
+            ("light.ui_gradient_stops", &pal.light.ui_gradient_stops),
+            ("light_stops", &pal.light_stops),
+        ] {
+            for (i, hex) in stops.iter().enumerate() {
+                let rgb = assert_strict_hex_rrggbb(hex);
+                let lch = srgb_u8_to_oklch(rgb[0], rgb[1], rgb[2]);
+                assert!(
+                    lch.c <= 0.035,
+                    "[{name}] monochrome {group}[{i}] ({hex}) must stay neutral low-chroma (C <= 0.035), got C={:.4}",
+                    lch.c
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn oklch_v4_vivid_chromatic_and_rainbow_images_set_not_monochrome_and_satisfy_full_wcag_and_gradient_order()
+{
+    let mut rainbow = Vec::with_capacity(SAMPLE_RGB24_BYTES);
+    let total = SAMPLE_WIDTH * SAMPLE_HEIGHT;
+    for i in 0..total {
+        let hue = (i as f64 / total as f64) * 360.0;
+        let rgb = oklch_to_srgb_gamut_mapped(0.66, 0.22, hue);
+        rainbow.extend_from_slice(&rgb);
+    }
+
+    let vivid_cases: Vec<(&str, Vec<u8>)> = vec![
+        ("pure-red", fill_rgb24([255, 0, 0])),
+        ("pure-green", fill_rgb24([0, 255, 0])),
+        ("pure-blue", fill_rgb24([0, 0, 255])),
+        ("pure-yellow", fill_rgb24([255, 255, 0])),
+        ("pure-cyan", fill_rgb24([0, 255, 255])),
+        ("pure-magenta", fill_rgb24([255, 0, 255])),
+        ("vivid-orange", fill_rgb24([255, 118, 12])),
+        ("vivid-violet", fill_rgb24([145, 42, 235])),
+        ("vivid-teal", fill_rgb24([0, 185, 165])),
+        ("full-rainbow", rainbow.clone()),
+    ];
+
+    for (name, buf) in vivid_cases {
+        let pal = extract_adaptive_palette(&buf);
+        assert_v4_adaptive_palette_contract(&pal, name);
+        assert!(
+            !pal.is_monochrome,
+            "[{name}] vivid chromatic image MUST set is_monochrome == false"
+        );
+        // Determinism: second extraction produces identical palette
+        assert_eq!(
+            extract_adaptive_palette(&buf),
+            pal,
+            "[{name}] extraction must be deterministic"
+        );
+    }
+
+    // Full 36-hue sweep around the OKLCH hue wheel (every 10 degrees)
+    for step in 0..36 {
+        let hue = f64::from(step * 10);
+        let rgb = oklch_to_srgb_gamut_mapped(0.62, 0.20, hue);
+        let buf = fill_rgb24(rgb);
+        let label = format!("hue-{hue:.0}");
+        let pal = extract_adaptive_palette(&buf);
+        assert_v4_adaptive_palette_contract(&pal, &label);
+        assert!(
+            !pal.is_monochrome,
+            "[{label}] chromatic hue sweep image MUST set is_monochrome == false"
         );
     }
 }

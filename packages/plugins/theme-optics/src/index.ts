@@ -13,10 +13,7 @@ import type {
   ActivityState,
   AdaptivePalette,
   ApogeeConfig,
-  LightGradientPreset,
   MotionTier,
-  PaletteId,
-  PaletteTokenSet,
 } from '@apogee/protocol';
 import {
   LIGHT_DOM_MOTION_CSS,
@@ -26,17 +23,16 @@ import {
   setGlobalSpringClockSuspended,
 } from '@apogee/motion';
 import {
-  AURORA_PRESET_LIGHT_STOPS,
-  POINT_LIGHT_PRESETS,
   attachSmoothHeight,
+  buildLinearGradientCss,
+  buildUnifiedPointLightPatch,
   getSharedSoftGlassEngine,
+  isStageActive,
   releaseSharedSoftGlassEngine,
-  type AuroraStageMoodPreset,
-  type PointLightColorStop,
-  type PointLightPresetName,
+  resolveColorTheme,
+  type ResolvedColorTheme,
   type SmoothHeightHandle,
   type SoftGlassEngine,
-  type SoftGlassPointLightConfig,
   type SoftGlassShape,
   type SurfaceHandle,
 } from '@apogee/soft-glass';
@@ -64,7 +60,7 @@ const SURFACE_BINDINGS: readonly (readonly [HostSlotId, string])[] = [
   ['swarmSidebar', 'swarm-sidebar'],
 ];
 
-const ADAPTIVE_CSS_PROPS: readonly string[] = [
+const THEME_CSS_PROPS: readonly string[] = [
   '--apogee-zone-a',
   '--apogee-zone-b',
   '--apogee-bg-elevated',
@@ -78,6 +74,19 @@ const ADAPTIVE_CSS_PROPS: readonly string[] = [
   '--apogee-top-sheen',
   '--apogee-gradient-start',
   '--apogee-gradient-end',
+  '--apogee-gradient',
+  '--apogee-gradient-stop-0',
+  '--apogee-gradient-stop-1',
+  '--apogee-gradient-stop-2',
+  '--apogee-gradient-stop-3',
+  '--apogee-gradient-stop-4',
+  '--apogee-gradient-stop-5',
+  '--apogee-light-stop-0',
+  '--apogee-light-stop-1',
+  '--apogee-light-stop-2',
+  '--apogee-light-stop-3',
+  '--apogee-light-stop-4',
+  '--apogee-light-stop-5',
 ];
 
 const GENERIC_FONT_FAMILIES = new Set([
@@ -103,27 +112,6 @@ const DEFAULT_MONO_FALLBACKS = [
   'monospace',
 ] as const;
 
-const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
-
-const CURATED_AUTO_LIGHT_FALLBACKS: Record<Exclude<PaletteId, 'auto'>, readonly string[]> = {
-  'zenith-dark': ['#6e9bff', '#5bb8ff', '#6de6dc', '#8cb8ff', '#a892ff', '#7ca4ff'],
-  'graphite-warm': ['#f2b866', '#ffd285', '#f4a261', '#e8c488', '#d99b52', '#f0a978'],
-  'alabaster-light': ['#5a82ff', '#6ea8ff', '#7cc7ff', '#8ea0ff', '#a78bfa', '#6490ff'],
-  'porcelain-cool': ['#4d88ff', '#4cb8ff', '#5ad6e8', '#7ba4ff', '#8f96ff', '#589eff'],
-};
-
-const LIGHT_PRESET_MAP: Record<Exclude<LightGradientPreset, 'auto-stage'>, PointLightPresetName> = {
-  'prism-sectoral': 'prism-sectoral',
-  'aurora-sectoral': 'aurora-sectoral',
-  'warm-gold-solid': 'warm-gold-solid',
-  'ice-cyan-solid': 'ice-cyan-solid',
-  'pure-white-soft-light': 'pure-white-soft',
-};
-
-type ResolvedPalette =
-  | { readonly kind: 'curated'; readonly id: Exclude<PaletteId, 'auto'>; readonly scheme: 'dark' | 'light' }
-  | { readonly kind: 'adaptive'; readonly tokens: PaletteTokenSet; readonly scheme: 'dark' | 'light' };
-
 interface ManagedPlane2Surface {
   readonly hostEl: HTMLElement;
   readonly glassEl: HTMLElement;
@@ -143,136 +131,6 @@ interface ManagedPopupFadeHost {
   phase: PopupFadeAppliedPhase;
   timerId: ReturnType<typeof setTimeout> | null;
   settleAc: AbortController | null;
-}
-
-function isLightCurated(palette: Exclude<PaletteId, 'auto'>): boolean {
-  return palette === 'alabaster-light' || palette === 'porcelain-cool';
-}
-
-function resolvePalette(
-  cfg: ApogeeConfig,
-  hostScheme: 'dark' | 'light',
-  adaptive: AdaptivePalette | null
-): ResolvedPalette {
-  const chosen = cfg.theme.palette;
-  if (chosen === 'auto') {
-    if (adaptive) {
-      return {
-        kind: 'adaptive',
-        tokens: hostScheme === 'light' ? adaptive.light : adaptive.dark,
-        scheme: hostScheme,
-      };
-    }
-    const fallbackId: Exclude<PaletteId, 'auto'> =
-      hostScheme === 'light' ? 'porcelain-cool' : 'zenith-dark';
-    return { kind: 'curated', id: fallbackId, scheme: hostScheme };
-  }
-
-  let effective: Exclude<PaletteId, 'auto'> = chosen;
-  if (cfg.theme.followHostScheme) {
-    if (hostScheme === 'light' && !isLightCurated(chosen)) {
-      effective = chosen === 'graphite-warm' ? 'alabaster-light' : 'porcelain-cool';
-    } else if (hostScheme === 'dark' && isLightCurated(chosen)) {
-      effective = chosen === 'alabaster-light' ? 'graphite-warm' : 'zenith-dark';
-    }
-  }
-  return {
-    kind: 'curated',
-    id: effective,
-    scheme: isLightCurated(effective) ? 'light' : 'dark',
-  };
-}
-
-function buildAutoStageStops(
-  cfg: ApogeeConfig,
-  adaptive: AdaptivePalette | null,
-  resolved: ResolvedPalette
-): PointLightColorStop[] {
-  const rawStops = (adaptive?.lightStops ?? [])
-    .map((s) => (typeof s === 'string' ? s.trim().toLowerCase() : ''))
-    .filter((s) => HEX_COLOR_RE.test(s));
-
-  let paletteStops: readonly string[];
-  if (rawStops.length >= 2) {
-    paletteStops = rawStops;
-  } else if (
-    cfg.wallpaper?.enabled &&
-    cfg.wallpaper?.source?.kind === 'aurora-ripple' &&
-    cfg.wallpaper?.auroraRipple?.palette &&
-    cfg.wallpaper.auroraRipple.palette !== 'follow-theme'
-  ) {
-    const mood = cfg.wallpaper.auroraRipple.palette as AuroraStageMoodPreset;
-    paletteStops =
-      AURORA_PRESET_LIGHT_STOPS[mood] ??
-      CURATED_AUTO_LIGHT_FALLBACKS[
-        resolved.scheme === 'light' ? 'porcelain-cool' : 'zenith-dark'
-      ];
-  } else if (resolved.kind === 'adaptive') {
-    const t = resolved.tokens;
-    const derived = [
-      t.accent,
-      t.gradientStart,
-      t.gradientEnd,
-      t.accent,
-      t.gradientEnd,
-      t.gradientStart,
-    ]
-      .map((s) => s.trim().toLowerCase())
-      .filter((s) => HEX_COLOR_RE.test(s));
-    paletteStops =
-      derived.length >= 2
-        ? derived
-        : CURATED_AUTO_LIGHT_FALLBACKS[
-            resolved.scheme === 'light' ? 'porcelain-cool' : 'zenith-dark'
-          ];
-  } else {
-    paletteStops = CURATED_AUTO_LIGHT_FALLBACKS[resolved.id];
-  }
-
-  const count = Math.min(6, paletteStops.length);
-  const stepDeg = 360 / count;
-  const stops: PointLightColorStop[] = [];
-  for (let i = 0; i < count; i += 1) {
-    stops.push({
-      angleDeg: Math.round(i * stepDeg),
-      color: paletteStops[i],
-    });
-  }
-  return stops;
-}
-
-function buildPointLightPatch(
-  cfg: ApogeeConfig,
-  adaptive: AdaptivePalette | null,
-  resolved: ResolvedPalette
-): Partial<SoftGlassPointLightConfig> {
-  const rawIntensity = cfg.softGlass?.masterIntensity;
-  const intensity =
-    typeof rawIntensity === 'number' && Number.isFinite(rawIntensity)
-      ? Math.max(0, Math.min(3, rawIntensity))
-      : 1.08;
-  const enabled = intensity > 0.001;
-  const preset = cfg.softGlass?.lightPalette ?? 'prism-sectoral';
-
-  if (preset === 'auto-stage') {
-    const base = POINT_LIGHT_PRESETS['prism-sectoral'];
-    return {
-      ...base,
-      enabled,
-      intensity,
-      colorMode: 'sectoral',
-      sectorStops: buildAutoStageStops(cfg, adaptive, resolved),
-    };
-  }
-
-  const mapped = LIGHT_PRESET_MAP[preset] ?? 'prism-sectoral';
-  const base = POINT_LIGHT_PRESETS[mapped];
-  return {
-    ...base,
-    enabled,
-    intensity,
-    sectorStops: base.sectorStops.map((s) => ({ ...s })),
-  };
 }
 
 function quoteFontToken(raw: string): string {
@@ -592,6 +450,9 @@ const themeOpticsPlugin: ApogeePlugin = {
     let latestCfg: ApogeeConfig = ctx.getConfig();
     let latestActivity: ActivityState = ctx.perf.state;
     let latestAdaptive: AdaptivePalette | null = ctx.getAdaptivePalette();
+    let lastObservedHostScheme: 'dark' | 'light' = ctx.host.detectHostColorScheme();
+    const stageEnabled = (cfg: ApogeeConfig = latestCfg): boolean =>
+      isStageActive(cfg.wallpaper?.source);
 
     let softGlassEngine: SoftGlassEngine | null = null;
     let ownsEngineRef = false;
@@ -669,7 +530,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const ensureSoftGlassEngine = (): SoftGlassEngine | null => {
-      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) {
         return null;
       }
       if (!softGlassEngine) {
@@ -692,9 +553,9 @@ const themeOpticsPlugin: ApogeePlugin = {
       return softGlassEngine;
     };
 
-    const syncEnginePointLight = (resolved: ResolvedPalette) => {
+    const syncEnginePointLight = (hostScheme: 'dark' | 'light') => {
       if (!softGlassEngine || softGlassEngine.isDisposed()) return;
-      const patch = buildPointLightPatch(latestCfg, latestAdaptive, resolved);
+      const patch = buildUnifiedPointLightPatch(latestCfg, hostScheme, latestAdaptive);
       const patchKey = JSON.stringify(patch);
       if (patchKey !== lastPointLightPatchKey) {
         lastPointLightPatchKey = patchKey;
@@ -783,7 +644,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       holeEls: readonly HTMLElement[],
       holeRects: readonly BoxRect[]
     ) => {
-      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) {
         clearBrowserHoleCutout();
         return;
       }
@@ -831,7 +692,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             ctx.domHub.observeResize(
               el,
               () => {
-                if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+                if (signal.aborted || !stageEnabled()) return;
                 scheduleBrowserHoleCutoutSync();
               },
               ac.signal
@@ -842,25 +703,25 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const scheduleBrowserHoleCutoutSync = () => {
-      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) return;
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) return;
       if (browserHoleSyncQueued) return;
       browserHoleSyncQueued = true;
 
       ctx.domHub.scheduleRead(() => {
         browserHoleSyncQueued = false;
-        if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+        if (signal.aborted || !stageEnabled()) return;
         const hasHole = ctx.host.hasActiveBrowserHole();
         const holeEls = ctx.host.collectBrowserHoleElements();
         const holeRects = ctx.host.collectBrowserHoleRects();
         ctx.domHub.scheduleWrite(() => {
-          if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+          if (signal.aborted || !stageEnabled()) return;
           applyBrowserHoleCutout(hasHole, holeEls, holeRects);
         });
       });
     };
 
     const syncBrowserHoleActiveAttrImmediate = () => {
-      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) return;
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) return;
       const active = ctx.host.hasActiveBrowserHole();
       browserHoleActive = active;
       if (active) {
@@ -923,7 +784,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const applyComposerAdaptation = (partsList: readonly ComposerParts[]) => {
-      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) {
         clearComposerAdaptation();
         return;
       }
@@ -999,7 +860,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             ctx.domHub.observeResize(
               el,
               () => {
-                if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+                if (signal.aborted || !stageEnabled()) return;
                 const updates: Array<readonly [HTMLElement, string]> = [];
                 for (const [outer, card] of activeComposerPairs.entries()) {
                   if (!outer.isConnected || !card.isConnected) continue;
@@ -1011,7 +872,7 @@ const themeOpticsPlugin: ApogeePlugin = {
                 }
                 if (updates.length > 0) {
                   ctx.domHub.scheduleWrite(() => {
-                    if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+                    if (signal.aborted || !stageEnabled()) return;
                     for (const [outer, val] of updates) {
                       if (outer.isConnected) {
                         outer.style.setProperty('--apogee-composer-card-offset-top', val);
@@ -1021,7 +882,7 @@ const themeOpticsPlugin: ApogeePlugin = {
                 } else if (activeComposerPairs.size === 0) {
                   const latestList = ctx.host.collectComposerParts();
                   ctx.domHub.scheduleWrite(() => {
-                    if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+                    if (signal.aborted || !stageEnabled()) return;
                     for (const item of latestList) {
                       updateComposerSnowOffset(item.outer, item.card);
                     }
@@ -1300,7 +1161,7 @@ const themeOpticsPlugin: ApogeePlugin = {
                   if (settledW >= 2 && settledH >= 2) {
                     handle.updateGeometry({ width: settledW, height: settledH });
                   }
-                  if (!signal.aborted && latestCfg.wallpaper.enabled) {
+                  if (!signal.aborted && stageEnabled()) {
                     softGlassEngine?.notifySurfacePositionChanged();
                   }
                 }
@@ -1436,7 +1297,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           if (el.isConnected && el.getAttribute('data-apogee-popup-phase') === 'entering') {
             el.removeAttribute('data-apogee-popup-phase');
           }
-          if (!signal.aborted && latestCfg.wallpaper.enabled) {
+          if (!signal.aborted && stageEnabled()) {
             softGlassEngine?.notifySurfacePositionChanged();
           }
         };
@@ -1530,7 +1391,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const syncPopupFadeHosts = (descriptors: readonly PopupFadeHostDescriptor[]) => {
-      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) {
         detachAllPopupFadeHosts();
         return;
       }
@@ -1599,7 +1460,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       if (
         signal.aborted ||
         ctx.surfaceRole !== 'primary' ||
-        !latestCfg.wallpaper.enabled ||
+        !stageEnabled() ||
         isSyncingPopupsNow
       ) {
         return;
@@ -1658,20 +1519,20 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const scheduleRegionAGeometrySync = () => {
-      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) return;
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) return;
       if (regionAGeomSyncQueued) return;
       regionAGeomSyncQueued = true;
 
       ctx.domHub.scheduleRead(() => {
         regionAGeomSyncQueued = false;
-        if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+        if (signal.aborted || !stageEnabled()) return;
         const regionAFrame = ctx.host.measureRegionAFrame();
         const syncHole = browserHoleActive;
         const hasHole = syncHole ? ctx.host.hasActiveBrowserHole() : false;
         const holeEls = syncHole ? ctx.host.collectBrowserHoleElements() : [];
         const holeRects = syncHole ? ctx.host.collectBrowserHoleRects() : [];
         ctx.domHub.scheduleWrite(() => {
-          if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+          if (signal.aborted || !stageEnabled()) return;
           syncRegionAGlass(regionAFrame);
           if (syncHole) {
             applyBrowserHoleCutout(hasHole, holeEls, holeRects);
@@ -1682,7 +1543,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const bindRegionAResizeObservers = () => {
-      if (ctx.surfaceRole !== 'primary' || signal.aborted || !latestCfg.wallpaper.enabled) {
+      if (ctx.surfaceRole !== 'primary' || signal.aborted || !stageEnabled()) {
         detachRegionAResizeObservers();
         detachAuxSplitResizeObservers();
         return;
@@ -1700,13 +1561,13 @@ const themeOpticsPlugin: ApogeePlugin = {
             ctx.domHub.observeResize(
               el,
               () => {
-                if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+                if (signal.aborted || !stageEnabled()) return;
                 scheduleRegionAGeometrySync();
               },
               ac.signal
             );
             const onLayoutTransitionSettled = (ev: Event) => {
-              if (ev.target !== el || signal.aborted || !latestCfg.wallpaper.enabled) return;
+              if (ev.target !== el || signal.aborted || !stageEnabled()) return;
               scheduleRegionAGeometrySync();
               schedulePrimarySync();
             };
@@ -1734,11 +1595,11 @@ const themeOpticsPlugin: ApogeePlugin = {
           auxSplitResizeAc = ac;
           observedAuxSplitResizeEls = [...auxCandidates];
           const scheduleAuxPosSync = () => {
-            if (signal.aborted || !latestCfg.wallpaper.enabled || auxPosSyncQueued) return;
+            if (signal.aborted || !stageEnabled() || auxPosSyncQueued) return;
             auxPosSyncQueued = true;
             ctx.domHub.scheduleRead(() => {
               auxPosSyncQueued = false;
-              if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+              if (signal.aborted || !stageEnabled()) return;
               softGlassEngine?.notifySurfacePositionChanged();
               if (browserHoleActive) {
                 scheduleBrowserHoleCutoutSync();
@@ -1765,18 +1626,18 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const schedulePortalSync = () => {
-      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) return;
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) return;
       if (portalSyncQueued) return;
       portalSyncQueued = true;
 
       ctx.domHub.scheduleRead(() => {
         portalSyncQueued = false;
-        if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+        if (signal.aborted || !stageEnabled()) return;
         const targets = ctx.host.collectSoftGlassTargets();
         const fadeHosts = ctx.host.collectPopupFadeHosts();
         const occluders = ctx.host.collectNonGlassModalOccluders();
         ctx.domHub.scheduleWrite(() => {
-          if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+          if (signal.aborted || !stageEnabled()) return;
           reconcilePlane2SoftGlass(targets);
           syncPopupFadeHosts(fadeHosts);
           softGlassEngine?.setPointLightOccluderRects(occluders);
@@ -1785,7 +1646,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const bindPortalObservers = () => {
-      if (ctx.surfaceRole !== 'primary' || signal.aborted || !latestCfg.wallpaper.enabled) {
+      if (ctx.surfaceRole !== 'primary' || signal.aborted || !stageEnabled()) {
         detachPortalObservers();
         return;
       }
@@ -1820,7 +1681,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             ],
           },
           (records) => {
-            if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+            if (signal.aborted || !stageEnabled()) return;
             const relevantRecords: MutationRecord[] = [];
             for (const rec of records) {
               if (rec.target instanceof HTMLElement && rec.target.closest('[data-apogee-owned="1"]')) {
@@ -1884,7 +1745,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             ],
           },
           (records) => {
-            if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+            if (signal.aborted || !stageEnabled()) return;
             const relevantRecords: MutationRecord[] = [];
             let hasChildList = false;
             let hasBrowserHoleAttr = false;
@@ -1952,29 +1813,29 @@ const themeOpticsPlugin: ApogeePlugin = {
     // `requestAnimationFrame()` indefinitely (`0 Hz`). Coalesce via microtask instead of rAF so
     // transparentization completes BEFORE the iframe ever becomes visible (0ms first-frame flash).
     const scheduleSubPanelSync = () => {
-      if (signal.aborted || ctx.surfaceRole !== 'sub-panel' || !latestCfg.wallpaper.enabled) return;
+      if (signal.aborted || ctx.surfaceRole !== 'sub-panel' || !stageEnabled()) return;
       if (subPanelSyncQueued) return;
       subPanelSyncQueued = true;
 
       queueMicrotask(() => {
         subPanelSyncQueued = false;
-        if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+        if (signal.aborted || !stageEnabled()) return;
         const clearTargets = ctx.host.collectCanvasBackdropClearTargets('sub-panel');
         syncAttrSet(stampedStageClear, clearTargets, 'data-apogee-stage-clear', true);
       });
     };
 
     const schedulePrimarySync = () => {
-      if (signal.aborted || ctx.surfaceRole !== 'primary' || !latestCfg.wallpaper.enabled) return;
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) return;
       if (primarySyncQueued) return;
       primarySyncQueued = true;
 
       ctx.domHub.scheduleRead(() => {
         primarySyncQueued = false;
-        if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+        if (signal.aborted || !stageEnabled()) return;
 
         const hostScheme = ctx.host.detectHostColorScheme();
-        const resolved = resolvePalette(latestCfg, hostScheme, latestAdaptive);
+        lastObservedHostScheme = hostScheme;
         const regionAFrame = ctx.host.measureRegionAFrame();
         const clearTargets = ctx.host.collectCanvasBackdropClearTargets('primary');
         const noBgTransitionTargets = ctx.host.collectStageNoBgTransitionTargets();
@@ -1995,7 +1856,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         bindPortalObservers();
 
         ctx.domHub.scheduleWrite(() => {
-          if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+          if (signal.aborted || !stageEnabled()) return;
           const engine = ensureSoftGlassEngine();
           syncSurfaceBindings();
           syncAttrSet(stampedStageClear, clearTargets, 'data-apogee-stage-clear', true);
@@ -2018,7 +1879,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           reconcilePlane2SoftGlass(softGlassTargets);
           syncPopupFadeHosts(popupFadeHosts);
           if (engine) {
-            syncEnginePointLight(resolved);
+            syncEnginePointLight(hostScheme);
             engine.setPointLightOccluderRects(occluders);
             engine.notifySurfacePositionChanged();
           }
@@ -2029,7 +1890,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     const applyRootTokens = (
       targetDoc: Document,
       cfg: ApogeeConfig,
-      resolved: ResolvedPalette,
+      resolved: ResolvedColorTheme,
       surfaceRole: string,
       stageActive: boolean
     ) => {
@@ -2053,7 +1914,10 @@ const themeOpticsPlugin: ApogeePlugin = {
       };
 
       setAttrIfChanged('data-apogee-active', '1');
-      setAttrIfChanged('data-apogee-palette', resolved.kind === 'adaptive' ? 'auto' : resolved.id);
+      setAttrIfChanged(
+        'data-apogee-color-theme',
+        resolved.source === 'follow-background' ? 'follow-background' : resolved.preset
+      );
       setAttrIfChanged('data-apogee-scheme', resolved.scheme);
       setAttrIfChanged('data-apogee-surface-role', surfaceRole);
       setAttrIfChanged(
@@ -2067,37 +1931,30 @@ const themeOpticsPlugin: ApogeePlugin = {
         removeAttrIfPresent('data-apogee-stage-active');
       }
 
-      if (surfaceRole === 'sub-panel' && cfg.wallpaper.enabled) {
+      if (surfaceRole === 'sub-panel' && stageEnabled(cfg)) {
         setAttrIfChanged('data-apogee-stage-passthrough', '1');
       } else {
         removeAttrIfPresent('data-apogee-stage-passthrough');
       }
 
-      // Apply or clear discrete OKLCH adaptive tokens (never animated via @property).
-      if (resolved.kind === 'adaptive') {
-        const t = resolved.tokens;
-        setPropIfChanged('--apogee-zone-a', t.zoneA);
-        setPropIfChanged('--apogee-zone-b', t.zoneB);
-        setPropIfChanged('--apogee-bg-elevated', t.elevated);
-        setPropIfChanged('--apogee-ink', t.ink);
-        setPropIfChanged('--apogee-ink-muted', t.inkMuted);
-        setPropIfChanged('--apogee-accent', t.accent);
-        setPropIfChanged('--apogee-on-accent', t.onAccent);
-        setPropIfChanged('--apogee-accent-soft', t.accentSoft);
-        setPropIfChanged('--apogee-hairline', t.hairline);
-        setPropIfChanged('--apogee-hairline-strong', t.hairlineStrong);
-        setPropIfChanged(
-          '--apogee-top-sheen',
-          resolved.scheme === 'light' ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.06)'
-        );
-        setPropIfChanged('--apogee-gradient-start', t.gradientStart);
-        setPropIfChanged('--apogee-gradient-end', t.gradientEnd);
-      } else {
-        for (const prop of ADAPTIVE_CSS_PROPS) {
-          if (root.style.getPropertyValue(prop) !== '') {
-            root.style.removeProperty(prop);
-          }
-        }
+      // Apply discrete unified theme tokens (never animated via @property).
+      setPropIfChanged('--apogee-zone-a', resolved.zoneA);
+      setPropIfChanged('--apogee-zone-b', resolved.zoneB);
+      setPropIfChanged('--apogee-bg-elevated', resolved.elevated);
+      setPropIfChanged('--apogee-ink', resolved.ink);
+      setPropIfChanged('--apogee-ink-muted', resolved.inkMuted);
+      setPropIfChanged('--apogee-accent', resolved.accent);
+      setPropIfChanged('--apogee-on-accent', resolved.onAccent);
+      setPropIfChanged('--apogee-accent-soft', resolved.accentSoft);
+      setPropIfChanged('--apogee-hairline', resolved.hairline);
+      setPropIfChanged('--apogee-hairline-strong', resolved.hairlineStrong);
+      setPropIfChanged('--apogee-top-sheen', resolved.topSheen);
+      setPropIfChanged('--apogee-gradient-start', resolved.gradientStart);
+      setPropIfChanged('--apogee-gradient-end', resolved.gradientEnd);
+      setPropIfChanged('--apogee-gradient', buildLinearGradientCss(resolved.uiGradientStops));
+      for (let i = 0; i < 6; i += 1) {
+        setPropIfChanged(`--apogee-gradient-stop-${i}`, resolved.uiGradientStops[i]);
+        setPropIfChanged(`--apogee-light-stop-${i}`, resolved.lightStops[i]);
       }
 
       // Platform-aware VF typography custom properties
@@ -2112,7 +1969,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       const root = targetDoc.documentElement;
       if (!root) return;
       root.removeAttribute('data-apogee-active');
-      root.removeAttribute('data-apogee-palette');
+      root.removeAttribute('data-apogee-color-theme');
       root.removeAttribute('data-apogee-scheme');
       root.removeAttribute('data-apogee-surface-role');
       root.removeAttribute('data-apogee-motion');
@@ -2121,7 +1978,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       if (ctx.surfaceRole === 'primary') {
         root.removeAttribute('data-apogee-browser-hole-active');
       }
-      for (const prop of ADAPTIVE_CSS_PROPS) {
+      for (const prop of THEME_CSS_PROPS) {
         root.style.removeProperty(prop);
       }
       root.style.removeProperty('--apogee-font-sans');
@@ -2139,22 +1996,24 @@ const themeOpticsPlugin: ApogeePlugin = {
       const runWrite = () => {
         if (signal.aborted) return;
         const hostScheme = ctx.host.detectHostColorScheme();
-        const resolved = resolvePalette(cfg, hostScheme, latestAdaptive);
-        const stageActive = ctx.surfaceRole === 'primary' && cfg.wallpaper.enabled;
+        lastObservedHostScheme = hostScheme;
+        const resolved = resolveColorTheme(cfg, hostScheme, latestAdaptive);
+        const active = stageEnabled(cfg);
+        const stageActive = ctx.surfaceRole === 'primary' && active;
 
         applyRootTokens(doc, cfg, resolved, ctx.surfaceRole, stageActive);
         syncSurfaceBindings();
 
         if (stageActive) {
           ensureSoftGlassEngine();
-          syncEnginePointLight(resolved);
+          syncEnginePointLight(hostScheme);
           const effectiveTier = resolveEffectiveMotionTier(cfg.theme.motion, doc.defaultView);
           for (const entry of managedPlane2.values()) {
             entry.smoothHeight?.setMotionTier(effectiveTier);
             entry.smoothHeight?.setDisabled(effectiveTier !== 'precision');
           }
           schedulePrimarySync();
-        } else if (ctx.surfaceRole === 'sub-panel' && cfg.wallpaper.enabled) {
+        } else if (ctx.surfaceRole === 'sub-panel' && active) {
           teardownSoftGlassPipeline();
           syncAttrSet(
             stampedStageClear,
@@ -2228,7 +2087,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         doc.body,
         { childList: true, subtree: false },
         (records) => {
-          if (!latestCfg.wallpaper.enabled) return;
+          if (!stageEnabled()) return;
           const hasStageMount = records.some(
             (r) =>
               Array.from(r.addedNodes).some((n) => n instanceof Element && n.id === STAGE_ID) ||
@@ -2239,7 +2098,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           if (hasStageMount) {
             if (regionAEl) {
               ctx.domHub.scheduleWrite(() => {
-                if (signal.aborted || !latestCfg.wallpaper.enabled) return;
+                if (signal.aborted || !stageEnabled()) return;
                 ensureRegionAElement();
               });
             }
@@ -2255,9 +2114,9 @@ const themeOpticsPlugin: ApogeePlugin = {
       );
     }
 
-    // Observe host theme class/attribute and locale (`lang`) changes on <html> and <body>.
-    // Filter explicitly against merged DomEventHub MutationObserver records so Apogee's own
-    // `data-apogee-palette`/`data-apogee-scheme` or `body` childList mutations never re-trigger loops.
+    // Observe host theme class/attribute/color-scheme and locale (`lang`) changes on <html> and <body>.
+    // Guard `html[style]` strictly on scheme-change detection so Apogee's own `--apogee-*` writes
+    // never re-trigger mutation loops.
     const handleHostLocaleRemount = () => {
       if (signal.aborted) return;
       const rebindAll = () => {
@@ -2269,7 +2128,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           bindPortalObservers();
         }
         applyVisualTargets(latestCfg, latestActivity);
-        if (ctx.surfaceRole === 'primary' && latestCfg.wallpaper.enabled) {
+        if (ctx.surfaceRole === 'primary' && stageEnabled()) {
           schedulePrimarySync();
         }
       };
@@ -2289,22 +2148,30 @@ const themeOpticsPlugin: ApogeePlugin = {
 
     ctx.domHub.observeMutations(
       html,
-      { attributes: true, attributeFilter: ['class', 'data-theme', 'lang'] },
+      { attributes: true, attributeFilter: ['class', 'data-theme', 'lang', 'style'] },
       (records) => {
         let themeChanged = false;
         let langChanged = false;
+        let styleChanged = false;
         for (const r of records) {
           if (r.type !== 'attributes') continue;
           if (r.attributeName === 'class' || r.attributeName === 'data-theme') {
             themeChanged = true;
           } else if (r.attributeName === 'lang') {
             langChanged = true;
+          } else if (r.attributeName === 'style') {
+            styleChanged = true;
           }
         }
         if (langChanged) {
           handleHostLocaleRemount();
         } else if (themeChanged) {
           applyVisualTargets(latestCfg, latestActivity);
+        } else if (styleChanged) {
+          const nextScheme = ctx.host.detectHostColorScheme();
+          if (nextScheme !== lastObservedHostScheme) {
+            applyVisualTargets(latestCfg, latestActivity);
+          }
         }
       },
       signal
@@ -2324,7 +2191,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           if (classChanged) {
             applyVisualTargets(latestCfg, latestActivity);
           }
-          if (browserHoleChanged && ctx.surfaceRole === 'primary' && latestCfg.wallpaper.enabled) {
+          if (browserHoleChanged && ctx.surfaceRole === 'primary' && stageEnabled()) {
             applyImmediateFastTargets(records);
             syncBrowserHoleActiveAttrImmediate();
             scheduleBrowserHoleCutoutSync();
@@ -2333,6 +2200,23 @@ const themeOpticsPlugin: ApogeePlugin = {
         },
         signal
       );
+    }
+
+    try {
+      const mql = doc.defaultView?.matchMedia?.('(prefers-color-scheme: light)');
+      if (mql && typeof mql.addEventListener === 'function') {
+        mql.addEventListener(
+          'change',
+          () => {
+            if (!signal.aborted) {
+              applyVisualTargets(latestCfg, latestActivity);
+            }
+          },
+          { signal }
+        );
+      }
+    } catch {
+      // Ignore environments without matchMedia listener support.
     }
 
     if (ctx.surfaceRole === 'primary') {
@@ -2353,7 +2237,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         },
         (records) => {
           if (records.every(isOwnedOnlyChildListMutation)) return;
-          if (latestCfg.wallpaper.enabled) {
+          if (stageEnabled()) {
             scheduleSubPanelSync();
           }
         },
@@ -2365,7 +2249,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           if (subPanelResizeTimer !== null) clearTimeout(subPanelResizeTimer);
           subPanelResizeTimer = setTimeout(() => {
             subPanelResizeTimer = null;
-            if (!signal.aborted && latestCfg.wallpaper.enabled) {
+            if (!signal.aborted && stageEnabled()) {
               scheduleSubPanelSync();
             }
           }, 120);
@@ -2404,7 +2288,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
     this.onWallpaperStatus = () => {
       if (signal.aborted) return;
-      if (latestCfg.wallpaper.enabled && ctx.surfaceRole === 'primary') {
+      if (stageEnabled() && ctx.surfaceRole === 'primary') {
         schedulePrimarySync();
       }
     };

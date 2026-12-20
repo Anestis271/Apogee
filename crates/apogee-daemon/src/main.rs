@@ -16,7 +16,7 @@ use apogee_platform::{
 };
 use apogee_protocol::{
     AdaptivePalette, ApogeeConfig, ClientMessage, DaemonCapabilities, ServerMessage, SurfaceRole,
-    WallpaperConfig, WallpaperSource, migrate_config_json,
+    WallpaperConfig, parse_config_json,
 };
 use apogee_telemetry::TelemetryCollector;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
@@ -74,13 +74,7 @@ fn resolve_fonts_dir() -> PathBuf {
 }
 
 fn has_extractable_media(cfg: &WallpaperConfig) -> bool {
-    cfg.enabled
-        && matches!(
-            cfg.source,
-            WallpaperSource::StaticImage { .. }
-                | WallpaperSource::VideoLoop { .. }
-                | WallpaperSource::WallpaperEngineBaked { .. }
-        )
+    cfg.source.extractable_media_path().is_some()
 }
 
 async fn sync_aggregate_wallpaper_activity(state: &AppState) {
@@ -98,7 +92,7 @@ fn generate_session_token() -> String {
 
 fn load_or_default_config(path: &PathBuf) -> ApogeeConfig {
     if let Ok(raw) = std::fs::read_to_string(path) {
-        return migrate_config_json(&raw);
+        return parse_config_json(&raw);
     }
     ApogeeConfig::default()
 }
@@ -115,7 +109,8 @@ fn build_capabilities() -> DaemonCapabilities {
     DaemonCapabilities {
         platform: platform_id().to_string(),
         wallpaper_worker_available: WallpaperSupervisor::worker_binary_path().is_some(),
-        we_live_capture_supported: cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos")),
+        we_workshop_supported: false,
+        we_live_capture_supported: false,
         pure_rust_diff: true,
         subpanel_attach_supported: true,
     }
@@ -404,6 +399,18 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
             }
             ClientMessage::PatchConfig { patch } => {
                 let wallpaper_patched = patch.wallpaper.is_some();
+                let prev_media_path = if wallpaper_patched {
+                    state
+                        .config
+                        .read()
+                        .await
+                        .wallpaper
+                        .source
+                        .extractable_media_path()
+                        .map(str::to_string)
+                } else {
+                    None
+                };
                 let (next_cfg, rev) = {
                     let mut guard = state.config.write().await;
                     guard.apply_patch(patch);
@@ -412,8 +419,18 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
                     (guard.clone(), rev)
                 };
                 if wallpaper_patched {
-                    if !has_extractable_media(&next_cfg.wallpaper) {
-                        *state.latest_adaptive_palette.write().await = None;
+                    let next_media_path = next_cfg
+                        .wallpaper
+                        .source
+                        .extractable_media_path()
+                        .map(str::to_string);
+                    let should_clear_adaptive =
+                        !has_extractable_media(&next_cfg.wallpaper) || next_media_path != prev_media_path;
+                    if should_clear_adaptive {
+                        let had_palette = state.latest_adaptive_palette.write().await.take().is_some();
+                        if had_palette {
+                            let _ = state.broadcast_tx.send(ServerMessage::AdaptivePaletteCleared);
+                        }
                     }
                     let mut wp = state.wallpaper.lock().await;
                     wp.sync_config(&next_cfg.wallpaper).await;

@@ -13,15 +13,15 @@ import {
   type PluginContext,
   type RpcClient,
 } from '@apogee/kernel';
-import type { AdaptivePalette, ApogeeConfig, AuroraPalettePreset, WallpaperStatus } from '@apogee/protocol';
+import type { AdaptivePalette, ApogeeConfig, WallpaperStatus } from '@apogee/protocol';
 import {
-  AURORA_PRESET_LIGHT_STOPS,
+  COLOR_THEME_PRESET_ORDER,
+  COLOR_THEME_PRESETS,
   SoftGlassEngine,
   clearSoftGlassModuleCaches,
   getSharedSoftGlassEngine,
   getSharedSoftGlassRefCount,
   releaseSharedSoftGlassEngine,
-  type AuroraStageMoodPreset,
 } from '@apogee/soft-glass';
 import consolePlugin, { inferMediaSourceKind, normalizeMediaPathInput } from '../index';
 import { formatHostI18nDiagnostic, formatLocaleNativeName, getConsoleMessages } from '../i18n';
@@ -31,17 +31,19 @@ const CONSOLE_HOST_ID = 'apogee-console-host';
 
 function makeDefaultConfig(): ApogeeConfig {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     theme: {
-      palette: 'zenith-dark',
-      followHostScheme: false,
+      colorScheme: {
+        mode: 'preset',
+        preset: 'prism',
+      },
       motion: 'precision',
       smoothCaret: true,
       streamingInkFade: true,
     },
     softGlass: {
       masterIntensity: 1.08,
-      lightPalette: 'prism-sectoral',
+      pureWhiteLight: false,
     },
     typography: {
       preferVfCjk: true,
@@ -49,14 +51,12 @@ function makeDefaultConfig(): ApogeeConfig {
       monoFamily: 'Maple Mono',
     },
     wallpaper: {
-      enabled: true,
       source: { kind: 'aurora-ripple' },
       opacity: 1,
       maxFps: 30,
       pauseOnBlur: true,
       pauseOnStreaming: true,
       auroraRipple: {
-        palette: 'follow-theme',
         frameRate: 'native',
         auroraIntensity: 1.0,
         dotWaveIntensity: 0.9,
@@ -304,32 +304,39 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     // Per-TreeScope SVG <defs> mounted inside ShadowRoot
     expect(shadow.querySelector('svg[data-apogee-owned="1"] defs')).not.toBeNull();
 
-    // Optics tab exposes ONLY 1 range slider (Master Intensity) and 6 Light Gradient Palette presets
+    // Optics tab exposes ONLY 1 range slider (Master Intensity), 6 unified Color Scheme swatches + Follow Background, and Pure White Light toggle
     const ranges = shadow.querySelectorAll<HTMLInputElement>('input[type="range"]');
     expect(ranges).toHaveLength(1);
     expect(ranges[0].min).toBe('0');
     expect(ranges[0].max).toBe('3');
     expect(ranges[0].step).toBe('0.05');
 
-    const lightButtons = Array.from(shadow.querySelectorAll<HTMLButtonElement>('.ap-light-chip'));
-    expect(lightButtons.map((b) => b.textContent)).toEqual([
+    const schemeButtons = Array.from(
+      shadow.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Unified Color Scheme"] button.ap-color-chip')
+    );
+    expect(schemeButtons.map((b) => b.querySelector('.ap-color-label')?.textContent?.trim())).toEqual([
       'Prism',
       'Aurora',
-      'Warm Gold',
-      'Ice Cyan',
-      'Soft Light',
-      'Auto',
+      'Cobalt',
+      'Nebula',
+      'Amber',
+      'Mono',
+      'Follow Background',
     ]);
 
-    // Zero legacy frosted materiality labels
+    // Zero legacy frosted materiality labels or standalone light gradient palette chips
     expect(rail!.textContent).not.toContain('Well Opacity');
     expect(rail!.textContent).not.toContain('Shell Blur');
     expect(rail!.textContent).not.toContain('GPU Blur');
+    expect(rail!.textContent).not.toContain('Light Gradient');
 
-    // Click Auto preset -> patches softGlass.lightPalette
-    lightButtons[5].click();
+    // Click Aurora swatch -> patches theme.colorScheme
+    schemeButtons[1].click();
     expect(h.patchConfig).toHaveBeenCalledWith({
-      softGlass: { masterIntensity: 1.08, lightPalette: 'auto-stage' },
+      theme: {
+        ...h.ctx.getConfig().theme,
+        colorScheme: { mode: 'preset', preset: 'aurora' },
+      },
     });
 
     // Core tab shows live Soft Glass Surfaces & Point Light diagnostics
@@ -457,7 +464,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     slider.value = '2.4';
     slider.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     expect(h.patchConfig).toHaveBeenCalledWith({
-      softGlass: { masterIntensity: 2.4, lightPalette: 'prism-sectoral' },
+      softGlass: { masterIntensity: 2.4, pureWhiteLight: false },
     });
 
     // Escape key closes rail & releases Console's ref without disposing preEngine
@@ -734,7 +741,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     expect(h.patchConfig).toHaveBeenLastCalledWith({
       wallpaper: {
         ...h.ctx.getConfig().wallpaper,
-        enabled: true,
         source: {
           kind: 'static-image',
           path: 'D:\\Repositories\\Demo\\public\\refs\\bg.jpg',
@@ -753,7 +759,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     expect(h.patchConfig).toHaveBeenLastCalledWith({
       wallpaper: {
         ...h.ctx.getConfig().wallpaper,
-        enabled: true,
         source: {
           kind: 'video-loop',
           path: 'D:\\Clips\\aurora loop.mp4',
@@ -988,7 +993,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       // Unrelated config/status ticks (palette/intensity/status) while blurred must NOT wipe dirty draft
       h.setConfig({
         ...h.ctx.getConfig(),
-        softGlass: { masterIntensity: 1.5, lightPalette: 'aurora-sectoral' },
+        softGlass: { masterIntensity: 1.5, pureWhiteLight: true },
       });
       h.setWallpaperStatus({
         workerRunning: true,
@@ -1064,7 +1069,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       // Unrelated ticks while dirty & unfocused must NOT overwrite draft
       h.setConfig({
         ...h.ctx.getConfig(),
-        theme: { ...h.ctx.getConfig().theme, palette: 'graphite-warm' },
+        theme: { ...h.ctx.getConfig().theme, colorScheme: { mode: 'preset', preset: 'amber' } },
       });
       h.emitStateChange();
       h.emitStateChange();
@@ -1116,7 +1121,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       expect(h.patchConfig).toHaveBeenLastCalledWith({
         wallpaper: {
           ...h.ctx.getConfig().wallpaper,
-          enabled: true,
           source: { kind: 'video-loop', path: '' },
         },
       });
@@ -1132,7 +1136,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       expect(h.patchConfig).toHaveBeenLastCalledWith({
         wallpaper: {
           ...h.ctx.getConfig().wallpaper,
-          enabled: true,
           source: { kind: 'video-loop', path: '' },
         },
       });
@@ -1504,7 +1507,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     for (const sw of Array.from(shadow.querySelectorAll<HTMLButtonElement>('button[role="switch"]'))) {
       sw.click();
     }
-    for (const chip of Array.from(shadow.querySelectorAll<HTMLButtonElement>('button.ap-light-chip'))) {
+    for (const chip of Array.from(shadow.querySelectorAll<HTMLButtonElement>('button.ap-color-chip'))) {
       chip.click();
     }
     const range = shadow.querySelector<HTMLInputElement>('input[type="range"]')!;
@@ -1525,9 +1528,8 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
         expect('horizonAura' in themeObj).toBe(false);
         expect('horizon_aura' in themeObj).toBe(false);
         expect(Object.keys(themeObj).sort()).toEqual([
-          'followHostScheme',
+          'colorScheme',
           'motion',
-          'palette',
           'smoothCaret',
           'streamingInkFade',
         ]);
@@ -1586,15 +1588,16 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     )!;
     stageTab.click();
 
-    // 1. Exactly 4 Stage Source chips & zero removed legacy procedural source labels
+    // 1. Exactly 5 Stage Source chips & zero removed legacy procedural source labels
     const sourceGroup = shadow.querySelector<HTMLElement>('[role="group"][aria-label="Stage Source"]');
     expect(sourceGroup).not.toBeNull();
     const sourceChips = Array.from(sourceGroup!.querySelectorAll<HTMLButtonElement>('button.ap-source-chip'));
     expect(sourceChips.map((b) => b.textContent?.trim())).toEqual([
       'None (Solid)',
-      'Aurora Ripple',
+      'Follow Color Scheme',
       'Static Image',
       'Video Loop',
+      'Wallpaper Engine',
     ]);
     expect(sourceChips[1].getAttribute('aria-pressed')).toBe('true');
     expect(shadow.textContent).not.toMatch(/Onboarding Ambient Glow|Character Sea Ripple/i);
@@ -1642,32 +1645,8 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     const auroraSection = findSectionByTitle('Aurora Ripple')!;
     expect(auroraSection).toBeDefined();
 
-    // 2a. All 6 Aurora Palette chips dispatch accurate payloads
-    const paletteGroup = auroraSection.querySelector<HTMLElement>('[role="group"][aria-label="Aurora Palette"]')!;
-    expect(paletteGroup).not.toBeNull();
-    const paletteChips = Array.from(paletteGroup.querySelectorAll<HTMLButtonElement>('button.ap-light-chip'));
-    const expectedPalettes: Array<[string, AuroraPalettePreset]> = [
-      ['Follow Theme', 'follow-theme'],
-      ['Cobalt', 'cobalt'],
-      ['Aurora', 'aurora'],
-      ['Nebula', 'nebula'],
-      ['Amber', 'amber'],
-      ['Mono', 'monochrome'],
-    ];
-    expect(paletteChips.map((b) => b.textContent?.trim())).toEqual(expectedPalettes.map(([label]) => label));
-
-    for (let i = 0; i < expectedPalettes.length; i += 1) {
-      const [, expectedPreset] = expectedPalettes[i];
-      paletteChips[i].click();
-      const p = applyLatestPatchToHarness();
-      expect(p.wallpaper?.auroraRipple.palette).toBe(expectedPreset);
-      expect(paletteChips[i].getAttribute('aria-pressed')).toBe('true');
-    }
-
-    // Leave on 'nebula' to test preservation across source switches
-    paletteChips[3].click();
-    applyLatestPatchToHarness();
-    expect(h.ctx.getConfig().wallpaper.auroraRipple.palette).toBe('nebula');
+    // 2a. Horizon Palette sub-picker is removed (Aurora Ripple follows unified Color Scheme)
+    expect(auroraSection.querySelector('[aria-label="Aurora Palette"]')).toBeNull();
 
     // 2b. Exactly 4 sliders inside Aurora Ripple section dispatch exact fields
     const auroraRanges = auroraSection.querySelectorAll<HTMLInputElement>('input[type="range"]');
@@ -1707,7 +1686,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
 
     const customizedAurora = { ...h.ctx.getConfig().wallpaper.auroraRipple };
     expect(customizedAurora).toEqual({
-      palette: 'nebula',
       frameRate: 'native',
       auroraIntensity: 1.35,
       dotWaveIntensity: 0.45,
@@ -1735,7 +1713,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     expect(findSectionByTitle('Full-Bleed Stage')!.querySelector('input[type="range"]')).toBeNull();
     expect(shadow.querySelector('input[aria-label="Local media path"]')).toBeNull();
 
-    // 5. Switch back to Aurora Ripple -> section reappears with ALL custom auroraRipple settings intact
+    // 5. Switch back to Follow Color Scheme (aurora-ripple) -> section reappears with ALL custom auroraRipple settings intact
     sourceChips[1].click();
     const backPatch = applyLatestPatchToHarness();
     expect(backPatch.wallpaper?.source).toEqual({ kind: 'aurora-ripple' });
@@ -1743,10 +1721,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
 
     const restoredAuroraSection = findSectionByTitle('Aurora Ripple')!;
     expect(restoredAuroraSection).toBeDefined();
-    const restoredPaletteChips = Array.from(
-      restoredAuroraSection.querySelectorAll<HTMLButtonElement>('[aria-label="Aurora Palette"] button.ap-light-chip')
-    );
-    expect(restoredPaletteChips[3].getAttribute('aria-pressed')).toBe('true');
     expect(Number(findRangeInSection(restoredAuroraSection, 'Aurora Glow').value)).toBeCloseTo(1.35, 4);
     expect(Number(findRangeInSection(restoredAuroraSection, 'Dot Wave').value)).toBeCloseTo(0.45, 4);
     expect(Number(findRangeInSection(restoredAuroraSection, 'Matrix Opacity').value)).toBeCloseTo(0.72, 4);
@@ -1755,12 +1729,11 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     expect(findSwitchInSection(restoredAuroraSection, 'Hover Parallax').getAttribute('aria-checked')).toBe('false');
   });
 
-  it('syncs Console AutoStage point-light stops with AURORA_PRESET_LIGHT_STOPS for fixed aurora moods while prioritizing media adaptive.lightStops', () => {
+  it('syncs Console unified point-light stops with COLOR_THEME_PRESETS across all 6 presets, Follow Background adaptive.lightStops, and pureWhiteLight override', () => {
     const initial = makeDefaultConfig();
-    initial.softGlass = { masterIntensity: 1.25, lightPalette: 'auto-stage' };
-    initial.wallpaper.enabled = true;
+    initial.softGlass = { masterIntensity: 1.25, pureWhiteLight: false };
+    initial.theme.colorScheme = { mode: 'preset', preset: 'amber' };
     initial.wallpaper.source = { kind: 'aurora-ripple' };
-    initial.wallpaper.auroraRipple.palette = 'amber';
 
     const h = createHarness(initial);
     harnesses.push(h);
@@ -1778,15 +1751,12 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
 
     const engine = getSharedSoftGlassEngine(document);
     try {
-      const fixedMoods: AuroraStageMoodPreset[] = ['cobalt', 'aurora', 'nebula', 'amber', 'monochrome'];
-      for (const mood of fixedMoods) {
+      for (const preset of COLOR_THEME_PRESET_ORDER) {
         const nextCfg: ApogeeConfig = {
           ...h.ctx.getConfig(),
-          wallpaper: {
-            ...h.ctx.getConfig().wallpaper,
-            enabled: true,
-            source: { kind: 'aurora-ripple' },
-            auroraRipple: { ...h.ctx.getConfig().wallpaper.auroraRipple, palette: mood },
+          theme: {
+            ...h.ctx.getConfig().theme,
+            colorScheme: { mode: 'preset', preset },
           },
         };
         h.setConfig(nextCfg);
@@ -1794,10 +1764,10 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
 
         const pl = engine.getPointLightConfig();
         expect(pl.colorMode).toBe('sectoral');
-        expect(pl.sectorStops.map((s) => s.color)).toEqual(AURORA_PRESET_LIGHT_STOPS[mood]);
+        expect(pl.sectorStops.map((s) => s.color)).toEqual(COLOR_THEME_PRESETS[preset].dark.lightStops);
       }
 
-      // Media adaptive.lightStops takes priority over fixed Aurora preset stops
+      // Media-backed Follow Background uses adaptive.lightStops
       const mediaStops = ['#112233', '#223344', '#334455', '#445566', '#556677', '#667788'];
       const adaptive: AdaptivePalette = {
         dark: {
@@ -1813,6 +1783,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           hairlineStrong: 'rgba(255,255,255,0.16)',
           gradientStart: '#5b8cff',
           gradientEnd: '#7dd8ff',
+          uiGradientStops: mediaStops,
         },
         light: {
           zoneA: '#faf9f5',
@@ -1827,28 +1798,48 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           hairlineStrong: 'rgba(18,20,24,0.16)',
           gradientStart: '#2d5bff',
           gradientEnd: '#5b8cff',
+          uiGradientStops: mediaStops,
         },
         lightStops: mediaStops,
+        isMonochrome: false,
       };
+      const followMediaCfg: ApogeeConfig = {
+        ...h.ctx.getConfig(),
+        theme: {
+          ...h.ctx.getConfig().theme,
+          colorScheme: { mode: 'follow-background', preset: 'cobalt' },
+        },
+        wallpaper: {
+          ...h.ctx.getConfig().wallpaper,
+          source: { kind: 'static-image', path: 'C:/wall.png' },
+        },
+      };
+      h.setConfig(followMediaCfg);
+      h.emitStateChange();
       h.setAdaptivePalette(adaptive);
       consolePlugin.onAdaptivePalette?.(adaptive);
       expect(engine.getPointLightConfig().sectorStops.map((s) => s.color)).toEqual(mediaStops);
 
-      // Clearing media adaptive palette and switching to 'follow-theme' falls back to non-fixed curated/default stops
-      h.setAdaptivePalette(null);
-      const followCfg: ApogeeConfig = {
-        ...h.ctx.getConfig(),
-        wallpaper: {
-          ...h.ctx.getConfig().wallpaper,
-          auroraRipple: { ...h.ctx.getConfig().wallpaper.auroraRipple, palette: 'follow-theme' },
-        },
+      // Pure White Light overrides point-light mode to 'solid'
+      const pureWhiteCfg: ApogeeConfig = {
+        ...followMediaCfg,
+        softGlass: { masterIntensity: 1.25, pureWhiteLight: true },
       };
-      h.setConfig(followCfg);
+      h.setConfig(pureWhiteCfg);
       h.emitStateChange();
-      const followStops = engine.getPointLightConfig().sectorStops.map((s) => s.color);
-      expect(followStops).toHaveLength(6);
-      expect(followStops).not.toEqual(mediaStops);
-      expect(followStops).not.toEqual(AURORA_PRESET_LIGHT_STOPS.monochrome);
+      expect(engine.getPointLightConfig().colorMode).toBe('solid');
+
+      // Clearing adaptive palette falls back to preset stops when pureWhiteLight is off
+      h.setAdaptivePalette(null);
+      h.setConfig({
+        ...followMediaCfg,
+        softGlass: { masterIntensity: 1.25, pureWhiteLight: false },
+      });
+      h.emitStateChange();
+      consolePlugin.onAdaptivePalette?.(null);
+      expect(engine.getPointLightConfig().sectorStops.map((s) => s.color)).toEqual(
+        COLOR_THEME_PRESETS.cobalt.dark.lightStops
+      );
     } finally {
       releaseSharedSoftGlassEngine(document);
     }
@@ -1857,14 +1848,12 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
   it('renders Frame Rate segmented control inside contextual Aurora Ripple section, dispatches exact frameRate patchConfig payloads preserving all sibling fields, syncs external updates, and preserves frameRate across stage source switches', () => {
     const initial = makeDefaultConfig();
     initial.wallpaper = {
-      enabled: true,
       source: { kind: 'aurora-ripple' },
       opacity: 0.85,
       maxFps: 45,
       pauseOnBlur: false,
       pauseOnStreaming: false,
       auroraRipple: {
-        palette: 'cobalt',
         frameRate: 'native',
         auroraIntensity: 1.25,
         dotWaveIntensity: 0.6,
@@ -1941,14 +1930,12 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     const patch60 = applyLatestPatchToHarness();
     expect(patch60).toEqual({
       wallpaper: {
-        enabled: true,
         source: { kind: 'aurora-ripple' },
         opacity: 0.85,
         maxFps: 45,
         pauseOnBlur: false,
         pauseOnStreaming: false,
         auroraRipple: {
-          palette: 'cobalt',
           frameRate: '60',
           auroraIntensity: 1.25,
           dotWaveIntensity: 0.6,
@@ -1971,7 +1958,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     expect(h.patchConfig).toHaveBeenCalledTimes(1);
     const patch30 = applyLatestPatchToHarness();
     expect(patch30.wallpaper?.auroraRipple).toEqual({
-      palette: 'cobalt',
       frameRate: '30',
       auroraIntensity: 1.25,
       dotWaveIntensity: 0.6,
@@ -1992,12 +1978,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
 
     // 4. Editing other Aurora Ripple / Stage controls while frameRate === '30' must NOT clobber frameRate
     const auroraSection = findSectionByTitle('Aurora Ripple')!;
-    const paletteChips = Array.from(
-      auroraSection.querySelectorAll<HTMLButtonElement>('[aria-label="Aurora Palette"] button.ap-light-chip')
-    );
-    paletteChips[2].click(); // 'Aurora'
-    expect(applyLatestPatchToHarness().wallpaper?.auroraRipple.frameRate).toBe('30');
-
     const glowRange = auroraSection.querySelector<HTMLInputElement>('input[type="range"]')!;
     glowRange.value = '1.4';
     glowRange.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
@@ -2009,20 +1989,20 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
 
     const expectedPreservedAurora = { ...h.ctx.getConfig().wallpaper.auroraRipple };
     expect(expectedPreservedAurora.frameRate).toBe('30');
-    expect(expectedPreservedAurora.palette).toBe('aurora');
     expect(expectedPreservedAurora.auroraIntensity).toBeCloseTo(1.4, 4);
     expect(expectedPreservedAurora.clickRipple).toBe(true);
 
-    // 5. Switch stage sources: Aurora Ripple -> Static Image -> None (Solid) -> Video Loop -> Aurora Ripple
+    // 5. Switch stage sources: Follow Color Scheme -> Static Image -> None (Solid) -> Video Loop -> Follow Color Scheme
     //    frameRate MUST stay '30' in every patchConfig payload and re-render as selected on return!
     const sourceChips = Array.from(
       shadow.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Stage Source"] button.ap-source-chip')
     );
     expect(sourceChips.map((b) => b.textContent?.trim())).toEqual([
       'None (Solid)',
-      'Aurora Ripple',
+      'Follow Color Scheme',
       'Static Image',
       'Video Loop',
+      'Wallpaper Engine',
     ]);
 
     // -> Static Image
@@ -2197,7 +2177,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     expect(rail.getAttribute('aria-label')).toBe('Apogee 控制台');
     expect(shadow.querySelector('.ap-brand-cn')?.textContent).toBe('远地点');
     expect(getTabLabels()).toEqual(['光学', '舞台', '工具', '核心']);
-    expect(rail.textContent).toContain('调色板');
+    expect(rail.textContent).toContain('配色方案');
     expect(rail.textContent).toContain('柔光玻璃');
 
     // Switch hostLocale to zh-TW -> Traditional Chinese labels & brand subtitle
@@ -2212,7 +2192,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     expect(triggerBtn.getAttribute('aria-label')).toBe('Apogee 控制台');
     expect(shadow.querySelector('.ap-brand-cn')?.textContent).toBe('遠地點');
     expect(getTabLabels()).toEqual(['光學', '舞台', '工具', '核心']);
-    expect(rail.textContent).toContain('調色板');
+    expect(rail.textContent).toContain('配色方案');
     expect(rail.textContent).toContain('排版字體');
 
     // Switch to unsupported plugin locales (`ja`, `fr`, `de`) -> clean fallback to English (`en`)
@@ -2230,7 +2210,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       expect(triggerBtn.title, `trigger title for ${loc}`).toBe('Apogee Console (Alt+Shift+A)');
       expect(rail.getAttribute('aria-label'), `rail aria for ${loc}`).toBe('Apogee Console');
       expect(getTabLabels(), `tabs for ${loc}`).toEqual(['Optics', 'Stage', 'Tools', 'Core']);
-      expect(rail.textContent, `section for ${loc}`).toContain('Palette');
+      expect(rail.textContent, `section for ${loc}`).toContain('Color Scheme');
       expect(rail.textContent, `section for ${loc}`).toContain('Typography');
     }
   });
@@ -2496,5 +2476,687 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       vi.useRealTimers();
       document.documentElement.removeAttribute('lang');
     }
+  });
+
+  describe('Schema v4 Unified Color Scheme, Follow Background Disabled UX, Pure White Light & 5-Source Stage', () => {
+    function makeAdaptiveSample(isMonochrome: boolean): AdaptivePalette {
+      return {
+        dark: {
+          zoneA: '#101218',
+          zoneB: '#181c26',
+          elevated: '#222836',
+          ink: '#eef2f7',
+          inkMuted: '#9aa4b6',
+          accent: '#6fa8ff',
+          onAccent: '#090b10',
+          accentSoft: 'rgba(111, 168, 255, 0.16)',
+          hairline: 'rgba(255, 255, 255, 0.08)',
+          hairlineStrong: 'rgba(255, 255, 255, 0.16)',
+          gradientStart: '#6fa8ff',
+          gradientEnd: '#a07cff',
+          uiGradientStops: ['#ff7a90', '#ffc45d', '#6be088', '#3ddfd4', '#6fa8ff', '#cf7dff'],
+        },
+        light: {
+          zoneA: '#f7f9fc',
+          zoneB: '#ebeff6',
+          elevated: '#ffffff',
+          ink: '#141822',
+          inkMuted: '#566072',
+          accent: '#2350d8',
+          onAccent: '#ffffff',
+          accentSoft: 'rgba(35, 80, 216, 0.12)',
+          hairline: 'rgba(15, 23, 42, 0.09)',
+          hairlineStrong: 'rgba(15, 23, 42, 0.16)',
+          gradientStart: '#2350d8',
+          gradientEnd: '#6838d6',
+          uiGradientStops: ['#b8334e', '#996400', '#187c42', '#007378', '#2350d8', '#7d2db8'],
+        },
+        lightStops: ['#ff7799', '#ffd166', '#80f58c', '#4eeae2', '#709eff', '#de7eff'],
+        isMonochrome,
+      };
+    }
+
+    function setNavigatorPlatform(platform: string, userAgent: string): () => void {
+      const nav = globalThis.navigator;
+      const origPlatform = Object.getOwnPropertyDescriptor(nav, 'platform');
+      const origUa = Object.getOwnPropertyDescriptor(nav, 'userAgent');
+      Object.defineProperty(nav, 'platform', { configurable: true, get: () => platform });
+      Object.defineProperty(nav, 'userAgent', { configurable: true, get: () => userAgent });
+      return () => {
+        if (origPlatform) Object.defineProperty(nav, 'platform', origPlatform);
+        else delete (nav as unknown as Record<string, unknown>).platform;
+        if (origUa) Object.defineProperty(nav, 'userAgent', origUa);
+        else delete (nav as unknown as Record<string, unknown>).userAgent;
+      };
+    }
+
+    function openConsoleShadow(): ShadowRoot {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+      );
+      raf!.flushAll();
+      return document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+    }
+
+    it('renders all 6 preset swatches with accent dot + gradient bar and Follow Background, and enforces disabled UX (aria-disabled without disabled, hover/focus tooltip, inline guide -> jump to Stage + highlight) on none & aurora-ripple in EN and zh-CN', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      try {
+        for (const nonMediaSource of [
+          { kind: 'none' } as const,
+          { kind: 'aurora-ripple' } as const,
+        ]) {
+          for (const localeCase of [
+            {
+              uiLocale: 'en' as const,
+              schemeAria: getConsoleMessages('en').colorThemes.schemeAria,
+              followLabel: getConsoleMessages('en').colorThemes.followBackground,
+              guideAction: getConsoleMessages('en').colorThemes.followBgGuideAction,
+              stageTabLabel: getConsoleMessages('en').tabs.background,
+            },
+            {
+              uiLocale: 'zh-CN' as const,
+              schemeAria: getConsoleMessages('zh-CN').colorThemes.schemeAria,
+              followLabel: getConsoleMessages('zh-CN').colorThemes.followBackground,
+              guideAction: getConsoleMessages('zh-CN').colorThemes.followBgGuideAction,
+              stageTabLabel: getConsoleMessages('zh-CN').tabs.background,
+            },
+          ]) {
+            const cfg = makeDefaultConfig();
+            cfg.theme.motion = 'off';
+            cfg.wallpaper.source = nonMediaSource;
+            const h = createHarness(cfg, {
+              effectiveLocale: localeCase.uiLocale,
+              uiLocale: localeCase.uiLocale,
+              officialEnabled: false,
+              mode: 'official-bridge',
+              supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+            });
+            harnesses.push(h);
+            const ac = new AbortController();
+            controllers.push(ac);
+
+            consolePlugin.mount(h.ctx, ac.signal);
+            raf!.flushAll();
+            const shadow = openConsoleShadow();
+
+            const group = shadow.querySelector<HTMLElement>(
+              `[role="group"][aria-label="${localeCase.schemeAria}"]`
+            )!;
+            expect(group).not.toBeNull();
+            const chips = Array.from(group.querySelectorAll<HTMLButtonElement>('button.ap-color-chip'));
+            expect(chips).toHaveLength(7);
+
+            // First 6 chips: preset swatches each with an accent dot AND a gradient bar
+            for (let i = 0; i < 6; i += 1) {
+              const chip = chips[i];
+              const swatchParts = Array.from(chip.querySelectorAll<HTMLElement>('span'));
+              const hasGradientBar = swatchParts.some((el) =>
+                (el.getAttribute('style') ?? '').includes('linear-gradient(')
+              );
+              const hasAccentDot = swatchParts.some(
+                (el) =>
+                  el.className.includes('dot') ||
+                  ((el.getAttribute('style') ?? '').includes('background') &&
+                    !(el.getAttribute('style') ?? '').includes('linear-gradient('))
+              );
+              expect(hasGradientBar, `preset chip ${i} must render a gradient bar`).toBe(true);
+              expect(hasAccentDot, `preset chip ${i} must render an accent dot`).toBe(true);
+            }
+
+            // 7th chip: Follow Background MUST have aria-disabled="true" and MUST NOT have native disabled attr
+            const followBtn = chips[6];
+            expect(followBtn.textContent).toContain(localeCase.followLabel);
+            expect(followBtn.getAttribute('aria-disabled')).toBe('true');
+            expect(followBtn.hasAttribute('disabled')).toBe(false);
+            expect(followBtn.disabled).toBe(false);
+
+            // Hover (mouseenter + timer) opens role="tooltip"; mouseleave closes it
+            expect(shadow.querySelector('[role="tooltip"]')).toBeNull();
+            followBtn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+            vi.advanceTimersByTime(600);
+            const hoverTip = shadow.querySelector<HTMLElement>('[role="tooltip"]');
+            expect(hoverTip, 'mouseenter + delay must open role="tooltip"').not.toBeNull();
+            expect(hoverTip!.textContent?.trim().length).toBeGreaterThan(10);
+
+            followBtn.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+            vi.advanceTimersByTime(200);
+            expect(shadow.querySelector('[role="tooltip"]')).toBeNull();
+
+            // Focus opens role="tooltip"; blur closes it
+            followBtn.dispatchEvent(new FocusEvent('focus'));
+            const focusTip = shadow.querySelector<HTMLElement>('[role="tooltip"]');
+            expect(focusTip, 'focus must open role="tooltip"').not.toBeNull();
+            followBtn.dispatchEvent(new FocusEvent('blur'));
+            expect(shadow.querySelector('[role="tooltip"]')).toBeNull();
+
+            // Clicking disabled Follow Background MUST NOT patch config; opens inline guide with jump button
+            h.patchConfig.mockClear();
+            followBtn.click();
+            expect(h.patchConfig).not.toHaveBeenCalled();
+
+            const jumpBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>('button')).find(
+              (b) => b.textContent?.trim() === localeCase.guideAction
+            );
+            expect(
+              jumpBtn,
+              `inline guide must expose one-click jump action "${localeCase.guideAction}"`
+            ).not.toBeNull();
+
+            // Clicking jump button switches to Stage tab AND highlights the Stage Source group
+            jumpBtn!.click();
+            raf!.flushAll();
+
+            const stageTab = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+              (t) => t.textContent?.trim() === localeCase.stageTabLabel
+            )!;
+            expect(stageTab.getAttribute('aria-selected')).toBe('true');
+
+            const highlighted = shadow.querySelector(
+              '[data-apogee-highlight="1"], .ap-stage-highlight, .is-highlighted, [data-highlighted="true"]'
+            );
+            expect(
+              highlighted,
+              'jumping to Stage tab must highlight the Stage Source group'
+            ).not.toBeNull();
+
+            ac.abort();
+            raf!.flushAll();
+          }
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('enables Follow Background on all 4 media-backed stages, patches colorScheme preserving preset, displays awaiting & monochrome hints, and toggles Pure White Light preserving masterIntensity', () => {
+      const mediaSources: ApogeeConfig['wallpaper']['source'][] = [
+        { kind: 'static-image', path: 'C:/bg.avif' },
+        { kind: 'video-loop', path: 'C:/loop.mp4' },
+        { kind: 'wallpaper-engine-baked', workshop_id: '111', baked_video_path: 'C:/baked.mp4' },
+        { kind: 'wallpaper-engine-live', workshop_id: '222', scene_title: 'Alpine' },
+      ];
+      const msgEn = getConsoleMessages('en');
+
+      for (const src of mediaSources) {
+        const cfg = makeDefaultConfig();
+        cfg.theme.motion = 'off';
+        cfg.theme.colorScheme = { mode: 'preset', preset: 'amber' };
+        cfg.softGlass = { masterIntensity: 2.35, pureWhiteLight: false };
+        cfg.wallpaper.source = src;
+
+        const h = createHarness(cfg);
+        harnesses.push(h);
+        const ac = new AbortController();
+        controllers.push(ac);
+
+        consolePlugin.mount(h.ctx, ac.signal);
+        raf!.flushAll();
+        const shadow = openConsoleShadow();
+
+        const chips = Array.from(
+          shadow.querySelectorAll<HTMLButtonElement>(
+            `[role="group"][aria-label="${msgEn.colorThemes.schemeAria}"] button.ap-color-chip`
+          )
+        );
+        const followBtn = chips[6];
+        expect(followBtn.getAttribute('aria-disabled'), `media ${src.kind} must not be aria-disabled`).toBeNull();
+        expect(followBtn.disabled).toBe(false);
+
+        // Click Follow Background -> patches mode='follow-background' preserving preset='amber'
+        h.patchConfig.mockClear();
+        followBtn.click();
+        expect(h.patchConfig).toHaveBeenCalledTimes(1);
+        expect(h.patchConfig).toHaveBeenCalledWith({
+          theme: {
+            ...cfg.theme,
+            colorScheme: { mode: 'follow-background', preset: 'amber' },
+          },
+        });
+
+        // Confirm config active with adaptive === null -> shows awaiting hint with active preset interpolated
+        const activeCfg: ApogeeConfig = {
+          ...cfg,
+          theme: { ...cfg.theme, colorScheme: { mode: 'follow-background', preset: 'amber' } },
+        };
+        h.setConfig(activeCfg);
+        h.setAdaptivePalette(null);
+        h.emitStateChange();
+        const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
+        const expectedAwaitingHint = msgEn.colorThemes.followBgAwaitingHint.replace(
+          '{preset}',
+          msgEn.colorThemes.amber
+        );
+        expect(rail.textContent).toContain(expectedAwaitingHint);
+        expect(rail.textContent).not.toContain('{preset}');
+        expect(rail.textContent).not.toContain(msgEn.colorThemes.followBgMonoHint);
+
+        // Adaptive palette arrives with isMonochrome: true -> shows monochrome hint, hides awaiting hint
+        h.setAdaptivePalette(makeAdaptiveSample(true));
+        h.emitStateChange();
+        expect(rail.textContent).toContain(msgEn.colorThemes.followBgMonoHint);
+        expect(rail.textContent).not.toContain(expectedAwaitingHint);
+
+        // Adaptive palette arrives with isMonochrome: false -> hides both hints
+        h.setAdaptivePalette(makeAdaptiveSample(false));
+        h.emitStateChange();
+        expect(rail.textContent).not.toContain(msgEn.colorThemes.followBgMonoHint);
+        expect(rail.textContent).not.toContain(expectedAwaitingHint);
+
+        // Pure White Light switch preserves masterIntensity (2.35) on both ON and OFF toggles, and no legacy Light Gradient chips exist
+        expect(rail.textContent).not.toContain('Light Gradient');
+        const pureWhiteRow = Array.from(shadow.querySelectorAll<HTMLElement>('.ap-row')).find((r) =>
+          r.textContent?.includes(msgEn.optics.pureWhiteLight)
+        );
+        expect(pureWhiteRow, 'Optics tab must render Pure White Light switch').not.toBeNull();
+        const pureWhiteSwitch = pureWhiteRow!.querySelector<HTMLButtonElement>('[role="switch"]')!;
+        expect(pureWhiteSwitch).not.toBeNull();
+        expect(pureWhiteSwitch.getAttribute('aria-checked')).toBe('false');
+
+        h.patchConfig.mockClear();
+        pureWhiteSwitch.click();
+        expect(h.patchConfig).toHaveBeenCalledWith({
+          softGlass: { masterIntensity: 2.35, pureWhiteLight: true },
+        });
+
+        const pureWhiteOnCfg: ApogeeConfig = {
+          ...activeCfg,
+          softGlass: { masterIntensity: 2.35, pureWhiteLight: true },
+        };
+        h.setConfig(pureWhiteOnCfg);
+        h.emitStateChange();
+        expect(pureWhiteSwitch.getAttribute('aria-checked')).toBe('true');
+
+        h.patchConfig.mockClear();
+        pureWhiteSwitch.click();
+        expect(h.patchConfig).toHaveBeenCalledWith({
+          softGlass: { masterIntensity: 2.35, pureWhiteLight: false },
+        });
+
+        ac.abort();
+        raf!.flushAll();
+      }
+    });
+
+    it('Stage tab exposes exact 5 sources and Wallpaper Engine baked/live controls, workshop ID, optional baked video path, M2 notice, and macOS unsupported notice', () => {
+      const msgEn = getConsoleMessages('en');
+
+      // 1. Windows platform: macOS notice hidden; baked/live toggle & inputs work cleanly
+      const restoreWin = setNavigatorPlatform(
+        'Win32',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+      );
+      try {
+        const cfg = makeDefaultConfig();
+        cfg.theme.motion = 'off';
+        const h = createHarness(cfg);
+        harnesses.push(h);
+        const ac = new AbortController();
+        controllers.push(ac);
+
+        consolePlugin.mount(h.ctx, ac.signal);
+        raf!.flushAll();
+        const shadow = openConsoleShadow();
+
+        // Switch to Stage tab
+        const stageTab = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+          (t) => t.textContent?.trim() === msgEn.tabs.background
+        )!;
+        stageTab.click();
+
+        // Verify exact 5 source buttons
+        const expectedSources = [
+          msgEn.stageSources.none,
+          msgEn.stageSources.auroraRipple,
+          msgEn.stageSources.staticImage,
+          msgEn.stageSources.videoLoop,
+          msgEn.stageSources.wallpaperEngine,
+        ];
+        const allButtons = Array.from(shadow.querySelectorAll<HTMLButtonElement>('button'));
+        const sourceButtons = expectedSources.map((label) =>
+          allButtons.find((b) => b.textContent?.trim() === label)
+        );
+        for (let i = 0; i < expectedSources.length; i += 1) {
+          expect(sourceButtons[i], `Stage tab must expose source "${expectedSources[i]}"`).toBeDefined();
+        }
+
+        // Click Wallpaper Engine -> patches wallpaper-engine-baked
+        h.patchConfig.mockClear();
+        sourceButtons[4]!.click();
+        expect(h.patchConfig).toHaveBeenCalledWith({
+          wallpaper: {
+            ...cfg.wallpaper,
+            source: { kind: 'wallpaper-engine-baked', workshop_id: '', baked_video_path: '' },
+          },
+        });
+
+        // Apply baked state in harness -> verify Baked Loop / Live Capture toggle, Workshop ID input, Baked Video Path input, M2 notice, NO macOS notice
+        const weBakedCfg: ApogeeConfig = {
+          ...cfg,
+          wallpaper: {
+            ...cfg.wallpaper,
+            source: {
+              kind: 'wallpaper-engine-baked',
+              workshop_id: '2918341201',
+              baked_video_path: 'D:/Cache/2918341201.mp4',
+            },
+          },
+        };
+        h.setConfig(weBakedCfg);
+        h.emitStateChange();
+
+        const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
+        expect(rail.textContent).toContain(msgEn.wallpaperEngine.baked);
+        expect(rail.textContent).toContain(msgEn.wallpaperEngine.live);
+        expect(rail.textContent).toContain(msgEn.wallpaperEngine.m2Notice);
+        expect(rail.textContent).not.toContain(msgEn.wallpaperEngine.macUnsupported);
+
+        const inputs = Array.from(shadow.querySelectorAll<HTMLInputElement>('input.ap-input'));
+        const workshopInput = inputs.find((inp) => inp.value === '2918341201');
+        const bakedPathInput = inputs.find((inp) => inp.value === 'D:/Cache/2918341201.mp4');
+        expect(workshopInput, 'Wallpaper Engine must render Workshop ID input').toBeDefined();
+        expect(bakedPathInput, 'Baked mode must render Baked Video Path input').toBeDefined();
+
+        // Toggle to Live Capture -> patches wallpaper-engine-live preserving workshop_id
+        const liveBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>('button')).find(
+          (b) => b.textContent?.trim() === msgEn.wallpaperEngine.live
+        )!;
+        h.patchConfig.mockClear();
+        liveBtn.click();
+        expect(h.patchConfig).toHaveBeenCalledWith({
+          wallpaper: {
+            ...weBakedCfg.wallpaper,
+            source: {
+              kind: 'wallpaper-engine-live',
+              workshop_id: '2918341201',
+              scene_title: '',
+            },
+          },
+        });
+
+        // Apply live state -> Baked Video Path input hidden, Workshop ID still present
+        const weLiveCfg: ApogeeConfig = {
+          ...weBakedCfg,
+          wallpaper: {
+            ...weBakedCfg.wallpaper,
+            source: {
+              kind: 'wallpaper-engine-live',
+              workshop_id: '2918341201',
+              scene_title: 'Alpine',
+            },
+          },
+        };
+        h.setConfig(weLiveCfg);
+        h.emitStateChange();
+        const liveInputs = Array.from(shadow.querySelectorAll<HTMLInputElement>('input.ap-input'));
+        expect(liveInputs.some((inp) => inp.value === '2918341201')).toBe(true);
+        expect(liveInputs.some((inp) => inp.value === 'D:/Cache/2918341201.mp4')).toBe(false);
+
+        ac.abort();
+        raf!.flushAll();
+      } finally {
+        restoreWin();
+      }
+
+      // 2. macOS platform -> displays macOS unsupported notice on Wallpaper Engine
+      const restoreMac = setNavigatorPlatform(
+        'MacIntel',
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/537.36'
+      );
+      try {
+        const macCfg = makeDefaultConfig();
+        macCfg.theme.motion = 'off';
+        macCfg.wallpaper.source = {
+          kind: 'wallpaper-engine-baked',
+          workshop_id: '',
+          baked_video_path: '',
+        };
+        const hMac = createHarness(macCfg);
+        harnesses.push(hMac);
+        const acMac = new AbortController();
+        controllers.push(acMac);
+
+        consolePlugin.mount(hMac.ctx, acMac.signal);
+        raf!.flushAll();
+        const shadow = openConsoleShadow();
+
+        const stageTab = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+          (t) => t.textContent?.trim() === msgEn.tabs.background
+        )!;
+        stageTab.click();
+
+        const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
+        expect(rail.textContent).toContain(msgEn.wallpaperEngine.macUnsupported);
+
+        acMac.abort();
+        raf!.flushAll();
+      } finally {
+        restoreMac();
+      }
+    });
+
+    it('clears all pending hover-tooltip, inline-guide, and Stage highlight-pulse timers cleanly on abort with zero post-abort throws or DOM residue', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      try {
+        const msgEn = getConsoleMessages('en');
+
+        // Scenario A: Abort mid hover-delay timer (before tooltip even appears)
+        {
+          const cfg = makeDefaultConfig();
+          cfg.theme.motion = 'off';
+          cfg.wallpaper.source = { kind: 'aurora-ripple' };
+          const h = createHarness(cfg);
+          harnesses.push(h);
+          const ac = new AbortController();
+          controllers.push(ac);
+
+          consolePlugin.mount(h.ctx, ac.signal);
+          raf!.flushAll();
+          const shadow = openConsoleShadow();
+
+          const followBtn = shadow.querySelectorAll<HTMLButtonElement>(
+            `[role="group"][aria-label="${msgEn.colorThemes.schemeAria}"] button.ap-color-chip`
+          )[6];
+          followBtn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+
+          // Abort immediately while tooltip delay timer is pending
+          ac.abort();
+          expect(() => {
+            vi.advanceTimersByTime(5000);
+            raf!.flushAll();
+          }).not.toThrow();
+          expect(document.getElementById(CONSOLE_HOST_ID)).toBeNull();
+          expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+        }
+
+        // Scenario B: Abort mid open tooltip + mid inline guide + mid Stage highlight-pulse timer
+        {
+          const cfg = makeDefaultConfig();
+          cfg.theme.motion = 'off';
+          cfg.wallpaper.source = { kind: 'none' };
+          const h = createHarness(cfg);
+          harnesses.push(h);
+          const ac = new AbortController();
+          controllers.push(ac);
+
+          consolePlugin.mount(h.ctx, ac.signal);
+          raf!.flushAll();
+          const shadow = openConsoleShadow();
+
+          const followBtn = shadow.querySelectorAll<HTMLButtonElement>(
+            `[role="group"][aria-label="${msgEn.colorThemes.schemeAria}"] button.ap-color-chip`
+          )[6];
+          followBtn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+          vi.advanceTimersByTime(600);
+          expect(shadow.querySelector('[role="tooltip"]')).not.toBeNull();
+
+          // Open inline guide & click jump action -> starts highlight pulse timer on Stage tab
+          followBtn.click();
+          const jumpBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>('button')).find(
+            (b) => b.textContent?.trim() === msgEn.colorThemes.followBgGuideAction
+          )!;
+          expect(jumpBtn).not.toBeNull();
+          jumpBtn.click();
+          raf!.flushAll();
+
+          // Abort mid highlight pulse!
+          ac.abort();
+          expect(() => {
+            vi.advanceTimersByTime(5000);
+            raf!.flushAll();
+          }).not.toThrow();
+          expect(document.getElementById(CONSOLE_HOST_ID)).toBeNull();
+          expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('cancels hover tooltip when mouseleave occurs before delay expires, auto-dismisses inline guide when stage becomes media-backed, and applies Wallpaper Engine Workshop ID & normalized Baked Video Path', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      try {
+        const msgEn = getConsoleMessages('en');
+        const cfg = makeDefaultConfig();
+        cfg.theme.motion = 'off';
+        cfg.wallpaper.source = { kind: 'none' };
+        const h = createHarness(cfg);
+        harnesses.push(h);
+        const ac = new AbortController();
+        controllers.push(ac);
+
+        consolePlugin.mount(h.ctx, ac.signal);
+        raf!.flushAll();
+        const shadow = openConsoleShadow();
+
+        const getFollowBtn = () =>
+          shadow.querySelectorAll<HTMLButtonElement>(
+            `[role="group"][aria-label="${msgEn.colorThemes.schemeAria}"] button.ap-color-chip`
+          )[6];
+
+        // 1. mouseenter followed immediately by mouseleave BEFORE delay expires -> tooltip MUST NEVER open
+        getFollowBtn().dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+        vi.advanceTimersByTime(50);
+        getFollowBtn().dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+        vi.advanceTimersByTime(1000);
+        expect(shadow.querySelector('[role="tooltip"]')).toBeNull();
+
+        // 2. Click disabled Follow Background to open inline guide, then daemon upgrades stage -> static-image:
+        //    inline guide MUST auto-dismiss and Follow Background becomes clickable!
+        getFollowBtn().click();
+        expect(
+          Array.from(shadow.querySelectorAll<HTMLButtonElement>('button')).some(
+            (b) => b.textContent?.trim() === msgEn.colorThemes.followBgGuideAction
+          )
+        ).toBe(true);
+
+        const mediaCfg: ApogeeConfig = {
+          ...cfg,
+          wallpaper: {
+            ...cfg.wallpaper,
+            source: { kind: 'wallpaper-engine-baked', workshop_id: '', baked_video_path: '' },
+          },
+        };
+        h.setConfig(mediaCfg);
+        h.emitStateChange();
+
+        expect(getFollowBtn().getAttribute('aria-disabled')).toBeNull();
+        expect(
+          Array.from(shadow.querySelectorAll<HTMLButtonElement>('button')).some(
+            (b) => b.textContent?.trim() === msgEn.colorThemes.followBgGuideAction
+          ),
+          'inline guide must dismiss once stage becomes media-backed'
+        ).toBe(false);
+
+        // 3. Switch to Stage tab, enter Workshop ID + quoted Baked Video Path, verify draft survives ticks and Apply patches normalized values
+        const stageTab = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+          (t) => t.textContent?.trim() === msgEn.tabs.background
+        )!;
+        stageTab.click();
+
+        const inputs = Array.from(shadow.querySelectorAll<HTMLInputElement>('input.ap-input'));
+        expect(inputs.length).toBeGreaterThanOrEqual(2);
+        const workshopInput = inputs[0];
+        const bakedPathInput = inputs[1];
+
+        workshopInput.focus();
+        workshopInput.value = ' 3098765432 ';
+        workshopInput.dispatchEvent(new Event('input', { bubbles: true }));
+        bakedPathInput.focus();
+        bakedPathInput.value = '"D:\\WE\\3098765432.mp4"';
+        bakedPathInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+        // Unrelated state ticks MUST NOT wipe draft
+        h.emitStateChange();
+        expect(workshopInput.value).toBe(' 3098765432 ');
+        expect(bakedPathInput.value).toBe('"D:\\WE\\3098765432.mp4"');
+
+        const applyBtns = Array.from(
+          shadow.querySelectorAll<HTMLButtonElement>('button.ap-apply-btn')
+        );
+        expect(applyBtns.length).toBeGreaterThanOrEqual(1);
+        h.patchConfig.mockClear();
+        applyBtns[0].click();
+
+        if (applyBtns.length === 1) {
+          expect(h.patchConfig).toHaveBeenCalledWith({
+            wallpaper: {
+              ...mediaCfg.wallpaper,
+              source: {
+                kind: 'wallpaper-engine-baked',
+                workshop_id: '3098765432',
+                baked_video_path: 'D:\\WE\\3098765432.mp4',
+              },
+            },
+          });
+        } else {
+          // Separate Apply buttons for Workshop ID and Baked Video Path:
+          // Apply #1 commits Workshop ID while keeping Baked Video Path draft intact,
+          // then Apply #2 commits normalized Baked Video Path!
+          expect(h.patchConfig).toHaveBeenLastCalledWith({
+            wallpaper: {
+              ...mediaCfg.wallpaper,
+              source: {
+                kind: 'wallpaper-engine-baked',
+                workshop_id: '3098765432',
+                baked_video_path: '',
+              },
+            },
+          });
+          // Simulate daemon confirming Workshop ID update
+          const afterWorkshopCfg: ApogeeConfig = {
+            ...mediaCfg,
+            wallpaper: {
+              ...mediaCfg.wallpaper,
+              source: {
+                kind: 'wallpaper-engine-baked',
+                workshop_id: '3098765432',
+                baked_video_path: '',
+              },
+            },
+          };
+          h.setConfig(afterWorkshopCfg);
+          h.emitStateChange();
+          expect(bakedPathInput.value).toBe('"D:\\WE\\3098765432.mp4"');
+
+          h.patchConfig.mockClear();
+          applyBtns[1].click();
+          expect(h.patchConfig).toHaveBeenLastCalledWith({
+            wallpaper: {
+              ...afterWorkshopCfg.wallpaper,
+              source: {
+                kind: 'wallpaper-engine-baked',
+                workshop_id: '3098765432',
+                baked_video_path: 'D:\\WE\\3098765432.mp4',
+              },
+            },
+          });
+        }
+
+        ac.abort();
+        raf!.flushAll();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

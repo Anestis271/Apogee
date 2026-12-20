@@ -12,9 +12,10 @@ import type {
   ActivityState,
   ApogeeConfig,
   AuroraFrameRate,
-  AuroraPalettePreset,
+  ColorThemePreset,
   WallpaperStatus,
 } from '@apogee/protocol';
+import { COLOR_THEME_PRESETS, COLOR_THEME_PRESET_ORDER } from '@apogee/soft-glass';
 import wallpaperPlugin, {
   MATRIX_CONSTANTS,
   MATRIX_GLYPHS,
@@ -50,10 +51,12 @@ function makeDefaultConfig(overrides?: {
   typography?: Partial<ApogeeConfig['typography']>;
 }): ApogeeConfig {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     theme: {
-      palette: 'zenith-dark',
-      followHostScheme: false,
+      colorScheme: {
+        mode: 'preset',
+        preset: 'prism',
+      },
       motion: 'precision',
       smoothCaret: true,
       streamingInkFade: true,
@@ -61,7 +64,7 @@ function makeDefaultConfig(overrides?: {
     },
     softGlass: {
       masterIntensity: 1.08,
-      lightPalette: 'prism-sectoral',
+      pureWhiteLight: false,
     },
     typography: {
       preferVfCjk: true,
@@ -70,7 +73,6 @@ function makeDefaultConfig(overrides?: {
       ...overrides?.typography,
     },
     wallpaper: {
-      enabled: true,
       source: { kind: 'aurora-ripple' },
       opacity: 1,
       maxFps: 30,
@@ -78,7 +80,6 @@ function makeDefaultConfig(overrides?: {
       pauseOnStreaming: true,
       ...overrides?.wallpaper,
       auroraRipple: {
-        palette: 'follow-theme',
         frameRate: 'native',
         auroraIntensity: 1.0,
         dotWaveIntensity: 0.9,
@@ -122,7 +123,7 @@ function makeDefaultConfig(overrides?: {
 
 function makeResolvedAuroraCfg(overrides?: Partial<ResolvedAuroraConfig>): ResolvedAuroraConfig {
   return {
-    palette: 'cobalt',
+    colorPreset: 'cobalt',
     frameRate: 'native',
     auroraIntensity: 1.0,
     dotWaveIntensity: 0.9,
@@ -231,6 +232,14 @@ interface MockCanvasEnvironment {
     lastPointerX: number;
     lastPointerY: number;
     lastPointerStrength: number;
+    spectrumByProgram: Map<object, number[]>;
+    spectrumFlowByProgram: Map<object, number>;
+    drawnSpectrumSnapshots: Array<{
+      program: object;
+      uSpectrum: number[] | null;
+      uSpectrumFlow: number | null;
+    }>;
+    canvas2dGradientStops: Array<{ offset: number; color: string }>;
   };
   setContextLost(lost: boolean): void;
   restore(): void;
@@ -281,6 +290,14 @@ function installCanvasMocks(options?: {
     lastPointerX: Number.NaN,
     lastPointerY: Number.NaN,
     lastPointerStrength: Number.NaN,
+    spectrumByProgram: new Map<object, number[]>(),
+    spectrumFlowByProgram: new Map<object, number>(),
+    drawnSpectrumSnapshots: [] as Array<{
+      program: object;
+      uSpectrum: number[] | null;
+      uSpectrumFlow: number | null;
+    }>,
+    canvas2dGradientStops: [] as Array<{ offset: number; color: string }>,
   };
 
   HTMLCanvasElement.prototype.getContext = vi.fn(function (this: HTMLCanvasElement, type: string) {
@@ -513,6 +530,9 @@ function installCanvasMocks(options?: {
         uniform1f: vi.fn((loc: WebGLUniformLocation | null, v: number) => {
           const name = (loc as unknown as { name?: string } | null)?.name;
           if (name === 'uPointerStrength') stats.lastPointerStrength = v;
+          if (name === 'uSpectrumFlow' && activeProgram) {
+            stats.spectrumFlowByProgram.set(activeProgram, v);
+          }
         }),
         uniform2f: vi.fn((loc: WebGLUniformLocation | null, x: number, y: number) => {
           const name = (loc as unknown as { name?: string } | null)?.name;
@@ -525,7 +545,12 @@ function installCanvasMocks(options?: {
         uniform4f: vi.fn(),
         uniform1fv: vi.fn(),
         uniform2fv: vi.fn(),
-        uniform3fv: vi.fn(),
+        uniform3fv: vi.fn((loc: WebGLUniformLocation | null, data: Float32List) => {
+          const name = (loc as unknown as { name?: string } | null)?.name;
+          if ((name === 'uSpectrum' || name === 'uSpectrum[0]') && activeProgram) {
+            stats.spectrumByProgram.set(activeProgram, Array.from(data));
+          }
+        }),
         uniform4fv: vi.fn(),
         uniformMatrix4fv: vi.fn(),
 
@@ -543,19 +568,47 @@ function installCanvasMocks(options?: {
 
         drawArrays: vi.fn(() => {
           stats.drawCalls += 1;
-          if (activeProgram) stats.drawnPrograms.add(activeProgram);
+          if (activeProgram) {
+            stats.drawnPrograms.add(activeProgram);
+            stats.drawnSpectrumSnapshots.push({
+              program: activeProgram,
+              uSpectrum: stats.spectrumByProgram.get(activeProgram) ?? null,
+              uSpectrumFlow: stats.spectrumFlowByProgram.get(activeProgram) ?? null,
+            });
+          }
         }),
         drawElements: vi.fn(() => {
           stats.drawCalls += 1;
-          if (activeProgram) stats.drawnPrograms.add(activeProgram);
+          if (activeProgram) {
+            stats.drawnPrograms.add(activeProgram);
+            stats.drawnSpectrumSnapshots.push({
+              program: activeProgram,
+              uSpectrum: stats.spectrumByProgram.get(activeProgram) ?? null,
+              uSpectrumFlow: stats.spectrumFlowByProgram.get(activeProgram) ?? null,
+            });
+          }
         }),
         drawArraysInstanced: vi.fn(() => {
           stats.drawCalls += 1;
-          if (activeProgram) stats.drawnPrograms.add(activeProgram);
+          if (activeProgram) {
+            stats.drawnPrograms.add(activeProgram);
+            stats.drawnSpectrumSnapshots.push({
+              program: activeProgram,
+              uSpectrum: stats.spectrumByProgram.get(activeProgram) ?? null,
+              uSpectrumFlow: stats.spectrumFlowByProgram.get(activeProgram) ?? null,
+            });
+          }
         }),
         drawElementsInstanced: vi.fn(() => {
           stats.drawCalls += 1;
-          if (activeProgram) stats.drawnPrograms.add(activeProgram);
+          if (activeProgram) {
+            stats.drawnPrograms.add(activeProgram);
+            stats.drawnSpectrumSnapshots.push({
+              program: activeProgram,
+              uSpectrum: stats.spectrumByProgram.get(activeProgram) ?? null,
+              uSpectrumFlow: stats.spectrumFlowByProgram.get(activeProgram) ?? null,
+            });
+          }
         }),
       } as unknown as WebGL2RenderingContext;
 
@@ -570,7 +623,11 @@ function installCanvasMocks(options?: {
       const existing = ctx2dByCanvas.get(canvas);
       if (existing) return existing;
 
-      const makeGrad = () => ({ addColorStop: vi.fn() });
+      const makeGrad = () => ({
+        addColorStop: vi.fn((offset: number, color: string) => {
+          stats.canvas2dGradientStops.push({ offset, color });
+        }),
+      });
       const ctx2d = {
         canvas,
         globalAlpha: 1,
@@ -937,7 +994,6 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
       // sanitizeAuroraConfig clamps extremes & recovers NaN/Infinity/invalid presets
       const poisoned = sanitizeAuroraConfig(
         {
-          palette: 'invalid-preset' as AuroraPalettePreset,
           frameRate: '999' as unknown as 'native',
           auroraIntensity: Number.NaN,
           dotWaveIntensity: 99,
@@ -946,11 +1002,12 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
           clickRipple: false,
           interactiveHover: false,
         },
+        'invalid-preset' as ColorThemePreset,
         999,
         'precision',
         '   '
       );
-      expect(poisoned.palette).toBe('follow-theme');
+      expect(poisoned.colorPreset).toBe('prism');
       expect(poisoned.auroraIntensity).toBe(1.0);
       expect(poisoned.dotWaveIntensity).toBe(1.5);
       expect(poisoned.matrixOpacity).toBe(0.0);
@@ -960,8 +1017,8 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
       expect(poisoned.maxFps).toBe(60);
       expect(poisoned.monoFamily.trim().length).toBeGreaterThan(0);
 
-      const defaulted = sanitizeAuroraConfig(undefined, Number.NaN, 'reduced', 'JetBrains Mono');
-      expect(defaulted.palette).toBe('follow-theme');
+      const defaulted = sanitizeAuroraConfig(undefined, undefined, Number.NaN, 'reduced', 'JetBrains Mono');
+      expect(defaulted.colorPreset).toBe('prism');
       expect(defaulted.auroraIntensity).toBe(1.0);
       expect(defaulted.dotWaveIntensity).toBe(0.9);
       expect(defaulted.matrixOpacity).toBe(0.38);
@@ -971,25 +1028,24 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
       expect(defaulted.maxFps).toBe(30);
       expect(defaulted.motionTier).toBe('reduced');
 
-      // resolveAuroraColors produces valid [0, 1] RGB channels across all 6 presets in both dark & light
-      const presets: AuroraPalettePreset[] = [
-        'follow-theme',
-        'cobalt',
+      // resolveAuroraColors produces valid [0, 1] RGB channels and 6-stop spectrum across all 6 presets in both dark & light
+      const presets: ColorThemePreset[] = [
+        'prism',
         'aurora',
+        'cobalt',
         'nebula',
         'amber',
-        'monochrome',
+        'mono',
       ];
       for (const scheme of ['dark', 'light'] as const) {
         document.documentElement.setAttribute('data-apogee-scheme', scheme);
-        document.documentElement.setAttribute('data-apogee-palette', 'auto');
-        document.documentElement.style.setProperty('--apogee-zone-a', 'not-a-color');
-        document.documentElement.style.setProperty('--apogee-accent', '#2d5bff');
+        document.documentElement.setAttribute('data-apogee-color-theme', 'prism');
 
         for (const preset of presets) {
           const colors = resolveAuroraColors(preset, 'Maple Mono', document.documentElement);
           expect(colors.isLight).toBe(scheme === 'light');
           expect(colors.fontFamily).toContain('Maple Mono');
+          expect(colors.spectrumStops).toHaveLength(6);
           const rgbFields = [
             colors.bgTop,
             colors.bgBottom,
@@ -1000,6 +1056,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
             colors.dotCrest,
             colors.glyphInk,
             colors.glyphWave,
+            ...colors.spectrumStops,
           ];
           for (const rgb of rgbFields) {
             expect(rgb).toHaveLength(3);
@@ -1020,7 +1077,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
 
       const engine = createAuroraRippleEngine(
         document,
-        makeResolvedAuroraCfg({ palette: 'aurora', motionSpeed: 1.0 }),
+        makeResolvedAuroraCfg({ colorPreset: 'aurora', motionSpeed: 1.0 }),
         makeSeededRandom(7)
       );
       expect(engine.backend).toBe('webgl2');
@@ -1091,7 +1148,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
       const freshDeletedBefore = canvasEnv.stats.programsDeleted;
       const freshEngine = createAuroraRippleEngine(
         document,
-        makeResolvedAuroraCfg({ palette: 'cobalt', motionSpeed: 1.0 }),
+        makeResolvedAuroraCfg({ colorPreset: 'cobalt', motionSpeed: 1.0 }),
         makeSeededRandom(19)
       );
       freshEngine.resize(800, 600, 1);
@@ -1105,7 +1162,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
 
       const engine = createAuroraRippleEngine(
         document,
-        makeResolvedAuroraCfg({ palette: 'cobalt', motionSpeed: 1.0 }),
+        makeResolvedAuroraCfg({ colorPreset: 'cobalt', motionSpeed: 1.0 }),
         makeSeededRandom(17)
       );
       engine.resize(1280, 720, 1);
@@ -1132,7 +1189,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
 
         const engine = createAuroraRippleEngine(
           document,
-          makeResolvedAuroraCfg({ palette: 'nebula', motionSpeed: 1.0 }),
+          makeResolvedAuroraCfg({ colorPreset: 'nebula', motionSpeed: 1.0 }),
           makeSeededRandom(42)
         );
         expect(engine.backend, `mode=${mode} must downgrade to canvas2d`).toBe('canvas2d');
@@ -1179,7 +1236,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
 
         const engine = createAuroraRippleEngine(
           document,
-          makeResolvedAuroraCfg({ palette: 'amber', motionSpeed: 1.0 }),
+          makeResolvedAuroraCfg({ colorPreset: 'amber', motionSpeed: 1.0 }),
           makeSeededRandom(77)
         );
         // Per WHATWG HTML Canvas spec, a canvas that already acquired a webgl2 context
@@ -1514,6 +1571,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
             hairlineStrong: 'rgba(255,255,255,0.16)',
             gradientStart: '#5b8cff',
             gradientEnd: '#7dd8ff',
+            uiGradientStops: ['#ff6b8b', '#ffca64', '#88f27a', '#4de8e0', '#6e9bff', '#d97bff'],
           },
           light: {
             zoneA: '#faf9f5',
@@ -1528,8 +1586,10 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
             hairlineStrong: 'rgba(18,20,24,0.16)',
             gradientStart: '#2d5bff',
             gradientEnd: '#5b8cff',
+            uiGradientStops: ['#d13962', '#b87400', '#20994f', '#008c99', '#2b5ce6', '#8d3fd1'],
           },
           lightStops: ['#ff6b8b', '#ffca64', '#88f27a', '#4de8e0', '#6e9bff', '#d97bff'],
+          isMonochrome: false,
         });
       }).not.toThrow();
 
@@ -1557,7 +1617,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
 
       // Switch to static-image -> must dispose AuroraRipple WebGL2 context and render <img>
       const staticCfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'static-image', path: 'C:/wall.png' } },
+        wallpaper: { source: { kind: 'static-image', path: 'C:/wall.png' } },
       });
       h.setConfig(staticCfg);
       h.setStatus({
@@ -1580,7 +1640,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
 
       // Switch to none -> clears stage cleanly
       const noneCfg = makeDefaultConfig({
-        wallpaper: { enabled: true, source: { kind: 'none' } },
+        wallpaper: { source: { kind: 'none' } },
       });
       h.setConfig(noneCfg);
       wallpaperPlugin.onConfig?.(noneCfg);
@@ -1614,6 +1674,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
       for (const valid of ['native', '60', '30'] as const) {
         const sanitized = sanitizeAuroraConfig(
           { ...baseAurora, frameRate: valid },
+          'prism',
           30,
           'precision',
           'Maple Mono'
@@ -1622,10 +1683,15 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
       }
 
       // Missing raw config or missing frameRate defaults to 'native'
-      expect(sanitizeAuroraConfig(undefined, 30, 'precision', 'Maple Mono').frameRate).toBe('native');
+      expect(sanitizeAuroraConfig(undefined, 'prism', 30, 'precision', 'Maple Mono').frameRate).toBe('native');
       expect(
-        sanitizeAuroraConfig({} as unknown as ApogeeConfig['wallpaper']['auroraRipple'], 30, 'precision', 'Maple Mono')
-          .frameRate
+        sanitizeAuroraConfig(
+          {} as unknown as ApogeeConfig['wallpaper']['auroraRipple'],
+          'prism',
+          30,
+          'precision',
+          'Maple Mono'
+        ).frameRate
       ).toBe('native');
 
       const poisonedValues: unknown[] = [
@@ -1659,6 +1725,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
       for (const bad of poisonedValues) {
         const sanitized = sanitizeAuroraConfig(
           { ...baseAurora, frameRate: bad as AuroraFrameRate },
+          'prism',
           30,
           'precision',
           'Maple Mono'
@@ -2466,7 +2533,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
 
         // Switch source away ('none') and back ('aurora-ripple') while pointer is still inside -> replays pointer!
         const noneCfg = makeDefaultConfig({
-          wallpaper: { enabled: true, source: { kind: 'none' }, pauseOnBlur: false },
+          wallpaper: { source: { kind: 'none' }, pauseOnBlur: false },
           auroraRipple: { motionSpeed: 0, clickRipple: false, interactiveHover: true },
         });
         h.setConfig(noneCfg);
@@ -2576,6 +2643,237 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
       } finally {
         pointer.dispose();
       }
+    });
+  });
+
+  describe('9. Schema v4 Full-Spectrum Aurora Ripple (6 Presets, 3-Pass WebGL2 uSpectrum/uSpectrumFlow, Canvas 2D & Live Attribute Sync)', () => {
+    function hexToRgb01(hex: string): [number, number, number] {
+      return [
+        Number.parseInt(hex.slice(1, 3), 16) / 255,
+        Number.parseInt(hex.slice(3, 5), 16) / 255,
+        Number.parseInt(hex.slice(5, 7), 16) / 255,
+      ];
+    }
+
+    function rgbToHueDeg([r, g, b]: readonly [number, number, number]): number {
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const d = max - min;
+      if (d <= 1e-6) return 0;
+      let h = 0;
+      if (max === r) h = ((g - b) / d) % 6;
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      return ((h * 60) % 360 + 360) % 360;
+    }
+
+    it('resolveAuroraColors maps all 6 presets in both dark and light schemes to exact COLOR_THEME_PRESETS stage spectrumStops & spectrumFlow, with prism full-spectrum hue diversity', () => {
+      for (const preset of COLOR_THEME_PRESET_ORDER) {
+        for (const scheme of ['dark', 'light'] as const) {
+          const resolved = resolveAuroraColors(preset, 'Maple Mono', document.documentElement, scheme);
+          const expectedStage = COLOR_THEME_PRESETS[preset][scheme].stage;
+
+          expect(resolved.isLight).toBe(scheme === 'light');
+          expect(resolved.spectrumFlow).toBeCloseTo(expectedStage.spectrumFlow, 6);
+          expect(resolved.spectrumStops).toHaveLength(6);
+
+          for (let i = 0; i < 6; i += 1) {
+            const expectedRgb = hexToRgb01(expectedStage.spectrumStops[i]);
+            expect(resolved.spectrumStops[i][0]).toBeCloseTo(expectedRgb[0], 5);
+            expect(resolved.spectrumStops[i][1]).toBeCloseTo(expectedRgb[1], 5);
+            expect(resolved.spectrumStops[i][2]).toBeCloseTo(expectedRgb[2], 5);
+          }
+        }
+      }
+
+      // Prism MUST have spectrumFlow >= 0.85 and 6 distinct hues spanning the color wheel
+      for (const scheme of ['dark', 'light'] as const) {
+        const prism = resolveAuroraColors('prism', 'Maple Mono', document.documentElement, scheme);
+        expect(prism.spectrumFlow).toBeGreaterThanOrEqual(0.85);
+        const hues = prism.spectrumStops.map((rgb) => rgbToHueDeg(rgb));
+        for (let i = 0; i < 6; i += 1) {
+          for (let j = i + 1; j < 6; j += 1) {
+            const diff = Math.abs(hues[i] - hues[j]);
+            const circ = Math.min(diff, 360 - diff);
+            expect(circ, `prism.${scheme} stops ${i} & ${j} must have distinct hues`).toBeGreaterThan(20);
+          }
+        }
+      }
+
+      // Unknown / malformed preset string falls back safely to prism
+      const fallback = resolveAuroraColors(
+        'zenith-dark' as unknown as ColorThemePreset,
+        'Maple Mono',
+        document.documentElement,
+        'dark'
+      );
+      expect(fallback.spectrumFlow).toBeCloseTo(COLOR_THEME_PRESETS.prism.dark.stage.spectrumFlow, 6);
+    });
+
+    it('WebGL2 renderer uploads uSpectrum (18 floats = 6 RGB stops) and uSpectrumFlow across all 3 passes (horizon aurora, 3D dot wave, character matrix) and updates on preset/scheme changes', () => {
+      canvasEnv = installCanvasMocks({ webgl2Mode: 'full', canvas2dMode: 'full' });
+
+      const engine = createAuroraRippleEngine(
+        document,
+        makeResolvedAuroraCfg({
+          colorPreset: 'prism',
+          auroraIntensity: 1.0,
+          dotWaveIntensity: 0.9,
+          matrixOpacity: 0.45,
+        }),
+        makeSeededRandom(404)
+      );
+      try {
+        engine.resize(1280, 720, 1);
+        expect(engine.getDiagnostics().backend).toBe('webgl2');
+
+        // Verify all 3 passes drew AND each received 18-float uSpectrum + uSpectrumFlow
+        expect(canvasEnv.stats.drawnPrograms.size).toBe(3);
+        const expectedPrismDark = resolveAuroraColors('prism', 'Maple Mono', document.documentElement, 'dark');
+        const expectedFlat = expectedPrismDark.spectrumStops.flat();
+        expect(expectedFlat).toHaveLength(18);
+
+        for (const prog of canvasEnv.stats.drawnPrograms) {
+          const uploadedSpectrum = canvasEnv.stats.spectrumByProgram.get(prog);
+          const uploadedFlow = canvasEnv.stats.spectrumFlowByProgram.get(prog);
+          expect(uploadedSpectrum, 'each of 3 passes must upload uSpectrum').toBeDefined();
+          expect(uploadedSpectrum!).toHaveLength(18);
+          for (let i = 0; i < 18; i += 1) {
+            expect(uploadedSpectrum![i]).toBeCloseTo(expectedFlat[i], 5);
+          }
+          expect(uploadedFlow, 'each of 3 passes must upload uSpectrumFlow').toBeDefined();
+          expect(uploadedFlow!).toBeCloseTo(expectedPrismDark.spectrumFlow, 5);
+        }
+
+        // Switch preset -> mono + light scheme and verify all 3 passes upload updated uniforms
+        document.documentElement.setAttribute('data-apogee-scheme', 'light');
+        engine.updateConfig(
+          makeResolvedAuroraCfg({
+            colorPreset: 'mono',
+            auroraIntensity: 1.0,
+            dotWaveIntensity: 0.9,
+            matrixOpacity: 0.45,
+          })
+        );
+        engine.refreshTheme();
+        raf!.flushNext(16);
+
+        const expectedMonoLight = resolveAuroraColors('mono', 'Maple Mono', document.documentElement, 'light');
+        const expectedMonoFlat = expectedMonoLight.spectrumStops.flat();
+        for (const prog of canvasEnv.stats.drawnPrograms) {
+          const uploadedSpectrum = canvasEnv.stats.spectrumByProgram.get(prog)!;
+          const uploadedFlow = canvasEnv.stats.spectrumFlowByProgram.get(prog)!;
+          expect(uploadedSpectrum).toHaveLength(18);
+          for (let i = 0; i < 18; i += 1) {
+            expect(uploadedSpectrum[i]).toBeCloseTo(expectedMonoFlat[i], 5);
+          }
+          expect(uploadedFlow).toBeCloseTo(expectedMonoLight.spectrumFlow, 5);
+        }
+      } finally {
+        engine.dispose();
+      }
+    });
+
+    it('Canvas 2D fallback renders multi-stop spectrum cleanly with zero getImageData calls and zero throws across all 6 presets in dark and light modes', () => {
+      canvasEnv = installCanvasMocks({ webgl2Mode: 'null', canvas2dMode: 'full' });
+
+      const engine = createAuroraRippleEngine(
+        document,
+        makeResolvedAuroraCfg({ colorPreset: 'prism', motionSpeed: 1.0 }),
+        makeSeededRandom(505)
+      );
+      try {
+        engine.resize(1280, 720, 1);
+        expect(engine.getDiagnostics().backend).toBe('canvas2d');
+
+        for (const scheme of ['dark', 'light'] as const) {
+          document.documentElement.setAttribute('data-apogee-scheme', scheme);
+          for (const preset of COLOR_THEME_PRESET_ORDER) {
+            canvasEnv.stats.canvas2dDraws = 0;
+            canvasEnv.stats.canvas2dGradientStops.length = 0;
+            expect(() => {
+              engine.updateConfig(
+                makeResolvedAuroraCfg({
+                  colorPreset: preset,
+                  auroraIntensity: 1.0,
+                  dotWaveIntensity: 0.9,
+                  matrixOpacity: 0.42,
+                })
+              );
+              engine.refreshTheme();
+              raf!.flushNext(34);
+            }).not.toThrow();
+
+            expect(canvasEnv.stats.canvas2dDraws, `${preset}/${scheme} must draw`).toBeGreaterThan(0);
+            expect(
+              canvasEnv.stats.canvas2dGradientStops.length,
+              `${preset}/${scheme} must populate multi-stop gradient`
+            ).toBeGreaterThanOrEqual(6);
+            expect(canvasEnv.stats.getImageDataCalls).toBe(0);
+          }
+        }
+      } finally {
+        engine.dispose();
+      }
+    });
+
+    it('mounted wallpaper plugin reacts live to document.documentElement data-apogee-scheme and data-apogee-color-theme mutations', async () => {
+      canvasEnv = installCanvasMocks({ webgl2Mode: 'full', canvas2dMode: 'full' });
+
+      document.documentElement.setAttribute('data-apogee-scheme', 'dark');
+      document.documentElement.setAttribute('data-apogee-color-theme', 'prism');
+
+      const cfg = makeDefaultConfig({
+        theme: { colorScheme: { mode: 'preset', preset: 'prism' } },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+        auroraRipple: { motionSpeed: 0, clickRipple: false, interactiveHover: false },
+      });
+      const h = createPluginHarness(cfg);
+      activeHarnesses.push(h);
+      const ac = new AbortController();
+      activeControllers.push(ac);
+
+      wallpaperPlugin.mount(h.ctx, ac.signal);
+      raf!.flushNext(16);
+
+      expect(canvasEnv.stats.drawnPrograms.size).toBe(3);
+      const drawsAfterMount = canvasEnv.stats.drawCalls;
+
+      // 1. Mutating data-apogee-scheme -> light triggers immediate live re-resolution and redraw even at motionSpeed=0
+      document.documentElement.setAttribute('data-apogee-scheme', 'light');
+      await Promise.resolve();
+      await Promise.resolve();
+      raf!.flushNext(16);
+
+      expect(canvasEnv.stats.drawCalls).toBeGreaterThan(drawsAfterMount);
+      const expectedPrismLight = resolveAuroraColors('prism', 'Maple Mono', document.documentElement, 'light')
+        .spectrumStops.flat();
+      for (const prog of canvasEnv.stats.drawnPrograms) {
+        const up = canvasEnv.stats.spectrumByProgram.get(prog)!;
+        expect(up[0]).toBeCloseTo(expectedPrismLight[0], 4);
+      }
+
+      // 2. Mutating data-apogee-color-theme -> amber triggers live re-resolution even at motionSpeed=0
+      const drawsBeforeThemeAttr = canvasEnv.stats.drawCalls;
+      document.documentElement.setAttribute('data-apogee-color-theme', 'amber');
+      await Promise.resolve();
+      await Promise.resolve();
+      raf!.flushNext(16);
+
+      expect(
+        canvasEnv.stats.drawCalls,
+        'mutating data-apogee-color-theme must trigger live re-resolution & redraw'
+      ).toBeGreaterThan(drawsBeforeThemeAttr);
+
+      // 3. Post-abort attribute mutations MUST be completely inert (zero draws, zero throws)
+      const drawsBeforeAbort = canvasEnv.stats.drawCalls;
+      ac.abort();
+      document.documentElement.setAttribute('data-apogee-scheme', 'dark');
+      document.documentElement.setAttribute('data-apogee-color-theme', 'mono');
+      await Promise.resolve();
+      await Promise.resolve();
+      raf!.flushNext(16);
+      expect(canvasEnv.stats.drawCalls).toBe(drawsBeforeAbort);
     });
   });
 });

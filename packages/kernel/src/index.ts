@@ -165,7 +165,7 @@ function resolveEnabledPlugins(cfg: ApogeeConfig, surfaceRole: SurfaceRole): Set
   }
 
   const enabled = new Set<PluginId>(['theme-optics', 'console']);
-  if (cfg.wallpaper.enabled) enabled.add('wallpaper');
+  if (cfg.wallpaper.source.kind !== 'none') enabled.add('wallpaper');
   if (cfg.mascot.enabled) enabled.add('mascot');
   if (cfg.i18n.enabled) enabled.add('host-i18n');
   if (cfg.telemetry.enabled) enabled.add('telemetry-hud');
@@ -420,6 +420,11 @@ export function bootApogee(gateway: GatewayConfig): void {
       case 'adaptive_palette_updated':
         adaptivePalette = msg.palette;
         registry.broadcastAdaptivePalette(msg.palette);
+        notifyState();
+        break;
+      case 'adaptive_palette_cleared':
+        adaptivePalette = null;
+        registry.broadcastAdaptivePalette(null);
         notifyState();
         break;
       case 'telemetry_snapshot':

@@ -9,6 +9,20 @@ function toCssRgba(c: Rgb01, alpha: number): string {
   return `rgba(${r},${g},${b},${a.toFixed(3)})`;
 }
 
+function sampleSpectrumRgb01(
+  stops: readonly [Rgb01, Rgb01, Rgb01, Rgb01, Rgb01, Rgb01],
+  phase: number
+): Rgb01 {
+  const norm = ((phase % 1) + 1) % 1;
+  const scaled = norm * 6;
+  const i0 = Math.floor(scaled) % 6;
+  const i1 = (i0 + 1) % 6;
+  const t = scaled - Math.floor(scaled);
+  const a = stops[i0];
+  const b = stops[i1];
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+}
+
 /**
  * Lightweight Canvas 2D fallback renderer for environments where WebGL2 is unavailable
  * (e.g., headless `happy-dom` tests or GPU-disabled systems).
@@ -66,29 +80,31 @@ export function createCanvas2dAuroraRenderer(
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, cssW, cssH);
 
-      // 2. Bottom horizon aurora lobes
+      // 2. Bottom horizon aurora lobes (continuous 6-stop horizontal spectrum)
       if (frame.auroraIntensity > 0.001) {
         const t = frame.timeSec;
         const px = (frame.pointerX - 0.5) * frame.pointerStrength * cssW * 0.06;
-        const alphaScale = (c.isLight ? 0.24 : 0.48) * frame.auroraIntensity;
+        const alphaScale = (c.isLight ? 0.24 : 0.44) * frame.auroraIntensity;
+
+        const bandTop = cssH * 0.62;
+        const horizonGrad = ctx.createLinearGradient(0, cssH, cssW, cssH);
+        for (let i = 0; i < 6; i += 1) {
+          const col = sampleSpectrumRgb01(c.spectrumStops, i / 6 + t * 0.016);
+          horizonGrad.addColorStop(i / 5, toCssRgba(col, Math.min(1, alphaScale * 0.72)));
+        }
+        ctx.save?.();
+        ctx.fillStyle = horizonGrad;
+        ctx.fillRect(0, bandTop, cssW, cssH - bandTop);
+        ctx.restore?.();
 
         const x1 = cssW * (0.77 + 0.05 * Math.sin(t * 0.21)) + px;
         const y1 = cssH * 0.99;
         const r1 = Math.max(cssW * 0.42, cssH * 0.36);
         const g1 = ctx.createRadialGradient(x1, y1, 0, x1, y1, r1);
-        g1.addColorStop(0, toCssRgba(c.auroraCore, Math.min(1, alphaScale * 0.85)));
-        g1.addColorStop(0.35, toCssRgba(c.auroraPrimary, Math.min(1, alphaScale)));
+        g1.addColorStop(0, toCssRgba(c.auroraCore, Math.min(1, alphaScale * 0.75)));
+        g1.addColorStop(0.4, toCssRgba(c.auroraPrimary, Math.min(1, alphaScale * 0.65)));
         g1.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = g1;
-        ctx.fillRect(0, 0, cssW, cssH);
-
-        const x2 = cssW * (0.38 + 0.06 * Math.cos(t * 0.16 + 1.1)) + px * 0.6;
-        const y2 = cssH * 0.98;
-        const r2 = Math.max(cssW * 0.52, cssH * 0.34);
-        const g2 = ctx.createRadialGradient(x2, y2, 0, x2, y2, r2);
-        g2.addColorStop(0, toCssRgba(c.auroraSecondary, Math.min(1, alphaScale * 0.72)));
-        g2.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = g2;
         ctx.fillRect(0, 0, cssW, cssH);
       }
 
@@ -125,7 +141,8 @@ export function createCanvas2dAuroraRenderer(
             const alpha = Math.min(1, 0.48 * horizonFade * sideFade * frame.dotWaveIntensity);
             if (alpha <= 0.02) continue;
             const radius = Math.max(0.7, Math.min(1.8, 2.2 / wz));
-            ctx.fillStyle = toCssRgba(c.dotCrest, alpha);
+            const dotCol = sampleSpectrumRgb01(c.spectrumStops, u * 0.88 + t * 0.016);
+            ctx.fillStyle = toCssRgba(dotCol, alpha);
             ctx.beginPath();
             ctx.arc(sx, sy, radius, 0, Math.PI * 2);
             ctx.fill();
@@ -150,9 +167,13 @@ export function createCanvas2dAuroraRenderer(
             const alpha = data[at + 1] / 255;
             if (alpha <= MATRIX_CONSTANTS.invisibleAlpha) continue;
             const mix = data[at + 2] / 255;
-            const r = c.glyphInk[0] + (c.glyphWave[0] - c.glyphInk[0]) * mix;
-            const g = c.glyphInk[1] + (c.glyphWave[1] - c.glyphInk[1]) * mix;
-            const b = c.glyphInk[2] + (c.glyphWave[2] - c.glyphInk[2]) * mix;
+            const waveCol = sampleSpectrumRgb01(
+              c.spectrumStops,
+              (col / Math.max(1, frame.gridCols)) * 0.88 + frame.timeSec * 0.016
+            );
+            const r = c.glyphInk[0] + (waveCol[0] - c.glyphInk[0]) * mix;
+            const g = c.glyphInk[1] + (waveCol[1] - c.glyphInk[1]) * mix;
+            const b = c.glyphInk[2] + (waveCol[2] - c.glyphInk[2]) * mix;
             ctx.fillStyle = toCssRgba([r, g, b], alpha);
             ctx.fillText(MATRIX_GLYPHS[data[at]] ?? '0', col * cw + cw * 0.5, py);
           }
