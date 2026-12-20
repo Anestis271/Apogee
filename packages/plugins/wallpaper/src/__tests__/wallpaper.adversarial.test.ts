@@ -90,6 +90,14 @@ function makeDefaultConfig(overrides?: {
         ...overrides?.wallpaper?.auroraRipple,
         ...overrides?.auroraRipple,
       },
+      rememberedSources: {
+        staticImagePath: '',
+        videoLoopPath: '',
+        weWorkshopId: '',
+        weBakedVideoPath: '',
+        weSceneTitle: '',
+        ...overrides?.wallpaper?.rememberedSources,
+      },
     },
     mascot: {
       enabled: false,

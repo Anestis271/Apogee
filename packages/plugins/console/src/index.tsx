@@ -12,6 +12,7 @@ import type {
   AuroraRippleConfig,
   ColorThemePreset,
   MotionTier,
+  RememberedStageSources,
   WallpaperSource,
 } from '@apogee/protocol';
 import {
@@ -145,6 +146,56 @@ function readAuroraRippleConfig(cfg: ApogeeConfig): AuroraRippleConfig {
   return ar ? { ...DEFAULT_AURORA_RIPPLE, ...ar } : DEFAULT_AURORA_RIPPLE;
 }
 
+const DEFAULT_REMEMBERED_SOURCES: RememberedStageSources = {
+  staticImagePath: '',
+  videoLoopPath: '',
+  weWorkshopId: '',
+  weBakedVideoPath: '',
+  weSceneTitle: '',
+};
+
+function readRememberedSources(cfg: ApogeeConfig): RememberedStageSources {
+  const rem = cfg.wallpaper.rememberedSources;
+  return rem ? { ...DEFAULT_REMEMBERED_SOURCES, ...rem } : { ...DEFAULT_REMEMBERED_SOURCES };
+}
+
+function snapshotSourceIntoRemembered(
+  source: WallpaperSource,
+  remembered: RememberedStageSources
+): RememberedStageSources {
+  const next: RememberedStageSources = { ...DEFAULT_REMEMBERED_SOURCES, ...remembered };
+  switch (source.kind) {
+    case 'static-image': {
+      const p = source.path.trim();
+      if (p) next.staticImagePath = p;
+      break;
+    }
+    case 'video-loop': {
+      const p = source.path.trim();
+      if (p) next.videoLoopPath = p;
+      break;
+    }
+    case 'wallpaper-engine-baked': {
+      const wid = source.workshop_id.trim();
+      if (wid) next.weWorkshopId = wid;
+      const baked = source.baked_video_path.trim();
+      if (baked) next.weBakedVideoPath = baked;
+      break;
+    }
+    case 'wallpaper-engine-live': {
+      const wid = source.workshop_id.trim();
+      if (wid) next.weWorkshopId = wid;
+      const title = source.scene_title.trim();
+      if (title) next.weSceneTitle = title;
+      break;
+    }
+    case 'none':
+    case 'aurora-ripple':
+      break;
+  }
+  return next;
+}
+
 function isWallpaperEngineSource(source: WallpaperSource): boolean {
   return source.kind === 'wallpaper-engine-baked' || source.kind === 'wallpaper-engine-live';
 }
@@ -252,32 +303,38 @@ function extractWorkshopId(source: WallpaperSource): string {
 function buildSourceForKind(
   kind: SelectableStageKind,
   current: WallpaperSource,
+  remembered: RememberedStageSources,
   preferredWeMode: WallpaperEngineCaptureMode = 'wallpaper-engine-baked'
 ): WallpaperSource {
-  const existingPath =
-    current.kind === 'static-image' || current.kind === 'video-loop' ? current.path : '';
-  const existingBakedPath =
-    current.kind === 'wallpaper-engine-baked' ? current.baked_video_path : '';
-  const existingWorkshopId = extractWorkshopId(current);
   switch (kind) {
     case 'none':
       return { kind: 'none' };
     case 'aurora-ripple':
       return { kind: 'aurora-ripple' };
     case 'static-image':
-      return { kind: 'static-image', path: existingPath };
+      return {
+        kind: 'static-image',
+        path: current.kind === 'static-image' ? current.path : remembered.staticImagePath,
+      };
     case 'video-loop':
-      return { kind: 'video-loop', path: existingPath };
+      return {
+        kind: 'video-loop',
+        path: current.kind === 'video-loop' ? current.path : remembered.videoLoopPath,
+      };
     case 'wallpaper-engine':
       if (current.kind === 'wallpaper-engine-baked' || current.kind === 'wallpaper-engine-live') {
         return current;
       }
       return preferredWeMode === 'wallpaper-engine-live'
-        ? { kind: 'wallpaper-engine-live', workshop_id: existingWorkshopId, scene_title: '' }
+        ? {
+            kind: 'wallpaper-engine-live',
+            workshop_id: remembered.weWorkshopId,
+            scene_title: remembered.weSceneTitle,
+          }
         : {
             kind: 'wallpaper-engine-baked',
-            workshop_id: existingWorkshopId,
-            baked_video_path: existingBakedPath,
+            workshop_id: remembered.weWorkshopId,
+            baked_video_path: remembered.weBakedVideoPath,
           };
   }
 }
@@ -371,6 +428,7 @@ const consolePlugin: ApogeePlugin = {
 
   mount(ctx: PluginContext, signal: AbortSignal): void {
     const initialCfg = ctx.getConfig();
+    let lastSyncedSourceKind: WallpaperSource['kind'] = initialCfg.wallpaper.source.kind;
     let lastSyncedMediaPath = extractMediaPath(initialCfg.wallpaper.source);
     let mediaInputFocused = false;
     let lastSyncedWorkshopId = extractWorkshopId(initialCfg.wallpaper.source);
@@ -748,8 +806,12 @@ const consolePlugin: ApogeePlugin = {
     };
 
     const syncDraftsFromConfig = (nextCfg: ApogeeConfig) => {
+      const nextSourceKind = nextCfg.wallpaper.source.kind;
+      const sourceKindChanged = nextSourceKind !== lastSyncedSourceKind;
+      lastSyncedSourceKind = nextSourceKind;
+
       const nextMediaPath = extractMediaPath(nextCfg.wallpaper.source);
-      if (nextMediaPath !== lastSyncedMediaPath) {
+      if (nextMediaPath !== lastSyncedMediaPath || sourceKindChanged) {
         if (!mediaInputFocused) {
           setMediaPathDraft(nextMediaPath);
         }
@@ -757,7 +819,7 @@ const consolePlugin: ApogeePlugin = {
       }
 
       const nextWorkshopId = extractWorkshopId(nextCfg.wallpaper.source);
-      if (nextWorkshopId !== lastSyncedWorkshopId) {
+      if (nextWorkshopId !== lastSyncedWorkshopId || sourceKindChanged) {
         if (!workshopInputFocused) {
           setWorkshopIdDraft(nextWorkshopId);
         }
@@ -1002,7 +1064,12 @@ const consolePlugin: ApogeePlugin = {
           if (mediaInputEl && mediaInputEl.value !== normalized) {
             mediaInputEl.value = normalized;
           }
+          const baseRemembered = snapshotSourceIntoRemembered(src, readRememberedSources(c()));
           if (src.kind === 'wallpaper-engine-baked') {
+            const nextRemembered: RememberedStageSources = {
+              ...baseRemembered,
+              weBakedVideoPath: normalized,
+            };
             ctx.patchConfig({
               wallpaper: {
                 ...c().wallpaper,
@@ -1011,15 +1078,21 @@ const consolePlugin: ApogeePlugin = {
                   workshop_id: src.workshop_id,
                   baked_video_path: normalized,
                 },
+                rememberedSources: nextRemembered,
               },
             });
             return;
           }
           const kind = inferMediaSourceKind(normalized, src.kind);
+          const nextRemembered: RememberedStageSources =
+            kind === 'static-image'
+              ? { ...baseRemembered, staticImagePath: normalized }
+              : { ...baseRemembered, videoLoopPath: normalized };
           ctx.patchConfig({
             wallpaper: {
               ...c().wallpaper,
               source: { kind, path: normalized },
+              rememberedSources: nextRemembered,
             },
           });
         };
@@ -1033,6 +1106,11 @@ const consolePlugin: ApogeePlugin = {
           if (workshopInputEl && workshopInputEl.value !== nextId) {
             workshopInputEl.value = nextId;
           }
+          const baseRemembered = snapshotSourceIntoRemembered(src, readRememberedSources(c()));
+          const nextRemembered: RememberedStageSources = {
+            ...baseRemembered,
+            weWorkshopId: nextId,
+          };
           const nextSource: WallpaperSource =
             src.kind === 'wallpaper-engine-baked'
               ? {
@@ -1049,6 +1127,7 @@ const consolePlugin: ApogeePlugin = {
             wallpaper: {
               ...c().wallpaper,
               source: nextSource,
+              rememberedSources: nextRemembered,
             },
           });
         };
@@ -1687,15 +1766,22 @@ const consolePlugin: ApogeePlugin = {
                                     : 'false'
                                 }
                                 onClick={() => {
+                                  const cur = c().wallpaper.source;
+                                  const nextRemembered = snapshotSourceIntoRemembered(
+                                    cur,
+                                    readRememberedSources(c())
+                                  );
                                   const source = buildSourceForKind(
                                     opt.value,
-                                    c().wallpaper.source,
+                                    cur,
+                                    nextRemembered,
                                     preferredWeMode
                                   );
                                   ctx.patchConfig({
                                     wallpaper: {
                                       ...c().wallpaper,
                                       source,
+                                      rememberedSources: nextRemembered,
                                     },
                                   });
                                 }}
@@ -1722,7 +1808,12 @@ const consolePlugin: ApogeePlugin = {
                                   onChange={(mode) => {
                                     preferredWeMode = mode;
                                     const cur = c().wallpaper.source;
-                                    const workshopId = extractWorkshopId(cur);
+                                    const nextRemembered = snapshotSourceIntoRemembered(
+                                      cur,
+                                      readRememberedSources(c())
+                                    );
+                                    const workshopId =
+                                      extractWorkshopId(cur) || nextRemembered.weWorkshopId;
                                     const nextSource: WallpaperSource =
                                       mode === 'wallpaper-engine-live'
                                         ? {
@@ -1731,7 +1822,7 @@ const consolePlugin: ApogeePlugin = {
                                             scene_title:
                                               cur.kind === 'wallpaper-engine-live'
                                                 ? cur.scene_title
-                                                : '',
+                                                : nextRemembered.weSceneTitle,
                                           }
                                         : {
                                             kind: 'wallpaper-engine-baked',
@@ -1739,12 +1830,13 @@ const consolePlugin: ApogeePlugin = {
                                             baked_video_path:
                                               cur.kind === 'wallpaper-engine-baked'
                                                 ? cur.baked_video_path
-                                                : '',
+                                                : nextRemembered.weBakedVideoPath,
                                           };
                                     ctx.patchConfig({
                                       wallpaper: {
                                         ...c().wallpaper,
                                         source: nextSource,
+                                        rememberedSources: nextRemembered,
                                       },
                                     });
                                   }}

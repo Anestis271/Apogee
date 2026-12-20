@@ -317,6 +317,20 @@ impl Default for AuroraRippleConfig {
     }
 }
 
+/// Remembers per-kind local media paths and Wallpaper Engine fields across stage source switches.
+/// Stored as a sibling field on `WallpaperConfig` (like `aurora_ripple`) so switching temporarily
+/// to `None`, `AuroraRipple`, or another media kind preserves previously entered paths and IDs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default, rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct RememberedStageSources {
+    pub static_image_path: String,
+    pub video_loop_path: String,
+    pub we_workshop_id: String,
+    pub we_baked_video_path: String,
+    pub we_scene_title: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(default, rename_all = "camelCase")]
 pub struct WallpaperConfig {
@@ -326,6 +340,8 @@ pub struct WallpaperConfig {
     pub pause_on_blur: bool,
     pub pause_on_streaming: bool,
     pub aurora_ripple: AuroraRippleConfig,
+    #[serde(default)]
+    pub remembered_sources: RememberedStageSources,
 }
 
 impl WallpaperConfig {
@@ -344,6 +360,7 @@ impl Default for WallpaperConfig {
             pause_on_blur: true,
             pause_on_streaming: true,
             aurora_ripple: AuroraRippleConfig::default(),
+            remembered_sources: RememberedStageSources::default(),
         }
     }
 }
@@ -500,6 +517,19 @@ fn clamp_unit(val: f32, fallback: f32) -> f32 {
     clamp_range(val, 0.0, 1.0, fallback)
 }
 
+const MAX_REMEMBERED_STAGE_FIELD_BYTES: usize = 4096;
+
+fn sanitize_remembered_stage_field(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_REMEMBERED_STAGE_FIELD_BYTES
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return String::new();
+    }
+    trimmed.to_string()
+}
+
 fn sanitize_i18n_locale(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -562,6 +592,55 @@ impl ApogeeConfig {
             2.0,
             default_aurora.motion_speed,
         );
+
+        let rem = &mut self.wallpaper.remembered_sources;
+        rem.static_image_path = sanitize_remembered_stage_field(&rem.static_image_path);
+        rem.video_loop_path = sanitize_remembered_stage_field(&rem.video_loop_path);
+        rem.we_workshop_id = sanitize_remembered_stage_field(&rem.we_workshop_id);
+        rem.we_baked_video_path = sanitize_remembered_stage_field(&rem.we_baked_video_path);
+        rem.we_scene_title = sanitize_remembered_stage_field(&rem.we_scene_title);
+
+        match &self.wallpaper.source {
+            WallpaperSource::StaticImage { path } => {
+                let sanitized = sanitize_remembered_stage_field(path);
+                if !sanitized.is_empty() {
+                    rem.static_image_path = sanitized;
+                }
+            }
+            WallpaperSource::VideoLoop { path } => {
+                let sanitized = sanitize_remembered_stage_field(path);
+                if !sanitized.is_empty() {
+                    rem.video_loop_path = sanitized;
+                }
+            }
+            WallpaperSource::WallpaperEngineBaked {
+                workshop_id,
+                baked_video_path,
+            } => {
+                let wid = sanitize_remembered_stage_field(workshop_id);
+                if !wid.is_empty() {
+                    rem.we_workshop_id = wid;
+                }
+                let baked = sanitize_remembered_stage_field(baked_video_path);
+                if !baked.is_empty() {
+                    rem.we_baked_video_path = baked;
+                }
+            }
+            WallpaperSource::WallpaperEngineLive {
+                workshop_id,
+                scene_title,
+            } => {
+                let wid = sanitize_remembered_stage_field(workshop_id);
+                if !wid.is_empty() {
+                    rem.we_workshop_id = wid;
+                }
+                let title = sanitize_remembered_stage_field(scene_title);
+                if !title.is_empty() {
+                    rem.we_scene_title = title;
+                }
+            }
+            WallpaperSource::None | WallpaperSource::AuroraRipple => {}
+        }
 
         let sanitized_locale = sanitize_i18n_locale(&self.i18n.locale);
         if sanitized_locale != self.i18n.locale {
@@ -631,6 +710,26 @@ pub fn parse_config_json(raw: &str) -> ApogeeConfig {
             && serde_json::from_value::<AuroraRippleConfig>(ar_val.clone()).is_err()
         {
             wallpaper_map.remove("auroraRipple");
+        }
+        if let Some(rem_val) = wallpaper_map.get_mut("rememberedSources") {
+            if let serde_json::Value::Object(rem_obj) = rem_val {
+                for key in [
+                    "staticImagePath",
+                    "videoLoopPath",
+                    "weWorkshopId",
+                    "weBakedVideoPath",
+                    "weSceneTitle",
+                ] {
+                    if let Some(v) = rem_obj.get(key)
+                        && !v.is_string()
+                    {
+                        rem_obj.remove(key);
+                    }
+                }
+            }
+            if serde_json::from_value::<RememberedStageSources>(rem_val.clone()).is_err() {
+                wallpaper_map.remove("rememberedSources");
+            }
         }
     }
 
@@ -1006,6 +1105,84 @@ mod tests {
         assert_eq!(cfg.wallpaper.max_fps, 45);
         assert!(cfg.i18n.enabled);
         assert_eq!(cfg.typography, TypographyConfig::default());
+        assert_eq!(
+            cfg.wallpaper.remembered_sources.static_image_path,
+            "C:\\wall.png"
+        );
+    }
+
+    #[test]
+    fn remembered_stage_sources_sanitizes_mirrors_clears_and_isolates_faults() {
+        // 1. Existing config auto-mirrors active source and trims/rejects malformed remembered slots
+        let raw = r#"{
+            "schemaVersion": 4,
+            "wallpaper": {
+                "source": {
+                    "kind": "wallpaper-engine-baked",
+                    "workshop_id": "  2918341201  ",
+                    "baked_video_path": "  D:\\WE\\2918341201.mp4  "
+                },
+                "rememberedSources": {
+                    "staticImagePath": "  C:\\Wallpapers\\bg.avif  ",
+                    "videoLoopPath": "C:\\bad\u0000clip.mp4",
+                    "weSceneTitle": "Cyber\u007fCity"
+                }
+            }
+        }"#;
+        let mut cfg = parse_config_json(raw);
+        assert_eq!(
+            cfg.wallpaper.remembered_sources.static_image_path,
+            "C:\\Wallpapers\\bg.avif"
+        );
+        assert_eq!(cfg.wallpaper.remembered_sources.video_loop_path, "");
+        assert_eq!(cfg.wallpaper.remembered_sources.we_workshop_id, "2918341201");
+        assert_eq!(
+            cfg.wallpaper.remembered_sources.we_baked_video_path,
+            "D:\\WE\\2918341201.mp4"
+        );
+        assert_eq!(cfg.wallpaper.remembered_sources.we_scene_title, "");
+
+        // 2. Over-length (> 4096 bytes) slot is cleared to ""
+        let oversized = "a".repeat(4097);
+        cfg.wallpaper.remembered_sources.video_loop_path = oversized;
+        cfg.sanitize();
+        assert_eq!(cfg.wallpaper.remembered_sources.video_loop_path, "");
+
+        // 3. Explicit clear to "" along with empty active source succeeds
+        cfg.apply_patch(ApogeeConfigPatch {
+            wallpaper: Some(WallpaperConfig {
+                source: WallpaperSource::StaticImage {
+                    path: String::new(),
+                },
+                remembered_sources: RememberedStageSources {
+                    static_image_path: String::new(),
+                    ..cfg.wallpaper.remembered_sources.clone()
+                },
+                ..cfg.wallpaper.clone()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(cfg.wallpaper.remembered_sources.static_image_path, "");
+        assert_eq!(cfg.wallpaper.remembered_sources.we_workshop_id, "2918341201");
+
+        // 4. Corrupt rememberedSources in JSON recovers cleanly without dropping sibling wallpaper fields
+        let corrupt = r#"{
+            "schemaVersion": 4,
+            "wallpaper": {
+                "source": { "kind": "video-loop", "path": "D:\\loop.mp4" },
+                "opacity": 0.75,
+                "maxFps": 45,
+                "rememberedSources": "not-an-object"
+            }
+        }"#;
+        let recovered = parse_config_json(corrupt);
+        assert!((recovered.wallpaper.opacity - 0.75).abs() < 1e-6);
+        assert_eq!(recovered.wallpaper.max_fps, 45);
+        assert_eq!(
+            recovered.wallpaper.remembered_sources.video_loop_path,
+            "D:\\loop.mp4"
+        );
+        assert_eq!(recovered.wallpaper.remembered_sources.static_image_path, "");
     }
 
     #[test]
@@ -1048,6 +1225,7 @@ mod tests {
         WallpaperSource::export_all_to(&out_dir).expect("export WallpaperSource");
         AuroraFrameRate::export_all_to(&out_dir).expect("export AuroraFrameRate");
         AuroraRippleConfig::export_all_to(&out_dir).expect("export AuroraRippleConfig");
+        RememberedStageSources::export_all_to(&out_dir).expect("export RememberedStageSources");
         WallpaperConfig::export_all_to(&out_dir).expect("export WallpaperConfig");
         MascotConfig::export_all_to(&out_dir).expect("export MascotConfig");
         I18nConfig::export_all_to(&out_dir).expect("export I18nConfig");

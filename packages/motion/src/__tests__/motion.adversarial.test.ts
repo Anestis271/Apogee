@@ -443,6 +443,14 @@ function makeDefaultConfig(overrides?: {
         clickRipple: true,
         interactiveHover: true,
       },
+      rememberedSources: {
+        staticImagePath: '',
+        videoLoopPath: '',
+        weWorkshopId: '',
+        weBakedVideoPath: '',
+        weSceneTitle: '',
+        ...overrides?.wallpaper?.rememberedSources,
+      },
       ...overrides?.wallpaper,
     },
     mascot: {

@@ -13,7 +13,13 @@ import {
   type PluginContext,
   type RpcClient,
 } from '@apogee/kernel';
-import type { AdaptivePalette, ApogeeConfig, WallpaperStatus } from '@apogee/protocol';
+import type {
+  AdaptivePalette,
+  ApogeeConfig,
+  ApogeeConfigPatch,
+  RememberedStageSources,
+  WallpaperStatus,
+} from '@apogee/protocol';
 import {
   COLOR_THEME_PRESET_ORDER,
   COLOR_THEME_PRESETS,
@@ -64,6 +70,13 @@ function makeDefaultConfig(): ApogeeConfig {
         motionSpeed: 1.0,
         clickRipple: true,
         interactiveHover: true,
+      },
+      rememberedSources: {
+        staticImagePath: '',
+        videoLoopPath: '',
+        weWorkshopId: '',
+        weBakedVideoPath: '',
+        weSceneTitle: '',
       },
     },
     mascot: {
@@ -745,6 +758,10 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           kind: 'static-image',
           path: 'D:\\Repositories\\Demo\\public\\refs\\bg.jpg',
         },
+        rememberedSources: {
+          ...h.ctx.getConfig().wallpaper.rememberedSources,
+          staticImagePath: 'D:\\Repositories\\Demo\\public\\refs\\bg.jpg',
+        },
       },
     });
 
@@ -762,6 +779,11 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
         source: {
           kind: 'video-loop',
           path: 'D:\\Clips\\aurora loop.mp4',
+        },
+        rememberedSources: {
+          ...h.ctx.getConfig().wallpaper.rememberedSources,
+          staticImagePath: 'C:\\Users\\Anestis\\wallhaven-q6821q.avif',
+          videoLoopPath: 'D:\\Clips\\aurora loop.mp4',
         },
       },
     });
@@ -1862,6 +1884,13 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
         clickRipple: false,
         interactiveHover: false,
       },
+      rememberedSources: {
+        staticImagePath: '',
+        videoLoopPath: '',
+        weWorkshopId: '',
+        weBakedVideoPath: '',
+        weSceneTitle: '',
+      },
     };
     const h = createHarness(initial);
     harnesses.push(h);
@@ -1943,6 +1972,13 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           motionSpeed: 1.3,
           clickRipple: false,
           interactiveHover: false,
+        },
+        rememberedSources: {
+          staticImagePath: '',
+          videoLoopPath: '',
+          weWorkshopId: '',
+          weBakedVideoPath: '',
+          weSceneTitle: '',
         },
       },
     });
@@ -2870,6 +2906,11 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
               workshop_id: '2918341201',
               scene_title: '',
             },
+            rememberedSources: {
+              ...weBakedCfg.wallpaper.rememberedSources,
+              weWorkshopId: '2918341201',
+              weBakedVideoPath: 'D:/Cache/2918341201.mp4',
+            },
           },
         });
 
@@ -3120,6 +3161,10 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
                 workshop_id: '3098765432',
                 baked_video_path: '',
               },
+              rememberedSources: {
+                ...mediaCfg.wallpaper.rememberedSources,
+                weWorkshopId: '3098765432',
+              },
             },
           });
           // Simulate daemon confirming Workshop ID update
@@ -3131,6 +3176,10 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
                 kind: 'wallpaper-engine-baked',
                 workshop_id: '3098765432',
                 baked_video_path: '',
+              },
+              rememberedSources: {
+                ...mediaCfg.wallpaper.rememberedSources,
+                weWorkshopId: '3098765432',
               },
             },
           };
@@ -3147,6 +3196,11 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
                 kind: 'wallpaper-engine-baked',
                 workshop_id: '3098765432',
                 baked_video_path: 'D:\\WE\\3098765432.mp4',
+              },
+              rememberedSources: {
+                ...afterWorkshopCfg.wallpaper.rememberedSources,
+                weWorkshopId: '3098765432',
+                weBakedVideoPath: 'D:\\WE\\3098765432.mp4',
               },
             },
           });
@@ -3419,6 +3473,610 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       await Promise.resolve();
       raf!.flushAll();
       expect(document.getElementById(CONSOLE_HOST_ID)).toBeNull();
+    });
+  });
+
+  describe('Issue #1: Persisted Stage Sources (RememberedStageSources) Adversarial Tests', () => {
+    function simulateDaemonSanitizeRemembered(
+      wp: ApogeeConfig['wallpaper']
+    ): RememberedStageSources {
+      const sanitizeField = (raw: string | undefined): string => {
+        const trimmed = (raw ?? '').trim();
+        if (!trimmed || new TextEncoder().encode(trimmed).length > 4096) return '';
+        for (let i = 0; i < trimmed.length; i += 1) {
+          const code = trimmed.charCodeAt(i);
+          if (code < 0x20 || code === 0x7f) return '';
+        }
+        return trimmed;
+      };
+      const rem: RememberedStageSources = {
+        staticImagePath: sanitizeField(wp.rememberedSources?.staticImagePath),
+        videoLoopPath: sanitizeField(wp.rememberedSources?.videoLoopPath),
+        weWorkshopId: sanitizeField(wp.rememberedSources?.weWorkshopId),
+        weBakedVideoPath: sanitizeField(wp.rememberedSources?.weBakedVideoPath),
+        weSceneTitle: sanitizeField(wp.rememberedSources?.weSceneTitle),
+      };
+      const src = wp.source;
+      if (src.kind === 'static-image') {
+        const p = sanitizeField(src.path);
+        if (p) rem.staticImagePath = p;
+      } else if (src.kind === 'video-loop') {
+        const p = sanitizeField(src.path);
+        if (p) rem.videoLoopPath = p;
+      } else if (src.kind === 'wallpaper-engine-baked') {
+        const wid = sanitizeField(src.workshop_id);
+        if (wid) rem.weWorkshopId = wid;
+        const baked = sanitizeField(src.baked_video_path);
+        if (baked) rem.weBakedVideoPath = baked;
+      } else if (src.kind === 'wallpaper-engine-live') {
+        const wid = sanitizeField(src.workshop_id);
+        if (wid) rem.weWorkshopId = wid;
+        const title = sanitizeField(src.scene_title);
+        if (title) rem.weSceneTitle = title;
+      }
+      return rem;
+    }
+
+    function mountDaemonWiredConsole(initialConfig: ApogeeConfig) {
+      const h = createHarness(initialConfig);
+      // Force deterministic Windows capabilities so Wallpaper Engine inputs render on all OSes
+      h.ctx.getCapabilities = () => ({
+        platform: 'windows',
+        wallpaperWorkerAvailable: true,
+        weWorkshopSupported: false,
+        weLiveCaptureSupported: false,
+        pureRustDiff: true,
+        subpanelAttachSupported: true,
+      });
+
+      const appliedPatches: ApogeeConfigPatch[] = [];
+      h.patchConfig.mockImplementation((patch: ApogeeConfigPatch) => {
+        appliedPatches.push(patch);
+        const prev = h.ctx.getConfig();
+        const nextWp = patch.wallpaper
+          ? {
+              ...patch.wallpaper,
+              rememberedSources: simulateDaemonSanitizeRemembered(patch.wallpaper),
+            }
+          : prev.wallpaper;
+        const next: ApogeeConfig = {
+          ...prev,
+          ...(patch.theme ? { theme: patch.theme } : {}),
+          ...(patch.softGlass ? { softGlass: patch.softGlass } : {}),
+          ...(patch.typography ? { typography: patch.typography } : {}),
+          wallpaper: nextWp,
+          ...(patch.mascot ? { mascot: patch.mascot } : {}),
+          ...(patch.i18n ? { i18n: patch.i18n } : {}),
+          ...(patch.telemetry ? { telemetry: patch.telemetry } : {}),
+          ...(patch.workbench ? { workbench: patch.workbench } : {}),
+        };
+        h.setConfig(next);
+        h.emitStateChange();
+      });
+
+      harnesses.push(h);
+      const ac = new AbortController();
+      controllers.push(ac);
+      consolePlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll();
+
+      // Open Console & navigate to Stage tab
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+      );
+      raf!.flushAll();
+
+      const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+      const stageTab = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+        (t) => t.textContent?.trim() === 'Stage'
+      )!;
+      expect(stageTab).toBeDefined();
+      stageTab.click();
+      raf!.flushAll();
+
+      const clickStageChip = (
+        kind: 'none' | 'aurora-ripple' | 'static-image' | 'video-loop' | 'wallpaper-engine'
+      ) => {
+        const chip = shadow.querySelector<HTMLButtonElement>(
+          `button[data-apogee-stage-option="${kind}"]`
+        );
+        expect(chip, `stage chip ${kind} must exist`).not.toBeNull();
+        chip!.click();
+        raf!.flushAll();
+      };
+
+      const clickWeMode = (label: 'Baked Loop' | 'Live Capture') => {
+        const btn = Array.from(
+          shadow.querySelectorAll<HTMLButtonElement>('.ap-we-panel button')
+        ).find((b) => b.textContent?.trim() === label);
+        expect(btn, `WE mode button ${label} must exist`).toBeDefined();
+        btn!.click();
+        raf!.flushAll();
+      };
+
+      const getMediaInput = () =>
+        shadow.querySelector<HTMLInputElement>('input[aria-label="Local media path"]');
+      const getWorkshopInput = () =>
+        shadow.querySelector<HTMLInputElement>('input[aria-label="Workshop ID"]');
+      const getBakedPathInput = () =>
+        shadow.querySelector<HTMLInputElement>(
+          'input[aria-label="Pre-Baked Video Path (Optional)"]'
+        );
+      const applyInputViaButton = (input: HTMLInputElement, value: string) => {
+        input.focus();
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.blur();
+        const btn = input.parentElement!.querySelector<HTMLButtonElement>('button.ap-apply-btn')!;
+        expect(btn).not.toBeNull();
+        btn.click();
+        raf!.flushAll();
+      };
+      const applyInputViaEnter = (input: HTMLInputElement, value: string) => {
+        input.focus();
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true })
+        );
+        input.blur();
+        raf!.flushAll();
+      };
+
+      return {
+        h,
+        shadow,
+        appliedPatches,
+        lastPatch: () => appliedPatches[appliedPatches.length - 1],
+        clickStageChip,
+        clickWeMode,
+        getMediaInput,
+        getWorkshopInput,
+        getBakedPathInput,
+        applyInputViaButton,
+        applyInputViaEnter,
+      };
+    }
+
+    it('restores static-image path across static-image -> aurora-ripple -> none -> static-image into both patched source.path and input draft', () => {
+      const initial = makeDefaultConfig();
+      initial.wallpaper.source = {
+        kind: 'static-image',
+        path: 'C:\\wall\\snow.jpg',
+      };
+      // Deliberately start with empty rememberedSources to verify snapshot on first switch
+      initial.wallpaper.rememberedSources = {
+        staticImagePath: '',
+        videoLoopPath: '',
+        weWorkshopId: '',
+        weBakedVideoPath: '',
+        weSceneTitle: '',
+      };
+
+      const ui = mountDaemonWiredConsole(initial);
+      expect(ui.getMediaInput()!.value).toBe('C:\\wall\\snow.jpg');
+
+      // static-image -> aurora-ripple
+      ui.clickStageChip('aurora-ripple');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({ kind: 'aurora-ripple' });
+      expect(ui.lastPatch().wallpaper?.rememberedSources.staticImagePath).toBe(
+        'C:\\wall\\snow.jpg'
+      );
+      expect(ui.getMediaInput()).toBeNull();
+
+      // aurora-ripple -> none
+      ui.clickStageChip('none');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({ kind: 'none' });
+      expect(ui.lastPatch().wallpaper?.rememberedSources.staticImagePath).toBe(
+        'C:\\wall\\snow.jpg'
+      );
+
+      // none -> static-image restores C:\wall\snow.jpg into BOTH patched source.path and input draft
+      ui.clickStageChip('static-image');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'static-image',
+        path: 'C:\\wall\\snow.jpg',
+      });
+      expect(ui.getMediaInput()!.value).toBe('C:\\wall\\snow.jpg');
+
+      // Updating path via Console Apply and repeating the full roundtrip restores the new path
+      ui.applyInputViaButton(ui.getMediaInput()!, '"C:\\wall\\winter.avif"');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'static-image',
+        path: 'C:\\wall\\winter.avif',
+      });
+      expect(ui.lastPatch().wallpaper?.rememberedSources.staticImagePath).toBe(
+        'C:\\wall\\winter.avif'
+      );
+
+      ui.clickStageChip('aurora-ripple');
+      ui.clickStageChip('none');
+      ui.clickStageChip('static-image');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'static-image',
+        path: 'C:\\wall\\winter.avif',
+      });
+      expect(ui.getMediaInput()!.value).toBe('C:\\wall\\winter.avif');
+    });
+
+    it('never cross-clobbers paths when switching static-image <-> video-loop or inferring media kind on Apply', () => {
+      const initial = makeDefaultConfig();
+      initial.wallpaper.source = {
+        kind: 'static-image',
+        path: 'C:\\wall\\snow.jpg',
+      };
+      initial.wallpaper.rememberedSources = {
+        staticImagePath: 'C:\\wall\\snow.jpg',
+        videoLoopPath: '',
+        weWorkshopId: '',
+        weBakedVideoPath: '',
+        weSceneTitle: '',
+      };
+
+      const ui = mountDaemonWiredConsole(initial);
+      expect(ui.getMediaInput()!.value).toBe('C:\\wall\\snow.jpg');
+
+      // Switching static-image -> video-loop when videoLoopPath is empty MUST NOT leak snow.jpg
+      ui.clickStageChip('video-loop');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'video-loop',
+        path: '',
+      });
+      expect(ui.lastPatch().wallpaper?.rememberedSources.staticImagePath).toBe(
+        'C:\\wall\\snow.jpg'
+      );
+      expect(ui.lastPatch().wallpaper?.rememberedSources.videoLoopPath).toBe('');
+      expect(ui.getMediaInput()!.value).toBe('');
+
+      // Apply C:\wall\loop.mp4 in video-loop
+      ui.applyInputViaButton(ui.getMediaInput()!, 'C:\\wall\\loop.mp4');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'video-loop',
+        path: 'C:\\wall\\loop.mp4',
+      });
+      expect(ui.lastPatch().wallpaper?.rememberedSources).toMatchObject({
+        staticImagePath: 'C:\\wall\\snow.jpg',
+        videoLoopPath: 'C:\\wall\\loop.mp4',
+      });
+
+      // Switch video-loop -> static-image -> restores strictly snow.jpg
+      ui.clickStageChip('static-image');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'static-image',
+        path: 'C:\\wall\\snow.jpg',
+      });
+      expect(ui.getMediaInput()!.value).toBe('C:\\wall\\snow.jpg');
+
+      // Switch static-image -> video-loop -> restores strictly loop.mp4
+      ui.clickStageChip('video-loop');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'video-loop',
+        path: 'C:\\wall\\loop.mp4',
+      });
+      expect(ui.getMediaInput()!.value).toBe('C:\\wall\\loop.mp4');
+
+      // Back to static-image, paste a .webm path -> auto-infers video-loop WITHOUT clobbering staticImagePath
+      ui.clickStageChip('static-image');
+      ui.applyInputViaEnter(ui.getMediaInput()!, 'C:\\wall\\next.webm');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'video-loop',
+        path: 'C:\\wall\\next.webm',
+      });
+      expect(ui.lastPatch().wallpaper?.rememberedSources.staticImagePath).toBe(
+        'C:\\wall\\snow.jpg'
+      );
+      expect(ui.lastPatch().wallpaper?.rememberedSources.videoLoopPath).toBe(
+        'C:\\wall\\next.webm'
+      );
+
+      // Verify switching back to static-image still restores snow.jpg, and video-loop restores next.webm
+      ui.clickStageChip('static-image');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'static-image',
+        path: 'C:\\wall\\snow.jpg',
+      });
+      expect(ui.getMediaInput()!.value).toBe('C:\\wall\\snow.jpg');
+
+      ui.clickStageChip('video-loop');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'video-loop',
+        path: 'C:\\wall\\next.webm',
+      });
+      expect(ui.getMediaInput()!.value).toBe('C:\\wall\\next.webm');
+
+      // Reverse cold-start: video-loop with empty staticImagePath MUST NOT leak loop.mp4 into static-image
+      ui.h.setConfig({
+        ...ui.h.ctx.getConfig(),
+        wallpaper: {
+          ...ui.h.ctx.getConfig().wallpaper,
+          source: { kind: 'video-loop', path: 'C:\\wall\\only-video.mp4' },
+          rememberedSources: {
+            staticImagePath: '',
+            videoLoopPath: 'C:\\wall\\only-video.mp4',
+            weWorkshopId: '',
+            weBakedVideoPath: '',
+            weSceneTitle: '',
+          },
+        },
+      });
+      ui.h.emitStateChange();
+      ui.clickStageChip('static-image');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'static-image',
+        path: '',
+      });
+      expect(ui.getMediaInput()!.value).toBe('');
+      expect(ui.lastPatch().wallpaper?.rememberedSources.videoLoopPath).toBe(
+        'C:\\wall\\only-video.mp4'
+      );
+    });
+
+    it('restores wallpaper-engine-baked workshop_id and baked_video_path across aurora-ripple and none', () => {
+      const initial = makeDefaultConfig();
+      initial.wallpaper.source = {
+        kind: 'wallpaper-engine-baked',
+        workshop_id: '12345',
+        baked_video_path: 'C:\\baked.mp4',
+      };
+      // Start with empty rememberedSources to verify snapshot before switch
+      initial.wallpaper.rememberedSources = {
+        staticImagePath: '',
+        videoLoopPath: '',
+        weWorkshopId: '',
+        weBakedVideoPath: '',
+        weSceneTitle: '',
+      };
+
+      const ui = mountDaemonWiredConsole(initial);
+      expect(ui.getWorkshopInput()!.value).toBe('12345');
+      expect(ui.getBakedPathInput()!.value).toBe('C:\\baked.mp4');
+
+      // wallpaper-engine-baked -> aurora-ripple -> wallpaper-engine
+      ui.clickStageChip('aurora-ripple');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({ kind: 'aurora-ripple' });
+      expect(ui.lastPatch().wallpaper?.rememberedSources).toMatchObject({
+        weWorkshopId: '12345',
+        weBakedVideoPath: 'C:\\baked.mp4',
+      });
+
+      ui.clickStageChip('wallpaper-engine');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'wallpaper-engine-baked',
+        workshop_id: '12345',
+        baked_video_path: 'C:\\baked.mp4',
+      });
+      expect(ui.getWorkshopInput()!.value).toBe('12345');
+      expect(ui.getBakedPathInput()!.value).toBe('C:\\baked.mp4');
+
+      // Cross-check through static-image & none too: baked path never leaks into static-image
+      ui.clickStageChip('static-image');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({ kind: 'static-image', path: '' });
+      ui.clickStageChip('none');
+      ui.clickStageChip('wallpaper-engine');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'wallpaper-engine-baked',
+        workshop_id: '12345',
+        baked_video_path: 'C:\\baked.mp4',
+      });
+      expect(ui.getWorkshopInput()!.value).toBe('12345');
+      expect(ui.getBakedPathInput()!.value).toBe('C:\\baked.mp4');
+    });
+
+    it('preserves workshop_id and restores each sub-mode baked_video_path / scene_title across wallpaper-engine-baked <-> wallpaper-engine-live', () => {
+      const initial = makeDefaultConfig();
+      initial.wallpaper.source = {
+        kind: 'wallpaper-engine-baked',
+        workshop_id: '12345',
+        baked_video_path: 'C:\\baked.mp4',
+      };
+      initial.wallpaper.rememberedSources = {
+        staticImagePath: 'C:\\wall\\snow.jpg',
+        videoLoopPath: 'C:\\wall\\loop.mp4',
+        weWorkshopId: '12345',
+        weBakedVideoPath: 'C:\\baked.mp4',
+        weSceneTitle: 'Cyber City',
+      };
+
+      const ui = mountDaemonWiredConsole(initial);
+      expect(ui.getWorkshopInput()!.value).toBe('12345');
+      expect(ui.getBakedPathInput()!.value).toBe('C:\\baked.mp4');
+
+      // Toggle Baked Loop -> Live Capture: preserves workshop_id, restores scene_title, preserves baked_video_path
+      ui.clickWeMode('Live Capture');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'wallpaper-engine-live',
+        workshop_id: '12345',
+        scene_title: 'Cyber City',
+      });
+      expect(ui.lastPatch().wallpaper?.rememberedSources).toMatchObject({
+        weWorkshopId: '12345',
+        weBakedVideoPath: 'C:\\baked.mp4',
+        weSceneTitle: 'Cyber City',
+      });
+      expect(ui.getWorkshopInput()!.value).toBe('12345');
+      expect(ui.getBakedPathInput()).toBeNull();
+
+      // Switch away to aurora-ripple and back to wallpaper-engine -> remembers Live mode + workshop_id + scene_title
+      ui.clickStageChip('aurora-ripple');
+      ui.clickStageChip('wallpaper-engine');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'wallpaper-engine-live',
+        workshop_id: '12345',
+        scene_title: 'Cyber City',
+      });
+      expect(ui.getWorkshopInput()!.value).toBe('12345');
+
+      // Update workshop_id while in Live Capture, then toggle back to Baked Loop
+      ui.applyInputViaButton(ui.getWorkshopInput()!, ' 987654 ');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'wallpaper-engine-live',
+        workshop_id: '987654',
+        scene_title: 'Cyber City',
+      });
+      expect(ui.lastPatch().wallpaper?.rememberedSources.weWorkshopId).toBe('987654');
+
+      ui.clickWeMode('Baked Loop');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'wallpaper-engine-baked',
+        workshop_id: '987654',
+        baked_video_path: 'C:\\baked.mp4',
+      });
+      expect(ui.getWorkshopInput()!.value).toBe('987654');
+      expect(ui.getBakedPathInput()!.value).toBe('C:\\baked.mp4');
+
+      // Toggle back to Live Capture -> preserves updated workshop_id and restores Cyber City
+      ui.clickWeMode('Live Capture');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'wallpaper-engine-live',
+        workshop_id: '987654',
+        scene_title: 'Cyber City',
+      });
+      expect(ui.getWorkshopInput()!.value).toBe('987654');
+    });
+
+    it('explicitly applying empty path or empty workshop_id clears both active source and rememberedSources slot without resurrecting on switch away and back', () => {
+      const initial = makeDefaultConfig();
+      initial.wallpaper.source = {
+        kind: 'static-image',
+        path: 'C:\\wall\\snow.jpg',
+      };
+      initial.wallpaper.rememberedSources = {
+        staticImagePath: 'C:\\wall\\snow.jpg',
+        videoLoopPath: 'C:\\wall\\loop.mp4',
+        weWorkshopId: '12345',
+        weBakedVideoPath: 'C:\\baked.mp4',
+        weSceneTitle: 'Cyber City',
+      };
+
+      const ui = mountDaemonWiredConsole(initial);
+
+      // 1. Clear static-image path to "" -> clears both source.path & rememberedSources.staticImagePath
+      ui.applyInputViaButton(ui.getMediaInput()!, '');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({ kind: 'static-image', path: '' });
+      expect(ui.lastPatch().wallpaper?.rememberedSources).toEqual({
+        staticImagePath: '',
+        videoLoopPath: 'C:\\wall\\loop.mp4',
+        weWorkshopId: '12345',
+        weBakedVideoPath: 'C:\\baked.mp4',
+        weSceneTitle: 'Cyber City',
+      });
+
+      // Switch away & back -> MUST NOT resurrect C:\wall\snow.jpg
+      ui.clickStageChip('aurora-ripple');
+      ui.clickStageChip('static-image');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({ kind: 'static-image', path: '' });
+      expect(ui.getMediaInput()!.value).toBe('');
+
+      // 2. Switch to video-loop (still C:\wall\loop.mp4) -> explicitly clear via whitespace + Enter
+      ui.clickStageChip('video-loop');
+      expect(ui.getMediaInput()!.value).toBe('C:\\wall\\loop.mp4');
+      ui.applyInputViaEnter(ui.getMediaInput()!, '   ');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({ kind: 'video-loop', path: '' });
+      expect(ui.lastPatch().wallpaper?.rememberedSources.videoLoopPath).toBe('');
+      expect(ui.lastPatch().wallpaper?.rememberedSources.weWorkshopId).toBe('12345');
+
+      // Switch away & back -> MUST NOT resurrect C:\wall\loop.mp4
+      ui.clickStageChip('none');
+      ui.clickStageChip('video-loop');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({ kind: 'video-loop', path: '' });
+      expect(ui.getMediaInput()!.value).toBe('');
+
+      // 3. Switch to wallpaper-engine (baked: 12345 / C:\baked.mp4) -> explicitly clear workshop_id to ""
+      ui.clickStageChip('wallpaper-engine');
+      expect(ui.getWorkshopInput()!.value).toBe('12345');
+      expect(ui.getBakedPathInput()!.value).toBe('C:\\baked.mp4');
+
+      ui.applyInputViaButton(ui.getWorkshopInput()!, '');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'wallpaper-engine-baked',
+        workshop_id: '',
+        baked_video_path: 'C:\\baked.mp4',
+      });
+      expect(ui.lastPatch().wallpaper?.rememberedSources.weWorkshopId).toBe('');
+      expect(ui.lastPatch().wallpaper?.rememberedSources.weBakedVideoPath).toBe('C:\\baked.mp4');
+
+      // Switch away & back AND toggle Live <-> Baked -> workshop_id MUST stay ""
+      ui.clickStageChip('aurora-ripple');
+      ui.clickStageChip('wallpaper-engine');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'wallpaper-engine-baked',
+        workshop_id: '',
+        baked_video_path: 'C:\\baked.mp4',
+      });
+      expect(ui.getWorkshopInput()!.value).toBe('');
+
+      ui.clickWeMode('Live Capture');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'wallpaper-engine-live',
+        workshop_id: '',
+        scene_title: 'Cyber City',
+      });
+      expect(ui.getWorkshopInput()!.value).toBe('');
+
+      // 4. In Live Capture, set workshop_id -> then explicitly clear via Enter -> stays "" across switch
+      ui.applyInputViaButton(ui.getWorkshopInput()!, '77777');
+      expect(ui.lastPatch().wallpaper?.rememberedSources.weWorkshopId).toBe('77777');
+      ui.applyInputViaEnter(ui.getWorkshopInput()!, '   ');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'wallpaper-engine-live',
+        workshop_id: '',
+        scene_title: 'Cyber City',
+      });
+      expect(ui.lastPatch().wallpaper?.rememberedSources.weWorkshopId).toBe('');
+
+      ui.clickStageChip('none');
+      ui.clickStageChip('wallpaper-engine');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'wallpaper-engine-live',
+        workshop_id: '',
+        scene_title: 'Cyber City',
+      });
+      expect(ui.getWorkshopInput()!.value).toBe('');
+
+      // 5. Switch to Baked Loop and explicitly clear baked_video_path via quoted empty ""
+      ui.clickWeMode('Baked Loop');
+      expect(ui.getBakedPathInput()!.value).toBe('C:\\baked.mp4');
+      ui.applyInputViaButton(ui.getBakedPathInput()!, '""');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'wallpaper-engine-baked',
+        workshop_id: '',
+        baked_video_path: '',
+      });
+      expect(ui.lastPatch().wallpaper?.rememberedSources.weBakedVideoPath).toBe('');
+
+      ui.clickWeMode('Live Capture');
+      ui.clickWeMode('Baked Loop');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'wallpaper-engine-baked',
+        workshop_id: '',
+        baked_video_path: '',
+      });
+      expect(ui.getBakedPathInput()!.value).toBe('');
+    });
+
+    it('gracefully handles legacy runtime config missing rememberedSources without throwing', () => {
+      const legacy = makeDefaultConfig();
+      legacy.wallpaper.source = {
+        kind: 'static-image',
+        path: 'C:\\legacy\\wall.png',
+      };
+      // Simulate pre-feature config object lacking rememberedSources key at runtime
+      delete (legacy.wallpaper as unknown as Record<string, unknown>).rememberedSources;
+
+      const ui = mountDaemonWiredConsole(legacy);
+      expect(ui.getMediaInput()!.value).toBe('C:\\legacy\\wall.png');
+
+      ui.clickStageChip('aurora-ripple');
+      expect(ui.lastPatch().wallpaper?.rememberedSources.staticImagePath).toBe(
+        'C:\\legacy\\wall.png'
+      );
+
+      ui.clickStageChip('static-image');
+      expect(ui.lastPatch().wallpaper?.source).toEqual({
+        kind: 'static-image',
+        path: 'C:\\legacy\\wall.png',
+      });
+      expect(ui.getMediaInput()!.value).toBe('C:\\legacy\\wall.png');
     });
   });
 });

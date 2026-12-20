@@ -48,6 +48,13 @@ function makeConfig(i18nOverrides?: Partial<ApogeeConfig['i18n']>): ApogeeConfig
         clickRipple: true,
         interactiveHover: true,
       },
+      rememberedSources: {
+        staticImagePath: '',
+        videoLoopPath: '',
+        weWorkshopId: '',
+        weBakedVideoPath: '',
+        weSceneTitle: '',
+      },
     },
     mascot: {
       enabled: false,
