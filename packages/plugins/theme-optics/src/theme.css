@@ -130,10 +130,12 @@
   font-family: var(--apogee-font-sans);
 }
 
-:root[data-apogee-active='1'] code,
-:root[data-apogee-active='1'] pre,
-:root[data-apogee-active='1'] kbd,
-:root[data-apogee-active='1'] samp {
+/* Mono for code/kbd unless the host explicitly opts a keycap/snippet into sans (`.font-sans`),
+ * matching Antigravity's own `:not(.font-sans)` scoping (e.g. shortcut badges stay sans). */
+:root[data-apogee-active='1'] code:not(.font-sans),
+:root[data-apogee-active='1'] pre:not(.font-sans),
+:root[data-apogee-active='1'] kbd:not(.font-sans),
+:root[data-apogee-active='1'] samp:not(.font-sans) {
   font-family: var(--apogee-font-mono);
 }
 
@@ -259,16 +261,17 @@
 }
 
 /*
- * Region B Flush Geometry & Native Hairline Border Removal:
+ * Region B Flush Geometry & Outer Border Removal:
  * Zeroes --card-gap so Region B sits flush to right & bottom (leaving Region A as a pure
- * top-left L-panel with a single 270-deg inner corner fillet) and suppresses the 0.5px border.
+ * top-left L-panel with a single 270-deg inner corner fillet) and suppresses the outer 0.5px
+ * card border, while preserving the native --card-edge token so internal structural hairlines
+ * (titlebar strip divider, tiling splitters, peek drawer edge) keep rendering natively.
  */
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-region-b-shell='1'],
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-region-b-body='1'] {
   --card-gap: 0px !important;
   --card-gap-right: 0px !important;
   --card-gap-left: 0px !important;
-  --card-edge: transparent !important;
 }
 
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-region-b-body='1'] {
@@ -281,8 +284,9 @@
   box-shadow: none !important;
 }
 
-/* Restore ONLY the internal 1px vertical hairline separating main content from a docked right side panel
- * (Swarm / Artifact / Browser), without re-introducing any outer Region B border. */
+/* Restore ONLY the internal vertical hairline separating main content from a docked right side panel
+ * (Swarm / Artifact / Browser) using vanilla's exact 0.5px inset --card-edge primitive, without
+ * re-introducing any outer Region B border. */
 :root[data-apogee-active='1'][data-apogee-stage-active='1']
   [data-apogee-region-b-body='1'][data-apogee-side-panel-divider='1']::after {
   content: '' !important;
@@ -295,14 +299,44 @@
   width: 1px !important;
   height: auto !important;
   border: none !important;
-  background: rgba(255, 255, 255, 0.1) !important;
-  box-shadow: none !important;
+  background: transparent !important;
+  box-shadow: inset 0.5px 0 0 var(--card-edge, rgba(255, 255, 255, 0.1)) !important;
   pointer-events: none !important;
 }
 
 :root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='light']
   [data-apogee-region-b-body='1'][data-apogee-side-panel-divider='1']::after {
-  background: rgba(0, 0, 0, 0.12) !important;
+  background: transparent !important;
+  box-shadow: inset 0.5px 0 0 var(--card-edge, rgba(0, 0, 0, 0.12)) !important;
+}
+
+/* Split-panes bottom terminal: keep ONLY its native top 0.5px divider (never outer bottom/left/right
+ * card borders). */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-region-b-body='1'][data-apogee-terminal-top-divider='1']::after {
+  content: '' !important;
+  position: absolute !important;
+  top: 0 !important;
+  bottom: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  width: auto !important;
+  height: auto !important;
+  border: none !important;
+  background: transparent !important;
+  box-shadow: inset 0 0.5px 0 0 var(--card-edge, rgba(255, 255, 255, 0.1)) !important;
+  pointer-events: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='light']
+  [data-apogee-region-b-body='1'][data-apogee-terminal-top-divider='1']::after {
+  box-shadow: inset 0 0.5px 0 0 var(--card-edge, rgba(0, 0, 0, 0.12)) !important;
+}
+
+/* Sticky sidebar section headers (e.g. Projects) scroll with the list over Region A glass instead of
+ * letting cleared rows bleed underneath a transparent sticky strip. */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-sidebar-sticky-clear='1'] {
+  position: static !important;
 }
 
 /*
@@ -765,6 +799,37 @@
   background-image: none !important;
   mask-image: none !important;
   box-shadow: none !important;
+}
+
+/* Replacement title alpha fade: 24px smooth fade ending exactly at the hover action buttons' left edge */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-row-mask-host='1'][data-apogee-row-has-hover-fade='1']:is(:hover, :focus-visible, :has(:focus-visible))
+  [data-apogee-row-title='1'] {
+  mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - var(--apogee-row-hover-fade-end, 24px) - 24px),
+    transparent calc(100% - var(--apogee-row-hover-fade-end, 24px))
+  );
+}
+
+/* Ctrl/Cmd modifier held: fade ending at the shortcut keycap's left edge */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-sidebar-modifier-held='1']
+  [data-apogee-row-mask-host='1'][data-apogee-row-has-shortcut='1']
+  [data-apogee-row-title='1'] {
+  mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - var(--apogee-row-shortcut-fade-end, 12px) - 24px),
+    transparent calc(100% - var(--apogee-row-shortcut-fade-end, 12px))
+  );
+}
+
+/* Rows without a shortcut badge: host hides hover actions while the modifier is held */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-sidebar-modifier-held='1']
+  [data-apogee-row-mask-host='1']:not([data-apogee-row-has-shortcut='1'])
+  [data-apogee-row-title='1'] {
+  mask-image: none;
 }
 
 /* Non-stage solid mode preserves Antigravity's native dark/light canvas & chrome surfaces */

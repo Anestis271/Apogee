@@ -43,7 +43,19 @@ export interface HostGeometryTokens {
 export interface RegionAFrame {
   readonly viewportWidth: number;
   readonly viewportHeight: number;
+  /** Legacy integer sidebar arm width (`0` below 2px / when closed) kept for Console diagnostics. */
   readonly sidebarWidth: number;
+  /**
+   * Live native left sidebar edge (`.agy-sheet` left) in CSS px, rounded to device pixels
+   * (`Math.round(raw * dpr) / dpr`), clamped to `[0, viewportWidth]`. No integer rounding and
+   * no `>= 2px` cutoff, so the full native collapse/expand transition is tracked continuously.
+   */
+  readonly sidebarEdge: number;
+  /**
+   * `true` only when the sidebar is explicitly closed (`data-sidebar-closed`), the live edge has
+   * reached `0`, and the animated left pane has no running animation (native slide settled).
+   */
+  readonly sidebarSettledClosed: boolean;
   readonly titlebarHeight: number;
   readonly innerCornerRadius: number;
 }
@@ -52,6 +64,41 @@ export interface RegionBBorderTargets {
   readonly insetShells: HTMLElement[];
   readonly bodies: HTMLElement[];
   readonly sidePanelDividers: HTMLElement[];
+  /**
+   * Bottom terminal panels (stamped as Region B bodies) that natively draw a 4-sided
+   * `0.5px` card hairline in split-panes mode; only their top divider edge is restored.
+   */
+  readonly terminalTopDividers?: HTMLElement[];
+}
+
+/**
+ * Sidebar / History conversation row whose title must fade out (alpha mask) where absolutely
+ * positioned hover actions or the Ctrl/Cmd shortcut badge overlap it over Region A glass.
+ */
+export interface SidebarRowFadeDescriptor {
+  readonly row: HTMLElement;
+  readonly titleEl: HTMLElement;
+  /** Px from the title wrapper's right edge where the hover fade must reach full transparency. */
+  readonly hoverFadeEndPx: number;
+  readonly hasShortcut: boolean;
+  /** Px from the title wrapper's right edge where the modifier-held fade must reach transparency. */
+  readonly shortcutFadeEndPx: number;
+}
+
+/** Sidebar modifier-held (Ctrl/Cmd) scope element and its current native held state. */
+export interface SidebarModifierScope {
+  readonly element: HTMLElement;
+  readonly held: boolean;
+}
+
+/** Swarm board sticky header / toolbar bleed-through clip targets (sub-panel only). */
+export interface SwarmStickyClipTargets {
+  /** Tab panes scrolling beneath the sticky board header. */
+  readonly headerClipTargets: HTMLElement[];
+  /** Feed list scrolling beneath the sticky Board toolbar. */
+  readonly toolbarClipTargets: HTMLElement[];
+  /** Gap between the sticky header bottom and the tab panes (main padding-top, default `12`). */
+  readonly headerGapPx: number;
 }
 
 export interface ComposerParts {
@@ -164,7 +211,9 @@ const HOISTED_SLOT_RIM_SEL = '[data-hoisted-slot-rim="side"]';
 const BROWSER_HOLE_ACTIVE_SEL = '[data-browser-hole]:not([data-browser-hole="false"])';
 const BROWSER_HOLE_ANCESTOR_SIBLING_SEL =
   '.browser-hole-ancestor[data-has-browser-hole="true"] > :not([data-has-browser-hole="true"]):not(.absolute):not(.fixed)';
-const REGION_B_BODY_SEL = `${MAIN_BODY_SEL},${SIDE_PANEL_BODY_SEL},${TILING_PANE_SEL},${HOISTED_SLOT_RIM_SEL},${SIDE_PANEL_STRIP_SEL}`;
+const BOTTOM_TERMINAL_PANEL_SEL = tid('bottom-terminal-panel');
+const SPLIT_PANES_TERMINAL_SEL = `[data-split-panes] ${SHEET_SEL}[data-sheet-inset] [data-main-content-body] > ${BOTTOM_TERMINAL_PANEL_SEL}`;
+const REGION_B_BODY_SEL = `${MAIN_BODY_SEL},${SIDE_PANEL_BODY_SEL},${TILING_PANE_SEL},${HOISTED_SLOT_RIM_SEL},${SIDE_PANEL_STRIP_SEL},${BOTTOM_TERMINAL_PANEL_SEL}`;
 const SIDEBAR_NAV_SEL = 'div[role="navigation"].bg-sidebar,nav.bg-sidebar,[role="navigation"].bg-sidebar';
 const SIDEBAR_SPLIT_SEL = tid('sidebar-split');
 const AUX_SPLIT_SEL = tid('aux-pane-split');
@@ -227,6 +276,21 @@ const ROW_MASK_OVERLAY_SEL = [
   `${tid('conversation-row-history')} .agy-row-actions`,
   `${tid('conversation-row-history')} .agy-status-overflow`,
 ].join(',');
+const ROW_FADE_ROW_SEL = `${tid('conversation-row-sidebar')},${tid('conversation-row-history')}`;
+const ROW_FADE_ACTIONS_SEL = '.agy-row-actions:not([data-flow-actions="true"])';
+const ROW_FADE_SHORTCUT_SEL = `.agy-row-shortcut-badge,${tid('sidebar-row-shortcut-badge')}`;
+const ROW_FADE_TITLE_WRAP_SEL = '.grow.min-w-0';
+const ROW_FADE_TITLE_TEXT_SEL = '.truncate';
+const SIDEBAR_MODIFIER_HELD_ATTR = 'data-sidebar-modifier-held';
+const SIDEBAR_MODIFIER_SCOPE_SEL = `[${SIDEBAR_MODIFIER_HELD_ATTR}]`;
+const SIDEBAR_STICKY_HEADER_SEL = '.bg-sidebar';
+const SWARM_BOARD_SEL = '#board';
+const SWARM_HEADER_CLIP_PANE_SEL = '#tab-overview,#tab-members,#tab-graph,#tab-raw';
+const SWARM_TOOLBAR_CLIP_FEED_SEL = '#feed';
+const SWARM_MAIN_SEL = 'main.main,main';
+const DEFAULT_SWARM_HEADER_GAP_PX = 12;
+const DEFAULT_ROW_HOVER_FADE_END_PX = 24;
+const DEFAULT_ROW_SHORTCUT_FADE_END_PX = 12;
 const CANVAS_BACKDROP_STATIC_SEL = [
   '.agy-shell',
   '.agy-inset-shell',
@@ -1256,20 +1320,24 @@ export class HostAdapter {
         }
       }
 
-      // 1. Measure left sidebar arm width (0 when settled closed; tracks live integer px width down to 2px
-      //    during active 500ms slide; includes 1px sash to meet .agy-sheet seamlessly; stops strictly above
-      //    1px so values never collide with resolveLPanelGeometry's (0, 1] fractional-width shorthand).
+      // 1. Measure the live left sidebar edge (`rawEdge`, float CSS px incl. the 1px sash meeting
+      //    `.agy-sheet`) continuously across the native 500ms slide, plus the legacy integer
+      //    `sidebarWidth` (0 below 2px) kept verbatim for Console diagnostics.
+      let rawEdge = 0;
       let sidebarWidth = 0;
       if (isSidebarExplicitlyClosed) {
         if (
           leftPaneHasTransition &&
           leftPaneRawWidth !== null &&
           sheetRect &&
-          sheetRect.left >= 2 &&
+          sheetRect.left > 0 &&
           sheetRect.left < viewportWidth * 0.65 &&
           Math.abs(sheetRect.left - leftPaneRawWidth) <= 4
         ) {
-          sidebarWidth = Math.round(sheetRect.left);
+          rawEdge = sheetRect.left;
+          if (sheetRect.left >= 2) {
+            sidebarWidth = Math.round(sheetRect.left);
+          }
         }
       } else if (
         leftPaneHasTransition &&
@@ -1278,6 +1346,7 @@ export class HostAdapter {
         sheetRect.left < viewportWidth * 0.65 &&
         Math.abs(sheetRect.left - leftPaneRawWidth) <= 4
       ) {
+        rawEdge = Math.max(0, sheetRect.left);
         sidebarWidth = sheetRect.left >= 2 ? Math.round(sheetRect.left) : 0;
       } else {
         for (const nav of this.doc.querySelectorAll<HTMLElement>(SIDEBAR_NAV_SEL)) {
@@ -1293,14 +1362,16 @@ export class HostAdapter {
             sheetRect.left >= navRight &&
             sheetRect.left <= navRight + 6
           ) {
-            sidebarWidth = Math.round(sheetRect.left);
+            rawEdge = sheetRect.left;
           } else {
-            sidebarWidth = Math.round(navRight);
+            rawEdge = navRight;
           }
+          sidebarWidth = Math.round(rawEdge);
           break;
         }
 
         if (sidebarWidth === 0 && sheetRect && sheetRect.left > 16 && sheetRect.left < viewportWidth * 0.65) {
+          rawEdge = sheetRect.left;
           sidebarWidth = Math.round(sheetRect.left);
         }
 
@@ -1309,11 +1380,50 @@ export class HostAdapter {
           if (sidebarSlot && this.isVisibleInTree(sidebarSlot)) {
             const sr = safeRect(sidebarSlot);
             if (sr && sr.width >= 16 && sr.width < viewportWidth * 0.65 && sr.left <= 4) {
-              sidebarWidth = Math.round(sr.left + sr.width);
+              rawEdge = sr.left + sr.width;
+              sidebarWidth = Math.round(rawEdge);
             }
           }
         }
       }
+
+      // 1b. Native slide state: any running animation (CSS width transition) on the left pane.
+      let leftPaneAnimationsKnown = false;
+      let leftPaneHasRunningAnimation = false;
+      if (leftPane && typeof leftPane.getAnimations === 'function') {
+        try {
+          leftPaneHasRunningAnimation = leftPane
+            .getAnimations()
+            .some((a) => a.playState === 'running');
+          leftPaneAnimationsKnown = true;
+        } catch {
+          leftPaneAnimationsKnown = false;
+          leftPaneHasRunningAnimation = false;
+        }
+      }
+
+      const rawDpr = Number(view?.devicePixelRatio);
+      const dpr = Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
+      const clampedEdge = Number.isFinite(rawEdge)
+        ? Math.max(0, Math.min(viewportWidth, rawEdge))
+        : 0;
+      let sidebarEdge = Math.round(clampedEdge * dpr) / dpr;
+      // Settled explicit close: drop sub-2px residue (e.g. sash) once no native slide is running.
+      if (
+        isSidebarExplicitlyClosed &&
+        leftPaneAnimationsKnown &&
+        !leftPaneHasRunningAnimation &&
+        sidebarEdge < 2
+      ) {
+        sidebarEdge = 0;
+      }
+      if (!Number.isFinite(sidebarEdge) || sidebarEdge < 0) sidebarEdge = 0;
+      // `data-sidebar-closed` removal (expand click) makes this `false` immediately, even on frame 0
+      // while the live edge is still 0/1px. Without any sheet there is no sidebar to slide at all.
+      const sidebarSettledClosed =
+        (isSidebarExplicitlyClosed || sheet === null) &&
+        sidebarEdge <= 0.01 &&
+        !leftPaneHasRunningAnimation;
 
       // 2. Measure top titlebar arm height from [data-main-content-header], [data-main-content-body], or titleBar slot.
       let titlebarHeight = 0;
@@ -1373,6 +1483,8 @@ export class HostAdapter {
         viewportWidth: Math.round(viewportWidth),
         viewportHeight: Math.round(viewportHeight),
         sidebarWidth: Math.max(0, Math.min(Math.round(viewportWidth), sidebarWidth)),
+        sidebarEdge,
+        sidebarSettledClosed,
         titlebarHeight: Math.max(0, Math.min(Math.round(viewportHeight), titlebarHeight)),
         innerCornerRadius,
       };
@@ -1520,12 +1632,18 @@ export class HostAdapter {
     const insetShells = new Set<HTMLElement>();
     const bodies = new Set<HTMLElement>();
     const sidePanelDividers = new Set<HTMLElement>();
+    const terminalTopDividers = new Set<HTMLElement>();
     try {
       for (const el of this.doc.querySelectorAll<HTMLElement>(`${INSET_SHELL_SEL},${SHEET_SEL}`)) {
         if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) insetShells.add(el);
       }
       for (const el of this.doc.querySelectorAll<HTMLElement>(REGION_B_BODY_SEL)) {
         if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) bodies.add(el);
+      }
+      for (const el of this.doc.querySelectorAll<HTMLElement>(SPLIT_PANES_TERMINAL_SEL)) {
+        if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL) && bodies.has(el)) {
+          terminalTopDividers.add(el);
+        }
       }
 
       const hasLayout = this.hasActiveLayoutEngine();
@@ -1583,6 +1701,7 @@ export class HostAdapter {
       insetShells: Array.from(insetShells),
       bodies: Array.from(bodies),
       sidePanelDividers: Array.from(sidePanelDividers),
+      terminalTopDividers: Array.from(terminalTopDividers),
     };
   }
 
@@ -2506,6 +2625,197 @@ export class HostAdapter {
       accents: Array.from(accents),
       rowMasks: Array.from(rowMasks),
     };
+  }
+
+  /**
+   * Collects Sidebar + History conversation rows carrying absolutely positioned (non-flow) hover
+   * actions or a Ctrl/Cmd shortcut badge, with the exact px overlap between the title wrapper's
+   * right edge and the first action button / shortcut keycap (Region A replacement for the opaque
+   * native `::before` row backdrop neutralized by `data-apogee-row-mask-clear`).
+   */
+  collectSidebarRowFades(): SidebarRowFadeDescriptor[] {
+    const out: SidebarRowFadeDescriptor[] = [];
+    try {
+      for (const row of this.doc.querySelectorAll<HTMLElement>(ROW_FADE_ROW_SEL)) {
+        if (!row.isConnected || row.closest(OWNED)) continue;
+        const actions = this.findOwnRowPart(row, ROW_FADE_ACTIONS_SEL);
+        const badge = this.findOwnRowPart(row, ROW_FADE_SHORTCUT_SEL);
+        if (!actions && !badge) continue;
+        const titleEl = this.findRowTitleElement(row, actions, badge);
+        if (!titleEl) continue;
+
+        const titleRect = safeRect(titleEl);
+        const titleRight = titleRect ? titleRect.left + titleRect.width : null;
+
+        let hoverFadeEndPx = 0;
+        if (actions) {
+          const anchorLeft = this.measureRowFadeAnchorLeft(actions, 'button');
+          hoverFadeEndPx =
+            titleRight !== null && anchorLeft !== null
+              ? Math.max(0, Math.ceil(titleRight - anchorLeft) + 2)
+              : DEFAULT_ROW_HOVER_FADE_END_PX;
+        }
+
+        let shortcutFadeEndPx = 0;
+        if (badge) {
+          const anchorLeft = this.measureRowFadeAnchorLeft(badge, 'kbd');
+          shortcutFadeEndPx =
+            titleRight !== null && anchorLeft !== null
+              ? Math.max(0, Math.ceil(titleRight - anchorLeft) + 2)
+              : DEFAULT_ROW_SHORTCUT_FADE_END_PX;
+        }
+
+        out.push({
+          row,
+          titleEl,
+          hoverFadeEndPx: Number.isFinite(hoverFadeEndPx) ? hoverFadeEndPx : 0,
+          hasShortcut: badge !== null,
+          shortcutFadeEndPx: Number.isFinite(shortcutFadeEndPx) ? shortcutFadeEndPx : 0,
+        });
+      }
+    } catch {
+      // Ignore query failures on detached documents.
+    }
+    return out;
+  }
+
+  private findOwnRowPart(row: HTMLElement, selector: string): HTMLElement | null {
+    for (const el of row.querySelectorAll<HTMLElement>(selector)) {
+      if (el.closest(OWNED)) continue;
+      if (el.closest(ROW_FADE_ROW_SEL) !== row) continue;
+      return el;
+    }
+    return null;
+  }
+
+  private findRowTitleElement(
+    row: HTMLElement,
+    actions: HTMLElement | null,
+    badge: HTMLElement | null
+  ): HTMLElement | null {
+    const isOverlayBranch = (el: HTMLElement): boolean =>
+      (actions !== null && (el === actions || el.contains(actions))) ||
+      (badge !== null && (el === badge || el.contains(badge)));
+    const children = Array.from(row.children).filter(
+      (c): c is HTMLElement =>
+        c instanceof HTMLElement && c.tagName === 'DIV' && !c.closest(OWNED) && !isOverlayBranch(c)
+    );
+    for (const child of children) {
+      if (child.matches(ROW_FADE_TITLE_WRAP_SEL)) return child;
+    }
+    for (const child of children) {
+      if (child.matches(ROW_FADE_TITLE_TEXT_SEL) || child.querySelector(ROW_FADE_TITLE_TEXT_SEL)) {
+        return child;
+      }
+    }
+    return null;
+  }
+
+  private measureRowFadeAnchorLeft(container: HTMLElement, innerSel: string): number | null {
+    const inner = container.querySelector<HTMLElement>(innerSel);
+    if (inner) {
+      const r = safeRect(inner);
+      if (r) return r.left;
+    }
+    const r = safeRect(container);
+    if (!r) return null;
+    const pad = parsePxValue(this.safeComputedStyle(container)?.paddingLeft);
+    return r.left + (pad !== null && pad > 0 ? pad : 0);
+  }
+
+  /** Native host attribute toggled on a sidebar ancestor while Ctrl/Cmd is held. */
+  getSidebarModifierHeldAttribute(): string {
+    return SIDEBAR_MODIFIER_HELD_ATTR;
+  }
+
+  /** `true` iff `el` is a sidebar modifier scope currently reporting Ctrl/Cmd held. */
+  isSidebarModifierHeld(el: Element | null | undefined): boolean {
+    return el instanceof HTMLElement && el.getAttribute(SIDEBAR_MODIFIER_HELD_ATTR) === 'true';
+  }
+
+  /** Collects every non-owned sidebar modifier-held scope element and its native held state. */
+  collectSidebarModifierScopes(): SidebarModifierScope[] {
+    const out: SidebarModifierScope[] = [];
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(SIDEBAR_MODIFIER_SCOPE_SEL)) {
+        if (el.closest(OWNED)) continue;
+        out.push({ element: el, held: this.isSidebarModifierHeld(el) });
+      }
+    } catch {
+      // Ignore query failures.
+    }
+    return out;
+  }
+
+  /**
+   * Subtree root to observe for sidebar modifier-held scopes that may mount lazily
+   * (left sidebar pane, falling back to the sidebar slot).
+   */
+  getSidebarModifierObservationRoot(): HTMLElement | null {
+    const leftPane = this.findLeftSidebarPane();
+    if (leftPane && leftPane.isConnected) return leftPane;
+    const slot = this.getSlot('sidebar');
+    return slot && !slot.closest(OWNED) ? slot : null;
+  }
+
+  /**
+   * Collects sticky `.bg-sidebar` section headers (e.g. `"项目"`) inside the left sidebar scroll
+   * container. Already stamped headers (`data-apogee-sidebar-sticky-clear`) stay included so the
+   * stage `position: static` override never flip-flops on the next scan.
+   */
+  collectSidebarStickyHeaders(): HTMLElement[] {
+    const out = new Set<HTMLElement>();
+    try {
+      const scope = this.findLeftSidebarPane() ?? this.getSlot('sidebar');
+      if (!scope || scope.closest(OWNED)) return [];
+      for (const el of scope.querySelectorAll<HTMLElement>(SIDEBAR_STICKY_HEADER_SEL)) {
+        if (el.closest(OWNED)) continue;
+        if (el.matches(SIDEBAR_ACCENT_SEL) || el.closest(SIDEBAR_ACCENT_SEL)) continue;
+        if (el.getAttribute('data-apogee-sidebar-sticky-clear') === '1') {
+          out.add(el);
+          continue;
+        }
+        const st = this.safeComputedStyle(el);
+        if (st && st.position === 'sticky') {
+          out.add(el);
+        }
+      }
+    } catch {
+      // Ignore query failures.
+    }
+    return Array.from(out);
+  }
+
+  /**
+   * Swarm board (sub-panel) sticky header / toolbar bleed-through clip targets:
+   * tab panes beneath the sticky header (never the Board feed tab or `main`, so its
+   * `position: fixed` jump button is never trapped) and the Board feed list beneath the toolbar.
+   */
+  collectSwarmStickyClipTargets(): SwarmStickyClipTargets {
+    const headerClipTargets: HTMLElement[] = [];
+    const toolbarClipTargets: HTMLElement[] = [];
+    let headerGapPx = DEFAULT_SWARM_HEADER_GAP_PX;
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(SWARM_HEADER_CLIP_PANE_SEL)) {
+        if (el.closest(OWNED) || !el.closest(SWARM_BOARD_SEL)) continue;
+        headerClipTargets.push(el);
+      }
+      for (const el of this.doc.querySelectorAll<HTMLElement>(SWARM_TOOLBAR_CLIP_FEED_SEL)) {
+        if (el.closest(OWNED) || !el.closest(SWARM_BOARD_SEL)) continue;
+        toolbarClipTargets.push(el);
+      }
+      const anchor = headerClipTargets[0] ?? toolbarClipTargets[0] ?? null;
+      const main = anchor?.closest<HTMLElement>(SWARM_MAIN_SEL) ?? null;
+      if (main) {
+        const pad = Number.parseFloat(this.safeComputedStyle(main)?.paddingTop ?? '');
+        if (Number.isFinite(pad) && pad >= 0) {
+          headerGapPx = pad;
+        }
+      }
+    } catch {
+      // Ignore query failures.
+    }
+    return { headerClipTargets, toolbarClipTargets, headerGapPx };
   }
 
   /**

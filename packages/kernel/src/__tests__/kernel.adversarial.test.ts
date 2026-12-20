@@ -2970,6 +2970,13 @@ describe('Schema v4: PluginRegistry & bootApogee wallpaper source.kind gating + 
           clickRipple: true,
           interactiveHover: true,
         },
+        rememberedSources: {
+          staticImagePath: '',
+          videoLoopPath: '',
+          weWorkshopId: '',
+          weBakedVideoPath: '',
+          weSceneTitle: '',
+        },
       },
       mascot: { enabled: false, variant: 'deepy', stackable: true, pauseOnStreaming: true },
       i18n: { enabled: false, locale: 'auto', localizeSwarm: true },
@@ -3288,5 +3295,510 @@ describe('Schema v4: PluginRegistry & bootApogee wallpaper source.kind gating + 
       ws.emitMessage({ type: 'shutdown', reason: 'test-cleanup' });
       await flushMicrotasks(6);
     }
+  });
+});
+
+describe('HostAdapter Issues #2, #3, #4, #5 (adversarial)', () => {
+  function mockDomRect(
+    node: Element,
+    rect: { top: number; left: number; width: number; height: number }
+  ): void {
+    Object.defineProperty(node, 'getBoundingClientRect', {
+      configurable: true,
+      value: () =>
+        ({
+          top: rect.top,
+          left: rect.left,
+          width: rect.width,
+          height: rect.height,
+          right: rect.left + rect.width,
+          bottom: rect.top + rect.height,
+          x: rect.left,
+          y: rect.top,
+          toJSON: () => rect,
+        }) as DOMRect,
+    });
+  }
+
+  function setViewport(width: number, height: number, dpr = 1): void {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width });
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: height });
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: dpr });
+  }
+
+  beforeEach(() => {
+    document.body.replaceChildren();
+    document.documentElement.className = '';
+    delete document.documentElement.dataset.theme;
+    setViewport(1911, 1002, 1);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    setViewport(1911, 1002, 1);
+  });
+
+  it('Issue #2: collectSwarmStickyClipTargets() returns exact header/toolbar targets, measures main paddingTop (or default 12), and excludes #tab-feed, main, #jump-latest, orphans, and owned nodes', () => {
+    const adapter = new HostAdapter(document);
+
+    // Empty DOM fallback
+    expect(adapter.collectSwarmStickyClipTargets()).toEqual({
+      headerClipTargets: [],
+      toolbarClipTargets: [],
+      headerGapPx: 12,
+    });
+
+    const board = el('div', { id: 'board' });
+    const main = el('main', { class: 'main' });
+    main.style.paddingTop = '18px';
+
+    const tabOverview = el('section', { id: 'tab-overview' });
+    const tabMembers = el('section', { id: 'tab-members' });
+    const tabGraph = el('section', { id: 'tab-graph' });
+    const tabRaw = el('section', { id: 'tab-raw' });
+    const tabFeed = el('section', { id: 'tab-feed' });
+    const feed = el('div', { id: 'feed' });
+    const jumpLatest = el('button', { id: 'jump-latest' }, 'Jump to latest');
+    tabFeed.append(feed, jumpLatest);
+
+    // Apogee-owned decoy inside #board MUST be excluded
+    const ownedDecoy = el('div', { 'data-apogee-owned': '1' });
+    const ownedOverview = el('section', { id: 'tab-overview' });
+    const ownedFeed = el('div', { id: 'feed' });
+    ownedDecoy.append(ownedOverview, ownedFeed);
+
+    main.append(tabOverview, tabMembers, tabGraph, tabRaw, tabFeed, ownedDecoy);
+    board.appendChild(main);
+
+    // Orphan nodes outside #board MUST be excluded
+    const orphanOverview = el('section', { id: 'tab-overview' });
+    const orphanFeed = el('div', { id: 'feed' });
+    document.body.append(board, orphanOverview, orphanFeed);
+
+    const targets = adapter.collectSwarmStickyClipTargets();
+    expect(targets.headerClipTargets).toEqual([tabOverview, tabMembers, tabGraph, tabRaw]);
+    expect(targets.toolbarClipTargets).toEqual([feed]);
+    expect(targets.headerGapPx).toBe(18);
+
+    // Explicitly verify forbidden nodes are NEVER present
+    const allTargets = [...targets.headerClipTargets, ...targets.toolbarClipTargets];
+    expect(allTargets).not.toContain(tabFeed);
+    expect(allTargets).not.toContain(main);
+    expect(allTargets).not.toContain(jumpLatest);
+    expect(allTargets).not.toContain(ownedOverview);
+    expect(allTargets).not.toContain(ownedFeed);
+    expect(allTargets).not.toContain(orphanOverview);
+    expect(allTargets).not.toContain(orphanFeed);
+
+    // Explicit 0px paddingTop on main is honored (not overridden to 12)
+    main.style.paddingTop = '0px';
+    expect(adapter.collectSwarmStickyClipTargets().headerGapPx).toBe(0);
+
+    // Missing main ancestor falls back to default 12px gap
+    board.replaceChildren(tabOverview, feed);
+    const noMainTargets = adapter.collectSwarmStickyClipTargets();
+    expect(noMainTargets.headerClipTargets).toEqual([tabOverview]);
+    expect(noMainTargets.toolbarClipTargets).toEqual([feed]);
+    expect(noMainTargets.headerGapPx).toBe(12);
+  });
+
+  it('Issue #2: collectSidebarStickyHeaders() identifies sticky .bg-sidebar headers, excludes accents/owned/outside-sidebar, and avoids oscillation once stamped static', () => {
+    const adapter = new HostAdapter(document);
+
+    const sidebarSplit = el('div', { 'data-testid': 'sidebar-split' });
+    const leftPane = el('div');
+    const scroller = el('div');
+
+    const stickyHeader = el('div', { class: 'bg-sidebar' }, 'Projects');
+    stickyHeader.style.position = 'sticky';
+
+    const staticStrip = el('div', { class: 'bg-sidebar' }, 'Non-sticky');
+    staticStrip.style.position = 'static';
+
+    const relStrip = el('div', { class: 'bg-sidebar' }, 'Relative');
+    relStrip.style.position = 'relative';
+
+    const ownedSticky = el('div', { 'data-apogee-owned': '1', class: 'bg-sidebar' }, 'Owned');
+    ownedSticky.style.position = 'sticky';
+
+    // Sidebar accents resting inside Region A must never be collected as sticky headers
+    const newConvSticky = el('a', {
+      'data-testid': 'new-conversation-button',
+      class: 'bg-sidebar',
+    });
+    newConvSticky.style.position = 'sticky';
+
+    const activeRow = el('div', {
+      'data-testid': 'conversation-row-sidebar',
+      'data-selected': 'true',
+      class: 'bg-sidebar',
+    });
+    activeRow.style.position = 'sticky';
+
+    scroller.append(stickyHeader, staticStrip, relStrip, ownedSticky, newConvSticky, activeRow);
+    leftPane.appendChild(scroller);
+
+    const rightPane = el('div', { class: 'agy-sheet' });
+    const outsideSticky = el('div', { class: 'bg-sidebar' }, 'Outside sidebar');
+    outsideSticky.style.position = 'sticky';
+    rightPane.appendChild(outsideSticky);
+
+    sidebarSplit.append(leftPane, rightPane);
+    document.body.appendChild(sidebarSplit);
+
+    expect(adapter.collectSidebarStickyHeaders()).toEqual([stickyHeader]);
+
+    // Simulate theme-optics stamping data-apogee-sidebar-sticky-clear="1" -> CSS sets position: static!
+    stickyHeader.setAttribute('data-apogee-sidebar-sticky-clear', '1');
+    stickyHeader.style.position = 'static';
+
+    // Repeated scans MUST keep returning stickyHeader (zero flip-flop / oscillation!)
+    for (let i = 0; i < 5; i += 1) {
+      expect(adapter.collectSidebarStickyHeaders()).toEqual([stickyHeader]);
+    }
+
+    // Removing the stamp while still static drops it cleanly
+    stickyHeader.removeAttribute('data-apogee-sidebar-sticky-clear');
+    expect(adapter.collectSidebarStickyHeaders()).toEqual([]);
+
+    // Fallback to sidebar slot when sidebar-split is absent
+    document.body.replaceChildren();
+    const fallbackSidebar = el('aside', { 'data-testid': 'sidebar-panel' });
+    const fallbackSticky = el('div', { class: 'bg-sidebar' }, 'Fallback Sticky');
+    fallbackSticky.style.position = 'sticky';
+    fallbackSidebar.appendChild(fallbackSticky);
+    document.body.appendChild(fallbackSidebar);
+    adapter.invalidateCache();
+    expect(adapter.collectSidebarStickyHeaders()).toEqual([fallbackSticky]);
+  });
+
+  it('Issue #3: collectSidebarRowFades() handles sidebar + history rows, exact overlap math, zero-overlap, flow-actions exclusion, layoutless fallbacks, and modifier-held helpers', () => {
+    const adapter = new HostAdapter(document);
+
+    const sidebarScope = el('div', { 'data-sidebar-modifier-held': 'false' });
+
+    // 1. Sidebar row with both non-flow actions AND shortcut badge (fractional rects -> exact ceil + 2)
+    const sidebarRow = el('div', { 'data-testid': 'conversation-row-sidebar' });
+    const sidebarTitle = el('div', { class: 'grow min-w-0' });
+    sidebarTitle.appendChild(el('span', { class: 'truncate' }, 'Long conversation title'));
+    const sidebarActions = el('div', { class: 'agy-row-actions' });
+    const archiveBtn = el('button', {}, 'Archive');
+    sidebarActions.appendChild(archiveBtn);
+    const shortcutBadge = el('div', { class: 'agy-row-shortcut-badge' });
+    const kbd = el('kbd', { class: 'font-sans' }, 'Ctrl+1');
+    shortcutBadge.appendChild(kbd);
+    sidebarRow.append(sidebarTitle, sidebarActions, shortcutBadge);
+
+    mockDomRect(sidebarTitle, { top: 10, left: 20, width: 180.2, height: 24 }); // right = 200.2
+    mockDomRect(archiveBtn, { top: 12, left: 174.6, width: 22, height: 20 }); // diff = 25.6 -> ceil 26 + 2 = 28
+    mockDomRect(kbd, { top: 12, left: 189.7, width: 18, height: 18 }); // diff = 10.5 -> ceil 11 + 2 = 13
+
+    // 2. History row with non-flow actions (no shortcut badge) using .truncate title fallback
+    const historyRow = el('div', { 'data-testid': 'conversation-row-history' });
+    const historyTitle = el('div', { class: 'truncate' }, 'Historical chat');
+    const historyActions = el('div', { class: 'agy-row-actions' });
+    const historyBtn = el('button', {}, 'Delete');
+    historyActions.appendChild(historyBtn);
+    historyRow.append(historyTitle, historyActions);
+
+    mockDomRect(historyTitle, { top: 40, left: 20, width: 200, height: 24 }); // right = 220
+    mockDomRect(historyBtn, { top: 42, left: 196, width: 20, height: 20 }); // diff = 24 -> 24 + 2 = 26
+
+    // 3. Row with ONLY flow actions (data-flow-actions="true") MUST be skipped
+    const flowOnlyRow = el('div', { 'data-testid': 'conversation-row-sidebar' });
+    const flowTitle = el('div', { class: 'grow min-w-0' }, 'Flow row');
+    const flowActions = el('div', {
+      class: 'agy-row-actions',
+      'data-flow-actions': 'true',
+    });
+    flowActions.appendChild(el('button', {}, 'FlowBtn'));
+    flowOnlyRow.append(flowTitle, flowActions);
+    mockDomRect(flowTitle, { top: 70, left: 20, width: 120, height: 24 });
+
+    // 4. Row with wide status / compact macOS badge -> zero overlap (clamped to 0)
+    const noOverlapRow = el('div', { 'data-testid': 'conversation-row-sidebar' });
+    const shortTitle = el('div', { class: 'grow min-w-0' }, 'Short');
+    const farActions = el('div', { class: 'agy-row-actions' });
+    const farBtn = el('button', {}, 'Archive');
+    farActions.appendChild(farBtn);
+    const macBadge = el('div', { 'data-testid': 'sidebar-row-shortcut-badge' });
+    const macKbd = el('kbd', { class: 'font-sans' }, '⌘2');
+    macBadge.appendChild(macKbd);
+    noOverlapRow.append(shortTitle, farActions, macBadge);
+
+    mockDomRect(shortTitle, { top: 100, left: 20, width: 130, height: 24 }); // right = 150
+    mockDomRect(farBtn, { top: 102, left: 165, width: 20, height: 20 }); // diff = -15 -> 0
+    mockDomRect(macKbd, { top: 102, left: 152.5, width: 14, height: 18 }); // diff = -2.5 -> ceil -2 + 2 = 0
+
+    // 5. Layoutless row (no mocked rects / 0x0) -> safe fallbacks (24 / 12)
+    const layoutlessRow = el('div', { 'data-testid': 'conversation-row-sidebar' });
+    const layoutlessTitle = el('div', { class: 'grow min-w-0' }, 'Layoutless');
+    const layoutlessActions = el('div', { class: 'agy-row-actions' });
+    layoutlessActions.appendChild(el('button', {}, 'Act'));
+    const layoutlessBadge = el('div', { class: 'agy-row-shortcut-badge' });
+    layoutlessBadge.appendChild(el('kbd', {}, 'Ctrl+3'));
+    layoutlessRow.append(layoutlessTitle, layoutlessActions, layoutlessBadge);
+
+    // 6. Apogee-owned decoy row MUST be excluded
+    const ownedRow = el('div', {
+      'data-apogee-owned': '1',
+      'data-testid': 'conversation-row-sidebar',
+    });
+    ownedRow.append(
+      el('div', { class: 'grow min-w-0' }, 'Owned'),
+      el('div', { class: 'agy-row-actions' })
+    );
+
+    // 7. Row with flow actions + real shortcut badge -> hoverFadeEndPx === 0, shortcut measured
+    const flowPlusBadgeRow = el('div', { 'data-testid': 'conversation-row-sidebar' });
+    const fpbTitle = el('div', { class: 'grow min-w-0' }, 'Flow+Shortcut');
+    const fpbFlowActions = el('div', {
+      class: 'agy-row-actions',
+      'data-flow-actions': 'true',
+    });
+    const fpbBadge = el('div', { class: 'agy-row-shortcut-badge' });
+    const fpbKbd = el('kbd', {}, 'Ctrl+4');
+    fpbBadge.appendChild(fpbKbd);
+    flowPlusBadgeRow.append(fpbTitle, fpbFlowActions, fpbBadge);
+    mockDomRect(fpbTitle, { top: 130, left: 20, width: 180, height: 24 }); // right = 200
+    mockDomRect(fpbKbd, { top: 132, left: 185, width: 20, height: 18 }); // diff = 15 -> 17
+
+    sidebarScope.append(
+      sidebarRow,
+      historyRow,
+      flowOnlyRow,
+      noOverlapRow,
+      layoutlessRow,
+      ownedRow,
+      flowPlusBadgeRow
+    );
+    document.body.appendChild(sidebarScope);
+
+    const fades = adapter.collectSidebarRowFades();
+    const byRow = new Map(fades.map((d) => [d.row, d]));
+
+    expect(byRow.has(flowOnlyRow)).toBe(false);
+    expect(byRow.has(ownedRow)).toBe(false);
+    expect(fades).toHaveLength(5);
+
+    expect(byRow.get(sidebarRow)).toEqual({
+      row: sidebarRow,
+      titleEl: sidebarTitle,
+      hoverFadeEndPx: 28,
+      hasShortcut: true,
+      shortcutFadeEndPx: 13,
+    });
+    expect(byRow.get(historyRow)).toEqual({
+      row: historyRow,
+      titleEl: historyTitle,
+      hoverFadeEndPx: 26,
+      hasShortcut: false,
+      shortcutFadeEndPx: 0,
+    });
+    expect(byRow.get(noOverlapRow)).toEqual({
+      row: noOverlapRow,
+      titleEl: shortTitle,
+      hoverFadeEndPx: 0,
+      hasShortcut: true,
+      shortcutFadeEndPx: 0,
+    });
+    expect(byRow.get(layoutlessRow)).toEqual({
+      row: layoutlessRow,
+      titleEl: layoutlessTitle,
+      hoverFadeEndPx: 24,
+      hasShortcut: true,
+      shortcutFadeEndPx: 12,
+    });
+    expect(byRow.get(flowPlusBadgeRow)).toEqual({
+      row: flowPlusBadgeRow,
+      titleEl: fpbTitle,
+      hoverFadeEndPx: 0,
+      hasShortcut: true,
+      shortcutFadeEndPx: 17,
+    });
+
+    // Modifier-held helpers
+    expect(adapter.getSidebarModifierHeldAttribute()).toBe('data-sidebar-modifier-held');
+    expect(adapter.isSidebarModifierHeld(sidebarScope)).toBe(false);
+    expect(adapter.isSidebarModifierHeld(null)).toBe(false);
+    expect(adapter.isSidebarModifierHeld(undefined)).toBe(false);
+
+    const ownedScope = el('div', {
+      'data-apogee-owned': '1',
+      'data-sidebar-modifier-held': 'true',
+    });
+    document.body.appendChild(ownedScope);
+
+    expect(adapter.collectSidebarModifierScopes()).toEqual([
+      { element: sidebarScope, held: false },
+    ]);
+
+    sidebarScope.setAttribute('data-sidebar-modifier-held', 'true');
+    expect(adapter.isSidebarModifierHeld(sidebarScope)).toBe(true);
+    expect(adapter.collectSidebarModifierScopes()).toEqual([
+      { element: sidebarScope, held: true },
+    ]);
+
+    // Non-'true' truthy-looking strings must return false
+    sidebarScope.setAttribute('data-sidebar-modifier-held', '1');
+    expect(adapter.isSidebarModifierHeld(sidebarScope)).toBe(false);
+    sidebarScope.setAttribute('data-sidebar-modifier-held', '');
+    expect(adapter.isSidebarModifierHeld(sidebarScope)).toBe(false);
+  });
+
+  it('Issue #4: collectRegionBBorderTargets() includes bottom-terminal-panel in bodies and reports it in terminalTopDividers strictly in split-panes inset mode', () => {
+    const adapter = new HostAdapter(document);
+
+    const splitPanes = el('div', { 'data-split-panes': '' });
+    const insetSheet = el('div', { class: 'agy-sheet', 'data-sheet-inset': '' });
+    const mainBody = el('div', { 'data-main-content-body': 'true' });
+    const terminalSplit = el('div', { 'data-testid': 'bottom-terminal-panel' });
+    mainBody.appendChild(terminalSplit);
+    insetSheet.appendChild(mainBody);
+    splitPanes.appendChild(insetSheet);
+
+    // Non-split-panes terminal panel: still a Region B body, NOT a split-panes terminalTopDivider
+    const nonSplitSheet = el('div', { class: 'agy-sheet', 'data-sheet-inset': '' });
+    const nonSplitBody = el('div', { 'data-main-content-body': 'true' });
+    const terminalPlain = el('div', { 'data-testid': 'bottom-terminal-panel' });
+    nonSplitBody.appendChild(terminalPlain);
+    nonSplitSheet.appendChild(nonSplitBody);
+
+    // Owned and browser-hole decoys MUST be excluded from both bodies and terminalTopDividers
+    const ownedWrap = el('div', { 'data-apogee-owned': '1', 'data-split-panes': '' });
+    const ownedSheet = el('div', { class: 'agy-sheet', 'data-sheet-inset': '' });
+    const ownedBody = el('div', { 'data-main-content-body': 'true' });
+    const ownedTerminal = el('div', { 'data-testid': 'bottom-terminal-panel' });
+    ownedBody.appendChild(ownedTerminal);
+    ownedSheet.appendChild(ownedBody);
+    ownedWrap.appendChild(ownedSheet);
+
+    document.body.append(splitPanes, nonSplitSheet, ownedWrap);
+
+    const res = adapter.collectRegionBBorderTargets();
+    expect(res.bodies).toContain(terminalSplit);
+    expect(res.bodies).toContain(terminalPlain);
+    expect(res.bodies).not.toContain(ownedTerminal);
+    expect(res.terminalTopDividers).toEqual([terminalSplit]);
+
+    // Leaving split-panes mode drops terminalSplit from terminalTopDividers while keeping it in bodies
+    splitPanes.removeAttribute('data-split-panes');
+    const afterLeave = adapter.collectRegionBBorderTargets();
+    expect(afterLeave.bodies).toContain(terminalSplit);
+    expect(afterLeave.terminalTopDividers).toEqual([]);
+  });
+
+  it('Issue #5: measureRegionAFrame() preserves sub-2px device-pixel-rounded sidebarEdge during collapse and gates sidebarSettledClosed strictly on explicit close + zero edge + no running animations', () => {
+    setViewport(1911, 1002, 2);
+    const adapter = new HostAdapter(document);
+
+    const insetShell = el('div', { class: 'agy-inset-shell' });
+    insetShell.style.setProperty('--card-radius', '12px');
+
+    const sidebarSplit = el('div', { 'data-testid': 'sidebar-split' });
+    const leftPane = el('div');
+    leftPane.style.transitionProperty = 'width';
+    leftPane.style.transitionDuration = '500ms';
+
+    let animations: Array<{ playState: AnimationPlayState }> = [];
+    Object.defineProperty(leftPane, 'getAnimations', {
+      configurable: true,
+      value: () => animations as unknown as Animation[],
+    });
+
+    const sidebarNav = el('div', { role: 'navigation', class: 'bg-sidebar' });
+    leftPane.appendChild(sidebarNav);
+
+    const sheet = el('div', { class: 'agy-sheet' });
+    const header = el('div', { 'data-main-content-header': 'true' });
+    sheet.appendChild(header);
+
+    sidebarSplit.append(leftPane, sheet);
+    insetShell.appendChild(sidebarSplit);
+    document.body.appendChild(insetShell);
+
+    const setLeftWidth = (w: number) => {
+      mockDomRect(leftPane, { top: 0, left: 0, width: w, height: 1002 });
+      mockDomRect(sidebarNav, { top: 0, left: 0, width: w, height: 1002 });
+      mockDomRect(sheet, { top: 0, left: w, width: 1911 - w, height: 1002 });
+      mockDomRect(header, { top: 0, left: w, width: 1911 - w, height: 46 });
+    };
+
+    // 1. Open sidebar (257px)
+    setLeftWidth(257);
+    const openFrame = adapter.measureRegionAFrame()!;
+    expect(openFrame.sidebarEdge).toBe(257);
+    expect(openFrame.sidebarWidth).toBe(257);
+    expect(openFrame.sidebarSettledClosed).toBe(false);
+    expect(openFrame.titlebarHeight).toBe(46);
+    expect(openFrame.innerCornerRadius).toBe(12);
+
+    // 2. Collapse in flight: data-sidebar-closed="true" + running animation preserves sub-2px float edges!
+    sheet.setAttribute('data-sidebar-closed', 'true');
+    animations = [{ playState: 'running' }];
+
+    // Test exact device-pixel rounding on sub-2px values at dpr=2 (0.5px grid) and dpr=1.25 (0.8px grid)
+    setViewport(1911, 1002, 1.25);
+    setLeftWidth(1.78); // Math.round(1.78 * 1.25) / 1.25 = Math.round(2.225) / 1.25 = 2 / 1.25 = 1.6
+    const f178 = adapter.measureRegionAFrame()!;
+    expect(f178.sidebarEdge).toBeCloseTo(1.6, 5);
+    expect(f178.sidebarWidth).toBe(0); // Legacy integer compatibility (< 2px -> 0)
+    expect(f178.sidebarSettledClosed).toBe(false);
+
+    setViewport(1911, 1002, 2);
+    for (const edge of [1.5, 1.0, 0.5]) {
+      setLeftWidth(edge);
+      const frame = adapter.measureRegionAFrame()!;
+      expect(frame.sidebarEdge, `edge=${edge}`).toBe(edge);
+      expect(frame.sidebarWidth, `legacy sidebarWidth for edge=${edge}`).toBe(0);
+      expect(frame.sidebarSettledClosed, `settledClosed for edge=${edge}`).toBe(false);
+    }
+
+    // 3. Edge reaches 0 while leftPane STILL has a running animation -> sidebarSettledClosed MUST stay false!
+    setLeftWidth(0);
+    const fZeroRunning = adapter.measureRegionAFrame()!;
+    expect(fZeroRunning.sidebarEdge).toBe(0);
+    expect(fZeroRunning.sidebarWidth).toBe(0);
+    expect(fZeroRunning.sidebarSettledClosed).toBe(false);
+
+    // 4. Animation finishes while still closed & edge === 0 -> sidebarSettledClosed flips true!
+    animations = [{ playState: 'finished' }];
+    const fSettled = adapter.measureRegionAFrame()!;
+    expect(fSettled.sidebarEdge).toBe(0);
+    expect(fSettled.sidebarSettledClosed).toBe(true);
+
+    // 5. Sub-2px sash residue when closed with NO running animation drops cleanly to 0 & settledClosed === true;
+    //    wider edge (12px) stays un-settled even with empty getAnimations()
+    animations = [];
+    setLeftWidth(12);
+    const fClosedWide = adapter.measureRegionAFrame()!;
+    expect(fClosedWide.sidebarEdge).toBe(12);
+    expect(fClosedWide.sidebarSettledClosed).toBe(false);
+
+    setLeftWidth(1.0);
+    const fSettledResidue = adapter.measureRegionAFrame()!;
+    expect(fSettledResidue.sidebarEdge).toBe(0);
+    expect(fSettledResidue.sidebarSettledClosed).toBe(true);
+
+    // 5b. data-sidebar-closed="false" is NOT closed -> sidebarSettledClosed MUST stay false even at edge=0
+    sheet.setAttribute('data-sidebar-closed', 'false');
+    setLeftWidth(0);
+    expect(adapter.measureRegionAFrame()!.sidebarSettledClosed).toBe(false);
+
+    // 6. Removing data-sidebar-closed (expand start) IMMEDIATELY yields sidebarSettledClosed === false even at 0 or 1px!
+    sheet.removeAttribute('data-sidebar-closed');
+    setLeftWidth(0);
+    const fExpandZero = adapter.measureRegionAFrame()!;
+    expect(fExpandZero.sidebarEdge).toBe(0);
+    expect(fExpandZero.sidebarSettledClosed).toBe(false);
+
+    setLeftWidth(1.0);
+    const fExpandOne = adapter.measureRegionAFrame()!;
+    expect(fExpandOne.sidebarEdge).toBe(1);
+    expect(fExpandOne.sidebarWidth).toBe(0);
+    expect(fExpandOne.sidebarSettledClosed).toBe(false);
   });
 });

@@ -6,6 +6,8 @@ import type {
   PluginContext,
   PopupFadeHostDescriptor,
   RegionAFrame,
+  SidebarModifierScope,
+  SidebarRowFadeDescriptor,
   SoftGlassTargetDescriptor,
   SoftGlassTargetRole,
 } from '@apogee/kernel';
@@ -212,16 +214,71 @@ function sameElementList(a: readonly HTMLElement[], b: readonly HTMLElement[]): 
   return true;
 }
 
+function currentDevicePixelRatio(): number {
+  const raw = typeof window !== 'undefined' ? Number(window.devicePixelRatio) : 1;
+  return Number.isFinite(raw) && raw > 0 ? raw : 1;
+}
+
+/** Live native sidebar edge (float CSS px), tolerating legacy frames without `sidebarEdge`. */
+function resolveRegionASidebarEdge(frame: RegionAFrame): number {
+  const raw = (frame as Partial<RegionAFrame>).sidebarEdge;
+  const edge = typeof raw === 'number' && Number.isFinite(raw) ? raw : frame.sidebarWidth;
+  return typeof edge === 'number' && Number.isFinite(edge) && edge > 0 ? edge : 0;
+}
+
+/** Settled-closed flag, tolerating legacy frames without `sidebarSettledClosed`. */
+function resolveRegionASettledClosed(frame: RegionAFrame): boolean {
+  const raw = (frame as Partial<RegionAFrame>).sidebarSettledClosed;
+  return typeof raw === 'boolean' ? raw : resolveRegionASidebarEdge(frame) <= 0.01;
+}
+
 function sameRegionAFrame(a: RegionAFrame | null, b: RegionAFrame | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
   return (
     a.viewportWidth === b.viewportWidth &&
     a.viewportHeight === b.viewportHeight &&
-    a.sidebarWidth === b.sidebarWidth &&
+    Math.abs(resolveRegionASidebarEdge(a) - resolveRegionASidebarEdge(b)) <=
+      0.5 / currentDevicePixelRatio() &&
+    resolveRegionASettledClosed(a) === resolveRegionASettledClosed(b) &&
     a.titlebarHeight === b.titlebarHeight &&
     a.innerCornerRadius === b.innerCornerRadius
   );
+}
+
+/**
+ * C1-continuous knee remap of the live native sidebar edge `W` onto the Region A L-panel arm x
+ * (`K = 2r`): identity for `W >= K`, and `W - r * (1 - W / K)^2` below, so the inner corner fillet
+ * slides out continuously with the native deceleration, reaching exactly `-r` (fully off-screen)
+ * at `W = 0`. Strictly monotone (slope 2 at `W = 0`, slope 1 at `W = K`).
+ */
+export function computeRegionASidebarArmX(sidebarEdge: number, innerRadius: number): number {
+  const w = Number.isFinite(sidebarEdge) ? Math.max(0, sidebarEdge) : 0;
+  const r = Number.isFinite(innerRadius) ? Math.max(0, innerRadius) : 0;
+  if (r <= 0) return w;
+  const k = 2 * r;
+  if (w >= k) return w;
+  const t = 1 - w / k;
+  return w - r * t * t;
+}
+
+type ScrollTimelineCtor = new (options: {
+  source: Element;
+  axis?: 'block' | 'inline' | 'x' | 'y';
+}) => AnimationTimeline;
+
+type SwarmClipKind = 'header' | 'toolbar';
+
+interface ManagedSwarmClip {
+  readonly el: HTMLElement;
+  readonly kind: SwarmClipKind;
+  animation: Animation | null;
+  key: string;
+}
+
+function buildSwarmClipInset(topPx: number): string {
+  const top = Number.isFinite(topPx) ? Number(topPx.toFixed(2)) : 0;
+  return `inset(${top === 0 ? 0 : top}px -100vw 0px -100vw)`;
 }
 
 /**
@@ -442,7 +499,25 @@ const themeOpticsPlugin: ApogeePlugin = {
     const stampedBackdropUnlock = new Set<HTMLElement>();
     const stampedSidebarAccents = new Set<HTMLElement>();
     const stampedRowMaskClear = new Set<HTMLElement>();
+    const stampedTerminalTopDividers = new Set<HTMLElement>();
+    const stampedSidebarStickyClear = new Set<HTMLElement>();
+    const stampedRowFadeRows = new Set<HTMLElement>();
+    const stampedRowFadeTitles = new Set<HTMLElement>();
+    const stampedModifierMirrors = new Set<HTMLElement>();
     const mirroredDocs = new Set<Document>();
+    const sidebarModifierAttr = ctx.host.getSidebarModifierHeldAttribute();
+
+    const managedSwarmClips = new Map<HTMLElement, ManagedSwarmClip>();
+    let swarmTimeline: AnimationTimeline | null = null;
+    let swarmTimelineSource: Element | null = null;
+    let swarmScrollAc: AbortController | null = null;
+    let swarmResizeAc: AbortController | null = null;
+    let observedSwarmResizeEls: HTMLElement[] = [];
+    let swarmHeaderGapPx = 12;
+
+    let observedModifierTargets: HTMLElement[] = [];
+    let observedModifierRoot: HTMLElement | null = null;
+    let modifierObserverAc: AbortController | null = null;
 
     const managedPlane2 = new Map<HTMLElement, ManagedPlane2Surface>();
     const managedPopupFadeHosts = new Map<HTMLElement, ManagedPopupFadeHost>();
@@ -461,6 +536,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     let regionAEl: HTMLDivElement | null = null;
     let regionAHandle: SurfaceHandle | null = null;
     let lastRegionAFrame: RegionAFrame | null = null;
+    let lastRegionAShapeKind: 'l-panel' | 'rect' | null = null;
 
     const stampedComposerOuters = new Set<HTMLElement>();
     const stampedComposerFrosts = new Set<HTMLElement>();
@@ -584,6 +660,377 @@ const themeOpticsPlugin: ApogeePlugin = {
       composerResizeAc?.abort();
       composerResizeAc = null;
       observedComposerResizeEls = [];
+    };
+
+    // ---- Sidebar / History row title alpha fades (hover actions & Ctrl/Cmd shortcut badges) ----
+    const clearRowFadeRow = (row: HTMLElement) => {
+      row.removeAttribute('data-apogee-row-mask-host');
+      row.removeAttribute('data-apogee-row-has-hover-fade');
+      row.removeAttribute('data-apogee-row-has-shortcut');
+    };
+
+    const clearRowFadeTitle = (titleEl: HTMLElement) => {
+      titleEl.removeAttribute('data-apogee-row-title');
+      titleEl.style.removeProperty('--apogee-row-hover-fade-end');
+      titleEl.style.removeProperty('--apogee-row-shortcut-fade-end');
+    };
+
+    const clearAllRowFades = () => {
+      for (const row of stampedRowFadeRows) clearRowFadeRow(row);
+      stampedRowFadeRows.clear();
+      for (const titleEl of stampedRowFadeTitles) clearRowFadeTitle(titleEl);
+      stampedRowFadeTitles.clear();
+    };
+
+    const toggleAttr = (el: HTMLElement, attr: string, on: boolean) => {
+      if (on) {
+        if (el.getAttribute(attr) !== '1') el.setAttribute(attr, '1');
+      } else if (el.hasAttribute(attr)) {
+        el.removeAttribute(attr);
+      }
+    };
+
+    const setStylePropIfChanged = (el: HTMLElement, prop: string, value: string) => {
+      if (el.style.getPropertyValue(prop) !== value) {
+        el.style.setProperty(prop, value);
+      }
+    };
+
+    const applySidebarRowFades = (descriptors: readonly SidebarRowFadeDescriptor[]) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) {
+        clearAllRowFades();
+        return;
+      }
+      const live = descriptors.filter((d) => d.row.isConnected && d.titleEl.isConnected);
+      const nextRows = new Set(live.map((d) => d.row));
+      const nextTitles = new Set(live.map((d) => d.titleEl));
+      for (const prev of Array.from(stampedRowFadeRows)) {
+        if (!nextRows.has(prev)) {
+          clearRowFadeRow(prev);
+          stampedRowFadeRows.delete(prev);
+        }
+      }
+      for (const prev of Array.from(stampedRowFadeTitles)) {
+        if (!nextTitles.has(prev)) {
+          clearRowFadeTitle(prev);
+          stampedRowFadeTitles.delete(prev);
+        }
+      }
+      for (const desc of live) {
+        const hoverPx = Number.isFinite(desc.hoverFadeEndPx) ? Math.max(0, desc.hoverFadeEndPx) : 0;
+        const shortcutPx = Number.isFinite(desc.shortcutFadeEndPx)
+          ? Math.max(0, desc.shortcutFadeEndPx)
+          : 0;
+        toggleAttr(desc.row, 'data-apogee-row-mask-host', true);
+        toggleAttr(desc.row, 'data-apogee-row-has-hover-fade', hoverPx > 0);
+        toggleAttr(desc.row, 'data-apogee-row-has-shortcut', desc.hasShortcut && shortcutPx > 0);
+        stampedRowFadeRows.add(desc.row);
+        toggleAttr(desc.titleEl, 'data-apogee-row-title', true);
+        setStylePropIfChanged(desc.titleEl, '--apogee-row-hover-fade-end', `${hoverPx}px`);
+        setStylePropIfChanged(desc.titleEl, '--apogee-row-shortcut-fade-end', `${shortcutPx}px`);
+        stampedRowFadeTitles.add(desc.titleEl);
+      }
+    };
+
+    // ---- Sidebar Ctrl/Cmd modifier-held mirror (keeps theme.css free of raw host attributes) ----
+    const mirrorSidebarModifierHeld = (el: HTMLElement) => {
+      const held =
+        !signal.aborted &&
+        ctx.surfaceRole === 'primary' &&
+        stageEnabled() &&
+        el.isConnected &&
+        ctx.host.isSidebarModifierHeld(el);
+      if (held) {
+        if (el.getAttribute('data-apogee-sidebar-modifier-held') !== '1') {
+          el.setAttribute('data-apogee-sidebar-modifier-held', '1');
+        }
+        stampedModifierMirrors.add(el);
+      } else {
+        if (el.hasAttribute('data-apogee-sidebar-modifier-held')) {
+          el.removeAttribute('data-apogee-sidebar-modifier-held');
+        }
+        stampedModifierMirrors.delete(el);
+      }
+    };
+
+    const clearSidebarModifierMirrors = () => {
+      for (const el of stampedModifierMirrors) {
+        el.removeAttribute('data-apogee-sidebar-modifier-held');
+      }
+      stampedModifierMirrors.clear();
+    };
+
+    const syncSidebarModifierMirrors = (scopes: readonly SidebarModifierScope[]) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) {
+        clearSidebarModifierMirrors();
+        return;
+      }
+      const next = new Set(scopes.map((s) => s.element));
+      for (const prev of Array.from(stampedModifierMirrors)) {
+        if (!next.has(prev)) {
+          prev.removeAttribute('data-apogee-sidebar-modifier-held');
+          stampedModifierMirrors.delete(prev);
+        }
+      }
+      // Re-read the live native attribute (never the possibly stale read-phase snapshot).
+      for (const el of next) mirrorSidebarModifierHeld(el);
+    };
+
+    const detachSidebarModifierObservers = () => {
+      modifierObserverAc?.abort();
+      modifierObserverAc = null;
+      observedModifierTargets = [];
+      observedModifierRoot = null;
+    };
+
+    const bindSidebarModifierObservers = (scopes: readonly SidebarModifierScope[]) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) {
+        detachSidebarModifierObservers();
+        return;
+      }
+      const targets = scopes.map((s) => s.element).filter((el) => el.isConnected);
+      const root = ctx.host.getSidebarModifierObservationRoot();
+      if (sameElementList(observedModifierTargets, targets) && root === observedModifierRoot) {
+        return;
+      }
+      detachSidebarModifierObservers();
+      if (targets.length === 0 && !root) return;
+      const ac = new AbortController();
+      modifierObserverAc = ac;
+      observedModifierTargets = [...targets];
+      observedModifierRoot = root;
+      const onRecords = (records: MutationRecord[]) => {
+        if (signal.aborted || !stageEnabled()) return;
+        let unknownScope = false;
+        for (const rec of records) {
+          if (rec.type !== 'attributes' || rec.attributeName !== sidebarModifierAttr) continue;
+          const target = rec.target;
+          if (!(target instanceof HTMLElement) || target.closest('[data-apogee-owned="1"]')) continue;
+          if (!observedModifierTargets.includes(target)) unknownScope = true;
+          // Synchronous microtask mirror: 0-frame latency on Ctrl/Cmd press & release.
+          mirrorSidebarModifierHeld(target);
+        }
+        if (unknownScope) schedulePrimarySync();
+      };
+      for (const el of targets) {
+        ctx.domHub.observeMutations(
+          el,
+          { attributes: true, attributeFilter: [sidebarModifierAttr] },
+          onRecords,
+          ac.signal
+        );
+      }
+      if (root) {
+        ctx.domHub.observeMutations(
+          root,
+          { attributes: true, subtree: true, attributeFilter: [sidebarModifierAttr] },
+          onRecords,
+          ac.signal
+        );
+      }
+    };
+
+    // ---- Swarm board (sub-panel) sticky header / toolbar bleed-through clipping ----
+    const detachSwarmClip = (entry: ManagedSwarmClip) => {
+      if (entry.animation) {
+        try {
+          entry.animation.cancel();
+        } catch {
+          // Ignore already-cancelled animations.
+        }
+        entry.animation = null;
+      }
+      entry.el.style.removeProperty('clip-path');
+      entry.el.removeAttribute('data-apogee-swarm-clip');
+    };
+
+    const detachSwarmResizeObservers = () => {
+      swarmResizeAc?.abort();
+      swarmResizeAc = null;
+      observedSwarmResizeEls = [];
+    };
+
+    const clearSwarmStickyClips = () => {
+      for (const entry of managedSwarmClips.values()) detachSwarmClip(entry);
+      managedSwarmClips.clear();
+      swarmScrollAc?.abort();
+      swarmScrollAc = null;
+      detachSwarmResizeObservers();
+      swarmTimeline = null;
+      swarmTimelineSource = null;
+    };
+
+    const computeSwarmFallbackClip = (kind: SwarmClipKind, scrollY: number): string => {
+      const gap = kind === 'header' ? swarmHeaderGapPx : 0;
+      if (!Number.isFinite(scrollY) || scrollY <= gap) return '';
+      return buildSwarmClipInset(Math.max(0, scrollY - gap));
+    };
+
+    const applySwarmFallbackClip = (entry: ManagedSwarmClip) => {
+      if (entry.animation) return;
+      const view = doc.defaultView ?? window;
+      const next = computeSwarmFallbackClip(entry.kind, view.scrollY || 0);
+      const cur = entry.el.style.getPropertyValue('clip-path');
+      if (next) {
+        if (cur !== next) entry.el.style.setProperty('clip-path', next);
+      } else if (cur) {
+        entry.el.style.removeProperty('clip-path');
+      }
+    };
+
+    const ensureSwarmFallbackScrollListener = () => {
+      if (swarmScrollAc) return;
+      const ac = new AbortController();
+      swarmScrollAc = ac;
+      (doc.defaultView ?? window).addEventListener(
+        'scroll',
+        () => {
+          if (signal.aborted || !stageEnabled()) return;
+          for (const entry of managedSwarmClips.values()) applySwarmFallbackClip(entry);
+        },
+        { passive: true, signal: ac.signal }
+      );
+    };
+
+    const syncSwarmStickyClips = () => {
+      if (signal.aborted || ctx.surfaceRole !== 'sub-panel' || !stageEnabled()) {
+        clearSwarmStickyClips();
+        return;
+      }
+      const { headerClipTargets, toolbarClipTargets, headerGapPx } =
+        ctx.host.collectSwarmStickyClipTargets();
+      swarmHeaderGapPx = Number.isFinite(headerGapPx) && headerGapPx >= 0 ? headerGapPx : 12;
+
+      const next = new Map<HTMLElement, SwarmClipKind>();
+      for (const el of headerClipTargets) if (el.isConnected) next.set(el, 'header');
+      for (const el of toolbarClipTargets) if (el.isConnected) next.set(el, 'toolbar');
+
+      for (const [el, entry] of Array.from(managedSwarmClips.entries())) {
+        if (next.get(el) !== entry.kind || !el.isConnected) {
+          detachSwarmClip(entry);
+          managedSwarmClips.delete(el);
+        }
+      }
+
+      if (next.size === 0) {
+        clearSwarmStickyClips();
+        return;
+      }
+
+      const view = doc.defaultView ?? window;
+      const scroller = doc.scrollingElement;
+      const TimelineCtor = (view as unknown as { ScrollTimeline?: unknown }).ScrollTimeline;
+      const canTimeline = typeof TimelineCtor === 'function' && scroller !== null;
+      const maxScroll = Math.max(
+        0,
+        (doc.documentElement?.scrollHeight ?? 0) - (view.innerHeight || 0)
+      );
+
+      if (canTimeline && (swarmTimeline === null || swarmTimelineSource !== scroller)) {
+        try {
+          swarmTimeline = new (TimelineCtor as ScrollTimelineCtor)({
+            source: scroller as Element,
+            axis: 'block',
+          });
+          swarmTimelineSource = scroller;
+        } catch {
+          swarmTimeline = null;
+          swarmTimelineSource = null;
+        }
+      }
+
+      let needsFallback = false;
+      for (const [el, kind] of next) {
+        let entry = managedSwarmClips.get(el);
+        if (!entry) {
+          entry = { el, kind, animation: null, key: '' };
+          managedSwarmClips.set(el, entry);
+        }
+        if (el.getAttribute('data-apogee-swarm-clip') !== kind) {
+          el.setAttribute('data-apogee-swarm-clip', kind);
+        }
+
+        const gap = kind === 'header' ? swarmHeaderGapPx : 0;
+        if (swarmTimeline && typeof el.animate === 'function') {
+          if (maxScroll <= 0) {
+            if (entry.animation) {
+              try {
+                entry.animation.cancel();
+              } catch {
+                // Ignore.
+              }
+              entry.animation = null;
+            }
+            el.style.removeProperty('clip-path');
+            entry.key = 'none';
+            continue;
+          }
+          const keyframes: Keyframe[] = [
+            { clipPath: buildSwarmClipInset(-gap) },
+            { clipPath: buildSwarmClipInset(maxScroll - gap) },
+          ];
+          const key = `${maxScroll}|${gap}`;
+          if (entry.animation && entry.key === key) continue;
+          // Compositor-thread scroll-linked clip: drop any fallback inline clip first.
+          el.style.removeProperty('clip-path');
+          const effect = entry.animation?.effect;
+          if (
+            entry.animation &&
+            effect &&
+            typeof (effect as KeyframeEffect).setKeyframes === 'function'
+          ) {
+            (effect as KeyframeEffect).setKeyframes(keyframes);
+          } else {
+            try {
+              entry.animation?.cancel();
+            } catch {
+              // Ignore.
+            }
+            entry.animation = el.animate(keyframes, { timeline: swarmTimeline, fill: 'both' });
+          }
+          entry.key = key;
+        } else {
+          if (entry.animation) {
+            try {
+              entry.animation.cancel();
+            } catch {
+              // Ignore.
+            }
+            entry.animation = null;
+          }
+          entry.key = 'fallback';
+          needsFallback = true;
+          applySwarmFallbackClip(entry);
+        }
+      }
+
+      if (needsFallback) {
+        ensureSwarmFallbackScrollListener();
+      } else if (swarmScrollAc) {
+        swarmScrollAc.abort();
+        swarmScrollAc = null;
+      }
+
+      // Refresh maxScroll whenever board content / tabs resize.
+      const resizeEls: HTMLElement[] = [];
+      if (doc.body) resizeEls.push(doc.body);
+      for (const el of next.keys()) resizeEls.push(el);
+      if (!sameElementList(observedSwarmResizeEls, resizeEls)) {
+        detachSwarmResizeObservers();
+        const ac = new AbortController();
+        swarmResizeAc = ac;
+        observedSwarmResizeEls = [...resizeEls];
+        for (const el of resizeEls) {
+          ctx.domHub.observeResize(
+            el,
+            () => {
+              if (signal.aborted || !stageEnabled()) return;
+              scheduleSubPanelSync();
+            },
+            ac.signal
+          );
+        }
+      }
     };
 
     const detachRegionAResizeObservers = () => {
@@ -960,11 +1407,13 @@ const themeOpticsPlugin: ApogeePlugin = {
         regionAEl = null;
       }
       lastRegionAFrame = null;
+      lastRegionAShapeKind = null;
     };
 
     const syncRegionAGlass = (frame: RegionAFrame | null) => {
       const engine = ensureSoftGlassEngine();
-      if (!engine || !frame || (frame.sidebarWidth <= 0 && frame.titlebarHeight <= 0)) {
+      const sidebarEdge = frame ? resolveRegionASidebarEdge(frame) : 0;
+      if (!engine || !frame || (sidebarEdge <= 0.01 && frame.titlebarHeight <= 0)) {
         disposeRegionAGlass();
         return;
       }
@@ -978,10 +1427,25 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
       lastRegionAFrame = frame;
 
+      const innerRadius = Number.isFinite(frame.innerCornerRadius)
+        ? Math.max(0, frame.innerCornerRadius)
+        : 0;
+      // Swap to the collapsed top-bar rect ONLY once the native slide has fully settled closed
+      // (the L-panel arm already sits at -r, i.e. invisibly off-screen, so the swap never pops).
+      const settledClosed =
+        resolveRegionASettledClosed(frame) || (sidebarEdge <= 0.01 && innerRadius <= 0);
+
       let shape: SoftGlassShape;
       let targetW: number;
       let targetH: number;
-      if (frame.sidebarWidth > 0 && frame.titlebarHeight > 0) {
+      let shapeKind: 'l-panel' | 'rect';
+      if (frame.titlebarHeight > 0 && !settledClosed) {
+        let armX = computeRegionASidebarArmX(sidebarEdge, innerRadius);
+        // Expand pre-warm: first L-panel frame after the collapsed rect starts from the canonical
+        // invisible arm (-r) so the rebuild lands on a frame with nothing visible, then updates in place.
+        if (lastRegionAShapeKind === 'rect' && regionAHandle && armX <= -innerRadius + 1.5) {
+          armX = -innerRadius;
+        }
         el.style.top = '0px';
         el.style.left = '0px';
         el.style.right = '0px';
@@ -990,16 +1454,18 @@ const themeOpticsPlugin: ApogeePlugin = {
         el.style.height = `${frame.viewportHeight}px`;
         targetW = frame.viewportWidth;
         targetH = frame.viewportHeight;
+        shapeKind = 'l-panel';
         shape = {
           kind: 'l-panel',
           orientation: 'top-left',
-          armWidth: frame.sidebarWidth,
+          armWidth: Math.max(0, armX),
+          armWidthPx: armX,
           armHeight: frame.titlebarHeight,
           innerCornerRadius: frame.innerCornerRadius,
           openEdges: { top: true, right: true, bottom: true, left: true },
         };
       } else if (frame.titlebarHeight > 0) {
-        // Sidebar closed: collapse cleanly to a top-bar rect with glass edge strictly on bottom.
+        // Sidebar settled closed: collapse cleanly to a top-bar rect with glass edge strictly on bottom.
         el.style.top = '0px';
         el.style.left = '0px';
         el.style.right = '0px';
@@ -1008,6 +1474,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         el.style.height = `${frame.titlebarHeight}px`;
         targetW = frame.viewportWidth;
         targetH = frame.titlebarHeight;
+        shapeKind = 'rect';
         shape = {
           kind: 'rect',
           openEdges: { top: true, right: true, left: true },
@@ -1018,15 +1485,17 @@ const themeOpticsPlugin: ApogeePlugin = {
         el.style.left = '0px';
         el.style.right = 'auto';
         el.style.bottom = '0px';
-        el.style.width = `${frame.sidebarWidth}px`;
+        el.style.width = `${sidebarEdge}px`;
         el.style.height = `${frame.viewportHeight}px`;
-        targetW = frame.sidebarWidth;
+        targetW = sidebarEdge;
         targetH = frame.viewportHeight;
+        shapeKind = 'rect';
         shape = {
           kind: 'rect',
           openEdges: { top: true, bottom: true, left: true },
         };
       }
+      lastRegionAShapeKind = shapeKind;
 
       if (!regionAHandle) {
         if (hasSoftGlassAncestor(el)) return;
@@ -1505,6 +1974,11 @@ const themeOpticsPlugin: ApogeePlugin = {
       syncAttrSet(stampedBackdropUnlock, [], 'data-apogee-backdrop-unlock', false);
       syncAttrSet(stampedSidebarAccents, [], 'data-apogee-sidebar-accent', false);
       syncAttrSet(stampedRowMaskClear, [], 'data-apogee-row-mask-clear', false);
+      syncAttrSet(stampedTerminalTopDividers, [], 'data-apogee-terminal-top-divider', false);
+      syncAttrSet(stampedSidebarStickyClear, [], 'data-apogee-sidebar-sticky-clear', false);
+      clearAllRowFades();
+      detachSidebarModifierObservers();
+      clearSidebarModifierMirrors();
 
       detachPointerSub();
       if (ownsEngineRef) {
@@ -1750,6 +2224,11 @@ const themeOpticsPlugin: ApogeePlugin = {
             let hasChildList = false;
             let hasBrowserHoleAttr = false;
             for (const rec of records) {
+              if (rec.type === 'attributes' && rec.attributeName === sidebarModifierAttr) {
+                // Ctrl/Cmd modifier toggles are mirrored synchronously by their own observer;
+                // never trigger full collector scans on every key press.
+                continue;
+              }
               if (rec.target instanceof HTMLElement && rec.target.closest('[data-apogee-owned="1"]')) {
                 continue;
               }
@@ -1822,6 +2301,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         if (signal.aborted || !stageEnabled()) return;
         const clearTargets = ctx.host.collectCanvasBackdropClearTargets('sub-panel');
         syncAttrSet(stampedStageClear, clearTargets, 'data-apogee-stage-clear', true);
+        syncSwarmStickyClips();
       });
     };
 
@@ -1844,6 +2324,9 @@ const themeOpticsPlugin: ApogeePlugin = {
         const unlockScrollers = ctx.host.collectBackdropUnlockScrollers();
         const composerPartsList = ctx.host.collectComposerParts();
         const sidebarTargets = ctx.host.collectSidebarAccentHighlights();
+        const rowFades = ctx.host.collectSidebarRowFades();
+        const stickyHeaders = ctx.host.collectSidebarStickyHeaders();
+        const modifierScopes = ctx.host.collectSidebarModifierScopes();
         const softGlassTargets = ctx.host.collectSoftGlassTargets();
         const popupFadeHosts = ctx.host.collectPopupFadeHosts();
         const occluders = ctx.host.collectNonGlassModalOccluders();
@@ -1854,6 +2337,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         bindRegionAResizeObservers();
         bindLayoutObservers();
         bindPortalObservers();
+        bindSidebarModifierObservers(modifierScopes);
 
         ctx.domHub.scheduleWrite(() => {
           if (signal.aborted || !stageEnabled()) return;
@@ -1873,6 +2357,20 @@ const themeOpticsPlugin: ApogeePlugin = {
           syncAttrSet(stampedBackdropUnlock, unlockScrollers, 'data-apogee-backdrop-unlock', true);
           syncAttrSet(stampedSidebarAccents, sidebarTargets.accents, 'data-apogee-sidebar-accent', true);
           syncAttrSet(stampedRowMaskClear, sidebarTargets.rowMasks, 'data-apogee-row-mask-clear', true);
+          syncAttrSet(
+            stampedTerminalTopDividers,
+            regionBTargets.terminalTopDividers ?? [],
+            'data-apogee-terminal-top-divider',
+            true
+          );
+          syncAttrSet(
+            stampedSidebarStickyClear,
+            stickyHeaders,
+            'data-apogee-sidebar-sticky-clear',
+            true
+          );
+          applySidebarRowFades(rowFades);
+          syncSidebarModifierMirrors(modifierScopes);
           applyBrowserHoleCutout(hasBrowserHole, browserHoleEls, browserHoleRects);
           applyComposerAdaptation(composerPartsList);
           syncRegionAGlass(regionAFrame);
@@ -2021,8 +2519,10 @@ const themeOpticsPlugin: ApogeePlugin = {
             'data-apogee-stage-clear',
             true
           );
+          syncSwarmStickyClips();
         } else {
           teardownSoftGlassPipeline();
+          clearSwarmStickyClips();
         }
 
         // Mirror lightweight palette + typography into accessible same-origin embedded iframes.
@@ -2070,7 +2570,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         nextShell,
         { childList: true, subtree: false },
         (records) => {
-          if (records.every(isOwnedOnlyChildListMutation)) return;
+          if (records.every((r) => r.type !== 'childList' || isOwnedOnlyChildListMutation(r))) return;
           ctx.host.invalidateCache();
           applyVisualTargets(latestCfg, latestActivity);
         },
@@ -2247,7 +2747,17 @@ const themeOpticsPlugin: ApogeePlugin = {
           attributeFilter: ['class', 'hidden', 'style', 'data-state'],
         },
         (records) => {
-          if (records.every(isOwnedOnlyChildListMutation)) return;
+          const relevant = records.filter(
+            (r) =>
+              !isOwnedOnlyChildListMutation(r) &&
+              !(
+                r.type === 'attributes' &&
+                r.attributeName === 'style' &&
+                r.target instanceof HTMLElement &&
+                managedSwarmClips.has(r.target)
+              )
+          );
+          if (relevant.length === 0) return;
           if (stageEnabled()) {
             scheduleSubPanelSync();
           }
@@ -2332,6 +2842,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         detachShellObserver();
         detachLayoutObservers();
         teardownSoftGlassPipeline();
+        clearSwarmStickyClips();
         clearRootTokens(doc);
 
         for (const el of stampedSurfaces) {

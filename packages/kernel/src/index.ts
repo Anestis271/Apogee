@@ -33,9 +33,12 @@ import {
   type RegionAFrame,
   type RegionBBorderTargets,
   type SidebarAccentTargets,
+  type SidebarModifierScope,
+  type SidebarRowFadeDescriptor,
   type SoftGlassMountMode,
   type SoftGlassTargetDescriptor,
   type SoftGlassTargetRole,
+  type SwarmStickyClipTargets,
 } from './host-adapter';
 import {
   DEFAULT_SUPPORTED_HOST_LOCALES,
@@ -114,9 +117,12 @@ export type {
   RegionAFrame,
   RegionBBorderTargets,
   SidebarAccentTargets,
+  SidebarModifierScope,
+  SidebarRowFadeDescriptor,
   SoftGlassMountMode,
   SoftGlassTargetDescriptor,
   SoftGlassTargetRole,
+  SwarmStickyClipTargets,
 };
 export {
   DEFAULT_SUPPORTED_HOST_LOCALES,
