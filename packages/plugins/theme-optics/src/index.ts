@@ -2179,17 +2179,28 @@ const themeOpticsPlugin: ApogeePlugin = {
     if (doc.body) {
       ctx.domHub.observeMutations(
         doc.body,
-        { attributes: true, attributeFilter: ['class', 'data-has-browser-hole'] },
+        { attributes: true, attributeFilter: ['class', 'data-theme', 'style', 'data-has-browser-hole'] },
         (records) => {
-          let classChanged = false;
+          let themeAttrChanged = false;
+          let styleChanged = false;
           let browserHoleChanged = false;
           for (const r of records) {
             if (r.type !== 'attributes') continue;
-            if (r.attributeName === 'class') classChanged = true;
-            if (r.attributeName === 'data-has-browser-hole') browserHoleChanged = true;
+            if (r.attributeName === 'class' || r.attributeName === 'data-theme') {
+              themeAttrChanged = true;
+            } else if (r.attributeName === 'style') {
+              styleChanged = true;
+            } else if (r.attributeName === 'data-has-browser-hole') {
+              browserHoleChanged = true;
+            }
           }
-          if (classChanged) {
+          if (themeAttrChanged) {
             applyVisualTargets(latestCfg, latestActivity);
+          } else if (styleChanged) {
+            const nextScheme = ctx.host.detectHostColorScheme();
+            if (nextScheme !== lastObservedHostScheme) {
+              applyVisualTargets(latestCfg, latestActivity);
+            }
           }
           if (browserHoleChanged && ctx.surfaceRole === 'primary' && stageEnabled()) {
             applyImmediateFastTargets(records);

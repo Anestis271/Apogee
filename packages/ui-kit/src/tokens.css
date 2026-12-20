@@ -1,5 +1,6 @@
 /* Apogee Native Geometry Inheritance & Optical Precision Design Tokens */
 :host {
+  color-scheme: dark;
   --ap-surface-0: #090a0d;
   --ap-surface-1: #12141a;
   --ap-surface-hover: rgba(255, 255, 255, 0.045);
@@ -38,6 +39,7 @@
 }
 
 :host([data-scheme='light']) {
+  color-scheme: light;
   --ap-surface-0: #f7f9fc;
   --ap-surface-1: #eceff5;
   --ap-surface-hover: rgba(15, 23, 42, 0.045);

@@ -418,6 +418,198 @@ function sampleFontFamily(style: CSSStyleDeclaration | null): string | null {
   return raw;
 }
 
+const INLINE_SURFACE_BG_PROPS = [
+  '--background',
+  '--vscode-editor-background',
+  '--content',
+] as const;
+const INLINE_SURFACE_FG_PROPS = ['--foreground', '--vscode-foreground'] as const;
+const LIGHT_LUMA_THRESHOLD = 0.6;
+const DARK_LUMA_THRESHOLD = 0.4;
+const MIN_SCHEME_COLOR_ALPHA = 0.5;
+const CSS_NUM_OR_PCT_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(%?)$/;
+const CSS_PCT_ONLY_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))%$/;
+const CSS_HUE_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(deg|rad|grad|turn)?$/;
+
+function clamp01(v: number): number {
+  return v <= 0 ? 0 : v >= 1 ? 1 : v;
+}
+
+function parseAlphaToken(raw: string): number | null {
+  const m = CSS_NUM_OR_PCT_RE.exec(raw.trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n)) return null;
+  return clamp01(m[2] === '%' ? n / 100 : n);
+}
+
+function parseRgbChannel(raw: string): number | null {
+  const m = CSS_NUM_OR_PCT_RE.exec(raw.trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n)) return null;
+  return clamp01(m[2] === '%' ? n / 100 : n / 255);
+}
+
+function parseHueDegrees(raw: string): number | null {
+  const m = CSS_HUE_RE.exec(raw.trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n)) return null;
+  let deg = n;
+  if (m[2] === 'rad') deg = (n * 180) / Math.PI;
+  else if (m[2] === 'grad') deg = n * 0.9;
+  else if (m[2] === 'turn') deg = n * 360;
+  return ((deg % 360) + 360) % 360;
+}
+
+function parsePercent01(raw: string): number | null {
+  const m = CSS_PCT_ONLY_RE.exec(raw.trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n)) return null;
+  return clamp01(n / 100);
+}
+
+function splitCssColorArgs(inner: string): { channels: string[]; alpha: string | null } | null {
+  const hasComma = inner.includes(',');
+  const hasSlash = inner.includes('/');
+  if (hasComma && hasSlash) return null;
+  if (hasComma) {
+    const parts = inner.split(',').map((p) => p.trim());
+    if (parts.some((p) => !p)) return null;
+    if (parts.length === 3) return { channels: parts, alpha: null };
+    if (parts.length === 4) return { channels: parts.slice(0, 3), alpha: parts[3] };
+    return null;
+  }
+  if (hasSlash) {
+    const slashParts = inner.split('/');
+    if (slashParts.length !== 2) return null;
+    const channels = slashParts[0].trim().split(/\s+/).filter(Boolean);
+    const alphaTokens = slashParts[1].trim().split(/\s+/).filter(Boolean);
+    if (channels.length !== 3 || alphaTokens.length !== 1) return null;
+    return { channels, alpha: alphaTokens[0] };
+  }
+  const channels = inner.trim().split(/\s+/).filter(Boolean);
+  if (channels.length !== 3) return null;
+  return { channels, alpha: null };
+}
+
+function parseCssColorLuma(raw: string | null | undefined): number | null {
+  const s = raw?.trim().toLowerCase() ?? '';
+  if (!s) return null;
+  if (s === 'white') return 1;
+  if (s === 'black') return 0;
+  if (
+    s.includes('var(') ||
+    s.includes('calc(') ||
+    s.includes('color-mix(') ||
+    s.includes('env(')
+  ) {
+    return null;
+  }
+
+  const hexMatch = /^#([0-9a-f]+)$/.exec(s);
+  if (hexMatch) {
+    const hex = hexMatch[1];
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    let a = 1;
+    if (hex.length === 3 || hex.length === 4) {
+      r = parseInt(hex[0] + hex[0], 16) / 255;
+      g = parseInt(hex[1] + hex[1], 16) / 255;
+      b = parseInt(hex[2] + hex[2], 16) / 255;
+      if (hex.length === 4) a = parseInt(hex[3] + hex[3], 16) / 255;
+    } else if (hex.length === 6 || hex.length === 8) {
+      r = parseInt(hex.slice(0, 2), 16) / 255;
+      g = parseInt(hex.slice(2, 4), 16) / 255;
+      b = parseInt(hex.slice(4, 6), 16) / 255;
+      if (hex.length === 8) a = parseInt(hex.slice(6, 8), 16) / 255;
+    } else {
+      return null;
+    }
+    if (a < MIN_SCHEME_COLOR_ALPHA) return null;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  const rgbMatch = /^rgba?\(\s*([^)]+?)\s*\)$/.exec(s);
+  if (rgbMatch) {
+    const parsed = splitCssColorArgs(rgbMatch[1]);
+    if (!parsed) return null;
+    const r = parseRgbChannel(parsed.channels[0]);
+    const g = parseRgbChannel(parsed.channels[1]);
+    const b = parseRgbChannel(parsed.channels[2]);
+    if (r === null || g === null || b === null) return null;
+    if (parsed.alpha !== null) {
+      const a = parseAlphaToken(parsed.alpha);
+      if (a === null || a < MIN_SCHEME_COLOR_ALPHA) return null;
+    }
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  const hslMatch = /^hsla?\(\s*([^)]+?)\s*\)$/.exec(s);
+  if (hslMatch) {
+    const parsed = splitCssColorArgs(hslMatch[1]);
+    if (!parsed) return null;
+    const hDeg = parseHueDegrees(parsed.channels[0]);
+    const sat = parsePercent01(parsed.channels[1]);
+    const lig = parsePercent01(parsed.channels[2]);
+    if (hDeg === null || sat === null || lig === null) return null;
+    if (parsed.alpha !== null) {
+      const a = parseAlphaToken(parsed.alpha);
+      if (a === null || a < MIN_SCHEME_COLOR_ALPHA) return null;
+    }
+    const c = (1 - Math.abs(2 * lig - 1)) * sat;
+    const x = c * (1 - Math.abs(((hDeg / 60) % 2) - 1));
+    const m = lig - c / 2;
+    let r1 = 0;
+    let g1 = 0;
+    let b1 = 0;
+    if (hDeg < 60) {
+      r1 = c;
+      g1 = x;
+    } else if (hDeg < 120) {
+      r1 = x;
+      g1 = c;
+    } else if (hDeg < 180) {
+      g1 = c;
+      b1 = x;
+    } else if (hDeg < 240) {
+      g1 = x;
+      b1 = c;
+    } else if (hDeg < 300) {
+      r1 = x;
+      b1 = c;
+    } else {
+      r1 = c;
+      b1 = x;
+    }
+    return 0.2126 * (r1 + m) + 0.7152 * (g1 + m) + 0.0722 * (b1 + m);
+  }
+
+  return null;
+}
+
+function detectSchemeFromInlineTokens(
+  style: CSSStyleDeclaration | null | undefined
+): 'dark' | 'light' | null {
+  if (!style) return null;
+  for (const prop of INLINE_SURFACE_BG_PROPS) {
+    const luma = parseCssColorLuma(style.getPropertyValue(prop));
+    if (luma === null) continue;
+    if (luma >= LIGHT_LUMA_THRESHOLD) return 'light';
+    if (luma <= DARK_LUMA_THRESHOLD) return 'dark';
+  }
+  for (const prop of INLINE_SURFACE_FG_PROPS) {
+    const luma = parseCssColorLuma(style.getPropertyValue(prop));
+    if (luma === null) continue;
+    if (luma <= DARK_LUMA_THRESHOLD) return 'light';
+    if (luma >= LIGHT_LUMA_THRESHOLD) return 'dark';
+  }
+  return null;
+}
+
 function safeRect(el: HTMLElement): BoxRect | null {
   try {
     const r = el.getBoundingClientRect();
@@ -643,49 +835,66 @@ export class HostAdapter {
       return null;
     };
 
+    const classifyColorSchemeKeyword = (raw: string | undefined): 'dark' | 'light' | null => {
+      const normalized = raw?.trim().toLowerCase().replace(/\s+/g, ' ') ?? '';
+      if (normalized === 'light' || normalized === 'only light') return 'light';
+      if (normalized === 'dark' || normalized === 'only dark') return 'dark';
+      return null;
+    };
+
+    const hasExplicitClass = (el: Element | null | undefined): 'dark' | 'light' | null => {
+      if (!el) return null;
+      const isDark =
+        el.classList.contains('dark') ||
+        el.classList.contains('dark-theme') ||
+        el.classList.contains('theme-dark') ||
+        el.classList.contains('vscode-dark');
+      const isLight =
+        el.classList.contains('light') ||
+        el.classList.contains('light-theme') ||
+        el.classList.contains('theme-light') ||
+        el.classList.contains('vscode-light');
+      if (isLight && !isDark) return 'light';
+      if (isDark && !isLight) return 'dark';
+      return null;
+    };
+
+    // 1–2. Explicit scheme classes on <html> then <body> (e.g. Primary `body.theme-light`).
+    const htmlClassScheme = hasExplicitClass(h);
+    if (htmlClassScheme) return htmlClassScheme;
+
+    const bodyClassScheme = hasExplicitClass(b);
+    if (bodyClassScheme) return bodyClassScheme;
+
+    // 3. Explicit host inline `html.style.colorScheme`.
+    const inlineScheme = classifyColorSchemeKeyword(h.style?.colorScheme);
+    if (inlineScheme) return inlineScheme;
+
+    // 4. Live host-injected inline surface CSS tokens (`--background`, `--vscode-editor-background`,
+    // `--content`, inverted `--foreground` / `--vscode-foreground`). Outranks stale static
+    // `<html data-theme="dark">` shipped by embedded sidecar/plugin iframes (e.g. Swarm UI) when
+    // Antigravity's theme bridge injects Light Mode tokens inline without updating `data-theme`.
+    // Apogee never writes these host custom properties inline, so this reads strictly host state.
+    const inlineTokenScheme = detectSchemeFromInlineTokens(h.style) ??
+      (b ? detectSchemeFromInlineTokens(b.style) : null);
+    if (inlineTokenScheme) return inlineTokenScheme;
+
+    // 5. `data-theme` attributes on <html> then <body> (fallback when no live inline tokens exist).
     const htmlAttrScheme = classifyThemeAttr(h.dataset.theme);
-    const isHtmlDark =
-      h.classList.contains('dark') ||
-      h.classList.contains('dark-theme') ||
-      h.classList.contains('theme-dark') ||
-      h.classList.contains('vscode-dark') ||
-      htmlAttrScheme === 'dark';
-    const isHtmlLight =
-      h.classList.contains('light') ||
-      h.classList.contains('light-theme') ||
-      h.classList.contains('theme-light') ||
-      h.classList.contains('vscode-light') ||
-      htmlAttrScheme === 'light';
-    if (isHtmlLight && !isHtmlDark) return 'light';
-    if (isHtmlDark && !isHtmlLight) return 'dark';
+    if (htmlAttrScheme) return htmlAttrScheme;
 
     const bodyAttrScheme = classifyThemeAttr(b?.dataset.theme);
-    const isBodyDark = Boolean(
-      b &&
-        (b.classList.contains('dark') ||
-          b.classList.contains('dark-theme') ||
-          b.classList.contains('theme-dark') ||
-          b.classList.contains('vscode-dark') ||
-          bodyAttrScheme === 'dark')
-    );
-    const isBodyLight = Boolean(
-      b &&
-        (b.classList.contains('light') ||
-          b.classList.contains('light-theme') ||
-          b.classList.contains('theme-light') ||
-          b.classList.contains('vscode-light') ||
-          bodyAttrScheme === 'light')
-    );
-    if (isBodyLight && !isBodyDark) return 'light';
-    if (isBodyDark && !isBodyLight) return 'dark';
+    if (bodyAttrScheme) return bodyAttrScheme;
 
-    const inlineScheme = h.style?.colorScheme?.trim().toLowerCase() ?? '';
-    if (inlineScheme === 'light') return 'light';
-    if (inlineScheme === 'dark') return 'dark';
-
-    const computedScheme = this.safeComputedStyle(h)?.colorScheme?.trim().toLowerCase() ?? '';
-    if (computedScheme === 'light') return 'light';
-    if (computedScheme === 'dark') return 'dark';
+    // 6. Computed `color-scheme` on <html>, skipped when Apogee is actively synchronizing
+    // `sub-panel` `:root { color-scheme: ... !important }` so our own rule never latches.
+    const isApogeeManagedSubPanel =
+      h.getAttribute('data-apogee-active') === '1' &&
+      h.getAttribute('data-apogee-surface-role') === 'sub-panel';
+    if (!isApogeeManagedSubPanel) {
+      const computedScheme = classifyColorSchemeKeyword(this.safeComputedStyle(h)?.colorScheme);
+      if (computedScheme) return computedScheme;
+    }
 
     try {
       return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';

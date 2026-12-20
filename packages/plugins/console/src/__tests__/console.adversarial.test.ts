@@ -3159,4 +3159,266 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       }
     });
   });
+
+  describe('Console Shadow DOM Light/Dark color-scheme parity & live host reactivity', () => {
+    let origMatchMedia: typeof window.matchMedia | null = null;
+
+    function stubPrefersLight(isLight: boolean): void {
+      window.matchMedia = vi.fn((query: string) => ({
+        matches: query.includes('prefers-color-scheme: light') ? isLight : false,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(() => true),
+      })) as unknown as typeof window.matchMedia;
+    }
+
+    function resetHostThemeState(): void {
+      document.documentElement.className = '';
+      document.documentElement.removeAttribute('style');
+      delete document.documentElement.dataset.theme;
+      document.body.className = '';
+      document.body.removeAttribute('style');
+      delete document.body.dataset.theme;
+    }
+
+    function extractRuleBlocks(css: string): Array<{ selector: string; body: string }> {
+      const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+      const blocks: Array<{ selector: string; body: string }> = [];
+      let i = 0;
+      const scan = (end: number): void => {
+        while (i < end) {
+          while (i < end && /[\s;]/.test(stripped[i])) i += 1;
+          if (i >= end) break;
+          const start = i;
+          while (i < end && stripped[i] !== '{' && stripped[i] !== '}') i += 1;
+          if (i >= end || stripped[i] === '}') break;
+          const header = stripped.slice(start, i).trim();
+          i += 1;
+          const bodyStart = i;
+          let depth = 1;
+          while (i < end && depth > 0) {
+            if (stripped[i] === '{') depth += 1;
+            else if (stripped[i] === '}') depth -= 1;
+            i += 1;
+          }
+          const bodyEnd = i - 1;
+          const body = stripped.slice(bodyStart, bodyEnd);
+          if (header.startsWith('@media') || header.startsWith('@supports')) {
+            const savedEnd = i;
+            i = bodyStart;
+            scan(bodyEnd);
+            i = savedEnd;
+          } else if (!header.startsWith('@')) {
+            blocks.push({ selector: header, body });
+          }
+        }
+      };
+      scan(stripped.length);
+      return blocks;
+    }
+
+    beforeEach(() => {
+      origMatchMedia = window.matchMedia;
+      resetHostThemeState();
+      stubPrefersLight(false);
+    });
+
+    afterEach(() => {
+      resetHostThemeState();
+      if (origMatchMedia) {
+        window.matchMedia = origMatchMedia;
+        origMatchMedia = null;
+      }
+    });
+
+    it('tokens.css sets color-scheme: dark on :host and color-scheme: light on :host([data-scheme="light"]) (raw, LightningCSS-minified, and built console.js)', () => {
+      const tokensPath = path.resolve(import.meta.dirname, '../../../../ui-kit/src/tokens.css');
+      const rawTokensCss = fs.readFileSync(tokensPath, 'utf8');
+      const minifiedTokensCss = new TextDecoder().decode(
+        lightningTransform({
+          filename: 'tokens.css',
+          code: Buffer.from(rawTokensCss, 'utf8'),
+          minify: true,
+        }).code
+      );
+
+      const assertColorSchemeParity = (label: string, css: string) => {
+        const rules = extractRuleBlocks(css);
+
+        const darkHostRule = rules.find(
+          (r) =>
+            r.selector
+              .split(',')
+              .some((sel) => sel.trim() === ':host') &&
+            /(?:^|;)\s*color-scheme\s*:\s*dark\b/i.test(r.body)
+        );
+        expect(darkHostRule, `${label} must set color-scheme: dark on :host`).toBeDefined();
+
+        const lightHostRule = rules.find(
+          (r) =>
+            r.selector
+              .split(',')
+              .some((sel) => /^:host\(\[data-scheme\s*=\s*['"]?light['"]?\]\)$/i.test(sel.trim())) &&
+            /(?:^|;)\s*color-scheme\s*:\s*light\b/i.test(r.body)
+        );
+        expect(
+          lightHostRule,
+          `${label} must set color-scheme: light on :host([data-scheme='light'])`
+        ).toBeDefined();
+      };
+
+      assertColorSchemeParity('raw tokens.css', rawTokensCss);
+      assertColorSchemeParity('minified tokens.css', minifiedTokensCss);
+
+      const builtPath = path.resolve(
+        import.meta.dirname,
+        '../../../../../crates/apogee-daemon/embedded-dist/plugins/console.js'
+      );
+      if (fs.existsSync(builtPath)) {
+        const builtJs = fs.readFileSync(builtPath, 'utf8');
+        expect(
+          builtJs,
+          'built console.js must retain :host { color-scheme: dark }'
+        ).toMatch(/:host\{[^}]*color-scheme:dark\b/i);
+        expect(
+          builtJs,
+          'built console.js must retain :host([data-scheme="light"]) { color-scheme: light }'
+        ).toMatch(/:host\(\[data-scheme=(?:\\?['"])?light(?:\\?['"])?\]\)\{[^}]*color-scheme:light\b/i);
+      }
+    });
+
+    it('reacts live to document.body.style (--background light <-> dark) and document.body.dataset.theme without mutation loops and tears down cleanly', async () => {
+      // Stale html[data-theme="dark"] initially
+      document.documentElement.dataset.theme = 'dark';
+
+      const cfg = makeDefaultConfig();
+      cfg.theme.motion = 'off';
+      const h = createHarness(cfg);
+      harnesses.push(h);
+      const ac = new AbortController();
+      controllers.push(ac);
+
+      consolePlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll();
+
+      const consoleHost = document.getElementById(CONSOLE_HOST_ID)!;
+      expect(consoleHost).not.toBeNull();
+      expect(consoleHost.getAttribute('data-scheme')).toBe('dark');
+
+      const setAttrSpy = vi.spyOn(consoleHost, 'setAttribute');
+      const schemeAttrCalls = () =>
+        setAttrSpy.mock.calls.filter(([name]) => name === 'data-scheme');
+
+      // Ensure settled after mount with 0 runaway mutations
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+        raf!.flushAll();
+      }
+      expect(setAttrSpy.mock.calls.length).toBe(0);
+
+      // 1. Live switch to Light via document.body.style --background: #FFFFFF (even over stale html[data-theme="dark"])
+      document.body.style.setProperty('--background', '#FFFFFF');
+      await Promise.resolve();
+      await Promise.resolve();
+      raf!.flushAll();
+
+      expect(consoleHost.getAttribute('data-scheme')).toBe('light');
+      const writesAfterLightBodyStyle = setAttrSpy.mock.calls.length;
+      expect(schemeAttrCalls().length).toBeGreaterThan(0);
+      expect(schemeAttrCalls().length).toBeLessThanOrEqual(4);
+      expect(writesAfterLightBodyStyle).toBeLessThan(60);
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+        raf!.flushAll();
+      }
+      expect(
+        setAttrSpy.mock.calls.length,
+        'body.style --background light flip must settle with 0 runaway loops'
+      ).toBe(writesAfterLightBodyStyle);
+
+      // Open the Console rail and flip live via document.body.style --background: #12141a -> dark
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+      );
+      raf!.flushAll();
+      expect(consoleHost.shadowRoot!.querySelector('.ap-rail')).not.toBeNull();
+
+      setAttrSpy.mockClear();
+      document.body.style.setProperty('--background', '#12141a');
+      await Promise.resolve();
+      await Promise.resolve();
+      raf!.flushAll();
+
+      expect(consoleHost.getAttribute('data-scheme')).toBe('dark');
+      expect(consoleHost.shadowRoot!.querySelector('.ap-rail')).not.toBeNull();
+      const writesAfterDarkBodyStyle = setAttrSpy.mock.calls.length;
+      expect(schemeAttrCalls().length).toBeGreaterThan(0);
+      expect(schemeAttrCalls().length).toBeLessThanOrEqual(4);
+      expect(writesAfterDarkBodyStyle).toBeLessThan(60);
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+        raf!.flushAll();
+      }
+      expect(
+        setAttrSpy.mock.calls.length,
+        'body.style --background dark flip must settle with 0 runaway loops'
+      ).toBe(writesAfterDarkBodyStyle);
+
+      // 2. Clear body.style & stale html.dataset.theme -> live switch via document.body.dataset.theme light <-> dark
+      setAttrSpy.mockClear();
+      document.body.style.removeProperty('--background');
+      delete document.documentElement.dataset.theme;
+      document.body.dataset.theme = 'light';
+      await Promise.resolve();
+      await Promise.resolve();
+      raf!.flushAll();
+
+      expect(consoleHost.getAttribute('data-scheme')).toBe('light');
+      const writesAfterBodyDatasetLight = setAttrSpy.mock.calls.length;
+      expect(schemeAttrCalls().length).toBeGreaterThan(0);
+      expect(schemeAttrCalls().length).toBeLessThanOrEqual(4);
+      expect(writesAfterBodyDatasetLight).toBeLessThan(60);
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+        raf!.flushAll();
+      }
+      expect(setAttrSpy.mock.calls.length).toBe(writesAfterBodyDatasetLight);
+
+      setAttrSpy.mockClear();
+      document.body.dataset.theme = 'dark';
+      await Promise.resolve();
+      await Promise.resolve();
+      raf!.flushAll();
+
+      expect(consoleHost.getAttribute('data-scheme')).toBe('dark');
+      const writesAfterBodyDatasetDark = setAttrSpy.mock.calls.length;
+      expect(schemeAttrCalls().length).toBeGreaterThan(0);
+      expect(schemeAttrCalls().length).toBeLessThanOrEqual(4);
+      expect(writesAfterBodyDatasetDark).toBeLessThan(60);
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+        raf!.flushAll();
+      }
+      expect(setAttrSpy.mock.calls.length).toBe(writesAfterBodyDatasetDark);
+
+      // 3. Abort -> zero residue, preserves host body.dataset.theme, and ignores post-abort flips
+      ac.abort();
+      raf!.flushAll();
+
+      expect(document.getElementById(CONSOLE_HOST_ID)).toBeNull();
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(document.body.dataset.theme).toBe('dark');
+
+      document.body.dataset.theme = 'light';
+      document.body.style.setProperty('--background', '#FFFFFF');
+      await Promise.resolve();
+      await Promise.resolve();
+      raf!.flushAll();
+      expect(document.getElementById(CONSOLE_HOST_ID)).toBeNull();
+    });
+  });
 });

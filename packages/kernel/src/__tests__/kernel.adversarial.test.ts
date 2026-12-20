@@ -2332,6 +2332,11 @@ describe('Schema v4: HostAdapter.detectHostColorScheme (adversarial)', () => {
     document.documentElement.className = '';
     document.documentElement.removeAttribute('style');
     delete document.documentElement.dataset.theme;
+    for (const attr of Array.from(document.documentElement.attributes)) {
+      if (attr.name.startsWith('data-apogee-')) {
+        document.documentElement.removeAttribute(attr.name);
+      }
+    }
     document.body.className = '';
     document.body.removeAttribute('style');
     delete document.body.dataset.theme;
@@ -2475,6 +2480,466 @@ describe('Schema v4: HostAdapter.detectHostColorScheme (adversarial)', () => {
     }) as unknown as typeof window.matchMedia;
     expect(() => adapter.detectHostColorScheme()).not.toThrow();
     expect(adapter.detectHostColorScheme()).toBe('dark');
+  });
+
+  it('prefers live host inline surface tokens on html/body over stale data-theme (Swarm / plugin iframe scenario)', () => {
+    const adapter = new HostAdapter(document);
+
+    // 1. Stale <html data-theme="dark"> overridden by Light Mode inline surface tokens on html.style
+    const lightHtmlTokenCases: Array<[string, string]> = [
+      ['--background', '#FFFFFF'],
+      ['--vscode-editor-background', '#FFFFFF'],
+      ['--content', '#FAFAFA'],
+      ['--foreground', '#0A0A0C'],
+      ['--vscode-foreground', '#111111'],
+    ];
+    for (const [prop, value] of lightHtmlTokenCases) {
+      resetDomSchemeState();
+      stubPrefersLight(false);
+      document.documentElement.dataset.theme = 'dark';
+      document.documentElement.style.setProperty(prop, value);
+      expect(
+        adapter.detectHostColorScheme(),
+        `stale html[data-theme="dark"] + html.style[${prop}=${value}]`
+      ).toBe('light');
+    }
+
+    // Combined Swarm-like Light Mode host token bundle with stale data-theme="dark"
+    resetDomSchemeState();
+    stubPrefersLight(false);
+    document.documentElement.dataset.theme = 'dark';
+    document.documentElement.style.setProperty('--background', '#FFFFFF');
+    document.documentElement.style.setProperty('--foreground', '#0A0A0C');
+    document.documentElement.style.setProperty('--vscode-editor-background', '#FFFFFF');
+    document.documentElement.style.setProperty('--vscode-foreground', '#0A0A0C');
+    expect(adapter.detectHostColorScheme()).toBe('light');
+
+    // 2. Symmetric reverse: stale <html data-theme="light"> overridden by Dark Mode inline surface tokens
+    const darkHtmlTokenCases: Array<[string, string]> = [
+      ['--background', '#12141a'],
+      ['--vscode-editor-background', '#0d1117'],
+      ['--content', '#181a20'],
+      ['--foreground', '#FAFAFA'],
+      ['--vscode-foreground', '#F2F4F8'],
+    ];
+    for (const [prop, value] of darkHtmlTokenCases) {
+      resetDomSchemeState();
+      stubPrefersLight(true);
+      document.documentElement.dataset.theme = 'light';
+      document.documentElement.style.setProperty(prop, value);
+      expect(
+        adapter.detectHostColorScheme(),
+        `stale html[data-theme="light"] + html.style[${prop}=${value}]`
+      ).toBe('dark');
+    }
+
+    // 3. Inline tokens injected on document.body.style (when html.style has none)
+    for (const [prop, value] of lightHtmlTokenCases) {
+      resetDomSchemeState();
+      stubPrefersLight(false);
+      document.documentElement.dataset.theme = 'dark';
+      document.body.style.setProperty(prop, value);
+      expect(
+        adapter.detectHostColorScheme(),
+        `stale html[data-theme="dark"] + body.style[${prop}=${value}]`
+      ).toBe('light');
+    }
+
+    for (const [prop, value] of darkHtmlTokenCases) {
+      resetDomSchemeState();
+      stubPrefersLight(true);
+      document.documentElement.dataset.theme = 'light';
+      document.body.style.setProperty(prop, value);
+      expect(
+        adapter.detectHostColorScheme(),
+        `stale html[data-theme="light"] + body.style[${prop}=${value}]`
+      ).toBe('dark');
+    }
+  });
+
+  it('keeps explicit html/body scheme classes and explicit inline colorScheme above inline surface tokens, while falling through on ambiguous colorScheme', () => {
+    const adapter = new HostAdapter(document);
+
+    // Explicit html/body light classes beat dark inline tokens
+    for (const cls of ['theme-light', 'vscode-light', 'light', 'light-theme']) {
+      for (const target of ['html', 'body'] as const) {
+        resetDomSchemeState();
+        stubPrefersLight(false);
+        document.documentElement.style.setProperty('--background', '#0A0A0C');
+        document.documentElement.style.setProperty('--foreground', '#FFFFFF');
+        if (target === 'html') document.documentElement.className = cls;
+        else document.body.className = cls;
+        expect(
+          adapter.detectHostColorScheme(),
+          `${target}.${cls} must override dark inline surface tokens`
+        ).toBe('light');
+      }
+    }
+
+    // Explicit html/body dark classes beat light inline tokens
+    for (const cls of ['theme-dark', 'vscode-dark', 'dark', 'dark-theme']) {
+      for (const target of ['html', 'body'] as const) {
+        resetDomSchemeState();
+        stubPrefersLight(true);
+        document.documentElement.style.setProperty('--background', '#FFFFFF');
+        document.documentElement.style.setProperty('--foreground', '#0A0A0C');
+        if (target === 'html') document.documentElement.className = cls;
+        else document.body.className = cls;
+        expect(
+          adapter.detectHostColorScheme(),
+          `${target}.${cls} must override light inline surface tokens`
+        ).toBe('dark');
+      }
+    }
+
+    // Explicit inline html.style.colorScheme beats conflicting inline surface tokens
+    for (const [cs, expected] of [
+      ['light', 'light'],
+      ['only light', 'light'],
+      ['dark', 'dark'],
+      ['only dark', 'dark'],
+    ] as const) {
+      resetDomSchemeState();
+      stubPrefersLight(expected === 'dark');
+      document.documentElement.style.setProperty('color-scheme', cs);
+      document.documentElement.style.setProperty(
+        '--background',
+        expected === 'light' ? '#0A0A0C' : '#FFFFFF'
+      );
+      expect(
+        document.documentElement.style.getPropertyValue('color-scheme').trim(),
+        `fixture must preserve color-scheme="${cs}"`
+      ).toBe(cs);
+      expect(
+        adapter.detectHostColorScheme(),
+        `inline color-scheme="${cs}" must beat opposing --background`
+      ).toBe(expected);
+    }
+
+    // Ambiguous inline color-scheme ('light dark', 'dark light', 'normal') MUST NOT short-circuit
+    for (const ambiguous of ['light dark', 'dark light', 'normal']) {
+      // Falls through to inline surface tokens over stale data-theme
+      resetDomSchemeState();
+      stubPrefersLight(false);
+      document.documentElement.dataset.theme = 'dark';
+      document.documentElement.style.setProperty('color-scheme', ambiguous);
+      document.documentElement.style.setProperty('--background', '#FFFFFF');
+      expect(
+        adapter.detectHostColorScheme(),
+        `color-scheme="${ambiguous}" must fall through to --background: #FFFFFF`
+      ).toBe('light');
+
+      resetDomSchemeState();
+      stubPrefersLight(true);
+      document.documentElement.dataset.theme = 'light';
+      document.documentElement.style.setProperty('color-scheme', ambiguous);
+      document.documentElement.style.setProperty('--background', '#12141a');
+      expect(
+        adapter.detectHostColorScheme(),
+        `color-scheme="${ambiguous}" must fall through to --background: #12141a`
+      ).toBe('dark');
+
+      // Falls through to data-theme when no inline surface tokens exist
+      resetDomSchemeState();
+      stubPrefersLight(false);
+      document.documentElement.dataset.theme = 'light';
+      document.documentElement.style.setProperty('color-scheme', ambiguous);
+      expect(
+        adapter.detectHostColorScheme(),
+        `color-scheme="${ambiguous}" must fall through to data-theme="light"`
+      ).toBe('light');
+
+      // Falls through to matchMedia when neither tokens nor data-theme exist
+      resetDomSchemeState();
+      stubPrefersLight(true);
+      document.documentElement.style.setProperty('color-scheme', ambiguous);
+      expect(
+        adapter.detectHostColorScheme(),
+        `color-scheme="${ambiguous}" must fall through to matchMedia(light)`
+      ).toBe('light');
+
+      stubPrefersLight(false);
+      expect(
+        adapter.detectHostColorScheme(),
+        `color-scheme="${ambiguous}" must fall through to matchMedia(dark)`
+      ).toBe('dark');
+    }
+  });
+
+  it('parses full CSS Color 3/4 matrix accurately and rejects semi-transparent, mid-gray, and malformed values cleanly', () => {
+    const adapter = new HostAdapter(document);
+
+    const validLightColors = [
+      '#fff',
+      '#ffff',
+      '#FFFFFF',
+      '#FFFFFFCC',
+      'white',
+      'WHITE',
+      'rgb(255, 255, 255)',
+      '  RGB( 255 , 255 , 255 )  ',
+      'rgba(250, 250, 252, 0.95)',
+      'rgba(255, 255, 255, 0.5)',
+      '#fff8',
+      '#ffffff80',
+      'rgb(255 255 255)',
+      'rgb(255 255 255 / 0.8)',
+      'rgb(255 255 255 / 50%)',
+      'rgb(255 255 255 / 80%)',
+      'rgb(100%, 100%, 100%)',
+      'rgb(100% 100% 100% / 90%)',
+      'hsl(0, 0%, 100%)',
+      'hsl(-120deg 10% 95%)',
+      'hsl(0.5turn 50% 90% / 0.9)',
+      'hsl(200grad 10% 95%)',
+    ];
+    for (const color of validLightColors) {
+      resetDomSchemeState();
+      stubPrefersLight(false);
+      document.documentElement.dataset.theme = 'dark';
+      document.documentElement.style.setProperty('--background', color);
+      expect(adapter.detectHostColorScheme(), `valid light --background: ${color}`).toBe('light');
+
+      // Inverted polarity on --foreground: light ink => dark theme
+      resetDomSchemeState();
+      stubPrefersLight(true);
+      document.documentElement.dataset.theme = 'light';
+      document.documentElement.style.setProperty('--foreground', color);
+      expect(adapter.detectHostColorScheme(), `valid light --foreground: ${color}`).toBe('dark');
+    }
+
+    const validDarkColors = [
+      '#000',
+      '#000f',
+      '#0A0A0C',
+      '#0A0A0CEE',
+      'black',
+      'BLACK',
+      'rgba(10, 10, 12, 0.95)',
+      'rgb(10 10 12)',
+      'rgb(10 10 12 / 0.85)',
+      'rgb(10 10 12 / 85%)',
+      'rgb(4%, 4%, 6%)',
+      'rgb(4% 4% 6% / 90%)',
+      'hsl(240 10% 4%)',
+      '  HSL( 480deg  10%  10% )  ',
+      'hsla(180deg, 20%, 10%, 0.85)',
+      'hsl(3.14159rad 10% 10%)',
+    ];
+    for (const color of validDarkColors) {
+      resetDomSchemeState();
+      stubPrefersLight(true);
+      document.documentElement.dataset.theme = 'light';
+      document.documentElement.style.setProperty('--background', color);
+      expect(adapter.detectHostColorScheme(), `valid dark --background: ${color}`).toBe('dark');
+
+      // Inverted polarity on --foreground: dark ink => light theme
+      resetDomSchemeState();
+      stubPrefersLight(false);
+      document.documentElement.dataset.theme = 'dark';
+      document.documentElement.style.setProperty('--foreground', color);
+      expect(adapter.detectHostColorScheme(), `valid dark --foreground: ${color}`).toBe('light');
+    }
+
+    const rejectedColors = [
+      // Semi-transparent / transparent (alpha < 0.5)
+      'transparent',
+      '#ffffff00',
+      '#fff0',
+      '#fff7',
+      '#ffffff40',
+      '#00000000',
+      '#0000',
+      '#0000007f',
+      'rgba(255, 255, 255, 0.1)',
+      'rgba(255, 255, 255, 0.49)',
+      'rgb(255 255 255 / 10%)',
+      'rgb(255 255 255 / 49%)',
+      'hsla(0, 0%, 100%, 0.2)',
+      'hsl(0 0% 100% / 49%)',
+      'rgba(0, 0, 0, 0.25)',
+      // Ambiguous perceptual mid-gray (luma strictly between 0.4 and 0.6)
+      '#808080',
+      'rgb(128, 128, 128)',
+      'hsl(0, 0%, 50%)',
+      // Dynamic CSS expressions & malformed syntax
+      'var(--other)',
+      'calc(100% - 10px)',
+      'color-mix(in srgb, white 50%, black)',
+      'env(safe)',
+      '#12',
+      '#12345',
+      '#1234567',
+      '#zzzzzz',
+      'rgb(255, 255)',
+      'rgb(255, 255, 255, 1, 1)',
+      'rgb(255, 255, 255 / 0.8)',
+      'rgb(255 255 255 0.8)',
+      'hsl(0, 50, 50)',
+      'hsl(0, 0%, 100% / 0.8)',
+      'rgb(NaN, 0, 0)',
+      'rgb(Infinity, 0, 0)',
+      '',
+    ];
+
+    for (const bad of rejectedColors) {
+      // Must NOT override data-theme="dark"
+      resetDomSchemeState();
+      stubPrefersLight(false);
+      document.documentElement.dataset.theme = 'dark';
+      document.documentElement.style.setProperty('--background', bad);
+      expect(
+        adapter.detectHostColorScheme(),
+        `rejected --background="${bad}" must fall through to data-theme="dark"`
+      ).toBe('dark');
+
+      // Must NOT override data-theme="light"
+      resetDomSchemeState();
+      stubPrefersLight(true);
+      document.documentElement.dataset.theme = 'light';
+      document.documentElement.style.setProperty('--background', bad);
+      expect(
+        adapter.detectHostColorScheme(),
+        `rejected --background="${bad}" must fall through to data-theme="light"`
+      ).toBe('light');
+
+      // Must NOT override data-theme via --foreground either
+      resetDomSchemeState();
+      stubPrefersLight(false);
+      document.documentElement.dataset.theme = 'dark';
+      document.documentElement.style.setProperty('--foreground', bad);
+      expect(
+        adapter.detectHostColorScheme(),
+        `rejected --foreground="${bad}" must fall through to data-theme="dark"`
+      ).toBe('dark');
+    }
+
+    // Fallback chain: --background -> --vscode-editor-background -> --content -> inverted --foreground -> inverted --vscode-foreground -> data-theme
+    resetDomSchemeState();
+    stubPrefersLight(false);
+    document.documentElement.dataset.theme = 'dark';
+    document.documentElement.style.setProperty('--background', 'transparent');
+    document.documentElement.style.setProperty('--vscode-editor-background', '#FFFFFF');
+    expect(adapter.detectHostColorScheme()).toBe('light');
+
+    resetDomSchemeState();
+    stubPrefersLight(false);
+    document.documentElement.dataset.theme = 'dark';
+    document.documentElement.style.setProperty('--background', 'var(--x)');
+    document.documentElement.style.setProperty('--vscode-editor-background', '#808080');
+    document.documentElement.style.setProperty('--content', '#FAFAFA');
+    expect(adapter.detectHostColorScheme()).toBe('light');
+
+    resetDomSchemeState();
+    stubPrefersLight(false);
+    document.documentElement.dataset.theme = 'dark';
+    document.documentElement.style.setProperty('--background', 'transparent');
+    document.documentElement.style.setProperty('--vscode-editor-background', 'var(--x)');
+    document.documentElement.style.setProperty('--content', '#808080');
+    document.documentElement.style.setProperty('--foreground', '#0A0A0C');
+    expect(adapter.detectHostColorScheme()).toBe('light');
+
+    resetDomSchemeState();
+    stubPrefersLight(false);
+    document.documentElement.dataset.theme = 'dark';
+    document.documentElement.style.setProperty('--background', 'transparent');
+    document.documentElement.style.setProperty('--vscode-editor-background', 'var(--x)');
+    document.documentElement.style.setProperty('--content', '#808080');
+    document.documentElement.style.setProperty('--foreground', 'rgba(0, 0, 0, 0.2)');
+    document.documentElement.style.setProperty('--vscode-foreground', '#111111');
+    expect(adapter.detectHostColorScheme()).toBe('light');
+
+    resetDomSchemeState();
+    stubPrefersLight(true);
+    document.documentElement.dataset.theme = 'light';
+    document.documentElement.style.setProperty('--background', '#808080');
+    document.documentElement.style.setProperty('--vscode-editor-background', 'var(--x)');
+    document.documentElement.style.setProperty('--content', 'transparent');
+    document.documentElement.style.setProperty('--foreground', '#808080');
+    document.documentElement.style.setProperty('--vscode-foreground', 'rgb(255 255 255 / 95%)');
+    expect(adapter.detectHostColorScheme()).toBe('dark');
+
+    // All 5 tokens rejected + no data-theme -> falls cleanly through to matchMedia
+    resetDomSchemeState();
+    document.documentElement.style.setProperty('--background', 'transparent');
+    document.documentElement.style.setProperty('--vscode-editor-background', 'var(--bg)');
+    document.documentElement.style.setProperty('--content', '#808080');
+    document.documentElement.style.setProperty('--foreground', 'rgba(0, 0, 0, 0.1)');
+    document.documentElement.style.setProperty('--vscode-foreground', 'hsl(0, 0%, 50%)');
+    stubPrefersLight(true);
+    expect(adapter.detectHostColorScheme()).toBe('light');
+    stubPrefersLight(false);
+    expect(adapter.detectHostColorScheme()).toBe('dark');
+  });
+
+  it('prevents computed colorScheme self-echo latch on active managed sub-panels while preserving computed fallback elsewhere', () => {
+    const adapter = new HostAdapter(document);
+    const origGetComputedStyle = window.getComputedStyle.bind(window);
+    let stubbedHtmlComputedScheme = 'light';
+
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((target: Element, pseudo?: string | null) => {
+      const base = origGetComputedStyle(target, pseudo);
+      if (target === document.documentElement) {
+        return new Proxy(base, {
+          get(obj, prop, receiver) {
+            if (prop === 'colorScheme') return stubbedHtmlComputedScheme;
+            const val = Reflect.get(obj, prop, receiver);
+            return typeof val === 'function' ? val.bind(obj) : val;
+          },
+        });
+      }
+      return base;
+    });
+
+    // 1. Active managed sub-panel: MUST skip getComputedStyle(html).colorScheme and fall through to matchMedia
+    resetDomSchemeState();
+    document.documentElement.setAttribute('data-apogee-active', '1');
+    document.documentElement.setAttribute('data-apogee-surface-role', 'sub-panel');
+    stubbedHtmlComputedScheme = 'light';
+    stubPrefersLight(false);
+    expect(adapter.detectHostColorScheme()).toBe('dark');
+
+    stubbedHtmlComputedScheme = 'dark';
+    stubPrefersLight(true);
+    expect(adapter.detectHostColorScheme()).toBe('light');
+
+    // Explicit inline tokens and inline colorScheme still work on active managed sub-panel
+    document.documentElement.style.setProperty('--background', '#FFFFFF');
+    stubPrefersLight(false);
+    expect(adapter.detectHostColorScheme()).toBe('light');
+
+    // 2. Contrast: NOT an active sub-panel -> getComputedStyle(html).colorScheme IS honored when higher signals are absent
+    for (const setup of [
+      () => {
+        /* plain unmanaged document */
+      },
+      () => {
+        document.documentElement.setAttribute('data-apogee-active', '1');
+        document.documentElement.setAttribute('data-apogee-surface-role', 'primary');
+      },
+      () => {
+        document.documentElement.setAttribute('data-apogee-surface-role', 'sub-panel');
+      },
+    ]) {
+      resetDomSchemeState();
+      setup();
+      stubbedHtmlComputedScheme = 'light';
+      stubPrefersLight(false);
+      expect(adapter.detectHostColorScheme()).toBe('light');
+
+      stubbedHtmlComputedScheme = 'dark';
+      stubPrefersLight(true);
+      expect(adapter.detectHostColorScheme()).toBe('dark');
+
+      // Ambiguous computed colorScheme ('light dark' / 'normal') MUST fall through to matchMedia
+      for (const ambiguous of ['light dark', 'normal']) {
+        stubbedHtmlComputedScheme = ambiguous;
+        stubPrefersLight(true);
+        expect(adapter.detectHostColorScheme()).toBe('light');
+        stubPrefersLight(false);
+        expect(adapter.detectHostColorScheme()).toBe('dark');
+      }
+    }
   });
 });
 

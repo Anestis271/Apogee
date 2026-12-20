@@ -138,6 +138,16 @@
 }
 
 /* Sub-panel satellite mode (Swarm UI / artifact webviews / same-origin frames) */
+/* Synchronize root `color-scheme` with host Light/Dark so Chromium never forces an opaque
+ * black/white canvas behind cross-origin or same-origin iframes due to parent/child mismatch. */
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-scheme='light'] {
+  color-scheme: light !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-scheme='dark'] {
+  color-scheme: dark !important;
+}
+
 :root[data-apogee-active='1'][data-apogee-surface-role='sub-panel']:not([data-apogee-stage-passthrough='1']) body {
   background-color: var(--apogee-zone-a);
   color: var(--apogee-ink);
@@ -219,6 +229,20 @@
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-surface='auxiliarybar'] iframe,
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-stage-clear='1'] iframe {
   background-color: transparent !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='light']
+  [data-apogee-surface='auxiliarybar'] iframe,
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='light']
+  [data-apogee-stage-clear='1'] iframe {
+  color-scheme: light !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='dark']
+  [data-apogee-surface='auxiliarybar'] iframe,
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='dark']
+  [data-apogee-stage-clear='1'] iframe {
+  color-scheme: dark !important;
 }
 
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-stage-clear='1'],

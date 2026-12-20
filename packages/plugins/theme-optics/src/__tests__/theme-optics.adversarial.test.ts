@@ -10702,6 +10702,8 @@ describe('Schema v4 Unified Color System: theme-optics native accent overrides, 
     document.documentElement.className = '';
     delete document.documentElement.dataset.theme;
     document.body.className = '';
+    document.body.removeAttribute('style');
+    delete document.body.dataset.theme;
     for (const attr of Array.from(document.documentElement.attributes)) {
       if (attr.name.startsWith('data-apogee-')) {
         document.documentElement.removeAttribute(attr.name);
@@ -10731,6 +10733,8 @@ describe('Schema v4 Unified Color System: theme-optics native accent overrides, 
     document.documentElement.className = '';
     delete document.documentElement.dataset.theme;
     document.body.className = '';
+    document.body.removeAttribute('style');
+    delete document.body.dataset.theme;
   });
 
   function installSchemeMatchMedia(initialLight = false) {
@@ -11075,5 +11079,446 @@ describe('Schema v4 Unified Color System: theme-optics native accent overrides, 
     } finally {
       releaseSharedSoftGlassEngine(document);
     }
+  });
+
+  function extractCssRuleBlocks(css: string): Array<{ selector: string; body: string }> {
+    const blocks: Array<{ selector: string; body: string }> = [];
+    let i = 0;
+    const scan = (end: number): void => {
+      while (i < end) {
+        while (i < end && /[\s;]/.test(css[i])) i += 1;
+        if (i >= end) break;
+        const start = i;
+        while (i < end && css[i] !== '{' && css[i] !== '}') i += 1;
+        if (i >= end || css[i] === '}') break;
+        const header = css.slice(start, i).trim();
+        i += 1;
+        const bodyStart = i;
+        let depth = 1;
+        while (i < end && depth > 0) {
+          if (css[i] === '{') depth += 1;
+          else if (css[i] === '}') depth -= 1;
+          i += 1;
+        }
+        const bodyEnd = i - 1;
+        const body = css.slice(bodyStart, bodyEnd);
+        if (
+          header.startsWith('@media') ||
+          header.startsWith('@supports') ||
+          header.startsWith('@layer')
+        ) {
+          const savedEnd = i;
+          i = bodyStart;
+          scan(bodyEnd);
+          i = savedEnd;
+        } else if (!header.startsWith('@')) {
+          blocks.push({ selector: header, body });
+        }
+      }
+    };
+    scan(css.length);
+    return blocks;
+  }
+
+  function splitTopLevelSelectors(selectorList: string): string[] {
+    const parts: string[] = [];
+    let depthParen = 0;
+    let depthBracket = 0;
+    let start = 0;
+    for (let i = 0; i < selectorList.length; i += 1) {
+      const ch = selectorList[i];
+      if (ch === '(') depthParen += 1;
+      else if (ch === ')') depthParen = Math.max(0, depthParen - 1);
+      else if (ch === '[') depthBracket += 1;
+      else if (ch === ']') depthBracket = Math.max(0, depthBracket - 1);
+      else if (ch === ',' && depthParen === 0 && depthBracket === 0) {
+        parts.push(selectorList.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    const tail = selectorList.slice(start).trim();
+    if (tail) parts.push(tail);
+    return parts;
+  }
+
+  it('theme.css enforces Chromium iframe color-scheme parity for sub-panel root and primary stage-active auxiliarybar / stage-clear iframes (raw and LightningCSS-minified)', () => {
+    const rawNoComments = stripCssComments(REAL_THEME_CSS);
+    const minified = new TextDecoder().decode(
+      lightningTransform({
+        filename: 'theme.css',
+        code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+        minify: true,
+      }).code
+    );
+
+    for (const [label, css] of [
+      ['raw', rawNoComments],
+      ['minified', minified],
+    ] as const) {
+      const rules = extractCssRuleBlocks(css);
+
+      for (const scheme of ['light', 'dark'] as const) {
+        const opposite = scheme === 'light' ? 'dark' : 'light';
+        const declRe = new RegExp(`(?:^|;)\\s*color-scheme\\s*:\\s*${scheme}\\s*!important\\b`, 'i');
+        const oppositeDeclRe = new RegExp(`(?:^|;)\\s*color-scheme\\s*:\\s*${opposite}\\b`, 'i');
+        const schemeAttrRe = new RegExp(`\\[data-apogee-scheme\\s*=\\s*['"]?${scheme}['"]?\\]`, 'i');
+        const activeAttrRe = /\[data-apogee-active\s*=\s*['"]?1['"]?\]/i;
+        const subPanelAttrRe = /\[data-apogee-surface-role\s*=\s*['"]?sub-panel['"]?\]/i;
+
+        // 1. Sub-panel :root color-scheme parity rule
+        const subPanelMatch = rules.find((rule) => {
+          if (!declRe.test(rule.body) || oppositeDeclRe.test(rule.body)) return false;
+          return splitTopLevelSelectors(rule.selector).some(
+            (sel) =>
+              sel.startsWith(':root') &&
+              !/\s/.test(sel) &&
+              activeAttrRe.test(sel) &&
+              subPanelAttrRe.test(sel) &&
+              schemeAttrRe.test(sel)
+          );
+        });
+        expect(
+          subPanelMatch,
+          `${label} theme.css must enforce color-scheme: ${scheme} !important on :root[data-apogee-active=1][data-apogee-surface-role=sub-panel][data-apogee-scheme=${scheme}]`
+        ).toBeDefined();
+
+        // 2. Primary stage-active auxiliarybar iframe rule
+        const auxIframeMatch = rules.find((rule) => {
+          if (!declRe.test(rule.body) || oppositeDeclRe.test(rule.body)) return false;
+          return splitTopLevelSelectors(rule.selector).some(
+            (sel) =>
+              schemeAttrRe.test(sel) && /auxiliarybar/i.test(sel) && /\biframe\b/i.test(sel)
+          );
+        });
+        expect(
+          auxIframeMatch,
+          `${label} theme.css must enforce color-scheme: ${scheme} !important on primary stage-active auxiliarybar iframe when data-apogee-scheme=${scheme}`
+        ).toBeDefined();
+
+        // 3. Primary stage-active stage-clear iframe rule
+        const stageClearIframeMatch = rules.find((rule) => {
+          if (!declRe.test(rule.body) || oppositeDeclRe.test(rule.body)) return false;
+          return splitTopLevelSelectors(rule.selector).some(
+            (sel) =>
+              schemeAttrRe.test(sel) && /stage-clear/i.test(sel) && /\biframe\b/i.test(sel)
+          );
+        });
+        expect(
+          stageClearIframeMatch,
+          `${label} theme.css must enforce color-scheme: ${scheme} !important on primary stage-active stage-clear iframe when data-apogee-scheme=${scheme}`
+        ).toBeDefined();
+      }
+    }
+  });
+
+  it('mounted sub-panel syncs synchronously against stale data-theme + Light host inline tokens, reacts live to Dark <-> Light flips across html.style / body.style / body.dataset.theme without mutation loops, handles static-image / aurora-ripple / none stages, and tears down cleanly', async () => {
+    installSchemeMatchMedia(false);
+    const html = document.documentElement;
+    const adaptive = makeAdaptivePalette();
+
+    // Swarm-like DOM: stale static data-theme="dark", host injects Light Mode inline surface tokens
+    html.dataset.theme = 'dark';
+    html.style.setProperty('--background', '#FFFFFF');
+    html.style.setProperty('--foreground', '#0A0A0C');
+    html.style.setProperty('--vscode-editor-background', '#FFFFFF');
+    html.style.setProperty('--vscode-foreground', '#0A0A0C');
+
+    const staticCfg = makeDefaultConfig({
+      theme: { colorScheme: { mode: 'follow-background', preset: 'cobalt' } },
+      wallpaper: { source: { kind: 'static-image', path: 'C:/light-wall.png' } },
+    });
+    const h = createHarness({
+      config: staticCfg,
+      surfaceRole: 'sub-panel',
+      adaptivePalette: adaptive,
+    });
+    activeHarnesses.push(h);
+    const ac = new AbortController();
+    activeControllers.push(ac);
+
+    const setPropSpy = vi.spyOn(html.style, 'setProperty');
+
+    // Mount synchronously — assert BEFORE any rAF frame runs (0 rAF frames!)
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+
+    expect(html.getAttribute('data-apogee-active')).toBe('1');
+    expect(html.getAttribute('data-apogee-scheme')).toBe('light');
+    expect(html.getAttribute('data-apogee-surface-role')).toBe('sub-panel');
+    expect(html.getAttribute('data-apogee-stage-passthrough')).toBe('1');
+    expect(html.style.getPropertyValue('--apogee-bg-elevated').trim()).toBe(adaptive.light.elevated);
+    expect(html.style.getPropertyValue('--apogee-accent').trim()).toBe(adaptive.light.accent);
+    expect(getSharedSoftGlassRefCount(document)).toBe(0);
+    expect(document.getElementById(REGION_A_GLASS_ID)).toBeNull();
+
+    // Host attributes and inline tokens MUST NEVER be mutated
+    expect(html.dataset.theme).toBe('dark');
+    expect(html.style.getPropertyValue('--background').trim()).toBe('#FFFFFF');
+    expect(html.style.getPropertyValue('--foreground').trim()).toBe('#0A0A0C');
+    expect(html.style.getPropertyValue('--vscode-editor-background').trim()).toBe('#FFFFFF');
+    expect(html.style.getPropertyValue('--vscode-foreground').trim()).toBe('#0A0A0C');
+
+    // Settle microtasks & rAF -> ZERO infinite MutationObserver loop
+    await Promise.resolve();
+    await Promise.resolve();
+    raf!.flushAll();
+    const writesAfterInitialMount = setPropSpy.mock.calls.length;
+    for (let i = 0; i < 10; i += 1) {
+      await Promise.resolve();
+      raf!.flushAll();
+    }
+    expect(
+      setPropSpy.mock.calls.length,
+      'initial sub-panel mount must settle with 0 runaway MutationObserver writes'
+    ).toBe(writesAfterInitialMount);
+
+    // 1. Dynamically flip host inline tokens on html.style to Dark Mode & flush microtasks
+    setPropSpy.mockClear();
+    html.style.setProperty('--background', '#12141a');
+    html.style.setProperty('--foreground', '#FAFAFA');
+    html.style.setProperty('--vscode-editor-background', '#12141a');
+    html.style.setProperty('--vscode-foreground', '#FAFAFA');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(html.getAttribute('data-apogee-scheme')).toBe('dark');
+    expect(html.style.getPropertyValue('--apogee-bg-elevated').trim()).toBe(adaptive.dark.elevated);
+    expect(html.style.getPropertyValue('--apogee-accent').trim()).toBe(adaptive.dark.accent);
+
+    raf!.flushAll();
+    const writesAfterDarkFlip = setPropSpy.mock.calls.length;
+    expect(writesAfterDarkFlip).toBeGreaterThan(0);
+    expect(writesAfterDarkFlip).toBeLessThan(120);
+    for (let i = 0; i < 10; i += 1) {
+      await Promise.resolve();
+      raf!.flushAll();
+    }
+    expect(
+      setPropSpy.mock.calls.length,
+      'sub-panel flip to dark must settle with bounded writes and 0 infinite loop'
+    ).toBe(writesAfterDarkFlip);
+
+    // 2. Clear html.style tokens (stale html[data-theme="dark"] remains) and flip back to Light Mode via document.body.style
+    setPropSpy.mockClear();
+    html.style.removeProperty('--background');
+    html.style.removeProperty('--foreground');
+    html.style.removeProperty('--vscode-editor-background');
+    html.style.removeProperty('--vscode-foreground');
+    document.body.style.setProperty('--background', '#FFFFFF');
+    document.body.style.setProperty('--foreground', '#0A0A0C');
+    await Promise.resolve();
+    await Promise.resolve();
+    raf!.flushAll();
+
+    expect(html.getAttribute('data-apogee-scheme')).toBe('light');
+    expect(html.style.getPropertyValue('--apogee-bg-elevated').trim()).toBe(adaptive.light.elevated);
+    expect(html.style.getPropertyValue('--apogee-accent').trim()).toBe(adaptive.light.accent);
+    const writesAfterBodyStyleFlip = setPropSpy.mock.calls.length;
+    expect(writesAfterBodyStyleFlip).toBeLessThan(120);
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+      raf!.flushAll();
+    }
+    expect(setPropSpy.mock.calls.length).toBe(writesAfterBodyStyleFlip);
+
+    // 3. Clear body.style tokens and html.dataset.theme -> verify live reaction to document.body.dataset.theme dark <-> light
+    document.body.style.removeProperty('--background');
+    document.body.style.removeProperty('--foreground');
+    delete html.dataset.theme;
+    document.body.dataset.theme = 'dark';
+    await Promise.resolve();
+    await Promise.resolve();
+    raf!.flushAll();
+
+    expect(html.getAttribute('data-apogee-scheme')).toBe('dark');
+    expect(html.style.getPropertyValue('--apogee-bg-elevated').trim()).toBe(adaptive.dark.elevated);
+
+    document.body.dataset.theme = 'light';
+    await Promise.resolve();
+    await Promise.resolve();
+    raf!.flushAll();
+
+    expect(html.getAttribute('data-apogee-scheme')).toBe('light');
+    expect(html.style.getPropertyValue('--apogee-bg-elevated').trim()).toBe(adaptive.light.elevated);
+
+    // 4. Switch stage to aurora-ripple -> passthrough stays '1', scheme stays 'light', tokens follow cobalt.light
+    const auroraCfg = makeDefaultConfig({
+      theme: { colorScheme: { mode: 'follow-background', preset: 'cobalt' } },
+      wallpaper: { source: { kind: 'aurora-ripple' } },
+    });
+    h.setConfig(auroraCfg);
+    themeOpticsPlugin.onConfig?.(auroraCfg);
+    raf!.flushAll();
+
+    expect(html.getAttribute('data-apogee-stage-passthrough')).toBe('1');
+    expect(html.getAttribute('data-apogee-scheme')).toBe('light');
+    expect(html.getAttribute('data-apogee-surface-role')).toBe('sub-panel');
+    expect(html.style.getPropertyValue('--apogee-accent').trim()).toBe(
+      COLOR_THEME_PRESETS.cobalt.light.accent
+    );
+
+    // 5. Switch stage to solid { kind: 'none' } -> removes stage-passthrough while keeping scheme & surface-role synchronized
+    const solidCfg = makeDefaultConfig({
+      theme: { colorScheme: { mode: 'preset', preset: 'cobalt' } },
+      wallpaper: { source: { kind: 'none' } },
+    });
+    h.setConfig(solidCfg);
+    themeOpticsPlugin.onConfig?.(solidCfg);
+    raf!.flushAll();
+
+    expect(html.getAttribute('data-apogee-stage-passthrough')).toBeNull();
+    expect(html.getAttribute('data-apogee-scheme')).toBe('light');
+    expect(html.getAttribute('data-apogee-surface-role')).toBe('sub-panel');
+    expect(html.style.getPropertyValue('--apogee-accent').trim()).toBe(
+      COLOR_THEME_PRESETS.cobalt.light.accent
+    );
+
+    // Restore host Swarm tokens before abort to verify zero-residue teardown preserves host attributes & inline vars
+    html.dataset.theme = 'dark';
+    html.style.setProperty('--background', '#FFFFFF');
+    html.style.setProperty('--foreground', '#0A0A0C');
+    await Promise.resolve();
+
+    ac.abort();
+    raf!.flushAll();
+
+    for (const attr of Array.from(html.attributes)) {
+      expect(attr.name.startsWith('data-apogee-'), `leftover attr ${attr.name}`).toBe(false);
+    }
+    for (let i = 0; i < html.style.length; i += 1) {
+      const propName = html.style.item(i);
+      expect(propName.startsWith('--apogee-'), `leftover css var ${propName}`).toBe(false);
+    }
+    expect(document.getElementById(STYLE_ID)).toBeNull();
+    expect(html.dataset.theme).toBe('dark');
+    expect(html.style.getPropertyValue('--background').trim()).toBe('#FFFFFF');
+    expect(html.style.getPropertyValue('--foreground').trim()).toBe('#0A0A0C');
+
+    // Post-abort host token mutations must NOT re-write any Apogee attributes or vars
+    html.style.setProperty('--background', '#12141a');
+    document.body.dataset.theme = 'dark';
+    await Promise.resolve();
+    await Promise.resolve();
+    raf!.flushAll();
+    expect(html.getAttribute('data-apogee-scheme')).toBeNull();
+    expect(html.style.getPropertyValue('--apogee-accent')).toBe('');
+  });
+
+  it('mounted sub-panel initializes synchronously in Light Mode on both aurora-ripple and solid none stages with stale data-theme="dark"', () => {
+    installSchemeMatchMedia(false);
+    const html = document.documentElement;
+
+    const cases: Array<[ApogeeConfig['wallpaper']['source'], string | null]> = [
+      [{ kind: 'aurora-ripple' }, '1'],
+      [{ kind: 'none' }, null],
+    ];
+    for (const [source, expectPassthrough] of cases) {
+      html.removeAttribute('style');
+      html.dataset.theme = 'dark';
+      html.style.setProperty('--background', '#FFFFFF');
+      html.style.setProperty('--foreground', '#0A0A0C');
+
+      const cfg = makeDefaultConfig({
+        theme: { colorScheme: { mode: 'preset', preset: 'aurora' } },
+        wallpaper: { source },
+      });
+      const h = createHarness({ config: cfg, surfaceRole: 'sub-panel' });
+      activeHarnesses.push(h);
+      const ac = new AbortController();
+      activeControllers.push(ac);
+
+      // Zero rAF frames — synchronous mount parity
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      expect(html.getAttribute('data-apogee-scheme')).toBe('light');
+      expect(html.getAttribute('data-apogee-surface-role')).toBe('sub-panel');
+      expect(html.getAttribute('data-apogee-stage-passthrough')).toBe(expectPassthrough);
+      expect(html.style.getPropertyValue('--apogee-accent').trim()).toBe(
+        COLOR_THEME_PRESETS.aurora.light.accent
+      );
+
+      ac.abort();
+      raf!.flushAll();
+      expect(html.getAttribute('data-apogee-scheme')).toBeNull();
+      expect(html.dataset.theme).toBe('dark');
+      expect(html.style.getPropertyValue('--background').trim()).toBe('#FFFFFF');
+    }
+  });
+
+  it('mirrors data-apogee-surface-role="sub-panel" and live light <-> dark scheme onto discoverSameOriginFrames() documents and cleans up cleanly on abort()', async () => {
+    installSchemeMatchMedia(false);
+    document.body.className = 'theme-standalone light light-theme theme-light';
+    document.documentElement.style.colorScheme = 'light';
+
+    const subDoc = document.implementation.createHTMLDocument('swarm-mirrored-subpanel');
+    subDoc.documentElement.dataset.theme = 'dark';
+    subDoc.documentElement.style.setProperty('--background', '#FFFFFF');
+
+    const adaptive = makeAdaptivePalette();
+    const cfg = makeDefaultConfig({
+      theme: { colorScheme: { mode: 'follow-background', preset: 'prism' } },
+      wallpaper: { source: { kind: 'static-image', path: 'C:/wall.png' } },
+    });
+    const h = createHarness({
+      config: cfg,
+      surfaceRole: 'primary',
+      adaptivePalette: adaptive,
+      sameOriginFrames: [subDoc],
+    });
+    activeHarnesses.push(h);
+    const ac = new AbortController();
+    activeControllers.push(ac);
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll();
+
+    const subHtml = subDoc.documentElement;
+    expect(document.documentElement.getAttribute('data-apogee-scheme')).toBe('light');
+    expect(subHtml.getAttribute('data-apogee-active')).toBe('1');
+    expect(subHtml.getAttribute('data-apogee-surface-role')).toBe('sub-panel');
+    expect(subHtml.getAttribute('data-apogee-scheme')).toBe('light');
+    expect(subHtml.getAttribute('data-apogee-stage-passthrough')).toBe('1');
+    expect(subDoc.getElementById(STYLE_ID)).not.toBeNull();
+    expect(subHtml.style.getPropertyValue('--apogee-accent').trim()).toBe(adaptive.light.accent);
+    // Original mirrored frame attributes/vars untouched
+    expect(subHtml.dataset.theme).toBe('dark');
+    expect(subHtml.style.getPropertyValue('--background').trim()).toBe('#FFFFFF');
+
+    // Flip Primary host to Dark Mode -> mirrored frame follows live
+    document.body.className = 'theme-standalone dark dark-theme theme-dark';
+    document.documentElement.style.colorScheme = 'dark';
+    await Promise.resolve();
+    await Promise.resolve();
+    raf!.flushAll();
+
+    expect(document.documentElement.getAttribute('data-apogee-scheme')).toBe('dark');
+    expect(subHtml.getAttribute('data-apogee-scheme')).toBe('dark');
+    expect(subHtml.getAttribute('data-apogee-surface-role')).toBe('sub-panel');
+    expect(subHtml.style.getPropertyValue('--apogee-accent').trim()).toBe(adaptive.dark.accent);
+
+    // Flip Primary back to Light Mode -> mirrored frame follows live
+    document.body.className = 'theme-standalone light light-theme theme-light';
+    document.documentElement.style.colorScheme = 'light';
+    await Promise.resolve();
+    await Promise.resolve();
+    raf!.flushAll();
+
+    expect(subHtml.getAttribute('data-apogee-scheme')).toBe('light');
+    expect(subHtml.style.getPropertyValue('--apogee-accent').trim()).toBe(adaptive.light.accent);
+
+    // Abort Primary -> mirrored frame loses ALL Apogee attrs, vars, and <style>, preserving host state
+    ac.abort();
+    raf!.flushAll();
+
+    for (const attr of Array.from(subHtml.attributes)) {
+      expect(attr.name.startsWith('data-apogee-'), `mirrored leftover attr ${attr.name}`).toBe(
+        false
+      );
+    }
+    for (let i = 0; i < subHtml.style.length; i += 1) {
+      const propName = subHtml.style.item(i);
+      expect(propName.startsWith('--apogee-'), `mirrored leftover css var ${propName}`).toBe(false);
+    }
+    expect(subDoc.getElementById(STYLE_ID)).toBeNull();
+    expect(subHtml.dataset.theme).toBe('dark');
+    expect(subHtml.style.getPropertyValue('--background').trim()).toBe('#FFFFFF');
   });
 });

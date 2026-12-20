@@ -84,6 +84,12 @@
   app-region: no-drag;
 }
 
+:host([data-scheme='light']) .ap-rail:not([data-apogee-soft-glass='1']) {
+  box-shadow:
+    inset 0 1px 0 var(--ap-top-sheen),
+    -10px 10px 28px rgba(15, 23, 42, 0.14);
+}
+
 @media (max-height: 760px) {
   .ap-rail {
     --ap-rail-inset: 12px;
@@ -506,7 +512,7 @@
   height: 9px;
   border-radius: 9999px;
   flex-shrink: 0;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
+  box-shadow: inset 0 0 0 1px var(--ap-hairline-strong);
 }
 
 .ap-color-label {
@@ -553,6 +559,10 @@
   line-height: 1.4;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
   pointer-events: none;
+}
+
+:host([data-scheme='light']) .ap-tooltip {
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
 }
 
 .ap-inline-guide {

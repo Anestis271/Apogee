@@ -2387,10 +2387,25 @@ const consolePlugin: ApogeePlugin = {
     if (document.body) {
       ctx.domHub.observeMutations(
         document.body,
-        { attributes: true, attributeFilter: ['class'] },
-        () => {
-          syncPaletteAttr(ctx.getConfig());
-          if (railMounted && railEl) syncRailGlass();
+        { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] },
+        (records) => {
+          let themeAttrChanged = false;
+          let styleChanged = false;
+          for (const r of records) {
+            if (r.type !== 'attributes') continue;
+            if (r.attributeName === 'class' || r.attributeName === 'data-theme') {
+              themeAttrChanged = true;
+            } else if (r.attributeName === 'style') {
+              styleChanged = true;
+            }
+          }
+          if (
+            themeAttrChanged ||
+            (styleChanged && ctx.host.detectHostColorScheme() !== lastObservedHostScheme)
+          ) {
+            syncPaletteAttr(ctx.getConfig());
+            if (railMounted && railEl) syncRailGlass();
+          }
         },
         signal
       );
