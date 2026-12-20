@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdaptivePalette, ApogeeConfig, PluginId } from '@apogee/protocol';
 import { type BoxRect, DomEventHub } from '../dom-hub';
-import { HostAdapter, type HostSlotId } from '../host-adapter';
+import {
+  HostAdapter,
+  type HostSlotId,
+  type SoftGlassTargetDescriptor,
+  type SubPanelIframeTarget,
+  type SwarmHiveStageDescriptor,
+} from '../host-adapter';
 import { GatewayModuleLoader } from '../module-loader';
 import {
   LocalFontLoader,
@@ -3351,6 +3357,7 @@ describe('HostAdapter Issues #2, #3, #4, #5 (adversarial)', () => {
       headerGapPx: 12,
       headerEl: null,
       mainPaddingBottomPx: 32,
+      tabPanes: [],
     });
 
     const board = el('div', { id: 'board' });
@@ -4089,5 +4096,1365 @@ describe('HostAdapter: Swarm sticky toolbars & conversation top-edge fade (adver
       holeTrueVp,
       holeDirectFalseVp,
     ]);
+  });
+});
+
+describe('HostAdapter: Floating Buttons, Swarm Sub-Panel Targets, Honeycomb Hive Stages & Sub-Panel Iframes (adversarial)', () => {
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const SQRT3 = Math.sqrt(3);
+
+  function mockDomRect(
+    node: Element,
+    rect: { top: number; left: number; width: number; height: number }
+  ): void {
+    Object.defineProperty(node, 'getBoundingClientRect', {
+      configurable: true,
+      value: () =>
+        ({
+          top: rect.top,
+          left: rect.left,
+          width: rect.width,
+          height: rect.height,
+          right: rect.left + rect.width,
+          bottom: rect.top + rect.height,
+          x: rect.left,
+          y: rect.top,
+          toJSON: () => rect,
+        }) as DOMRect,
+    });
+  }
+
+  function svgEl(tag: string, attrs: Record<string, string> = {}): SVGElement {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      node.setAttribute(k, v);
+    }
+    return node;
+  }
+
+  function makeFlatTopHexPathD(cx: number, cy: number, radius: number): string {
+    const pts: string[] = [];
+    for (let k = 0; k < 6; k += 1) {
+      const ang = ((k * 60) * Math.PI) / 180;
+      const x = cx + radius * Math.cos(ang);
+      const y = cy + radius * Math.sin(ang);
+      pts.push(`${k === 0 ? 'M' : 'L'} ${x.toFixed(3)} ${y.toFixed(3)}`);
+    }
+    return `${pts.join(' ')} Z`;
+  }
+
+  function enableActiveLayoutEngine(): void {
+    mockDomRect(document.documentElement, { top: 0, left: 0, width: 1440, height: 900 });
+    mockDomRect(document.body, { top: 0, left: 0, width: 1440, height: 900 });
+  }
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    document.documentElement.className = '';
+    delete document.documentElement.dataset.theme;
+    enableActiveLayoutEngine();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it('1. collectSoftGlassTargets("primary") collects visible & opacity-hidden .agy-scroll-bottom floating buttons and strictly excludes owned, [data-browser-hole], collapsed/display:none, and nested buttons', () => {
+    const adapter = new HostAdapter(document);
+
+    // Valid visible circular scroll buttons (main + subagent panes)
+    const scrollDown = el('button', { class: 'agy-scroll-bottom' }, '↓');
+    mockDomRect(scrollDown, { top: 760, left: 820, width: 32, height: 32 });
+
+    const scrollUpHiddenByOpacity = el('button', {
+      class: 'agy-scroll-bottom opacity-0 pointer-events-none',
+    }, '↑');
+    mockDomRect(scrollUpHiddenByOpacity, { top: 120, left: 820, width: 32, height: 32 });
+
+    // Inactive [data-browser-hole="false"] MUST still be allowed
+    const inactiveHole = el('div', { 'data-browser-hole': 'false' });
+    const btnInInactiveHole = el('button', { class: 'agy-scroll-bottom' }, '↓');
+    mockDomRect(btnInInactiveHole, { top: 700, left: 900, width: 28, height: 28 });
+    inactiveHole.appendChild(btnInInactiveHole);
+
+    // Excluded: direct & descendant Apogee-owned
+    const ownedDirect = el('button', {
+      class: 'agy-scroll-bottom',
+      'data-apogee-owned': '1',
+    });
+    mockDomRect(ownedDirect, { top: 600, left: 820, width: 32, height: 32 });
+
+    const ownedShell = el('div', { 'data-apogee-owned': '1' });
+    const ownedNested = el('button', { class: 'agy-scroll-bottom' });
+    mockDomRect(ownedNested, { top: 620, left: 820, width: 32, height: 32 });
+    ownedShell.appendChild(ownedNested);
+
+    // Excluded: active [data-browser-hole] (direct & ancestor, "true" & "")
+    const activeHoleTrue = el('div', { 'data-browser-hole': 'true' });
+    const btnInActiveHole = el('button', { class: 'agy-scroll-bottom' });
+    mockDomRect(btnInActiveHole, { top: 500, left: 820, width: 32, height: 32 });
+    activeHoleTrue.appendChild(btnInActiveHole);
+
+    const directHoleEmpty = el('button', {
+      class: 'agy-scroll-bottom',
+      'data-browser-hole': '',
+    });
+    mockDomRect(directHoleEmpty, { top: 540, left: 820, width: 32, height: 32 });
+
+    // Excluded: nested inside an accepted Soft Glass host (strict non-nesting invariant!)
+    const composerCard = el('div', { class: 'surface-composer-card' });
+    mockDomRect(composerCard, { top: 780, left: 320, width: 720, height: 96 });
+    const nestedInComposer = el('button', { class: 'agy-scroll-bottom' });
+    mockDomRect(nestedInComposer, { top: 800, left: 960, width: 32, height: 32 });
+    composerCard.appendChild(nestedInComposer);
+
+    const menuHost = el('div', { role: 'menu', class: 'agy-overlay' });
+    mockDomRect(menuHost, { top: 200, left: 400, width: 240, height: 260 });
+    const nestedInMenu = el('button', { class: 'agy-scroll-bottom' });
+    mockDomRect(nestedInMenu, { top: 240, left: 560, width: 32, height: 32 });
+    menuHost.appendChild(nestedInMenu);
+
+    // Excluded: display:none or collapsed 0x0
+    const displayNoneBtn = el('button', { class: 'agy-scroll-bottom' });
+    displayNoneBtn.style.display = 'none';
+    mockDomRect(displayNoneBtn, { top: 400, left: 820, width: 32, height: 32 });
+
+    const collapsedBtn = el('button', { class: 'agy-scroll-bottom' });
+    mockDomRect(collapsedBtn, { top: 440, left: 820, width: 0, height: 0 });
+
+    document.body.append(
+      scrollDown,
+      scrollUpHiddenByOpacity,
+      inactiveHole,
+      ownedDirect,
+      ownedShell,
+      activeHoleTrue,
+      directHoleEmpty,
+      composerCard,
+      menuHost,
+      displayNoneBtn,
+      collapsedBtn
+    );
+
+    const targets: SoftGlassTargetDescriptor[] = adapter.collectSoftGlassTargets('primary');
+    const floatingButtons = targets.filter((t) => t.role === 'floating-button');
+
+    expect(floatingButtons.map((t) => t.element)).toEqual([
+      scrollDown,
+      scrollUpHiddenByOpacity,
+      btnInInactiveHole,
+    ]);
+
+    const downDesc = floatingButtons.find((t) => t.element === scrollDown)!;
+    expect(downDesc.mountMode).toBe('leaf-plate');
+    expect(downDesc.disableSmoothHeight).toBe(true);
+    expect(downDesc.hiddenByOpacity).toBe(false);
+    expect(downDesc.radiusPx).toBeCloseTo(16, 4);
+
+    const hiddenDesc = floatingButtons.find((t) => t.element === scrollUpHiddenByOpacity)!;
+    expect(hiddenDesc.mountMode).toBe('leaf-plate');
+    expect(hiddenDesc.disableSmoothHeight).toBe(true);
+    expect(hiddenDesc.hiddenByOpacity).toBe(true);
+
+    const inactiveHoleDesc = floatingButtons.find((t) => t.element === btnInInactiveHole)!;
+    expect(inactiveHoleDesc.hiddenByOpacity).toBe(false);
+    expect(inactiveHoleDesc.radiusPx).toBeCloseTo(14, 4);
+
+    // Verify NONE of the excluded elements leaked into targets under ANY role
+    const collectedEls = new Set(targets.map((t) => t.element));
+    expect(collectedEls.has(ownedDirect)).toBe(false);
+    expect(collectedEls.has(ownedNested)).toBe(false);
+    expect(collectedEls.has(btnInActiveHole)).toBe(false);
+    expect(collectedEls.has(directHoleEmpty)).toBe(false);
+    expect(collectedEls.has(nestedInComposer)).toBe(false);
+    expect(collectedEls.has(nestedInMenu)).toBe(false);
+    expect(collectedEls.has(displayNoneBtn)).toBe(false);
+    expect(collectedEls.has(collapsedBtn)).toBe(false);
+    // Outer accepted hosts ARE present
+    expect(collectedEls.has(composerCard)).toBe(true);
+    expect(collectedEls.has(menuHost)).toBe(true);
+  });
+
+  it('2. isFloatingButtonHidden(el) detects opacity-0, pointer-events-none, hidden, [hidden], inline opacity:0, detached/null, and avoids self-lock when data-apogee-glass-role="floating-button"', () => {
+    const adapter = new HostAdapter(document);
+
+    // Null / undefined / detached -> fail-safe hidden (true)
+    expect(adapter.isFloatingButtonHidden(null)).toBe(true);
+    expect(adapter.isFloatingButtonHidden(undefined)).toBe(true);
+    const detached = el('button', { class: 'agy-scroll-bottom' });
+    expect(adapter.isFloatingButtonHidden(detached)).toBe(true);
+
+    // Visible connected button -> false
+    const visible = el('button', { class: 'agy-scroll-bottom' });
+    document.body.appendChild(visible);
+    expect(adapter.isFloatingButtonHidden(visible)).toBe(false);
+
+    // .opacity-0 -> true
+    visible.classList.add('opacity-0');
+    expect(adapter.isFloatingButtonHidden(visible)).toBe(true);
+    visible.classList.remove('opacity-0');
+    expect(adapter.isFloatingButtonHidden(visible)).toBe(false);
+
+    // .pointer-events-none -> true
+    visible.classList.add('pointer-events-none');
+    expect(adapter.isFloatingButtonHidden(visible)).toBe(true);
+    visible.classList.remove('pointer-events-none');
+
+    // .hidden -> true
+    visible.classList.add('hidden');
+    expect(adapter.isFloatingButtonHidden(visible)).toBe(true);
+    visible.classList.remove('hidden');
+
+    // [hidden] boolean attribute -> true
+    visible.hidden = true;
+    expect(adapter.isFloatingButtonHidden(visible)).toBe(true);
+    visible.hidden = false;
+    expect(adapter.isFloatingButtonHidden(visible)).toBe(false);
+
+    // Inline opacity: 0 -> true
+    visible.style.opacity = '0';
+    expect(adapter.isFloatingButtonHidden(visible)).toBe(true);
+    visible.style.opacity = '';
+    expect(adapter.isFloatingButtonHidden(visible)).toBe(false);
+
+    // Self-lock avoidance when data-apogee-glass-role="floating-button":
+    // Case A: Apogee's own CSS sets computed pointer-events: none / opacity: 0 via
+    // data-apogee-floating-btn-hidden="1", then host reveals the button by removing .opacity-0.
+    // isFloatingButtonHidden MUST NOT self-lock on its own computed style — it MUST return false!
+    const managedBtn = el('button', {
+      class: 'agy-scroll-bottom',
+      'data-apogee-glass-role': 'floating-button',
+      'data-apogee-floating-btn-hidden': '1',
+    });
+    document.body.appendChild(managedBtn);
+
+    const origGetComputedStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((target: Element, pseudo?: string | null) => {
+      const real = origGetComputedStyle(target, pseudo);
+      if (target === managedBtn) {
+        return new Proxy(real, {
+          get(obj, prop, receiver) {
+            if (prop === 'opacity') return '0';
+            if (prop === 'pointerEvents') return 'none';
+            if (prop === 'display') return 'inline-flex';
+            if (prop === 'visibility') return 'visible';
+            const val = Reflect.get(obj, prop, receiver);
+            return typeof val === 'function' ? val.bind(obj) : val;
+          },
+        });
+      }
+      return real;
+    });
+
+    // No native hiding class/attr/inline opacity -> MUST NOT self-lock!
+    expect(adapter.isFloatingButtonHidden(managedBtn)).toBe(false);
+
+    // Case B: While managed, native .opacity-0 or .pointer-events-none or inline opacity:0 STILL detects hidden!
+    managedBtn.classList.add('opacity-0');
+    expect(adapter.isFloatingButtonHidden(managedBtn)).toBe(true);
+    managedBtn.classList.remove('opacity-0');
+
+    managedBtn.classList.add('pointer-events-none');
+    expect(adapter.isFloatingButtonHidden(managedBtn)).toBe(true);
+    managedBtn.classList.remove('pointer-events-none');
+
+    managedBtn.style.opacity = '0';
+    expect(adapter.isFloatingButtonHidden(managedBtn)).toBe(true);
+    managedBtn.style.opacity = '';
+    expect(adapter.isFloatingButtonHidden(managedBtn)).toBe(false);
+  });
+
+  it('3. collectSoftGlassTargets("sub-panel") collects bounded Swarm cards with stable collapsible smoothHeightKeys + #jump-latest, and strictly excludes unbounded lists, hidden nodes, non-#board fakes, owned nodes, and nested children', () => {
+    const adapter = new HostAdapter(document);
+
+    const board = el('div', { id: 'board' });
+
+    // All 9 bounded in-#board Swarm card types
+    const o2Goal = el('section', { class: 'o2-goal' });
+    const o2Prog = el('section', { class: 'o2-prog' });
+    const o2Run = el('section', { class: 'o2-run' });
+    const o2Stall = el('section', { class: 'o2-stall' });
+    const o2Th = el('section', { class: 'o2-th', 'data-id': 'thread-alpha' });
+    const o2Lead = el('section', { class: 'o2-lead' });
+    const o2Card = el('section', { class: 'o2-card' });
+    const o2Reel = el('section', { class: 'o2-reel' });
+    const hvCard = el('aside', { class: 'hv-card' });
+
+    // #jump-latest floating button (visible)
+    const jumpLatest = el('button', { id: 'jump-latest' }, '↓ Latest');
+
+    // Allowed outside #board: .gif-modal-card & visible .toast
+    const gifModalCard = el('div', { class: 'gif-modal-card' });
+    const visibleToast = el('div', { class: 'toast' });
+
+    // STRICTLY EXCLUDED inside #board:
+    // 1. Unbounded scrolling lists (.feed .msg, .o2-mrow)
+    const feed = el('div', { class: 'feed' });
+    const feedMsg1 = el('article', { class: 'msg' }, 'Message 1');
+    const feedMsg2 = el('article', { class: 'msg' }, 'Message 2');
+    feed.append(feedMsg1, feedMsg2);
+    const o2Mrow1 = el('div', { class: 'o2-mrow' }, 'Row 1');
+    const o2Mrow2 = el('div', { class: 'o2-mrow' }, 'Row 2');
+
+    // 2. Hidden .hv-card[hidden], hidden .toast.hidden, hidden #jump-latest (tested separately below)
+    const hiddenHvCard = el('aside', { class: 'hv-card', hidden: '' });
+    const hiddenToast = el('div', { class: 'toast hidden' });
+
+    // 3. Nested cards/buttons inside an already-accepted outer Swarm card (non-nesting invariant!)
+    const nestedO2Card = el('div', { class: 'o2-card' });
+    o2Goal.appendChild(nestedO2Card);
+    const nestedHvCard = el('div', { class: 'hv-card' });
+    o2Run.appendChild(nestedHvCard);
+
+    // 4. Apogee-owned cards (direct & ancestor)
+    const ownedCard = el('div', { class: 'o2-card', 'data-apogee-owned': '1' });
+    const ownedWrapper = el('div', { 'data-apogee-owned': '1' });
+    const ownedInnerCard = el('div', { class: 'o2-goal' });
+    ownedWrapper.appendChild(ownedInnerCard);
+
+    // 5. Non-#board fake Swarm elements outside #board (MUST be excluded, unlike .gif-modal-card & .toast!)
+    const outsideFakeGoal = el('div', { class: 'o2-goal' });
+    const outsideFakeProg = el('div', { class: 'o2-prog' });
+    const outsideFakeCard = el('div', { class: 'o2-card' });
+    const outsideFakeHvCard = el('div', { class: 'hv-card' });
+
+    const allMeasured = [
+      o2Goal,
+      o2Prog,
+      o2Run,
+      o2Stall,
+      o2Th,
+      o2Lead,
+      o2Card,
+      o2Reel,
+      hvCard,
+      jumpLatest,
+      gifModalCard,
+      visibleToast,
+      feed,
+      feedMsg1,
+      feedMsg2,
+      o2Mrow1,
+      o2Mrow2,
+      hiddenHvCard,
+      hiddenToast,
+      nestedO2Card,
+      nestedHvCard,
+      ownedCard,
+      ownedInnerCard,
+      outsideFakeGoal,
+      outsideFakeProg,
+      outsideFakeCard,
+      outsideFakeHvCard,
+    ];
+    allMeasured.forEach((node, i) => {
+      mockDomRect(node, { top: 20 + i * 24, left: 20, width: 320, height: 80 });
+    });
+
+    board.append(
+      o2Goal,
+      o2Prog,
+      o2Run,
+      o2Stall,
+      o2Th,
+      o2Lead,
+      o2Card,
+      o2Reel,
+      hvCard,
+      jumpLatest,
+      feed,
+      o2Mrow1,
+      o2Mrow2,
+      hiddenHvCard,
+      ownedCard,
+      ownedWrapper
+    );
+    document.body.append(
+      board,
+      gifModalCard,
+      visibleToast,
+      hiddenToast,
+      outsideFakeGoal,
+      outsideFakeProg,
+      outsideFakeCard,
+      outsideFakeHvCard
+    );
+
+    const targets = adapter.collectSoftGlassTargets('sub-panel');
+    const byEl = new Map(targets.map((t) => [t.element, t]));
+
+    // All 11 bounded cards MUST be collected with role: 'swarm-card', mountMode: 'leaf-plate'
+    const expectedCards = [
+      o2Goal,
+      o2Prog,
+      o2Run,
+      o2Stall,
+      o2Th,
+      o2Lead,
+      o2Card,
+      o2Reel,
+      hvCard,
+      gifModalCard,
+      visibleToast,
+    ];
+    for (const card of expectedCards) {
+      const desc = byEl.get(card);
+      expect(desc, `expected bounded Swarm card ${card.className} to be collected`).toBeDefined();
+      expect(desc!.role).toBe('swarm-card');
+      expect(desc!.mountMode).toBe('leaf-plate');
+    }
+
+    // Collapsible cards (.o2-prog, .o2-th, .o2-run, .hv-card) MUST carry stable non-empty smoothHeightKey
+    const collapsibleCards = [o2Prog, o2Th, o2Run, hvCard];
+    const initialKeys = new Map<HTMLElement, string>();
+    for (const c of collapsibleCards) {
+      const key = byEl.get(c)!.smoothHeightKey;
+      expect(typeof key === 'string' && key.length > 0, `${c.className} must have smoothHeightKey`).toBe(
+        true
+      );
+      initialKeys.set(c, key!);
+    }
+    // Distinct collapsible card roles produce distinct keys
+    expect(new Set(initialKeys.values()).size).toBe(collapsibleCards.length);
+
+    // Replacing a collapsible card subtree with a fresh node preserves exact smoothHeightKey!
+    const replacementProg = el('section', { class: 'o2-prog' });
+    const replacementHv = el('aside', { class: 'hv-card' });
+    mockDomRect(replacementProg, { top: 44, left: 20, width: 320, height: 150 });
+    mockDomRect(replacementHv, { top: 212, left: 20, width: 320, height: 180 });
+    o2Prog.replaceWith(replacementProg);
+    hvCard.replaceWith(replacementHv);
+
+    const afterReplace = new Map(
+      adapter.collectSoftGlassTargets('sub-panel').map((t) => [t.element, t])
+    );
+    expect(afterReplace.get(replacementProg)?.smoothHeightKey).toBe(initialKeys.get(o2Prog));
+    expect(afterReplace.get(replacementHv)?.smoothHeightKey).toBe(initialKeys.get(hvCard));
+
+    // #jump-latest collected as floating-button
+    const jumpDesc = byEl.get(jumpLatest);
+    expect(jumpDesc).toBeDefined();
+    expect(jumpDesc!.role).toBe('floating-button');
+    expect(jumpDesc!.mountMode).toBe('leaf-plate');
+    expect(jumpDesc!.disableSmoothHeight).toBe(true);
+
+    // STRICTLY EXCLUDED nodes MUST NOT appear
+    const excludedNodes = [
+      feedMsg1,
+      feedMsg2,
+      o2Mrow1,
+      o2Mrow2,
+      hiddenHvCard,
+      hiddenToast,
+      nestedO2Card,
+      nestedHvCard,
+      ownedCard,
+      ownedInnerCard,
+      outsideFakeGoal,
+      outsideFakeProg,
+      outsideFakeCard,
+      outsideFakeHvCard,
+    ];
+    for (const bad of excludedNodes) {
+      expect(byEl.has(bad), `excluded node "${bad.className || bad.id}" must NOT be collected`).toBe(
+        false
+      );
+    }
+
+    // Adding .hidden to #jump-latest immediately excludes it; moving #jump-latest outside #board excludes it too
+    jumpLatest.classList.add('hidden');
+    expect(
+      adapter.collectSoftGlassTargets('sub-panel').some((t) => t.element === jumpLatest)
+    ).toBe(false);
+
+    jumpLatest.classList.remove('hidden');
+    document.body.appendChild(jumpLatest); // outside #board
+    expect(
+      adapter.collectSoftGlassTargets('sub-panel').some((t) => t.element === jumpLatest)
+    ).toBe(false);
+  });
+
+  it('4. collectSwarmHiveStages() parses 6-vertex hex geometry, next-sibling .hv-prog clamping, status/selected/selRingEl, and enforces exact eligibility thresholds (tiny, 20-cell cap, R=35.9 vs R=36.0, malformed paths)', () => {
+    const adapter = new HostAdapter(document);
+
+    // Helper to build a Swarm Honeycomb Hive inside #board
+    function mountHiveStage(opts: {
+      sizeAttr?: string;
+      cells: Array<{
+        key: string;
+        d: string;
+        classes?: string;
+        progDasharray?: string | null;
+        progDetached?: boolean;
+      }>;
+      includeSelRing?: boolean;
+      outsideBoard?: boolean;
+      owned?: boolean;
+    }): { board: HTMLElement; stageEl: HTMLElement; svgEl: SVGElement; selRingEl: SVGElement | null } {
+      const board = el('div', { id: 'board' });
+      const hiveRoot = el('div', {
+        id: 'hive',
+        class: 'hv',
+        ...(opts.sizeAttr !== undefined ? { 'data-size': opts.sizeAttr } : {}),
+        ...(opts.owned ? { 'data-apogee-owned': '1' } : {}),
+      });
+      const viewEl = el('div', { class: 'hv-view' });
+      const stageEl = el('div', { class: 'hv-stage' });
+      mockDomRect(stageEl, { top: 40, left: 40, width: 640, height: 480 });
+      const svg = svgEl('svg', { class: 'hv-svg', viewBox: '0 0 640 480' });
+      mockDomRect(svg, { top: 40, left: 40, width: 640, height: 480 });
+
+      for (const c of opts.cells) {
+        const cellPath = svgEl('path', {
+          class: `hv-cell${c.classes ? ` ${c.classes}` : ''}`,
+          'data-c': c.key,
+          d: c.d,
+        });
+        svg.appendChild(cellPath);
+        if (c.progDasharray !== undefined && c.progDasharray !== null) {
+          if (c.progDetached) {
+            // Insert an intervening element so .hv-prog is NOT nextElementSibling
+            svg.appendChild(svgEl('g', { class: 'hv-spacer' }));
+          }
+          svg.appendChild(
+            svgEl('path', {
+              class: 'hv-prog',
+              'stroke-dasharray': c.progDasharray,
+            })
+          );
+        }
+      }
+
+      let selRingEl: SVGElement | null = null;
+      if (opts.includeSelRing) {
+        selRingEl = svgEl('path', { class: 'hv-selring' });
+        svg.appendChild(selRingEl);
+      }
+
+      const beesEl = el('div', { class: 'hv-bees' });
+      stageEl.append(svg, beesEl);
+      viewEl.appendChild(stageEl);
+      hiveRoot.appendChild(viewEl);
+
+      if (opts.outsideBoard) {
+        document.body.appendChild(hiveRoot);
+      } else {
+        board.appendChild(hiveRoot);
+        document.body.appendChild(board);
+      }
+      return { board, stageEl, svgEl: svg, selRingEl };
+    }
+
+    // 4a. Valid eligible stage with all 5 statuses, selected flag, selRingEl, progress clamping, and malformed cells skipped
+    const built = mountHiveStage({
+      sizeAttr: 'full',
+      includeSelRing: true,
+      cells: [
+        { key: 'c-default', d: makeFlatTopHexPathD(100, 100, 40), progDasharray: '0.42 1' },
+        { key: 'c-full', d: makeFlatTopHexPathD(200, 100, 44), classes: 'full sel', progDasharray: '2.5 1' },
+        { key: 'c-busy', d: makeFlatTopHexPathD(300, 100, 36.0), classes: 'busy', progDasharray: '-0.35 1' },
+        { key: 'c-warn', d: makeFlatTopHexPathD(400, 100, 50), classes: 'warn', progDasharray: 'NaN 1' },
+        { key: 'c-bad', d: makeFlatTopHexPathD(500, 100, 42), classes: 'bad', progDasharray: '0.8 1', progDetached: true },
+        // Malformed cells that MUST be rejected safely without poisoning geometry or eligibility:
+        { key: 'malformed-3pts', d: 'M 0 0 L 100 0 L 50 80 Z' },
+        { key: 'malformed-nan', d: 'M NaN 10 L 20 20 L 30 30 L 40 40 L 50 50 L 60 60 Z' },
+        { key: 'malformed-empty', d: '' },
+        { key: 'malformed-tiny', d: makeFlatTopHexPathD(20, 20, 2) },
+      ],
+    });
+
+    const stages: SwarmHiveStageDescriptor[] = adapter.collectSwarmHiveStages();
+    expect(stages).toHaveLength(1);
+    const stage = stages[0];
+    expect(stage.stageEl).toBe(built.stageEl);
+    expect(stage.svgEl).toBe(built.svgEl);
+    expect(stage.selRingEl).toBe(built.selRingEl);
+    expect(stage.sizeMode).toBe('full');
+    expect(stage.eligible).toBe(true); // minRadius === 36.0, 5 valid cells <= 19, sizeMode !== 'tiny'
+    expect(stage.cells).toHaveLength(5);
+
+    const byKey = new Map(stage.cells.map((c) => [c.cellKey, c]));
+
+    // Verify exact parsed hex geometry & progress
+    const cDef = byKey.get('c-default')!;
+    expect(cDef.cx).toBeCloseTo(100, 2);
+    expect(cDef.cy).toBeCloseTo(100, 2);
+    expect(cDef.circumradius).toBeCloseTo(40, 2);
+    expect(cDef.width).toBeCloseTo(80, 2);
+    expect(cDef.height).toBeCloseTo(40 * SQRT3, 2);
+    expect(cDef.progress).toBeCloseTo(0.42, 6);
+    expect(cDef.status).toBe('default');
+    expect(cDef.selected).toBe(false);
+    expect(cDef.progEl).not.toBeNull();
+
+    const cFull = byKey.get('c-full')!;
+    expect(cFull.status).toBe('full');
+    expect(cFull.selected).toBe(true);
+    expect(cFull.progress).toBe(1); // 2.5 clamped to 1
+
+    const cBusy = byKey.get('c-busy')!;
+    expect(cBusy.status).toBe('busy');
+    expect(cBusy.circumradius).toBeCloseTo(36.0, 2);
+    expect(cBusy.progress).toBe(0); // -0.35 clamped to 0
+
+    const cWarn = byKey.get('c-warn')!;
+    expect(cWarn.status).toBe('warn');
+    expect(cWarn.progress).toBe(0); // NaN sanitized to 0
+
+    const cBad = byKey.get('c-bad')!;
+    expect(cBad.status).toBe('bad');
+    expect(cBad.progEl).toBeNull(); // non-adjacent .hv-prog MUST NOT attach
+    expect(cBad.progress).toBe(0);
+
+    // 4b. Radius threshold: R = 35.9 -> ineligible; R = 36.0 -> eligible
+    document.body.replaceChildren();
+    mountHiveStage({
+      sizeAttr: 'mid',
+      cells: [
+        { key: 'r-ok', d: makeFlatTopHexPathD(100, 100, 48) },
+        { key: 'r-below', d: makeFlatTopHexPathD(220, 100, 35.9) },
+      ],
+    });
+    const belowRes = adapter.collectSwarmHiveStages();
+    expect(belowRes).toHaveLength(1);
+    expect(belowRes[0].sizeMode).toBe('mid');
+    expect(belowRes[0].eligible).toBe(false);
+
+    document.body.replaceChildren();
+    mountHiveStage({
+      sizeAttr: 'mid',
+      cells: [{ key: 'r-exact', d: makeFlatTopHexPathD(100, 100, 36.0) }],
+    });
+    expect(adapter.collectSwarmHiveStages()[0].eligible).toBe(true);
+
+    // 4c. 19 cells -> eligible; 20 cells cap overflow -> ineligible
+    document.body.replaceChildren();
+    mountHiveStage({
+      sizeAttr: 'full',
+      cells: Array.from({ length: 19 }, (_, i) => ({
+        key: `cell-${i}`,
+        d: makeFlatTopHexPathD(60 + (i % 5) * 90, 60 + Math.floor(i / 5) * 80, 40),
+      })),
+    });
+    const cap19 = adapter.collectSwarmHiveStages();
+    expect(cap19[0].cells).toHaveLength(19);
+    expect(cap19[0].eligible).toBe(true);
+
+    document.body.replaceChildren();
+    mountHiveStage({
+      sizeAttr: 'full',
+      cells: Array.from({ length: 20 }, (_, i) => ({
+        key: `cell-${i}`,
+        d: makeFlatTopHexPathD(60 + (i % 5) * 90, 60 + Math.floor(i / 5) * 80, 40),
+      })),
+    });
+    const cap20 = adapter.collectSwarmHiveStages();
+    expect(cap20[0].cells).toHaveLength(20);
+    expect(cap20[0].eligible).toBe(false);
+
+    // 4d. data-size="tiny" -> ALWAYS ineligible even with large radius & few cells
+    document.body.replaceChildren();
+    mountHiveStage({
+      sizeAttr: 'tiny',
+      cells: [{ key: 'big-in-tiny', d: makeFlatTopHexPathD(100, 100, 60) }],
+    });
+    const tinyRes = adapter.collectSwarmHiveStages();
+    expect(tinyRes[0].sizeMode).toBe('tiny');
+    expect(tinyRes[0].eligible).toBe(false);
+
+    // 4e. 0 valid cells -> eligible MUST be false (or stage excluded)
+    document.body.replaceChildren();
+    mountHiveStage({
+      sizeAttr: 'full',
+      cells: [{ key: 'only-bad', d: 'M 0 0 L 10 10 Z' }],
+    });
+    const zeroCellsRes = adapter.collectSwarmHiveStages();
+    if (zeroCellsRes.length > 0) {
+      expect(zeroCellsRes[0].cells).toHaveLength(0);
+      expect(zeroCellsRes[0].eligible).toBe(false);
+    }
+
+    // 4f. Owned & outside-#board stages MUST be excluded
+    document.body.replaceChildren();
+    mountHiveStage({
+      sizeAttr: 'full',
+      owned: true,
+      cells: [{ key: 'owned-cell', d: makeFlatTopHexPathD(100, 100, 48) }],
+    });
+    mountHiveStage({
+      sizeAttr: 'full',
+      outsideBoard: true,
+      cells: [{ key: 'orphan-cell', d: makeFlatTopHexPathD(100, 100, 48) }],
+    });
+    expect(adapter.collectSwarmHiveStages()).toEqual([]);
+  });
+
+  it('5. collectSubPanelIframes() accepts ONLY visible non-owned local-scheme iframes (plugin://, vscode-webview://, webview://) with resolved targetOrigin & rect, and rejects external/http/javascript/about/hidden/collapsed/owned iframes', () => {
+    const adapter = new HostAdapter(document);
+
+    function makeIframe(
+      src: string | null,
+      rect: { top: number; left: number; width: number; height: number },
+      extra?: { attrs?: Record<string, string>; style?: Partial<CSSStyleDeclaration>; parentOwned?: boolean }
+    ): HTMLIFrameElement {
+      const iframe = document.createElement('iframe');
+      if (src !== null) {
+        iframe.setAttribute('src', src);
+      }
+      if (extra?.attrs) {
+        for (const [k, v] of Object.entries(extra.attrs)) {
+          iframe.setAttribute(k, v);
+        }
+      }
+      if (extra?.style) {
+        Object.assign(iframe.style, extra.style);
+      }
+      mockDomRect(iframe, rect);
+      if (extra?.parentOwned) {
+        const shell = el('div', { 'data-apogee-owned': '1' });
+        shell.appendChild(iframe);
+        document.body.appendChild(shell);
+      } else {
+        document.body.appendChild(iframe);
+      }
+      return iframe;
+    }
+
+    // Allowed visible local-scheme iframes
+    const pluginFrame = makeIframe('plugin://swarm-ui/index.html?v=2', {
+      top: 46,
+      left: 800,
+      width: 640,
+      height: 854,
+    });
+    const vscodeWebviewFrame = makeIframe('vscode-webview://1a2b3c.vscode-cdn.net/panel.html', {
+      top: 46,
+      left: 200,
+      width: 580,
+      height: 800,
+    });
+    const webviewFrame = makeIframe('webview://local-artifact/view', {
+      top: 100,
+      left: 300,
+      width: 400,
+      height: 500,
+    });
+
+    // Strictly REJECTED schemes (security boundary!)
+    const httpsFrame = makeIframe('https://evil.example.com/steal', { top: 0, left: 0, width: 600, height: 600 });
+    const httpFrame = makeIframe('http://example.com/app', { top: 0, left: 0, width: 600, height: 600 });
+    const localhostFrame = makeIframe('http://localhost:3000/dev', { top: 0, left: 0, width: 600, height: 600 });
+    const loopbackFrame = makeIframe('http://127.0.0.1:8080/', { top: 0, left: 0, width: 600, height: 600 });
+    const jsFrame = makeIframe('javascript:alert(1)', { top: 0, left: 0, width: 600, height: 600 });
+    const aboutBlankFrame = makeIframe('about:blank', { top: 0, left: 0, width: 600, height: 600 });
+    const dataFrame = makeIframe('data:text/html,<h1>spoof</h1>', { top: 0, left: 0, width: 600, height: 600 });
+    const noSrcFrame = makeIframe(null, { top: 0, left: 0, width: 600, height: 600 });
+
+    // Strictly REJECTED hidden, collapsed, and owned local-scheme iframes
+    const displayNoneFrame = makeIframe(
+      'plugin://swarm-ui/hidden.html',
+      { top: 0, left: 0, width: 600, height: 600 },
+      { style: { display: 'none' } }
+    );
+    const visHiddenFrame = makeIframe(
+      'plugin://swarm-ui/vis-hidden.html',
+      { top: 0, left: 0, width: 600, height: 600 },
+      { style: { visibility: 'hidden' } }
+    );
+    const hiddenAttrFrame = makeIframe(
+      'plugin://swarm-ui/attr-hidden.html',
+      { top: 0, left: 0, width: 600, height: 600 },
+      { attrs: { hidden: '' } }
+    );
+    const opacityZeroFrame = makeIframe(
+      'plugin://swarm-ui/opacity-zero.html',
+      { top: 0, left: 0, width: 600, height: 600 },
+      { style: { opacity: '0' } }
+    );
+    const collapsedZeroFrame = makeIframe('plugin://swarm-ui/zero.html', {
+      top: 0,
+      left: 0,
+      width: 0,
+      height: 0,
+    });
+    const collapsedTinyFrame = makeIframe('plugin://swarm-ui/tiny.html', {
+      top: 0,
+      left: 0,
+      width: 6,
+      height: 6,
+    });
+    const ownedDirectFrame = makeIframe(
+      'plugin://swarm-ui/owned.html',
+      { top: 0, left: 0, width: 600, height: 600 },
+      { attrs: { 'data-apogee-owned': '1' } }
+    );
+    const ownedAncestorFrame = makeIframe(
+      'webview://local/owned-child',
+      { top: 0, left: 0, width: 600, height: 600 },
+      { parentOwned: true }
+    );
+
+    const targets: SubPanelIframeTarget[] = adapter.collectSubPanelIframes();
+    expect(targets.map((t) => t.iframe)).toEqual([
+      pluginFrame,
+      vscodeWebviewFrame,
+      webviewFrame,
+    ]);
+
+    const byIframe = new Map(targets.map((t) => [t.iframe, t]));
+
+    const p = byIframe.get(pluginFrame)!;
+    expect(p.rect).toEqual({ top: 46, left: 800, width: 640, height: 854 });
+    expect(['plugin://swarm-ui', '*']).toContain(p.targetOrigin);
+    expect(p.targetOrigin).not.toBe('null');
+
+    const v = byIframe.get(vscodeWebviewFrame)!;
+    expect(v.rect).toEqual({ top: 46, left: 200, width: 580, height: 800 });
+    expect(['vscode-webview://1a2b3c.vscode-cdn.net', '*']).toContain(v.targetOrigin);
+    expect(v.targetOrigin).not.toBe('null');
+
+    const w = byIframe.get(webviewFrame)!;
+    expect(w.rect).toEqual({ top: 100, left: 300, width: 400, height: 500 });
+    expect(['webview://local-artifact', '*']).toContain(w.targetOrigin);
+    expect(w.targetOrigin).not.toBe('null');
+
+    // Explicitly verify NONE of the rejected iframes appear
+    for (const rejected of [
+      httpsFrame,
+      httpFrame,
+      localhostFrame,
+      loopbackFrame,
+      jsFrame,
+      aboutBlankFrame,
+      dataFrame,
+      noSrcFrame,
+      displayNoneFrame,
+      visHiddenFrame,
+      hiddenAttrFrame,
+      opacityZeroFrame,
+      collapsedZeroFrame,
+      collapsedTinyFrame,
+      ownedDirectFrame,
+      ownedAncestorFrame,
+    ]) {
+      expect(byIframe.has(rejected), `rejected iframe src=${rejected.getAttribute('src')}`).toBe(
+        false
+      );
+    }
+  });
+
+  it('6. active Swarm tab pane (section.tab-body.active) with computed opacity:0 still exposes Hive stages and bounded cards, while inactive section.tab-body and self-hidden/opacity:0 cards are strictly rejected', () => {
+    const adapter = new HostAdapter(document);
+
+    // Stylesheet mirroring Swarm native tab visibility + Frame-0 fade-in opacity: 0
+    const styleEl = document.createElement('style');
+    styleEl.textContent = `
+      .tab-body { display: none; }
+      .tab-body.active { display: block; opacity: 0; }
+      .css-op0-card { opacity: 0; }
+    `;
+    document.head.appendChild(styleEl);
+
+    function buildHiveInside(container: HTMLElement, keyPrefix: string, radius = 48): HTMLElement {
+      const hv = el('div', { class: 'hv', 'data-size': 'full' });
+      const view = el('div', { class: 'hv-view' });
+      const stage = el('div', { class: 'hv-stage' });
+      mockDomRect(stage, { top: 40, left: 40, width: 640, height: 420 });
+      const svg = svgEl('svg', { class: 'hv-svg', viewBox: '0 0 640 420' });
+      mockDomRect(svg, { top: 40, left: 40, width: 640, height: 420 });
+
+      for (let i = 0; i < 3; i += 1) {
+        const d = makeFlatTopHexPathD(120 + i * 120, 140, radius);
+        svg.appendChild(
+          svgEl('path', {
+            class: i === 0 ? 'hv-cell busy sel' : 'hv-cell full',
+            'data-c': `${keyPrefix}-${i}`,
+            d,
+          })
+        );
+        svg.appendChild(
+          svgEl('path', {
+            class: 'hv-prog',
+            'stroke-dasharray': i === 0 ? '0.5 1' : '1 1',
+          })
+        );
+      }
+      svg.appendChild(svgEl('path', { class: 'hv-selring' }));
+      stage.append(svg, el('div', { class: 'hv-bees' }));
+      view.appendChild(stage);
+      hv.appendChild(view);
+      container.appendChild(hv);
+      return stage;
+    }
+
+    // 6a. Active Swarm tab panes (section.tab-body.active) with stylesheet-driven computed opacity: 0
+    const board = el('div', { id: 'board' });
+    const main = el('main', { class: 'main' });
+
+    const activeOverview = el('section', { id: 'tab-overview', class: 'tab-body active' });
+    const nestedWrap = el('div', { class: 'tab-inner' });
+    const goalActive = el('section', { class: 'o2-goal' });
+    const progActive = el('section', { class: 'o2-prog' });
+    const runActive = el('section', { class: 'o2-run' });
+    mockDomRect(goalActive, { top: 60, left: 20, width: 480, height: 80 });
+    mockDomRect(progActive, { top: 152, left: 20, width: 480, height: 64 });
+    mockDomRect(runActive, { top: 228, left: 20, width: 480, height: 72 });
+    nestedWrap.appendChild(runActive);
+    activeOverview.append(goalActive, progActive, nestedWrap);
+
+    const activeFeed = el('section', { id: 'tab-feed', class: 'tab-body active' });
+    const jumpActive = el('button', { id: 'jump-latest' }, '↓ Latest');
+    mockDomRect(jumpActive, { top: 640, left: 200, width: 100, height: 28 });
+    activeFeed.appendChild(jumpActive);
+
+    const activeGraph = el('section', { id: 'tab-graph', class: 'tab-body active' });
+    const activeHiveStage = buildHiveInside(activeGraph, 'active-css');
+    const activeHvCard = el('aside', { class: 'hv-card' });
+    mockDomRect(activeHvCard, { top: 470, left: 40, width: 420, height: 110 });
+    activeGraph.appendChild(activeHvCard);
+
+    // Self-hidden / self-opacity:0 .hv-stage inside section.tab-body.active MUST STILL be rejected!
+    const selfOp0HiveStage = buildHiveInside(activeGraph, 'self-op0-hive');
+    selfOp0HiveStage.style.opacity = '0';
+    const selfHiddenHiveStage = buildHiveInside(activeGraph, 'self-hidden-hive');
+    selfHiddenHiveStage.setAttribute('hidden', '');
+
+    // 6b. Adversarial self-hidden / opacity:0 cards INSIDE section.tab-body.active -> MUST STILL be rejected!
+    const selfOp0ToastInTab = el('div', { class: 'toast' });
+    selfOp0ToastInTab.style.opacity = '0';
+    mockDomRect(selfOp0ToastInTab, { top: 320, left: 20, width: 260, height: 40 });
+
+    const selfOp0CardInTab = el('section', { class: 'o2-card' });
+    selfOp0CardInTab.style.opacity = '0';
+    mockDomRect(selfOp0CardInTab, { top: 370, left: 20, width: 480, height: 64 });
+
+    const selfCssOp0CardInTab = el('section', { class: 'o2-lead css-op0-card' });
+    mockDomRect(selfCssOp0CardInTab, { top: 440, left: 20, width: 480, height: 64 });
+
+    const selfHiddenCardInTab = el('aside', { class: 'hv-card', hidden: '' });
+    mockDomRect(selfHiddenCardInTab, { top: 510, left: 20, width: 480, height: 64 });
+
+    const selfHiddenGoalInTab = el('section', { class: 'o2-goal', hidden: '' });
+    mockDomRect(selfHiddenGoalInTab, { top: 580, left: 20, width: 480, height: 64 });
+
+    const selfDisplayNoneCard = el('section', { class: 'o2-stall' });
+    selfDisplayNoneCard.style.display = 'none';
+    mockDomRect(selfDisplayNoneCard, { top: 650, left: 20, width: 480, height: 64 });
+
+    const selfVisHiddenCard = el('section', { class: 'o2-reel' });
+    selfVisHiddenCard.style.visibility = 'hidden';
+    mockDomRect(selfVisHiddenCard, { top: 720, left: 20, width: 480, height: 64 });
+
+    activeOverview.append(
+      selfOp0ToastInTab,
+      selfOp0CardInTab,
+      selfCssOp0CardInTab,
+      selfHiddenCardInTab,
+      selfHiddenGoalInTab,
+      selfDisplayNoneCard,
+      selfVisHiddenCard
+    );
+
+    // 6c. Adversarial INACTIVE tab panes (section.tab-body WITHOUT .active) & non-tab opacity:0 ancestors
+    // (1) Inactive tab with display: none (via stylesheet)
+    const inactiveDisplayNone = el('section', { id: 'tab-inactive-none', class: 'tab-body' });
+    const inactiveNoneHive = buildHiveInside(inactiveDisplayNone, 'inactive-none');
+    const inactiveNoneGoal = el('section', { class: 'o2-goal' });
+    mockDomRect(inactiveNoneGoal, { top: 60, left: 20, width: 480, height: 80 });
+    inactiveDisplayNone.appendChild(inactiveNoneGoal);
+
+    // (2) Inactive tab WITHOUT .active forced to display: block + opacity: 0 (exact spoof of active Frame 0!)
+    const inactiveOpacityZero = el('section', { id: 'tab-inactive-op0', class: 'tab-body' });
+    inactiveOpacityZero.style.display = 'block';
+    inactiveOpacityZero.style.opacity = '0';
+    const inactiveOp0Hive = buildHiveInside(inactiveOpacityZero, 'inactive-op0');
+    const inactiveOp0Goal = el('section', { class: 'o2-goal' });
+    const inactiveOp0HvCard = el('aside', { class: 'hv-card' });
+    mockDomRect(inactiveOp0Goal, { top: 60, left: 20, width: 480, height: 80 });
+    mockDomRect(inactiveOp0HvCard, { top: 150, left: 20, width: 420, height: 90 });
+    inactiveOpacityZero.append(inactiveOp0Goal, inactiveOp0HvCard);
+
+    // (3) Active tab that IS hidden by [hidden] attribute, display:none, or visibility:hidden -> MUST be rejected!
+    const activeButHiddenAttr = el('section', { class: 'tab-body active', hidden: '' });
+    const activeHiddenAttrHive = buildHiveInside(activeButHiddenAttr, 'active-hidden-attr');
+    const activeHiddenAttrGoal = el('section', { class: 'o2-goal' });
+    mockDomRect(activeHiddenAttrGoal, { top: 60, left: 20, width: 480, height: 80 });
+    activeButHiddenAttr.appendChild(activeHiddenAttrGoal);
+
+    const activeButDisplayNone = el('section', { class: 'tab-body active' });
+    activeButDisplayNone.style.display = 'none';
+    const activeDisplayNoneHive = buildHiveInside(activeButDisplayNone, 'active-disp-none');
+    const activeDisplayNoneGoal = el('section', { class: 'o2-goal' });
+    mockDomRect(activeDisplayNoneGoal, { top: 60, left: 20, width: 480, height: 80 });
+    activeButDisplayNone.appendChild(activeDisplayNoneGoal);
+
+    const activeButVisHidden = el('section', { class: 'tab-body active' });
+    activeButVisHidden.style.visibility = 'hidden';
+    const activeVisHiddenHive = buildHiveInside(activeButVisHidden, 'active-vis-hidden');
+    const activeVisHiddenGoal = el('section', { class: 'o2-goal' });
+    mockDomRect(activeVisHiddenGoal, { top: 60, left: 20, width: 480, height: 80 });
+    activeButVisHidden.appendChild(activeVisHiddenGoal);
+
+    // (4) Non-tab opacity:0 wrapper inside #board (NOT section.tab-body.active) -> MUST be rejected!
+    const genericOp0Wrap = el('div', { class: 'panel-fade-out' });
+    genericOp0Wrap.style.display = 'block';
+    genericOp0Wrap.style.opacity = '0';
+    const genericOp0Hive = buildHiveInside(genericOp0Wrap, 'generic-op0');
+    const genericOp0Goal = el('section', { class: 'o2-goal' });
+    mockDomRect(genericOp0Goal, { top: 60, left: 20, width: 480, height: 80 });
+    genericOp0Wrap.appendChild(genericOp0Goal);
+
+    // Top-level opacity:0 .toast outside #board -> MUST STILL be rejected!
+    const outerOp0Toast = el('div', { class: 'toast' });
+    outerOp0Toast.style.opacity = '0';
+    mockDomRect(outerOp0Toast, { top: 20, left: 20, width: 220, height: 40 });
+
+    main.append(
+      activeOverview,
+      activeFeed,
+      activeGraph,
+      inactiveDisplayNone,
+      inactiveOpacityZero,
+      activeButHiddenAttr,
+      activeButDisplayNone,
+      activeButVisHidden,
+      genericOp0Wrap
+    );
+    board.appendChild(main);
+    document.body.append(board, outerOp0Toast);
+
+    // Sanity check computed styles in happy-dom
+    expect(window.getComputedStyle(activeOverview).display).toBe('block');
+    expect(window.getComputedStyle(activeOverview).opacity).toBe('0');
+    expect(window.getComputedStyle(activeFeed).display).toBe('block');
+    expect(window.getComputedStyle(activeFeed).opacity).toBe('0');
+    expect(window.getComputedStyle(activeGraph).display).toBe('block');
+    expect(window.getComputedStyle(activeGraph).opacity).toBe('0');
+    expect(window.getComputedStyle(inactiveDisplayNone).display).toBe('none');
+    expect(window.getComputedStyle(inactiveOpacityZero).display).toBe('block');
+    expect(window.getComputedStyle(inactiveOpacityZero).opacity).toBe('0');
+
+    // Verify collectSwarmHiveStages(): discovers ONLY activeHiveStage (inside section.tab-body.active at opacity:0)
+    const stages = adapter.collectSwarmHiveStages();
+    expect(stages.map((s) => s.stageEl)).toEqual([activeHiveStage]);
+    expect(stages[0].eligible).toBe(true);
+    expect(stages[0].cells).toHaveLength(3);
+    for (const rejectedStage of [
+      selfOp0HiveStage,
+      selfHiddenHiveStage,
+      inactiveNoneHive,
+      inactiveOp0Hive,
+      activeHiddenAttrHive,
+      activeDisplayNoneHive,
+      activeVisHiddenHive,
+      genericOp0Hive,
+    ]) {
+      expect(stages.some((s) => s.stageEl === rejectedStage)).toBe(false);
+    }
+
+    // Verify collectSoftGlassTargets('sub-panel'): discovers ONLY visible cards inside section.tab-body.active
+    const targets = adapter.collectSoftGlassTargets('sub-panel');
+    const targetEls = new Set(targets.map((t) => t.element));
+
+    for (const expectedEl of [goalActive, progActive, runActive, activeHvCard, jumpActive]) {
+      expect(
+        targetEls.has(expectedEl),
+        `expected active-tab opacity:0 target ${expectedEl.className || expectedEl.id} to be collected`
+      ).toBe(true);
+    }
+
+    const rejectedCards = [
+      selfOp0ToastInTab,
+      selfOp0CardInTab,
+      selfCssOp0CardInTab,
+      selfHiddenCardInTab,
+      selfHiddenGoalInTab,
+      selfDisplayNoneCard,
+      selfVisHiddenCard,
+      inactiveNoneGoal,
+      inactiveOp0Goal,
+      inactiveOp0HvCard,
+      activeHiddenAttrGoal,
+      activeDisplayNoneGoal,
+      activeVisHiddenGoal,
+      genericOp0Goal,
+      outerOp0Toast,
+    ];
+    for (const rejected of rejectedCards) {
+      expect(
+        targetEls.has(rejected),
+        `rejected card ${rejected.className || rejected.id} must NOT be collected`
+      ).toBe(false);
+    }
+
+    // Also verify with inline style opacity:0 on section.tab-body.active (no stylesheet rule)
+    // AND when section.tab-body.active has opacity:1 (self-hidden/opacity:0 cards still rejected)
+    styleEl.remove();
+    activeOverview.style.display = 'block';
+    activeOverview.style.opacity = '0';
+    activeGraph.style.display = 'block';
+    activeGraph.style.opacity = '0';
+    inactiveDisplayNone.style.display = 'none';
+
+    expect(adapter.collectSwarmHiveStages().map((s) => s.stageEl)).toEqual([activeHiveStage]);
+    const inlineTargets = new Set(adapter.collectSoftGlassTargets('sub-panel').map((t) => t.element));
+    expect(inlineTargets.has(goalActive)).toBe(true);
+    expect(inlineTargets.has(activeHvCard)).toBe(true);
+    expect(inlineTargets.has(selfOp0ToastInTab)).toBe(false);
+    expect(inlineTargets.has(selfHiddenCardInTab)).toBe(false);
+    expect(inlineTargets.has(inactiveOp0Goal)).toBe(false);
+
+    // Settled opacity:1 on active tab: self opacity:0 & hidden cards STILL rejected!
+    activeOverview.style.opacity = '1';
+    const settledTargets = new Set(adapter.collectSoftGlassTargets('sub-panel').map((t) => t.element));
+    expect(settledTargets.has(goalActive)).toBe(true);
+    expect(settledTargets.has(selfOp0ToastInTab)).toBe(false);
+    expect(settledTargets.has(selfOp0CardInTab)).toBe(false);
+    expect(settledTargets.has(selfHiddenCardInTab)).toBe(false);
+    expect(settledTargets.has(selfHiddenGoalInTab)).toBe(false);
+  });
+
+  it('7. #jump-latest:not(.hidden) inside #board > main > section#tab-feed.tab-body.active is collected even when BOTH #jump-latest itself (Frame-0 rise) AND #tab-feed have computed opacity: 0, while .hidden, [hidden], display:none, visibility:hidden, inactive tab panes, owned, outside-#board, and self-opacity:0 non-jump cards remain excluded', () => {
+    const adapter = new HostAdapter(document);
+
+    // Stylesheet matching Swarm tab visibility + Frame-0 tab opacity:0 + Frame-0 rise animation opacity:0 on #jump-latest
+    const styleEl = document.createElement('style');
+    styleEl.textContent = `
+      .tab-body { display: none; }
+      .tab-body.active { display: block; opacity: 0; }
+      #jump-latest { opacity: 0; transform: translateY(8px); }
+      #jump-latest.hidden { display: none; }
+    `;
+    document.head.appendChild(styleEl);
+
+    const board = el('div', { id: 'board' });
+    const main = el('main', { class: 'main' });
+    const tabFeed = el('section', { id: 'tab-feed', class: 'tab-body active' });
+    const jumpLatest = el('button', { id: 'jump-latest' }, '↓ Latest');
+    mockDomRect(jumpLatest, { top: 640, left: 200, width: 112, height: 28 });
+
+    // Regression guard: non-jump self-opacity:0 cards inside #tab-feed.tab-body.active MUST STILL be excluded
+    const selfOp0Card = el('section', { class: 'o2-card' });
+    selfOp0Card.style.opacity = '0';
+    mockDomRect(selfOp0Card, { top: 100, left: 20, width: 420, height: 64 });
+    const selfOp0Toast = el('div', { class: 'toast' });
+    selfOp0Toast.style.opacity = '0';
+    mockDomRect(selfOp0Toast, { top: 180, left: 20, width: 240, height: 40 });
+
+    tabFeed.append(selfOp0Card, selfOp0Toast, jumpLatest);
+    main.appendChild(tabFeed);
+    board.appendChild(main);
+    document.body.appendChild(board);
+
+    // Sanity check computed styles: BOTH #tab-feed AND #jump-latest have computed opacity: 0
+    expect(window.getComputedStyle(tabFeed).display).toBe('block');
+    expect(window.getComputedStyle(tabFeed).opacity).toBe('0');
+    expect(window.getComputedStyle(jumpLatest).display).not.toBe('none');
+    expect(window.getComputedStyle(jumpLatest).opacity).toBe('0');
+
+    // 7a. Stylesheet opacity:0 on BOTH #tab-feed and #jump-latest -> #jump-latest MUST be collected!
+    let targets = adapter.collectSoftGlassTargets('sub-panel');
+    let jumpDesc = targets.find((t) => t.element === jumpLatest);
+    expect(jumpDesc).toBeDefined();
+    expect(jumpDesc!.role).toBe('floating-button');
+    expect(jumpDesc!.mountMode).toBe('leaf-plate');
+    expect(jumpDesc!.disableSmoothHeight).toBe(true);
+    expect(targets.some((t) => t.element === selfOp0Card)).toBe(false);
+    expect(targets.some((t) => t.element === selfOp0Toast)).toBe(false);
+
+    // 7b. Inline opacity:0 on BOTH #tab-feed and #jump-latest (no stylesheet opacity rules) -> STILL collected!
+    styleEl.textContent = `
+      .tab-body { display: none; }
+      .tab-body.active { display: block; }
+      #jump-latest.hidden { display: none; }
+    `;
+    tabFeed.style.opacity = '0';
+    jumpLatest.style.opacity = '0';
+    expect(window.getComputedStyle(tabFeed).opacity).toBe('0');
+    expect(window.getComputedStyle(jumpLatest).opacity).toBe('0');
+
+    targets = adapter.collectSoftGlassTargets('sub-panel');
+    jumpDesc = targets.find((t) => t.element === jumpLatest);
+    expect(jumpDesc).toBeDefined();
+    expect(jumpDesc!.role).toBe('floating-button');
+    expect(jumpDesc!.mountMode).toBe('leaf-plate');
+
+    // 7c. Settled #tab-feed (opacity: 1) while #jump-latest itself is at Frame-0 inline opacity: 0 -> STILL collected!
+    tabFeed.style.opacity = '1';
+    jumpLatest.style.opacity = '0';
+    expect(
+      adapter.collectSoftGlassTargets('sub-panel').some((t) => t.element === jumpLatest)
+    ).toBe(true);
+
+    // 7d. #jump-latest.hidden MUST be excluded (both via display:none stylesheet AND even if display:block is forced)
+    jumpLatest.classList.add('hidden');
+    expect(
+      adapter.collectSoftGlassTargets('sub-panel').some((t) => t.element === jumpLatest)
+    ).toBe(false);
+
+    jumpLatest.style.display = 'block';
+    expect(
+      adapter.collectSoftGlassTargets('sub-panel').some((t) => t.element === jumpLatest)
+    ).toBe(false);
+    jumpLatest.style.display = '';
+    jumpLatest.classList.remove('hidden');
+
+    // 7e. #jump-latest[hidden] MUST be excluded
+    jumpLatest.setAttribute('hidden', '');
+    expect(
+      adapter.collectSoftGlassTargets('sub-panel').some((t) => t.element === jumpLatest)
+    ).toBe(false);
+    jumpLatest.removeAttribute('hidden');
+
+    // 7f. #jump-latest with display:none or visibility:hidden MUST be excluded
+    jumpLatest.style.display = 'none';
+    expect(
+      adapter.collectSoftGlassTargets('sub-panel').some((t) => t.element === jumpLatest)
+    ).toBe(false);
+    jumpLatest.style.display = '';
+
+    jumpLatest.style.visibility = 'hidden';
+    expect(
+      adapter.collectSoftGlassTargets('sub-panel').some((t) => t.element === jumpLatest)
+    ).toBe(false);
+    jumpLatest.style.visibility = '';
+
+    // 7g. #jump-latest inside INACTIVE section#tab-feed.tab-body (display: none) MUST be excluded
+    tabFeed.classList.remove('active');
+    expect(window.getComputedStyle(tabFeed).display).toBe('none');
+    expect(
+      adapter.collectSoftGlassTargets('sub-panel').some((t) => t.element === jumpLatest)
+    ).toBe(false);
+
+    // 7h. Adversarial spoof: inactive section#tab-feed.tab-body forced to display:block + opacity:0 (no .active) -> MUST be excluded!
+    tabFeed.style.display = 'block';
+    tabFeed.style.opacity = '0';
+    expect(
+      adapter.collectSoftGlassTargets('sub-panel').some((t) => t.element === jumpLatest)
+    ).toBe(false);
+    tabFeed.style.display = '';
+    tabFeed.style.opacity = '';
+    tabFeed.classList.add('active');
+
+    // 7i. Active #tab-feed with [hidden], display:none, or visibility:hidden -> MUST exclude #jump-latest
+    tabFeed.setAttribute('hidden', '');
+    expect(
+      adapter.collectSoftGlassTargets('sub-panel').some((t) => t.element === jumpLatest)
+    ).toBe(false);
+    tabFeed.removeAttribute('hidden');
+
+    tabFeed.style.display = 'none';
+    expect(
+      adapter.collectSoftGlassTargets('sub-panel').some((t) => t.element === jumpLatest)
+    ).toBe(false);
+    tabFeed.style.display = '';
+
+    tabFeed.style.visibility = 'hidden';
+    expect(
+      adapter.collectSoftGlassTargets('sub-panel').some((t) => t.element === jumpLatest)
+    ).toBe(false);
+    tabFeed.style.visibility = '';
+
+    // 7j. Owned or outside-#board #jump-latest MUST be excluded
+    jumpLatest.setAttribute('data-apogee-owned', '1');
+    expect(
+      adapter.collectSoftGlassTargets('sub-panel').some((t) => t.element === jumpLatest)
+    ).toBe(false);
+    jumpLatest.removeAttribute('data-apogee-owned');
+
+    document.body.appendChild(jumpLatest);
+    expect(
+      adapter.collectSoftGlassTargets('sub-panel').some((t) => t.element === jumpLatest)
+    ).toBe(false);
+  });
+
+  it('8. collectSwarmStickyClipTargets().tabPanes includes all non-owned .tab-body panes inside #board (#tab-feed, #tab-overview, #tab-graph, etc.) and strictly excludes .tab-body outside #board or inside [data-apogee-owned="1"]', () => {
+    const adapter = new HostAdapter(document);
+
+    // Without #board: even with orphan .tab-body elements in document.body, tabPanes MUST be []
+    const orphanTop = el('section', { id: 'tab-orphan-top', class: 'tab-body active' });
+    const orphanContainer = el('div', { class: 'other-panel' });
+    const orphanNested = el('section', { id: 'tab-orphan-nested', class: 'tab-body' });
+    orphanContainer.appendChild(orphanNested);
+    document.body.append(orphanTop, orphanContainer);
+
+    expect(adapter.collectSwarmStickyClipTargets().tabPanes).toEqual([]);
+
+    // Mount #board with all real Swarm .tab-body panes + owned decoys + non-tab elements
+    const board = el('div', { id: 'board' });
+    const header = el('header', { class: 'header' });
+    const main = el('main', { class: 'main' });
+
+    const tabOverview = el('section', { id: 'tab-overview', class: 'tab-body active' });
+    const tabFeed = el('section', { id: 'tab-feed', class: 'tab-body' });
+    const feedList = el('div', { id: 'feed', class: 'feed' });
+    const jumpBtn = el('button', { id: 'jump-latest' }, '↓ Latest');
+    tabFeed.append(feedList, jumpBtn);
+
+    const tabGraph = el('section', { id: 'tab-graph', class: 'tab-body' });
+    const tabMembers = el('section', { id: 'tab-members', class: 'tab-body' });
+    const tabRaw = el('section', { id: 'tab-raw', class: 'tab-body' });
+
+    // Owned .tab-body decoys inside #board (direct & nested under owned ancestor) MUST be excluded
+    const ownedDirectTab = el('section', {
+      id: 'tab-owned-direct',
+      class: 'tab-body active',
+      'data-apogee-owned': '1',
+    });
+    const ownedWrapper = el('div', { 'data-apogee-owned': '1' });
+    const ownedNestedTab = el('section', { id: 'tab-owned-nested', class: 'tab-body' });
+    ownedWrapper.appendChild(ownedNestedTab);
+
+    main.append(
+      tabOverview,
+      tabFeed,
+      tabGraph,
+      tabMembers,
+      tabRaw,
+      ownedDirectTab,
+      ownedWrapper
+    );
+    board.append(header, main);
+    document.body.appendChild(board);
+
+    const result = adapter.collectSwarmStickyClipTargets();
+    const tabPanes = result.tabPanes ?? [];
+
+    // Includes ALL non-owned .tab-body panes inside #board (including #tab-feed, #tab-overview, #tab-graph)
+    expect(tabPanes).toEqual([tabOverview, tabFeed, tabGraph, tabMembers, tabRaw]);
+    expect(new Set(tabPanes).size).toBe(tabPanes.length);
+
+    // Key architectural contrast: #tab-feed IS in tabPanes (for Backdrop-Root animation neutralization)
+    // while remaining excluded from headerClipTargets (its #feed list is in toolbarClipTargets)
+    expect(tabPanes).toContain(tabFeed);
+    expect(result.headerClipTargets).not.toContain(tabFeed);
+    expect(result.headerClipTargets).toContain(tabOverview);
+    expect(result.headerClipTargets).toContain(tabGraph);
+    expect(result.toolbarClipTargets).toEqual([feedList]);
+
+    // Strictly excludes outside-#board .tab-body, owned .tab-body, and non-.tab-body elements
+    for (const excluded of [
+      orphanTop,
+      orphanNested,
+      ownedDirectTab,
+      ownedNestedTab,
+      feedList,
+      jumpBtn,
+      header,
+      main,
+    ]) {
+      expect(tabPanes).not.toContain(excluded);
+    }
+
+    // If #board itself is marked data-apogee-owned="1", tabPanes MUST be empty
+    board.setAttribute('data-apogee-owned', '1');
+    const ownedBoardResult = adapter.collectSwarmStickyClipTargets();
+    expect(ownedBoardResult.tabPanes).toEqual([]);
+    expect(ownedBoardResult.headerClipTargets).toEqual([]);
+    expect(ownedBoardResult.toolbarClipTargets).toEqual([]);
   });
 });

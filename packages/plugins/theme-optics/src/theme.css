@@ -221,6 +221,16 @@
   box-sizing: border-box !important;
 }
 
+/* Neutralize Swarm active tab CSS opacity fade-in so switching between Overview / Board / Graph
+ * never creates a 160ms Chromium Backdrop Root blinding child Soft Glass surfaces or rejecting
+ * Frame-0 attachment. */
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  [data-apogee-swarm-clip='header'],
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  [data-apogee-swarm-tab-pane='1'] {
+  animation: none !important;
+}
+
 /*
  * Plane 0: Full-bleed background stage — completely isolated compositor layer.
  */
@@ -460,6 +470,8 @@
  * Clears opaque host background fills to pure Demo anti-cull base (rgba(255, 255, 255, 0.002)).
  */
 :root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role]:not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1']
   [data-apogee-glass-role]:not([data-apogee-glass-host='leaf-plate']) {
   background-color: rgba(255, 255, 255, 0.002) !important;
   background-image: none !important;
@@ -467,14 +479,15 @@
 }
 
 /*
- * Plane 2 Leaf Backing Plate Hosts (all Plane 2 surfaces: composer, context pill, user bubbles,
- * overview, menus, popovers):
+ * Plane 2 Leaf Backing Plate Hosts (all Plane 2 surfaces across primary & sub-panel: composer,
+ * context pill, user bubbles, overview, menus, popovers, floating buttons, bounded Swarm cards):
  * Host keeps zero clip-path / zero backdrop-filter / isolation: auto / overflow: visible so:
  * - leaf glass plate (z-index: -2) reads Plane 0 through a non-Backdrop-Root local stacking context,
  * - local point-light canvas (z-index: -1) sits strictly above glass plate & strictly below UI text,
  * - outward 6px micro-bloom & DOM-child submenus remain unclipped, non-nested Soft Glass siblings.
  */
-:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-glass-host='leaf-plate'] {
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-glass-host='leaf-plate'],
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1'] [data-apogee-glass-host='leaf-plate'] {
   background: transparent !important;
   background-color: transparent !important;
   background-image: none !important;
@@ -486,11 +499,15 @@
 }
 
 :root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-host='leaf-plate'][data-apogee-leaf-host-static='1'],
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1']
   [data-apogee-glass-host='leaf-plate'][data-apogee-leaf-host-static='1'] {
   position: relative !important;
 }
 
 :root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-host='leaf-plate'][data-apogee-leaf-host-auto-z='1'],
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1']
   [data-apogee-glass-host='leaf-plate'][data-apogee-leaf-host-auto-z='1'] {
   z-index: 0 !important;
 }
@@ -501,6 +518,212 @@
   z-index: -2;
   pointer-events: none;
   background-color: rgba(255, 255, 255, 0.002);
+}
+
+/*
+ * Floating circular & pill Soft Glass action buttons (Primary scroll-to-top / scroll-to-bottom &
+ * Swarm jump-to-latest):
+ * - Lock host opacity to 1 so native opacity toggles never create a Chromium Backdrop Root.
+ * - Forward smooth zero-overshoot micro fade strictly onto direct children (plate + light + icon).
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='floating-button'][data-apogee-glass-host='leaf-plate'],
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1']
+  [data-apogee-glass-role='floating-button'][data-apogee-glass-host='leaf-plate'] {
+  opacity: 1 !important;
+  animation: none !important;
+  transition-property: transform, color !important;
+  will-change: auto !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='floating-button'][data-apogee-glass-host='leaf-plate']
+  > *,
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1']
+  [data-apogee-glass-role='floating-button'][data-apogee-glass-host='leaf-plate']
+  > * {
+  transition: opacity var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1));
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='floating-button'][data-apogee-glass-host='leaf-plate'][data-apogee-floating-btn-hidden='1']
+  > *,
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1']
+  [data-apogee-glass-role='floating-button'][data-apogee-glass-host='leaf-plate'][data-apogee-floating-btn-hidden='1']
+  > * {
+  opacity: 0 !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-motion='off']
+  [data-apogee-glass-role='floating-button'][data-apogee-glass-host='leaf-plate']
+  > * {
+  transition: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='floating-button'][data-apogee-glass-host='leaf-plate']:not([data-apogee-floating-btn-hidden='1']):hover,
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1']
+  [data-apogee-glass-role='floating-button'][data-apogee-glass-host='leaf-plate']:not([data-apogee-floating-btn-hidden='1']):hover {
+  color: var(--apogee-ink) !important;
+}
+
+/*
+ * Swarm Honeycomb Hive: Hexagonal Soft Glass cells + Option A inner-inset optical
+ * task-progress filament & subtle semantic wash (strictly Backdrop-Root-free layer stack:
+ * z=0 glass layer -> z=1 optical filament SVG -> z=2 native .hv-svg labels/beams -> z=3 bees).
+ */
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  [data-apogee-hive-glass-active='1'] {
+  isolation: auto !important;
+  overflow: visible !important;
+}
+
+[data-apogee-hive-glass-layer='1'] {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: visible;
+  isolation: auto;
+}
+
+[data-apogee-hive-hex-host='1'] {
+  position: absolute;
+  pointer-events: none;
+  overflow: visible;
+  isolation: auto;
+  z-index: 0;
+}
+
+[data-apogee-hive-prog-overlay='1'] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+  overflow: visible;
+}
+
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  [data-apogee-hive-svg='1'] {
+  position: absolute !important;
+  z-index: 2 !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  [data-apogee-hive-bees='1'] {
+  position: relative !important;
+  z-index: 3 !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  [data-apogee-hive-cell-clear='1'] {
+  fill: transparent !important;
+  stroke: transparent !important;
+  pointer-events: fill !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  [data-apogee-hive-prog-hidden='1'],
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  [data-apogee-hive-sel-hidden='1'] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+[data-apogee-hive-prog-overlay='1'] [data-apogee-hive-wash='full'] {
+  fill: color-mix(in srgb, var(--o2-ok, #34d399) 5.5%, transparent);
+  stroke: none;
+}
+
+[data-apogee-hive-prog-overlay='1'] [data-apogee-hive-wash='busy'] {
+  fill: color-mix(in srgb, var(--apogee-accent, #5b8cff) 6.5%, transparent);
+  stroke: none;
+}
+
+[data-apogee-hive-prog-overlay='1'] [data-apogee-hive-wash='warn'] {
+  fill: color-mix(in srgb, var(--o2-warn, #f59e0b) 7.5%, transparent);
+  stroke: none;
+}
+
+[data-apogee-hive-prog-overlay='1'] [data-apogee-hive-wash='bad'] {
+  fill: color-mix(in srgb, var(--o2-bad, #ef4444) 7.5%, transparent);
+  stroke: none;
+}
+
+[data-apogee-hive-prog-overlay='1'] [data-apogee-hive-wash='sel'] {
+  fill: color-mix(in srgb, var(--apogee-accent, #5b8cff) 8%, transparent);
+  stroke: none;
+}
+
+:root[data-apogee-scheme='light'] [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-wash='full'] {
+  fill: color-mix(in srgb, var(--o2-ok, #16a34a) 8%, transparent);
+}
+
+:root[data-apogee-scheme='light'] [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-wash='busy'] {
+  fill: color-mix(in srgb, var(--apogee-accent, #2563eb) 9%, transparent);
+}
+
+:root[data-apogee-scheme='light'] [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-wash='warn'] {
+  fill: color-mix(in srgb, var(--o2-warn, #d97706) 10%, transparent);
+}
+
+:root[data-apogee-scheme='light'] [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-wash='bad'] {
+  fill: color-mix(in srgb, var(--o2-bad, #dc2626) 10%, transparent);
+}
+
+:root[data-apogee-scheme='light'] [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-wash='sel'] {
+  fill: color-mix(in srgb, var(--apogee-accent, #2563eb) 10%, transparent);
+}
+
+[data-apogee-hive-prog-overlay='1'] [data-apogee-hive-track='1'] {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 1.15;
+  stroke-linejoin: round;
+}
+
+:root[data-apogee-scheme='light'] [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-track='1'] {
+  stroke: rgba(15, 23, 42, 0.14);
+}
+
+[data-apogee-hive-prog-overlay='1'] [data-apogee-hive-filament-glow='1'] {
+  fill: none;
+  stroke: var(--o2-ok, #34d399);
+  stroke-width: 4.25;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  opacity: 0.2;
+}
+
+[data-apogee-hive-prog-overlay='1'] [data-apogee-hive-filament='1'] {
+  fill: none;
+  stroke: var(--o2-ok, #34d399);
+  stroke-width: 1.75;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  opacity: 0.94;
+}
+
+:root[data-apogee-scheme='light'] [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-filament-glow='1'] {
+  opacity: 0.16;
+}
+
+[data-apogee-hive-prog-overlay='1'] [data-apogee-hive-sel-glow='1'] {
+  fill: none;
+  stroke: var(--apogee-accent, var(--o2-info, #5b8cff));
+  stroke-width: 5;
+  stroke-linejoin: round;
+  opacity: 0.22;
+}
+
+[data-apogee-hive-prog-overlay='1'] [data-apogee-hive-sel-halo='1'] {
+  fill: none;
+  stroke: var(--apogee-accent, var(--o2-info, #5b8cff));
+  stroke-width: 2;
+  stroke-linejoin: round;
+  opacity: 0.92;
 }
 
 /* SmoothHeight composer-flex clipping: keeps bottom footer anchored while editor glides smoothly */

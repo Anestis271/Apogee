@@ -49,6 +49,8 @@
 - **菜单与 Base UI 弹出层（Model Picker + DOM 子菜单、权限选择器、Context Viewer）**：叶级背板（`isolation: auto; overflow: visible`）避免父级 `clip-path` 裁切作为 DOM 子节点渲染的 `Thinking effort`（及三级 Context Window）子菜单、防止破坏 `position: fixed` 视口包含块，并保持子菜单为非嵌套柔光玻璃兄弟。
 - **弹出层零闪烁淡入淡出**：弹出动画宿主（`Overview`、菜单、`Popover` 及紧邻 Portal 动画包装器）锁定 `opacity: 1; transition-property: transform; will-change: auto`，确保宿主透明度瞬切为 `1.0` 且杜绝原生 `150ms–400ms` 过渡期间建立 Backdrop Root；原生 `transform` 动效原样保留，纯 CSS `opacity` 过渡平滑转发至非嵌套直接子节点（背板 + 局部点光源 + 内容），配合首帧前微任务同步挂载与 `[data-ending-style]` 退场保活，全程无闪现/闪黑。
 - **Shadow DOM Apogee 控制台（`.ap-rail`）**：在 `#apogee-console-host` 的 `ShadowRoot` 内由 `.ap-rail` 承载 `.ap-rail-glass-plate`（`z-index: -2`）、`local-underlay` 点光源画布（`z-index: -1`）与 `.ap-rail-inner`（`z-index: 0; overflow: hidden`），按 **`TreeScope` 挂载独立 SVG `<defs>`**（`el.getRootNode()`），在 Shadow DOM 内稳定解析 `backdrop-filter: url(#...)`、按作用域引用计数释放，并保留完整 6px 圆角外扩微光。
+- **悬浮圆形与胶囊操作按钮（`.agy-scroll-bottom` `↑`/`↓` 与 Swarm `#jump-latest`）**：采用 `leaf-plate` 柔光玻璃并实施无 Backdrop Root 子节点透明转发（锁定宿主 `opacity: 1`，`data-apogee-floating-btn-hidden` 同步在 `110ms` 内淡入淡出玻璃背板、局部点光源与图标，杜绝闪黑且隐藏态零 GPU 开销）。
+- **Swarm 有界卡片与蜂巢六边形柔光玻璃**：在 Swarm 跨源 `plugin://` 子面板内，有界概览/图谱/弹窗卡片（`.o2-goal`、`.o2-prog`、`.o2-run`、`.o2-stall`、`.o2-th`、`.o2-lead`、`.o2-card`、`.o2-reel`、`.hv-card`、`.gif-modal-card`、`.toast`）均升级为 `leaf-plate` 柔光玻璃，支持跨重绘 `SmoothHeight` 折展与跨分割线 OS 指针光照，而无界消息流（`.feed .msg`、`.o2-mrow`）与嵌套子徽章保持平铺。Swarm 图谱蜂巢（`.hv-stage`，满足 `mode !== 'tiny' && 1 <= cells <= 19 && R >= 36px` 时）将每个六边形细胞升级为一等圆角 **`hexagon`** 柔光玻璃（`flat-top`，同半径细胞共享单一池化 `<filter>`，解析 WebGL2 `uShapeKind == 4` 倒角点光源），并采用**内缩 `~4.5px` 保形圆角六边形翡翠绿光丝**表达任务进度（`0 < progress < 1` 时配套 `1.15px` 未完成暗槽，辅以 `~5–8%` 内缘微染与强调色选中外晕），严格排布在原生 `.hv-svg` 标题/连线与 `.hv-bees` 下方，完整保留外缘柔光玻璃倒角与 3D 指针扫光。
 - **柔光玻璃上的高亮强调项（侧边栏活跃行与 `+ New Conversation`）**：位于 Region A 柔光玻璃内部的交互强调项严禁嵌套柔光玻璃，严格保持**平铺半透明强调填充 + 原生内嵌发丝边框**。
 
 ### 2.3 锁定默认光学参数、极简控制与严格反嵌套
@@ -68,6 +70,7 @@
     - **Prompt 输入框**（`190ms`，`clipMode: 'composer-flex'`）：底部操作栏稳固锚定，打字换行与粘贴图片时顶边连同落雪层与柔光玻璃平滑向上生长/向下收起。
     - **菜单与弹出层**（`190ms`，`clipMode: 'overflow-clip'`）：为可折叠菜单分组（如侧栏筛选菜单 `Advanced` 展开/收起）提供无 Backdrop Root 临时 `overflow: clip` 丝滑过渡。
     - **Overview 面板**（`210ms`，`clipMode: 'overflow-clip'`）：在 `single` 与 `cards` 两种布局下为可折叠区块（`Background Tasks`、`Subagents`、`Artifacts`）提供平滑高度过渡，同时严格避让弹窗进退场淡入淡出周期。
+    - **Swarm 可折叠卡片**（`morph` `210ms` 感知时长，`clipMode: 'overflow-clip'`，结合 `initialHeightPx` / `initialWidthPx` 预播种）：即便宿主整块替换子树，Swarm 概览任务进度/线程抽屉（`.o2-prog`、`.o2-th`、`.o2-run`）与图谱详情卡（`.hv-card`）依然平滑零过冲折展。
   - **统一复用规范**：非接入表面（Region A、滚动用户消息气泡）保持直接 1:1 几何追踪；今后任何可展开/折叠或多行增高的柔光玻璃容器，均**必须**复用 `@apogee/soft-glass` 导出的 `attachSmoothHeight`（由 `@apogee/soft-glass` 自动通过绘制前同步参数化原地 `<filter>` 变更跟帧，并在 `!animating` 落地时调用 `SurfaceHandle.updateGeometry()` 校准），不再另写临时 CSS 过渡或自定义缩放监听。
 
 ---

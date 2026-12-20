@@ -109,6 +109,8 @@ export interface SwarmStickyClipTargets {
   readonly headerEl?: HTMLElement | null;
   /** Bottom padding of Swarm `main` (default `32`), so sticky clip tracks reach the viewport floor. */
   readonly mainPaddingBottomPx?: number;
+  /** All Swarm tab panes (`#board .tab-body`) whose CSS opacity fade-in would form a Backdrop Root. */
+  readonly tabPanes?: HTMLElement[];
 }
 
 export interface ComposerParts {
@@ -130,13 +132,55 @@ export interface ImmediateStageFastTargets {
   readonly composerOuters: HTMLElement[];
 }
 
+/** Swarm Honeycomb Hive cell geometry parsed from `.hv-svg > path.hv-cell[data-c]`. */
+export interface SwarmHiveCellDescriptor {
+  readonly cellKey: string;
+  readonly cellEl: SVGElement;
+  readonly progEl: SVGElement | null;
+  readonly cx: number;
+  readonly cy: number;
+  readonly circumradius: number;
+  readonly width: number;
+  readonly height: number;
+  /** Completion progress in `[0, 1]` parsed from paired `.hv-prog` `stroke-dasharray`, or `0`. */
+  readonly progress: number;
+  readonly status: 'default' | 'full' | 'busy' | 'warn' | 'bad';
+  readonly selected: boolean;
+}
+
+/** Swarm Honeycomb Hive stage descriptor (`sub-panel` only). */
+export interface SwarmHiveStageDescriptor {
+  readonly rootEl: HTMLElement;
+  readonly viewEl: HTMLElement | null;
+  readonly stageEl: HTMLElement;
+  readonly svgEl: SVGElement;
+  readonly beesEl: HTMLElement | null;
+  readonly selRingEl: SVGElement | null;
+  readonly stageWidth: number;
+  readonly stageHeight: number;
+  readonly sizeMode: 'full' | 'mid' | 'tiny';
+  /** True only when `sizeMode !== 'tiny'`, `1 <= cells.length <= 19`, and `minRadius >= 36px`. */
+  readonly eligible: boolean;
+  readonly cells: SwarmHiveCellDescriptor[];
+}
+
+/** Local cross-origin sub-panel `<iframe>` target for parent-to-child pointer bridging (`primary` only). */
+export interface SubPanelIframeTarget {
+  readonly iframe: HTMLIFrameElement;
+  /** Validated `postMessage` targetOrigin (`plugin://...`, `vscode-webview://...`, or `'*'` fallback for non-HTTP local schemes). */
+  readonly targetOrigin: string;
+  readonly rect: BoxRect;
+}
+
 export type SoftGlassTargetRole =
   | 'composer'
   | 'composer-context-bar'
   | 'user-bubble'
   | 'overview'
   | 'menu'
-  | 'popover';
+  | 'popover'
+  | 'floating-button'
+  | 'swarm-card';
 
 export type SoftGlassMountMode = 'direct' | 'leaf-plate';
 
@@ -146,6 +190,10 @@ export interface SoftGlassTargetDescriptor {
   readonly mountMode: SoftGlassMountMode;
   readonly radiusPx: number;
   readonly disableSmoothHeight?: boolean;
+  /** Optional stable semantic key enabling SmoothHeight continuity across host subtree replacements. */
+  readonly smoothHeightKey?: string;
+  /** True when a persistent floating button (e.g. `.agy-scroll-bottom`) is currently hidden via `opacity-0`. */
+  readonly hiddenByOpacity?: boolean;
 }
 
 export type PopupFadeTiming = 'overview' | 'overlay';
@@ -298,9 +346,37 @@ const SIDEBAR_STICKY_HEADER_SEL = '.bg-sidebar';
 const SWARM_BOARD_SEL = '#board';
 const SWARM_HEADER_SEL = '#board > header,#board > .header';
 const SWARM_HEADER_CLIP_PANE_SEL = '#tab-overview,#tab-members,#tab-graph,#tab-raw';
+const SWARM_TAB_PANE_SEL = '.tab-body';
 const SWARM_TOOLBAR_CLIP_FEED_SEL = '#feed';
 const SWARM_TOOLBAR_SEL = '.toolbar';
 const SWARM_MAIN_SEL = 'main.main,main';
+const SWARM_CARD_SEL = [
+  '.o2-goal',
+  '.o2-prog',
+  '.o2-run',
+  '.o2-stall',
+  '.o2-th',
+  '.o2-lead',
+  '.o2-card',
+  '.o2-reel',
+  '.hv-card:not([hidden])',
+  '.gif-modal-card',
+  '.toast:not(.hidden)',
+].join(',');
+const SWARM_JUMP_BTN_SEL = '#jump-latest:not(.hidden)';
+const SWARM_HIVE_STAGE_SEL = '#hive .hv-stage,.hv .hv-stage';
+const FLOATING_SCROLL_BTN_SEL = '.agy-scroll-bottom';
+const SUBPANEL_IFRAME_SEL = [
+  `${tid('sidecar-iframe-slot')} iframe`,
+  `${tid('auxiliary-bar')} iframe`,
+  '.part.auxiliarybar iframe',
+  'iframe[src^="plugin://"]',
+  'iframe[src^="vscode-webview://"]',
+  'iframe[src^="webview://"]',
+].join(',');
+const LOCAL_SUBPANEL_SCHEME_RE = /^(?:plugin|vscode-webview|webview):\/\//i;
+const SWARM_HIVE_MAX_GLASS_CELLS = 19;
+const SWARM_HIVE_MIN_GLASS_RADIUS_PX = 36;
 const DEFAULT_SWARM_HEADER_GAP_PX = 12;
 const DEFAULT_SWARM_MAIN_PAD_BOTTOM_PX = 32;
 const DEFAULT_ROW_HOVER_FADE_END_PX = 24;
@@ -1017,6 +1093,7 @@ export class HostAdapter {
             (cur.hasAttribute('data-ending-style') &&
               cur.getAttribute('data-ending-style') !== 'false') ||
             cur.hasAttribute('data-apogee-popup-fade-host') ||
+            (cur.classList.contains('active') && cur.classList.contains('tab-body')) ||
             (cur.getAttribute('role') === 'presentation' &&
               cur.hasAttribute('data-open') &&
               cur.getAttribute('data-open') !== 'false' &&
@@ -2153,7 +2230,7 @@ export class HostAdapter {
    * - `'menu'` (Model Picker, DOM-child Level-2/Level-3 submenus, Permissions menu)
    * - `'popover'` (Context Viewer popup)
    */
-  collectSoftGlassTargets(): SoftGlassTargetDescriptor[] {
+  collectSoftGlassTargets(surfaceRole: SurfaceRole = 'primary'): SoftGlassTargetDescriptor[] {
     const out: SoftGlassTargetDescriptor[] = [];
     const seen = new Set<HTMLElement>();
     const hasLayout = this.hasActiveLayoutEngine();
@@ -2174,6 +2251,90 @@ export class HostAdapter {
       }
       return rect;
     };
+
+    if (surfaceRole === 'sub-panel') {
+      try {
+        const isInsideAccepted = (el: HTMLElement): boolean => {
+          let cur = el.parentElement;
+          while (cur) {
+            if (seen.has(cur)) return true;
+            cur = cur.parentElement;
+          }
+          return false;
+        };
+
+        // 1. Bounded Swarm Overview / Graph detail / Modal / Toast cards (NEVER unbounded .feed .msg or .o2-mrow!)
+        let threadFallbackIdx = 0;
+        for (const card of this.doc.querySelectorAll<HTMLElement>(SWARM_CARD_SEL)) {
+          const isTopOverlay =
+            card.classList.contains('gif-modal-card') || card.classList.contains('toast');
+          if (!isTopOverlay && !card.closest(SWARM_BOARD_SEL)) continue;
+          if (card.closest('.feed .msg, .o2-mrow')) continue;
+          if (isInsideAccepted(card)) continue;
+          const rect = canAccept(card, false, false, true);
+          if (rect === false) continue;
+
+          let smoothHeightKey: string | undefined;
+          let disableSmoothHeight = true;
+          if (card.classList.contains('o2-prog')) {
+            smoothHeightKey = 'o2-prog';
+            disableSmoothHeight = false;
+          } else if (card.classList.contains('o2-th')) {
+            const tidAttr = card.querySelector<HTMLElement>('[data-o2t]')?.getAttribute('data-o2t')?.trim();
+            smoothHeightKey = tidAttr ? `o2-th:${tidAttr}` : `o2-th:#${threadFallbackIdx}`;
+            threadFallbackIdx += 1;
+            disableSmoothHeight = false;
+          } else if (card.classList.contains('o2-run')) {
+            smoothHeightKey = 'o2-run';
+            disableSmoothHeight = false;
+          } else if (card.classList.contains('hv-card')) {
+            smoothHeightKey = 'hv-card';
+            disableSmoothHeight = false;
+          }
+
+          const fallbackRadius =
+            card.classList.contains('o2-goal') ||
+            card.classList.contains('o2-run') ||
+            card.classList.contains('o2-reel') ||
+            card.classList.contains('hv-card') ||
+            card.classList.contains('gif-modal-card')
+              ? 12
+              : 10;
+
+          seen.add(card);
+          out.push({
+            element: card,
+            role: 'swarm-card',
+            mountMode: 'leaf-plate',
+            radiusPx: this.sampleNativeRadiusPx(card, fallbackRadius, rect),
+            disableSmoothHeight,
+            smoothHeightKey,
+          });
+        }
+
+        // 2. Swarm floating `#jump-latest` (`↓ Latest`) pill button (native `.jump` plays an
+        // opacity: 0 `rise` entrance animation when `.hidden` is removed, so allow Frame-0 opacity).
+        for (const btn of this.doc.querySelectorAll<HTMLElement>(SWARM_JUMP_BTN_SEL)) {
+          if (!btn.closest(SWARM_BOARD_SEL) || isInsideAccepted(btn)) continue;
+          const rect = canAccept(btn, false, true, true);
+          if (rect === false) continue;
+          const pillFallback =
+            rect && rect.height >= 8 ? Math.min(rect.width, rect.height) * 0.5 : 14;
+          seen.add(btn);
+          out.push({
+            element: btn,
+            role: 'floating-button',
+            mountMode: 'leaf-plate',
+            radiusPx: this.sampleNativeRadiusPx(btn, pillFallback, rect),
+            disableSmoothHeight: true,
+          });
+        }
+
+        return out;
+      } catch {
+        return out;
+      }
+    }
 
     const hasTruthyAttr = (el: Element, attr: string): boolean =>
       el.hasAttribute(attr) && el.getAttribute(attr) !== 'false';
@@ -2360,10 +2521,71 @@ export class HostAdapter {
         });
       }
 
+      // 6. Floating circular scroll-jump buttons (`.agy-scroll-bottom`: both `↑` top & `↓` bottom)
+      for (const btn of this.doc.querySelectorAll<HTMLElement>(FLOATING_SCROLL_BTN_SEL)) {
+        if (btn.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
+        let insideAccepted = false;
+        let anc = btn.parentElement;
+        while (anc) {
+          if (seen.has(anc)) {
+            insideAccepted = true;
+            break;
+          }
+          anc = anc.parentElement;
+        }
+        if (insideAccepted) continue;
+        const rect = canAccept(btn, false, true, false);
+        if (rect === false) continue;
+        const hiddenByOpacity = this.isFloatingButtonHidden(btn);
+        const circleRadius =
+          rect && rect.width >= 8 && rect.height >= 8
+            ? Math.min(rect.width, rect.height) * 0.5
+            : 16;
+        seen.add(btn);
+        out.push({
+          element: btn,
+          role: 'floating-button',
+          mountMode: 'leaf-plate',
+          radiusPx: this.sampleNativeRadiusPx(btn, circleRadius, rect),
+          disableSmoothHeight: true,
+          hiddenByOpacity,
+        });
+      }
+
       return out;
     } catch {
       return out;
     }
+  }
+
+  /**
+   * Returns `true` when a floating circular/pill scroll button (e.g. `.agy-scroll-bottom` or
+   * `#jump-latest`) is currently hidden via Tailwind `opacity-0` / `pointer-events-none`,
+   * `.hidden`, `[hidden]`, or zero computed opacity.
+   */
+  isFloatingButtonHidden(el: Element | null | undefined): boolean {
+    if (!(el instanceof HTMLElement) || !el.isConnected) return true;
+    if (el.hidden) return true;
+    if (
+      el.classList.contains('opacity-0') ||
+      el.classList.contains('pointer-events-none') ||
+      el.classList.contains('hidden')
+    ) {
+      return true;
+    }
+    const inlineOp = el.style.opacity?.trim();
+    if (inlineOp) {
+      const parsed = Number.parseFloat(inlineOp);
+      if (Number.isFinite(parsed) && parsed < 0.05) return true;
+    }
+    // Only inspect computed opacity when Apogee has not locked host opacity to 1 for
+    // Backdrop-Root-free child fade forwarding.
+    if (el.getAttribute('data-apogee-glass-role') !== 'floating-button') {
+      const cs = this.safeComputedStyle(el);
+      const rawOp = cs ? Number.parseFloat(cs.opacity) : 1;
+      if (Number.isFinite(rawOp) && rawOp < 0.05) return true;
+    }
+    return false;
   }
 
   /**
@@ -2827,6 +3049,7 @@ export class HostAdapter {
   collectSwarmStickyClipTargets(): SwarmStickyClipTargets {
     const headerClipTargets: HTMLElement[] = [];
     const toolbarClipTargets: HTMLElement[] = [];
+    const tabPanes: HTMLElement[] = [];
     let headerGapPx = DEFAULT_SWARM_HEADER_GAP_PX;
     let mainPaddingBottomPx = DEFAULT_SWARM_MAIN_PAD_BOTTOM_PX;
     let headerEl: HTMLElement | null = null;
@@ -2843,6 +3066,10 @@ export class HostAdapter {
       for (const el of this.doc.querySelectorAll<HTMLElement>(SWARM_TOOLBAR_CLIP_FEED_SEL)) {
         if (el.closest(OWNED) || !el.closest(SWARM_BOARD_SEL)) continue;
         toolbarClipTargets.push(el);
+      }
+      for (const el of this.doc.querySelectorAll<HTMLElement>(SWARM_TAB_PANE_SEL)) {
+        if (!el.isConnected || el.closest(OWNED) || !el.closest(SWARM_BOARD_SEL)) continue;
+        tabPanes.push(el);
       }
       const anchor = headerClipTargets[0] ?? toolbarClipTargets[0] ?? null;
       const main =
@@ -2869,6 +3096,7 @@ export class HostAdapter {
       headerGapPx,
       headerEl,
       mainPaddingBottomPx,
+      tabPanes,
     };
   }
 
@@ -2884,6 +3112,193 @@ export class HostAdapter {
       for (const el of this.doc.querySelectorAll<HTMLElement>(SWARM_TOOLBAR_SEL)) {
         if (!el.isConnected || el.closest(OWNED) || !el.closest(SWARM_BOARD_SEL)) continue;
         out.push({ element: el, stuck: el.classList.contains('stuck') });
+      }
+    } catch {
+      // Ignore query failures.
+    }
+    return out;
+  }
+
+  /**
+   * Collects visible Swarm Honeycomb Hive stages (`.hv-stage` inside `#board`) and parses exact
+   * flat-top hexagon geometry + task completion progress from `.hv-svg > path.hv-cell[data-c]`.
+   * Enforces a hard performance cap (`mode !== 'tiny'`, `1 <= cells <= 19`, `R >= 36px`).
+   */
+  collectSwarmHiveStages(): SwarmHiveStageDescriptor[] {
+    const out: SwarmHiveStageDescriptor[] = [];
+    const coordPairRe = /(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g;
+
+    const parseHexFromPath = (
+      d: string
+    ): { cx: number; cy: number; circumradius: number; width: number; height: number } | null => {
+      if (!d) return null;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let count = 0;
+      coordPairRe.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = coordPairRe.exec(d)) !== null) {
+        const x = Number.parseFloat(m[1]);
+        const y = Number.parseFloat(m[2]);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        count += 1;
+      }
+      if (count < 6) return null;
+      const width = maxX - minX;
+      const height = maxY - minY;
+      if (width < 12 || height < 10) return null;
+      return {
+        cx: (minX + maxX) * 0.5,
+        cy: (minY + maxY) * 0.5,
+        circumradius: width * 0.5,
+        width,
+        height,
+      };
+    };
+
+    const parseProgress = (progEl: SVGElement | null): number => {
+      if (!progEl) return 0;
+      const raw = progEl.getAttribute('stroke-dasharray') ?? '';
+      const first = Number.parseFloat(raw.trim().split(/[\s,]+/)[0] ?? '');
+      if (!Number.isFinite(first)) return 0;
+      return Math.max(0, Math.min(1, first));
+    };
+
+    try {
+      for (const stageEl of this.doc.querySelectorAll<HTMLElement>(SWARM_HIVE_STAGE_SEL)) {
+        if (!stageEl.isConnected || stageEl.closest(OWNED) || !stageEl.closest(SWARM_BOARD_SEL)) {
+          continue;
+        }
+        if (!this.isVisibleInTree(stageEl, 8, false, true)) continue;
+        const rootEl = stageEl.closest<HTMLElement>('.hv');
+        const svgEl = stageEl.querySelector<SVGElement>(':scope > svg.hv-svg, :scope > .hv-svg');
+        if (!rootEl || !svgEl) continue;
+
+        const viewEl = stageEl.closest<HTMLElement>('.hv-view');
+        const beesEl = stageEl.querySelector<HTMLElement>(':scope > .hv-bees');
+        const selRingEl = svgEl.querySelector<SVGElement>('path.hv-selring, .hv-selring');
+
+        const rawSize = rootEl.getAttribute('data-size') ?? 'full';
+        const sizeMode: 'full' | 'mid' | 'tiny' =
+          rawSize === 'tiny' ? 'tiny' : rawSize === 'mid' ? 'mid' : 'full';
+
+        const vbParts = (svgEl.getAttribute('viewBox') ?? '')
+          .trim()
+          .split(/[\s,]+/)
+          .map((v) => Number.parseFloat(v));
+        const stageWidth =
+          vbParts.length === 4 && Number.isFinite(vbParts[2]) && vbParts[2] > 0
+            ? vbParts[2]
+            : Number.parseFloat(stageEl.style.width) || stageEl.offsetWidth || 0;
+        const stageHeight =
+          vbParts.length === 4 && Number.isFinite(vbParts[3]) && vbParts[3] > 0
+            ? vbParts[3]
+            : Number.parseFloat(stageEl.style.height) || stageEl.offsetHeight || 0;
+
+        const cells: SwarmHiveCellDescriptor[] = [];
+        let minRadius = Infinity;
+        for (const cellEl of svgEl.querySelectorAll<SVGElement>('path.hv-cell[data-c]')) {
+          const cellKey = cellEl.getAttribute('data-c') ?? '';
+          if (!cellKey) continue;
+          const geom = parseHexFromPath(cellEl.getAttribute('d') ?? '');
+          if (!geom) continue;
+          const nextSib = cellEl.nextElementSibling;
+          const progEl =
+            nextSib instanceof SVGElement && nextSib.classList.contains('hv-prog') ? nextSib : null;
+          const progress = parseProgress(progEl);
+          const status: SwarmHiveCellDescriptor['status'] = cellEl.classList.contains('bad')
+            ? 'bad'
+            : cellEl.classList.contains('warn')
+              ? 'warn'
+              : cellEl.classList.contains('busy')
+                ? 'busy'
+                : cellEl.classList.contains('full')
+                  ? 'full'
+                  : 'default';
+          if (geom.circumradius < minRadius) minRadius = geom.circumradius;
+          cells.push({
+            cellKey,
+            cellEl,
+            progEl,
+            cx: geom.cx,
+            cy: geom.cy,
+            circumradius: geom.circumradius,
+            width: geom.width,
+            height: geom.height,
+            progress,
+            status,
+            selected: cellEl.classList.contains('sel'),
+          });
+        }
+
+        const eligible =
+          sizeMode !== 'tiny' &&
+          cells.length > 0 &&
+          cells.length <= SWARM_HIVE_MAX_GLASS_CELLS &&
+          minRadius >= SWARM_HIVE_MIN_GLASS_RADIUS_PX;
+
+        out.push({
+          rootEl,
+          viewEl,
+          stageEl,
+          svgEl,
+          beesEl,
+          selRingEl,
+          stageWidth,
+          stageHeight,
+          sizeMode,
+          eligible,
+          cells,
+        });
+      }
+    } catch {
+      // Ignore query failures.
+    }
+    return out;
+  }
+
+  /**
+   * Collects visible local cross-origin sub-panel `<iframe>` targets (`plugin://`, `vscode-webview://`,
+   * `webview://`) inside the primary workbench so `theme-optics` can project OS-derived pointer
+   * coordinates into each sub-panel's local viewport across the divider seamlessly.
+   */
+  collectSubPanelIframes(): SubPanelIframeTarget[] {
+    const out: SubPanelIframeTarget[] = [];
+    const seen = new Set<HTMLIFrameElement>();
+    try {
+      for (const iframe of this.doc.querySelectorAll<HTMLIFrameElement>(SUBPANEL_IFRAME_SEL)) {
+        if (seen.has(iframe) || !iframe.isConnected || iframe.closest(OWNED)) continue;
+        const src = (iframe.getAttribute('src') ?? iframe.src ?? '').trim();
+        if (!LOCAL_SUBPANEL_SCHEME_RE.test(src)) continue;
+        if (!this.isVisibleInTree(iframe, 8)) continue;
+        const rect = safeRect(iframe);
+        if (!rect || rect.width < 8 || rect.height < 8) continue;
+
+        let targetOrigin = '*';
+        try {
+          const parsed = new URL(src);
+          if (parsed.origin && parsed.origin !== 'null') {
+            targetOrigin = parsed.origin;
+          } else if (parsed.protocol && parsed.host) {
+            targetOrigin = `${parsed.protocol}//${parsed.host}`;
+          } else {
+            const m = /^((?:plugin|vscode-webview|webview):\/\/[^/?#\s]+)/i.exec(src);
+            if (m?.[1]) {
+              targetOrigin = m[1];
+            }
+          }
+        } catch {
+          const m = /^((?:plugin|vscode-webview|webview):\/\/[^/?#\s]+)/i.exec(src);
+          targetOrigin = m?.[1] ?? '*';
+        }
+        seen.add(iframe);
+        out.push({ iframe, targetOrigin, rect });
       }
     } catch {
       // Ignore query failures.

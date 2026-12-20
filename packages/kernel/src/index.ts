@@ -38,6 +38,9 @@ import {
   type SoftGlassMountMode,
   type SoftGlassTargetDescriptor,
   type SoftGlassTargetRole,
+  type SubPanelIframeTarget,
+  type SwarmHiveCellDescriptor,
+  type SwarmHiveStageDescriptor,
   type SwarmStickyClipTargets,
   type SwarmToolbarDescriptor,
 } from './host-adapter';
@@ -69,6 +72,8 @@ import {
 } from './host-locale';
 import {
   HostPointerHub,
+  SUBPANEL_POINTER_BRIDGE_TYPE,
+  installSubPanelPointerBridgeListener,
   projectNativePointerToCss,
   type HostPointerListener,
   type HostPointerSnapshot,
@@ -123,6 +128,9 @@ export type {
   SoftGlassMountMode,
   SoftGlassTargetDescriptor,
   SoftGlassTargetRole,
+  SubPanelIframeTarget,
+  SwarmHiveCellDescriptor,
+  SwarmHiveStageDescriptor,
   SwarmStickyClipTargets,
   SwarmToolbarDescriptor,
 };
@@ -137,9 +145,11 @@ export {
   PerfGovernor,
   PluginRegistry,
   RpcClient,
+  SUBPANEL_POINTER_BRIDGE_TYPE,
   discoverOfficialHostI18n,
   filterSupportedLocales,
   formatChromeI18nMessage,
+  installSubPanelPointerBridgeListener,
   isMacPlatform,
   isRtlLocale,
   isValidLocaleTag,
@@ -192,7 +202,7 @@ export function bootApogee(gateway: GatewayConfig): void {
   const domHub = new DomEventHub();
   const fontLoader = new LocalFontLoader(gateway);
   const perf = new PerfGovernor(host);
-  const pointer = surfaceRole === 'primary' ? new HostPointerHub(document) : undefined;
+  const pointer = new HostPointerHub(document);
   const rpc = new RpcClient({ ...gateway, role: surfaceRole });
   const loader = new GatewayModuleLoader(gateway);
 
@@ -203,6 +213,9 @@ export function bootApogee(gateway: GatewayConfig): void {
   let telemetry: TelemetrySnapshot | null = null;
   let tornDown = false;
   const kernelAc = new AbortController();
+  if (surfaceRole === 'sub-panel' && typeof window !== 'undefined') {
+    installSubPanelPointerBridgeListener(pointer, window, kernelAc.signal);
+  }
   const stateListeners = new Set<() => void>();
 
   let officialUnsub: (() => void) | null = null;

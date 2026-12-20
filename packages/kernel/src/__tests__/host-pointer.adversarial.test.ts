@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   HostPointerHub,
+  SUBPANEL_POINTER_BRIDGE_TYPE,
+  installSubPanelPointerBridgeListener,
   projectNativePointerToCss,
   type HostPointerSnapshot,
   type NativeHostPointerInput,
@@ -638,6 +640,429 @@ describe('HostPointerHub & projectNativePointerToCss — Adversarial Suite', () 
       } finally {
         tracker.restore();
       }
+    });
+  });
+
+  describe('6. Sub-Panel Pointer Bridge (SUBPANEL_POINTER_BRIDGE_TYPE, setBridgedPointer & installSubPanelPointerBridgeListener)', () => {
+    function makeMessageEvent(data: unknown, source: unknown): MessageEvent {
+      const ev = new MessageEvent('message', { data });
+      Object.defineProperty(ev, 'source', { configurable: true, value: source });
+      return ev;
+    }
+
+    function makeFakeWindow(parentMode: 'distinct' | 'self' | 'null') {
+      const target = new EventTarget();
+      let addCount = 0;
+      let removeCount = 0;
+      const origAdd = target.addEventListener.bind(target);
+      const origRemove = target.removeEventListener.bind(target);
+
+      const fakeParent = parentMode === 'distinct' ? ({ name: 'parent-workbench' } as unknown as Window) : null;
+      const win = target as unknown as Window;
+      Object.defineProperty(win, 'parent', {
+        configurable: true,
+        get: () => (parentMode === 'self' ? win : fakeParent),
+      });
+
+      vi.spyOn(target, 'addEventListener').mockImplementation((type, listener, options) => {
+        addCount += 1;
+        return origAdd(type, listener, options);
+      });
+      vi.spyOn(target, 'removeEventListener').mockImplementation((type, listener, options) => {
+        removeCount += 1;
+        return origRemove(type, listener, options);
+      });
+
+      return {
+        win,
+        parent: parentMode === 'self' ? win : fakeParent,
+        getAddCount: () => addCount,
+        getRemoveCount: () => removeCount,
+        dispatch(ev: MessageEvent) {
+          target.dispatchEvent(ev);
+        },
+      };
+    }
+
+    it('exposes canonical bridge message type and strictly enforces ev.source === win.parent authentication (including rejecting self/null/sibling/top-level sources)', () => {
+      expect(SUBPANEL_POINTER_BRIDGE_TYPE).toBe('apogee:subpanel-pointer');
+      const hub = trackHub();
+      expect(hub.bridgeMessageType).toBe('apogee:subpanel-pointer');
+
+      const snaps: HostPointerSnapshot[] = [];
+      hub.subscribe((s) => snaps.push(s));
+
+      const fw = makeFakeWindow('distinct');
+      const siblingWin = { name: 'unrelated-sibling-iframe' } as unknown as Window;
+      const ac = new AbortController();
+      installSubPanelPointerBridgeListener(hub, fw.win, ac.signal);
+
+      // 1. Spoofed ev.source values MUST ALL be rejected even with otherwise valid payload
+      const validPayload = {
+        type: SUBPANEL_POINTER_BRIDGE_TYPE,
+        x: 120,
+        y: 85,
+        inside: true,
+      };
+      for (const spoofedSource of [null, undefined, fw.win, siblingWin, {}, window]) {
+        fw.dispatch(makeMessageEvent(validPayload, spoofedSource));
+      }
+      expect(snaps).toHaveLength(0);
+      expect(hub.state).toEqual({
+        x: 0,
+        y: 0,
+        inside: false,
+        source: 'none',
+        nativeActive: false,
+      });
+
+      // 2. Top-level window (win.parent === win): self-posted MessageEvent MUST ALSO be rejected!
+      const selfHub = trackHub();
+      const selfSnaps: HostPointerSnapshot[] = [];
+      selfHub.subscribe((s) => selfSnaps.push(s));
+      const selfWin = makeFakeWindow('self');
+      const acSelf = new AbortController();
+      installSubPanelPointerBridgeListener(selfHub, selfWin.win, acSelf.signal);
+      selfWin.dispatch(makeMessageEvent(validPayload, selfWin.win));
+      selfWin.dispatch(makeMessageEvent(validPayload, null));
+      expect(selfSnaps).toHaveLength(0);
+      expect(selfHub.state).toEqual({
+        x: 0,
+        y: 0,
+        inside: false,
+        source: 'none',
+        nativeActive: false,
+      });
+
+      // 3. Null parent window: rejects null source too
+      const nullParentWin = makeFakeWindow('null');
+      const acNull = new AbortController();
+      installSubPanelPointerBridgeListener(selfHub, nullParentWin.win, acNull.signal);
+      nullParentWin.dispatch(makeMessageEvent(validPayload, null));
+      expect(selfSnaps).toHaveLength(0);
+      expect(selfHub.state.nativeActive).toBe(false);
+
+      ac.abort();
+      acSelf.abort();
+      acNull.abort();
+    });
+
+    it('rejects malformed payloads (wrong type, missing/non-finite x/y, non-boolean inside, null/primitive data) without mutating nativeActive or extinguishing active DOM hover', () => {
+      const hub = trackHub();
+      const snaps: HostPointerSnapshot[] = [];
+      hub.subscribe((s) => snaps.push(s));
+
+      const fw = makeFakeWindow('distinct');
+      const ac = new AbortController();
+      installSubPanelPointerBridgeListener(hub, fw.win, ac.signal);
+
+      const malformedCases: Array<[string, unknown]> = [
+        ['null', null],
+        ['undefined', undefined],
+        ['string primitive', 'apogee:subpanel-pointer'],
+        ['number primitive', 42],
+        ['boolean true', true],
+        ['boolean false', false],
+        ['array', []],
+        ['empty object', {}],
+        ['wrong type', { type: 'apogee:other', x: 10, y: 20, inside: true }],
+        ['trailing space type', { type: 'apogee:subpanel-pointer ', x: 10, y: 20, inside: true }],
+        ['uppercase type', { type: 'APOGEE:SUBPANEL-POINTER', x: 10, y: 20, inside: true }],
+        ['numeric type', { type: 123, x: 10, y: 20, inside: true }],
+        ['missing type', { x: 10, y: 20, inside: true }],
+        ['NaN x', { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: Number.NaN, y: 20, inside: true }],
+        ['NaN y', { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 10, y: Number.NaN, inside: true }],
+        ['+Inf x', { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: Number.POSITIVE_INFINITY, y: 20, inside: true }],
+        ['-Inf y', { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 10, y: Number.NEGATIVE_INFINITY, inside: true }],
+        ['string x', { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: '10', y: 20, inside: true }],
+        ['string y', { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 10, y: '20', inside: true }],
+        ['missing x', { type: SUBPANEL_POINTER_BRIDGE_TYPE, y: 20, inside: true }],
+        ['missing y', { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 10, inside: true }],
+        ['numeric inside 1', { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 10, y: 20, inside: 1 }],
+        ['numeric inside 0', { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 10, y: 20, inside: 0 }],
+        ['string inside', { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 10, y: 20, inside: 'true' }],
+        ['null inside', { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 10, y: 20, inside: null }],
+        ['missing inside', { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 10, y: 20 }],
+      ];
+
+      const leakedCases: string[] = [];
+      for (const [label, payload] of malformedCases) {
+        const caseHub = trackHub();
+        const caseSnaps: HostPointerSnapshot[] = [];
+        caseHub.subscribe((s) => caseSnaps.push(s));
+        const caseFw = makeFakeWindow('distinct');
+        const caseAc = new AbortController();
+        installSubPanelPointerBridgeListener(caseHub, caseFw.win, caseAc.signal);
+
+        // Establish active local DOM hover first so we prove malformed payloads cannot extinguish it!
+        document.dispatchEvent(new PointerEvent('pointermove', { clientX: 77, clientY: 99 }));
+        const beforeCount = caseSnaps.length;
+
+        caseFw.dispatch(makeMessageEvent(payload, caseFw.parent));
+        if (
+          caseSnaps.length !== beforeCount ||
+          caseHub.state.nativeActive !== false ||
+          caseHub.state.inside !== true ||
+          caseHub.state.source !== 'dom'
+        ) {
+          leakedCases.push(label);
+        }
+        caseAc.abort();
+        caseHub.dispose();
+      }
+
+      ac.abort();
+      expect(leakedCases, 'malformed payloads MUST be rejected cleanly before touching hub').toEqual([]);
+    });
+
+    it('accepts negative cross-divider coordinates, preserves DOM dominance during recent local pointermove, hands off cleanly on stale/exited DOM, and exits cleanly on parent inside:false', () => {
+      let fakeNow = 2000;
+      vi.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+
+      const hub = trackHub();
+      const snaps: HostPointerSnapshot[] = [];
+      hub.subscribe((s) => snaps.push(s));
+
+      const fw = makeFakeWindow('distinct');
+      const ac = new AbortController();
+      installSubPanelPointerBridgeListener(hub, fw.win, ac.signal);
+
+      // 1. Negative cross-divider coordinates (cursor in primary workbench to left/top of sub-panel iframe)
+      fw.dispatch(
+        makeMessageEvent(
+          { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: -48.5, y: 210, inside: true },
+          fw.parent
+        )
+      );
+      expect(hub.state).toEqual({
+        x: -48.5,
+        y: 210,
+        inside: true,
+        source: 'native',
+        nativeActive: true,
+      });
+      expect(snaps).toHaveLength(1);
+
+      fw.dispatch(
+        makeMessageEvent(
+          { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 120, y: -36.25, inside: true },
+          fw.parent
+        )
+      );
+      expect(hub.state).toEqual({
+        x: 120,
+        y: -36.25,
+        inside: true,
+        source: 'native',
+        nativeActive: true,
+      });
+      expect(snaps).toHaveLength(2);
+
+      // Sub-epsilon (< 0.01px) duplicate bridged coords are deduplicated
+      fw.dispatch(
+        makeMessageEvent(
+          { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 120.004, y: -36.248, inside: true },
+          fw.parent
+        )
+      );
+      expect(snaps).toHaveLength(2);
+
+      // 2. Local DOM pointermove takes dominance within < 24ms window
+      fakeNow = 2010;
+      document.dispatchEvent(new PointerEvent('pointermove', { clientX: 64, clientY: 180 }));
+      expect(hub.state).toEqual({
+        x: 64,
+        y: 180,
+        inside: true,
+        source: 'dom',
+        nativeActive: true,
+      });
+      expect(snaps).toHaveLength(3);
+
+      // Bridged sample at +12ms (< 24ms) MUST yield to local DOM
+      fakeNow = 2022;
+      fw.dispatch(
+        makeMessageEvent(
+          { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 60, y: 182, inside: true },
+          fw.parent
+        )
+      );
+      expect(hub.state.source).toBe('dom');
+      expect(hub.state.x).toBe(64);
+      expect(snaps).toHaveLength(3);
+
+      // Bridged sample at +23.9ms (< 24ms) STILL yields to local DOM
+      fakeNow = 2033.9;
+      fw.dispatch(
+        makeMessageEvent(
+          { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: -10, y: 185, inside: true },
+          fw.parent
+        )
+      );
+      expect(hub.state.source).toBe('dom');
+      expect(snaps).toHaveLength(3);
+
+      // 3. Stale DOM (>= 24ms quiet) hands off cleanly to bridged negative cross-divider coordinate
+      fakeNow = 2034;
+      fw.dispatch(
+        makeMessageEvent(
+          { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: -18, y: 188, inside: true },
+          fw.parent
+        )
+      );
+      expect(hub.state).toEqual({
+        x: -18,
+        y: 188,
+        inside: true,
+        source: 'native',
+        nativeActive: true,
+      });
+      expect(snaps).toHaveLength(4);
+
+      // 4. Local DOM move followed by DOM pointerleave (crossing back across split divider) suppresses false exit
+      //    and hands off IMMEDIATELY (< 24ms) to the next bridged sample!
+      fakeNow = 2100;
+      document.dispatchEvent(new PointerEvent('pointermove', { clientX: 6, clientY: 190 }));
+      expect(hub.state.source).toBe('dom');
+      expect(snaps).toHaveLength(5);
+
+      fakeNow = 2103;
+      document.documentElement.dispatchEvent(new PointerEvent('pointerleave'));
+      expect(hub.state.inside, 'DOM pointerleave while bridged stream active must not extinguish hover').toBe(true);
+      expect(snaps).toHaveLength(5);
+
+      fakeNow = 2106; // only 6ms after DOM move (< 24ms) -> immediate handoff!
+      fw.dispatch(
+        makeMessageEvent(
+          { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: -14, y: 190, inside: true },
+          fw.parent
+        )
+      );
+      expect(hub.state).toEqual({
+        x: -14,
+        y: 190,
+        inside: true,
+        source: 'native',
+        nativeActive: true,
+      });
+      expect(snaps).toHaveLength(6);
+
+      // 5. Parent exit signal (inside: false) turns inside: false cleanly & deduplicates repeats
+      fakeNow = 2120;
+      fw.dispatch(
+        makeMessageEvent(
+          { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 0, y: 0, inside: false },
+          fw.parent
+        )
+      );
+      expect(hub.state.inside).toBe(false);
+      expect(hub.state.source).toBe('native');
+      expect(snaps).toHaveLength(7);
+
+      // Repeated exit signals emit ZERO duplicates
+      fw.dispatch(
+        makeMessageEvent(
+          { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 0, y: 0, inside: false },
+          fw.parent
+        )
+      );
+      expect(snaps).toHaveLength(7);
+
+      // 6. Direct setBridgedPointer validates non-finite coords safely without corrupting state
+      hub.setBridgedPointer(-88, -22, true);
+      expect(hub.state).toEqual({
+        x: -88,
+        y: -22,
+        inside: true,
+        source: 'native',
+        nativeActive: true,
+      });
+      hub.setBridgedPointer(Number.NaN, 10, true);
+      expect(hub.state.inside).toBe(false);
+      expect(Number.isFinite(hub.state.x) && Number.isFinite(hub.state.y)).toBe(true);
+
+      ac.abort();
+    });
+
+    it('completely detaches bridge listener on AbortSignal.abort(), pre-aborted signal, manual cleanup, null window, and hub.dispose()', () => {
+      const hub = trackHub();
+      const snaps: HostPointerSnapshot[] = [];
+      hub.subscribe((s) => snaps.push(s));
+
+      // 1. Null window -> inert no-op cleanup
+      const noopCleanup = installSubPanelPointerBridgeListener(hub, null);
+      expect(() => noopCleanup()).not.toThrow();
+
+      // 2. Pre-aborted signal MUST NOT register any listener
+      const fwPre = makeFakeWindow('distinct');
+      const preCleanup = installSubPanelPointerBridgeListener(hub, fwPre.win, AbortSignal.abort());
+      expect(fwPre.getAddCount()).toBe(0);
+      fwPre.dispatch(
+        makeMessageEvent(
+          { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 10, y: 20, inside: true },
+          fwPre.parent
+        )
+      );
+      expect(snaps).toHaveLength(0);
+      expect(() => preCleanup()).not.toThrow();
+
+      // 3. AbortSignal.abort() immediately removes listener with ZERO post-abort deliveries
+      const fwAbort = makeFakeWindow('distinct');
+      const ac = new AbortController();
+      installSubPanelPointerBridgeListener(hub, fwAbort.win, ac.signal);
+      expect(fwAbort.getAddCount()).toBe(1);
+
+      fwAbort.dispatch(
+        makeMessageEvent(
+          { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: -30, y: 40, inside: true },
+          fwAbort.parent
+        )
+      );
+      expect(snaps).toHaveLength(1);
+      expect(hub.state.x).toBe(-30);
+
+      ac.abort();
+      fwAbort.dispatch(
+        makeMessageEvent(
+          { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 99, y: 88, inside: true },
+          fwAbort.parent
+        )
+      );
+      fwAbort.dispatch(
+        makeMessageEvent(
+          { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 0, y: 0, inside: false },
+          fwAbort.parent
+        )
+      );
+      expect(snaps).toHaveLength(1);
+      expect(hub.state.x).toBe(-30);
+
+      // 4. Manual cleanup removes listener cleanly and is idempotent
+      const fwManual = makeFakeWindow('distinct');
+      const stop = installSubPanelPointerBridgeListener(hub, fwManual.win);
+      fwManual.dispatch(
+        makeMessageEvent(
+          { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 150, y: 75, inside: true },
+          fwManual.parent
+        )
+      );
+      expect(snaps).toHaveLength(2);
+
+      stop();
+      stop();
+      expect(fwManual.getRemoveCount()).toBeGreaterThanOrEqual(1);
+      fwManual.dispatch(
+        makeMessageEvent(
+          { type: SUBPANEL_POINTER_BRIDGE_TYPE, x: 250, y: 175, inside: true },
+          fwManual.parent
+        )
+      );
+      expect(snaps).toHaveLength(2);
+
+      // 5. After hub.dispose(), setBridgedPointer is completely inert
+      hub.dispose();
+      hub.setBridgedPointer(500, 300, true);
+      expect(snaps).toHaveLength(2);
     });
   });
 });

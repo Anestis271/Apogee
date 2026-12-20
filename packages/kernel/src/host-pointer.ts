@@ -21,6 +21,9 @@ export interface NativeHostPointerInput {
 
 export type HostPointerListener = (snap: HostPointerSnapshot) => void;
 
+/** Message `type` posted from primary workbench to local sub-panel `<iframe>` for cross-boundary point-light continuity. */
+export const SUBPANEL_POINTER_BRIDGE_TYPE = 'apogee:subpanel-pointer';
+
 const DOM_DOMINANCE_MS = 24;
 const COORD_EPSILON = 0.01;
 
@@ -85,6 +88,7 @@ export function projectNativePointerToCss(
  * when the OS stream confirms the cursor merely crossed into a renderer blind spot.
  */
 export class HostPointerHub {
+  readonly bridgeMessageType = SUBPANEL_POINTER_BRIDGE_TYPE;
   private readonly doc: Document;
   private readonly listeners = new Set<HostPointerListener>();
   private current: HostPointerSnapshot = {
@@ -198,6 +202,34 @@ export class HostPointerHub {
     }
   }
 
+  /**
+   * Ingest an already iframe-local pointer coordinate bridged from the parent primary workbench
+   * (derived from the OS-level `HostPointerMoved` stream minus `iframe.getBoundingClientRect()`).
+   * Supports negative/beyond-edge coordinates so Soft Glass cards near the panel divider glow
+   * seamlessly as the cursor approaches from the primary workbench.
+   */
+  setBridgedPointer(x: number, y: number, inside: boolean): void {
+    if (this.disposed) return;
+    this.nativeActive = true;
+
+    const valid = inside === true && Number.isFinite(x) && Number.isFinite(y);
+    if (!valid) {
+      this.lastNativeInside = false;
+      this.domInBlindSpot = false;
+      this.publish(this.current.x, this.current.y, false, 'native');
+      return;
+    }
+
+    this.lastNativeInside = true;
+    const now = this.nowMs();
+    const domQuiet = now - this.lastDomMoveAt >= DOM_DOMINANCE_MS;
+    if (!this.current.inside || this.domInBlindSpot || domQuiet) {
+      this.publish(x, y, true, 'native');
+    } else if (!this.current.nativeActive) {
+      this.current = { ...this.current, nativeActive: true };
+    }
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -276,4 +308,42 @@ export class HostPointerHub {
       }
     }
   }
+}
+
+/**
+ * Installs a strictly parent-authenticated `message` listener inside an isolated sub-panel
+ * `<iframe>` (`ev.source === win.parent`) to feed cross-boundary pointer coordinates into
+ * the sub-panel's `HostPointerHub`.
+ */
+export function installSubPanelPointerBridgeListener(
+  hub: HostPointerHub,
+  win: Window | null = typeof window !== 'undefined' ? window : null,
+  signal?: AbortSignal
+): () => void {
+  if (!win || signal?.aborted) {
+    return () => {};
+  }
+  const onMessage = (ev: MessageEvent): void => {
+    if (signal?.aborted) return;
+    // Strict parent-window authentication: reject messages from self, unrelated windows, or subframes.
+    if (!win.parent || win.parent === win || ev.source !== win.parent) return;
+    const data = ev.data;
+    if (!data || typeof data !== 'object') return;
+    const rec = data as Record<string, unknown>;
+    if (rec.type !== SUBPANEL_POINTER_BRIDGE_TYPE) return;
+    if (
+      typeof rec.inside !== 'boolean' ||
+      typeof rec.x !== 'number' ||
+      !Number.isFinite(rec.x) ||
+      typeof rec.y !== 'number' ||
+      !Number.isFinite(rec.y)
+    ) {
+      return;
+    }
+    hub.setBridgedPointer(rec.x, rec.y, rec.inside);
+  };
+  win.addEventListener('message', onMessage, signal ? { signal } : undefined);
+  return () => {
+    win.removeEventListener('message', onMessage);
+  };
 }

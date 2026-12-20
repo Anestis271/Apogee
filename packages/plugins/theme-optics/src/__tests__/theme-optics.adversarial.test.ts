@@ -14761,3 +14761,3088 @@ describe('Swarm sticky toolbar hairline & Backdrop-Root-free conversation top-ed
     expect(subTurn.style.getPropertyValue('--apogee-top-fade-end')).toBe('');
   });
 });
+
+describe('Floating scroll buttons, Swarm bounded cards & cross-re-render SmoothHeight, Honeycomb Hive hex glass, and Cross-Divider Pointer Bridge (adversarial)', () => {
+  const activeControllers: AbortController[] = [];
+  const activeHarnesses: Array<ReturnType<typeof createHarness>> = [];
+  const activePointers: HostPointerHub[] = [];
+  let raf: RafController | null = null;
+
+  async function flushMicrotasks(rounds = 8): Promise<void> {
+    for (let i = 0; i < rounds; i += 1) {
+      await Promise.resolve();
+    }
+  }
+
+  function trackAc(): AbortController {
+    const ac = new AbortController();
+    activeControllers.push(ac);
+    return ac;
+  }
+
+  function trackHarness(opts?: Parameters<typeof createHarness>[0]) {
+    const h = createHarness(opts);
+    activeHarnesses.push(h);
+    return h;
+  }
+
+  function trackPointer(doc: Document = document): HostPointerHub {
+    const hub = new HostPointerHub(doc);
+    activePointers.push(hub);
+    return hub;
+  }
+
+  function mockLayoutAndRect(
+    el: HTMLElement,
+    rect: { top: number; left: number; width: number; height: number }
+  ): void {
+    Object.defineProperty(el, 'offsetWidth', { configurable: true, get: () => rect.width });
+    Object.defineProperty(el, 'offsetHeight', { configurable: true, get: () => rect.height });
+    mockRect(el, rect);
+  }
+
+  function installScopedResizeObserver() {
+    const origRO = globalThis.ResizeObserver;
+    const origWinRO = window.ResizeObserver;
+    const instances = new Set<ScopedMockRO>();
+
+    class ScopedMockRO implements ResizeObserver {
+      readonly cb: ResizeObserverCallback;
+      readonly observed = new Set<Element>();
+
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+        instances.add(this);
+      }
+
+      observe(target: Element): void {
+        this.observed.add(target);
+      }
+
+      unobserve(target: Element): void {
+        this.observed.delete(target);
+      }
+
+      disconnect(): void {
+        this.observed.clear();
+        instances.delete(this);
+      }
+    }
+
+    globalThis.ResizeObserver = ScopedMockRO as unknown as typeof ResizeObserver;
+    (window as unknown as Record<string, unknown>).ResizeObserver = ScopedMockRO;
+
+    const makeEntry = (el: Element, width?: number, height?: number): ResizeObserverEntry => {
+      const rect = el.getBoundingClientRect();
+      const w = width ?? rect.width;
+      const h = height ?? rect.height;
+      return {
+        target: el,
+        borderBoxSize: [{ inlineSize: w, blockSize: h }],
+        contentBoxSize: [{ inlineSize: w, blockSize: h }],
+        contentRect: {
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          width: w,
+          height: h,
+          right: w,
+          bottom: h,
+          toJSON: () => ({}),
+        },
+      } as unknown as ResizeObserverEntry;
+    };
+
+    return {
+      isObserved(el: Element): boolean {
+        for (const inst of instances) {
+          if (inst.observed.has(el)) return true;
+        }
+        return false;
+      },
+      trigger(el: Element, width?: number, height?: number): void {
+        const entry = makeEntry(el, width, height);
+        for (const inst of Array.from(instances)) {
+          if (inst.observed.has(el)) {
+            inst.cb([entry], inst as unknown as ResizeObserver);
+          }
+        }
+      },
+      restore(): void {
+        instances.clear();
+        globalThis.ResizeObserver = origRO;
+        (window as unknown as Record<string, unknown>).ResizeObserver = origWinRO;
+      },
+    };
+  }
+
+  function installWaapiMock() {
+    const origElDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'animate');
+    const origHtmlDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
+    const calls: Array<{
+      element: HTMLElement;
+      keyframes: Keyframe[];
+      options: KeyframeAnimationOptions | number | undefined;
+      cancelled: boolean;
+      finished: boolean;
+      triggerFinish(): void;
+      triggerCancel(): void;
+    }> = [];
+
+    const animateImpl = function (
+      this: HTMLElement,
+      keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
+      options?: number | KeyframeAnimationOptions
+    ): Animation {
+      const kfArray = Array.isArray(keyframes) ? keyframes : [];
+      const animObj: {
+        playState: string;
+        onfinish: ((ev: AnimationPlaybackEvent) => void) | null;
+        oncancel: ((ev: AnimationPlaybackEvent) => void) | null;
+        cancel: () => void;
+        finish: () => void;
+      } = {
+        playState: 'running',
+        onfinish: null,
+        oncancel: null,
+        cancel() {
+          if (rec.cancelled) return;
+          rec.cancelled = true;
+          animObj.playState = 'idle';
+          animObj.oncancel?.({} as AnimationPlaybackEvent);
+        },
+        finish() {
+          if (rec.finished || rec.cancelled) return;
+          rec.finished = true;
+          animObj.playState = 'finished';
+          animObj.onfinish?.({} as AnimationPlaybackEvent);
+        },
+      };
+      const rec = {
+        element: this,
+        keyframes: kfArray,
+        options,
+        cancelled: false,
+        finished: false,
+        triggerFinish: () => animObj.finish(),
+        triggerCancel: () => animObj.cancel(),
+      };
+      calls.push(rec);
+      return animObj as unknown as Animation;
+    };
+
+    Object.defineProperty(Element.prototype, 'animate', {
+      configurable: true,
+      value: animateImpl,
+    });
+    Object.defineProperty(HTMLElement.prototype, 'animate', {
+      configurable: true,
+      value: animateImpl,
+    });
+
+    return {
+      calls,
+      restore() {
+        if (origHtmlDesc) {
+          Object.defineProperty(HTMLElement.prototype, 'animate', origHtmlDesc);
+        } else {
+          delete (HTMLElement.prototype as unknown as Record<string, unknown>).animate;
+        }
+        if (origElDesc) {
+          Object.defineProperty(Element.prototype, 'animate', origElDesc);
+        } else {
+          delete (Element.prototype as unknown as Record<string, unknown>).animate;
+        }
+      },
+    };
+  }
+
+  function installWebgl2And2DMock() {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+    let dataUrlSeq = 0;
+    const glByCanvas = new WeakMap<HTMLCanvasElement, WebGL2RenderingContext>();
+    const ctx2dByCanvas = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+    const makeGrad = () => ({ addColorStop: vi.fn() });
+
+    HTMLCanvasElement.prototype.getContext = vi.fn(function (
+      this: HTMLCanvasElement,
+      type: string
+    ) {
+      if (type === 'webgl2') {
+        const existing = glByCanvas.get(this);
+        if (existing) return existing;
+        const gl = {
+          canvas: this,
+          VERTEX_SHADER: 0x8b31,
+          FRAGMENT_SHADER: 0x8b30,
+          COMPILE_STATUS: 0x8b81,
+          LINK_STATUS: 0x8b82,
+          ARRAY_BUFFER: 0x8892,
+          STATIC_DRAW: 0x88e4,
+          FLOAT: 0x1406,
+          TRIANGLE_STRIP: 0x0005,
+          TRIANGLES: 0x0004,
+          BLEND: 0x0be2,
+          SCISSOR_TEST: 0x0c11,
+          ONE: 1,
+          ONE_MINUS_SRC_ALPHA: 0x0303,
+          SRC_ALPHA: 0x0302,
+          COLOR_BUFFER_BIT: 0x4000,
+          TEXTURE_2D: 0x0de1,
+          TEXTURE0: 0x84c0,
+          TEXTURE1: 0x84c1,
+          RGBA: 0x1908,
+          UNSIGNED_BYTE: 0x1401,
+          UNPACK_ALIGNMENT: 0x0cf5,
+          ZERO: 0,
+          MAX_TEXTURE_SIZE: 0x0d33,
+          TEXTURE_MIN_FILTER: 0x2801,
+          TEXTURE_MAG_FILTER: 0x2800,
+          TEXTURE_WRAP_S: 0x2802,
+          TEXTURE_WRAP_T: 0x2803,
+          LINEAR: 0x2601,
+          REPEAT: 0x2901,
+          CLAMP_TO_EDGE: 0x812f,
+          createShader: vi.fn(() => ({})),
+          shaderSource: vi.fn(),
+          compileShader: vi.fn(),
+          getShaderParameter: vi.fn(() => true),
+          getShaderInfoLog: vi.fn(() => ''),
+          deleteShader: vi.fn(),
+          createProgram: vi.fn(() => ({})),
+          attachShader: vi.fn(),
+          linkProgram: vi.fn(),
+          getProgramParameter: vi.fn(() => true),
+          getProgramInfoLog: vi.fn(() => ''),
+          deleteProgram: vi.fn(),
+          createBuffer: vi.fn(() => ({})),
+          bindBuffer: vi.fn(),
+          bufferData: vi.fn(),
+          deleteBuffer: vi.fn(),
+          createVertexArray: vi.fn(() => ({})),
+          bindVertexArray: vi.fn(),
+          deleteVertexArray: vi.fn(),
+          getAttribLocation: vi.fn(() => 0),
+          enableVertexAttribArray: vi.fn(),
+          vertexAttribPointer: vi.fn(),
+          createTexture: vi.fn(() => ({})),
+          activeTexture: vi.fn(),
+          bindTexture: vi.fn(),
+          texParameteri: vi.fn(),
+          texImage2D: vi.fn(),
+          deleteTexture: vi.fn(),
+          pixelStorei: vi.fn(),
+          getUniformLocation: vi.fn(
+            (_p: unknown, name: string) => ({ name }) as unknown as WebGLUniformLocation
+          ),
+          useProgram: vi.fn(),
+          enable: vi.fn(),
+          disable: vi.fn(),
+          viewport: vi.fn(),
+          scissor: vi.fn(),
+          clearColor: vi.fn(),
+          clear: vi.fn(),
+          blendFunc: vi.fn(),
+          blendFuncSeparate: vi.fn(),
+          getParameter: vi.fn((p: number) => (p === 0x0d33 ? 4096 : 16)),
+          uniform1i: vi.fn(),
+          uniform1f: vi.fn(),
+          uniform2f: vi.fn(),
+          uniform4f: vi.fn(),
+          uniform4fv: vi.fn(),
+          uniform1fv: vi.fn(),
+          drawArrays: vi.fn(),
+          getExtension: vi.fn(() => ({ loseContext: vi.fn() })),
+        } as unknown as WebGL2RenderingContext;
+        glByCanvas.set(this, gl);
+        return gl;
+      }
+      if (type === '2d') {
+        if (glByCanvas.has(this)) return null;
+        const existing = ctx2dByCanvas.get(this);
+        if (existing) return existing;
+        const ctx2d = {
+          canvas: this,
+          globalAlpha: 1,
+          globalCompositeOperation: 'source-over',
+          fillStyle: '',
+          strokeStyle: '',
+          lineWidth: 1,
+          save: vi.fn(),
+          restore: vi.fn(),
+          setTransform: vi.fn(),
+          translate: vi.fn(),
+          scale: vi.fn(),
+          beginPath: vi.fn(),
+          closePath: vi.fn(),
+          moveTo: vi.fn(),
+          lineTo: vi.fn(),
+          arc: vi.fn(),
+          rect: vi.fn(),
+          clip: vi.fn(),
+          fill: vi.fn(),
+          stroke: vi.fn(),
+          clearRect: vi.fn(),
+          fillRect: vi.fn(),
+          fillText: vi.fn(),
+          drawImage: vi.fn(),
+          createLinearGradient: vi.fn(makeGrad),
+          createRadialGradient: vi.fn(makeGrad),
+          createImageData: vi.fn((w: number, h: number) => ({
+            width: w,
+            height: h,
+            data: new Uint8ClampedArray(Math.max(0, w) * Math.max(0, h) * 4),
+          })),
+          putImageData: vi.fn(),
+          getImageData: vi.fn(() => {
+            throw new Error('getImageData is strictly forbidden on renderer main thread');
+          }),
+        } as unknown as CanvasRenderingContext2D;
+        ctx2dByCanvas.set(this, ctx2d);
+        return ctx2d;
+      }
+      return null;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    HTMLCanvasElement.prototype.toDataURL = vi.fn(() => {
+      dataUrlSeq += 1;
+      return `data:image/png;base64,${btoa(`hive-adv-mock-${dataUrlSeq}`)}`;
+    }) as unknown as typeof HTMLCanvasElement.prototype.toDataURL;
+
+    return {
+      restore(): void {
+        HTMLCanvasElement.prototype.getContext = origGetContext;
+        HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+      },
+    };
+  }
+
+  function extractCssRuleBlocks(css: string): Array<{ selector: string; body: string }> {
+    const out: Array<{ selector: string; body: string }> = [];
+    let i = 0;
+    const len = css.length;
+    while (i < len) {
+      const open = css.indexOf('{', i);
+      if (open === -1) break;
+      const selector = css.slice(i, open).trim();
+      let depth = 1;
+      let j = open + 1;
+      while (j < len && depth > 0) {
+        if (css[j] === '{') depth += 1;
+        else if (css[j] === '}') depth -= 1;
+        j += 1;
+      }
+      const body = css.slice(open + 1, j - 1).trim();
+      if (selector.startsWith('@')) {
+        out.push(...extractCssRuleBlocks(body));
+      } else {
+        out.push({ selector, body });
+      }
+      i = j;
+    }
+    return out;
+  }
+
+  function assertZeroNestedSoftGlass(root: ParentNode = document): void {
+    const allAttached = Array.from(
+      root.querySelectorAll<HTMLElement>('[data-apogee-glass-attached="1"]')
+    );
+    for (const el of allAttached) {
+      let cur = el.parentElement;
+      while (cur) {
+        expect(
+          cur.getAttribute('data-apogee-glass-attached'),
+          `Nested Soft Glass forbidden: ${el.tagName} inside ${cur.tagName}`
+        ).toBeNull();
+        cur = cur.parentElement;
+      }
+    }
+  }
+
+  function makeFlatTopHexPath(cx: number, cy: number, radius: number): string {
+    const pts: string[] = [];
+    for (let k = 0; k < 6; k += 1) {
+      const angle = (k * Math.PI) / 3;
+      const x = cx + radius * Math.cos(angle);
+      const y = cy + radius * Math.sin(angle);
+      pts.push(`${x.toFixed(2)} ${y.toFixed(2)}`);
+    }
+    return `M ${pts[0]} L ${pts.slice(1).join(' L ')} Z`;
+  }
+
+  function parseSvgElementWorldBounds(el: SVGElement): {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    cx: number;
+    cy: number;
+    width: number;
+    height: number;
+    count: number;
+  } {
+    const d = el.getAttribute('d') ?? '';
+    const tokenRe = /([MLAQCHVZmlaqchvz])|(-?\d+(?:\.\d+)?)/g;
+    const tokens: string[] = [];
+    let m: RegExpExecArray | null;
+    while ((m = tokenRe.exec(d)) !== null) {
+      tokens.push(m[0]);
+    }
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let count = 0;
+    let curX = 0;
+    let curY = 0;
+
+    const record = (x: number, y: number) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      count += 1;
+      curX = x;
+      curY = y;
+    };
+
+    let idx = 0;
+    let cmd = '';
+    while (idx < tokens.length) {
+      if (/^[A-Za-z]$/.test(tokens[idx])) {
+        cmd = tokens[idx];
+        idx += 1;
+        if (cmd === 'Z' || cmd === 'z') continue;
+      }
+      if (cmd === 'M' || cmd === 'L') {
+        const x = Number.parseFloat(tokens[idx]);
+        const y = Number.parseFloat(tokens[idx + 1]);
+        idx += 2;
+        record(x, y);
+        if (cmd === 'M') cmd = 'L';
+      } else if (cmd === 'm' || cmd === 'l') {
+        const dx = Number.parseFloat(tokens[idx]);
+        const dy = Number.parseFloat(tokens[idx + 1]);
+        idx += 2;
+        record(curX + dx, curY + dy);
+        if (cmd === 'm') cmd = 'l';
+      } else if (cmd === 'A' || cmd === 'a') {
+        // rx ry x-axis-rotation large-arc-flag sweep-flag x y
+        const x = Number.parseFloat(tokens[idx + 5]);
+        const y = Number.parseFloat(tokens[idx + 6]);
+        idx += 7;
+        record(cmd === 'A' ? x : curX + x, cmd === 'A' ? y : curY + y);
+      } else if (cmd === 'Q' || cmd === 'q') {
+        const x = Number.parseFloat(tokens[idx + 2]);
+        const y = Number.parseFloat(tokens[idx + 3]);
+        idx += 4;
+        record(cmd === 'Q' ? x : curX + x, cmd === 'Q' ? y : curY + y);
+      } else if (cmd === 'C' || cmd === 'c') {
+        const x = Number.parseFloat(tokens[idx + 4]);
+        const y = Number.parseFloat(tokens[idx + 5]);
+        idx += 6;
+        record(cmd === 'C' ? x : curX + x, cmd === 'C' ? y : curY + y);
+      } else if (cmd === 'H' || cmd === 'h') {
+        const x = Number.parseFloat(tokens[idx]);
+        idx += 1;
+        record(cmd === 'H' ? x : curX + x, curY);
+      } else if (cmd === 'V' || cmd === 'v') {
+        const y = Number.parseFloat(tokens[idx]);
+        idx += 1;
+        record(curX, cmd === 'V' ? y : curY + y);
+      } else {
+        idx += 1;
+      }
+    }
+
+    // Sum translate(tx[, ty]) transforms from element up to the prog-overlay SVG root
+    let offX = 0;
+    let offY = 0;
+    let cur: Element | null = el;
+    while (cur && cur.getAttribute('data-apogee-hive-prog-overlay') !== '1') {
+      const tr = cur.getAttribute('transform') ?? '';
+      const trRe = /translate\(\s*(-?\d+(?:\.\d+)?)(?:[\s,]+(-?\d+(?:\.\d+)?))?\s*\)/g;
+      let tm: RegExpExecArray | null;
+      while ((tm = trRe.exec(tr)) !== null) {
+        offX += Number.parseFloat(tm[1]) || 0;
+        offY += Number.parseFloat(tm[2] ?? '0') || 0;
+      }
+      cur = cur.parentElement;
+    }
+
+    minX += offX;
+    maxX += offX;
+    minY += offY;
+    maxY += offY;
+
+    return {
+      minX,
+      maxX,
+      minY,
+      maxY,
+      cx: (minX + maxX) * 0.5,
+      cy: (minY + maxY) * 0.5,
+      width: maxX - minX,
+      height: maxY - minY,
+      count,
+    };
+  }
+
+  interface HiveCellSpec {
+    key: string;
+    cx: number;
+    cy: number;
+    radius: number;
+    progress: number;
+    status?: 'default' | 'full' | 'busy' | 'warn' | 'bad';
+    selected?: boolean;
+  }
+
+  function populateHiveSvg(svgEl: SVGElement, specs: HiveCellSpec[]): {
+    cellEls: SVGElement[];
+    progEls: SVGElement[];
+    selRingEl: SVGElement;
+  } {
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    svgEl.replaceChildren();
+    const cellEls: SVGElement[] = [];
+    const progEls: SVGElement[] = [];
+
+    for (const s of specs) {
+      const d = makeFlatTopHexPath(s.cx, s.cy, s.radius);
+      const cell = document.createElementNS(SVG_NS, 'path');
+      const classes = ['hv-cell'];
+      if (s.status && s.status !== 'default') classes.push(s.status);
+      if (s.selected) classes.push('sel');
+      cell.setAttribute('class', classes.join(' '));
+      cell.setAttribute('data-c', s.key);
+      cell.setAttribute('d', d);
+      svgEl.appendChild(cell);
+      cellEls.push(cell);
+
+      const prog = document.createElementNS(SVG_NS, 'path');
+      prog.setAttribute('class', 'hv-prog');
+      prog.setAttribute('d', d);
+      prog.setAttribute('pathLength', '1');
+      prog.setAttribute('stroke-dasharray', `${s.progress} 10`);
+      svgEl.appendChild(prog);
+      progEls.push(prog);
+    }
+
+    const selTarget = specs.find((s) => s.selected) ?? specs[0];
+    const selRingEl = document.createElementNS(SVG_NS, 'path');
+    selRingEl.setAttribute('class', 'hv-selring');
+    selRingEl.setAttribute(
+      'd',
+      selTarget
+        ? makeFlatTopHexPath(selTarget.cx, selTarget.cy, selTarget.radius + 4)
+        : 'M 0 0'
+    );
+    svgEl.appendChild(selRingEl);
+
+    return { cellEls, progEls, selRingEl };
+  }
+
+  function hasAnyApogeeHiveAttrs(root: ParentNode): string[] {
+    const found: string[] = [];
+    const elements = root instanceof Element ? [root, ...Array.from(root.querySelectorAll('*'))] : Array.from(root.querySelectorAll('*'));
+    for (const el of elements) {
+      for (const attr of Array.from(el.attributes)) {
+        if (attr.name.startsWith('data-apogee-hive-')) {
+          found.push(`${el.tagName}[${attr.name}=${attr.value}]`);
+        }
+      }
+    }
+    return found;
+  }
+
+  function dispatchPointerDown(target: Element): void {
+    const EvCtor = typeof PointerEvent === 'function' ? PointerEvent : Event;
+    target.dispatchEvent(new EvCtor('pointerdown', { bubbles: true, cancelable: true }));
+  }
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    document.documentElement.removeAttribute('style');
+    document.documentElement.className = '';
+    delete document.documentElement.dataset.theme;
+    for (const attr of Array.from(document.documentElement.attributes)) {
+      if (attr.name.startsWith('data-apogee-')) {
+        document.documentElement.removeAttribute(attr.name);
+      }
+    }
+    setViewportSize(1911, 1002);
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 });
+    raf = installManualRaf();
+  });
+
+  afterEach(() => {
+    for (const ac of activeControllers.splice(0)) {
+      ac.abort();
+    }
+    for (const p of activePointers.splice(0)) {
+      p.dispose();
+    }
+    for (const h of activeHarnesses.splice(0)) {
+      h.dispose();
+    }
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    raf?.restore();
+    raf = null;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 });
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it('1. CSS invariants (raw & LightningCSS-minified): zero raw host selectors/border-radius/@keyframes/@property, dual stage-active/passthrough leaf-plate rules, Backdrop-Root-free floating-button fade, and Hive Option A optical rules (dark & light)', () => {
+    const rawNoComments = stripCssComments(REAL_THEME_CSS);
+    const minified = new TextDecoder().decode(
+      lightningTransform({
+        filename: 'theme.css',
+        code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+        minify: true,
+      }).code
+    );
+
+    const setRootAttrs = (attrs: Record<string, string | null>): void => {
+      for (const attr of Array.from(document.documentElement.attributes)) {
+        if (attr.name.startsWith('data-apogee-')) {
+          document.documentElement.removeAttribute(attr.name);
+        }
+      }
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v !== null) document.documentElement.setAttribute(k, v);
+      }
+    };
+
+    const matchesTarget = (selector: string, target: Element): boolean => {
+      try {
+        return Array.from(document.querySelectorAll(selector)).includes(target);
+      } catch {
+        return false;
+      }
+    };
+
+    for (const [label, css] of [
+      ['raw', rawNoComments],
+      ['minified', minified],
+    ] as const) {
+      // 1a. Global hard boundaries
+      expect(css, `${label}: zero data-testid=`).not.toMatch(/data-testid\s*=/i);
+      expect(css, `${label}: zero .agy-`).not.toMatch(/(?:^|[^\w-])\.agy-/);
+      expect(css, `${label}: zero .o2-`).not.toMatch(/(?:^|[^\w-])\.o2-/);
+      expect(css, `${label}: zero .hv-`).not.toMatch(/(?:^|[^\w-])\.hv-/);
+      expect(css, `${label}: zero #jump-latest`).not.toMatch(/#jump-latest\b/);
+      expect(css, `${label}: zero border-radius:`).not.toMatch(/border-radius\s*:/i);
+      expect(css, `${label}: zero @keyframes`).not.toMatch(/@keyframes\b/i);
+      expect(css, `${label}: zero @property`).not.toMatch(/@property\b/i);
+
+      const rules = extractCssRuleBlocks(css);
+
+      // 1b. Plane 2 leaf-plate rules apply under BOTH stage-active='1' AND stage-passthrough='1'
+      document.body.replaceChildren();
+      const leafHost = document.createElement('div');
+      leafHost.setAttribute('data-apogee-glass-host', 'leaf-plate');
+      const leafPlate = document.createElement('div');
+      leafPlate.setAttribute('data-apogee-glass-plate', '1');
+      leafHost.appendChild(leafPlate);
+      document.body.appendChild(leafHost);
+
+      for (const modeAttr of ['data-apogee-stage-active', 'data-apogee-stage-passthrough'] as const) {
+        setRootAttrs({ 'data-apogee-active': '1', [modeAttr]: '1' });
+
+        const hostIsolationRule = rules.find(
+          (r) =>
+            matchesTarget(r.selector, leafHost) &&
+            /isolation\s*:\s*auto\s*!important/i.test(r.body) &&
+            /overflow\s*:\s*visible\s*!important/i.test(r.body)
+        );
+        expect(
+          hostIsolationRule,
+          `${label}: leaf-plate host isolation/overflow rule under ${modeAttr}='1'`
+        ).toBeDefined();
+
+        const plateLayerRule = rules.find(
+          (r) =>
+            matchesTarget(r.selector, leafPlate) &&
+            /position\s*:\s*absolute(?:\s*!important)?/i.test(r.body) &&
+            /z-index\s*:\s*-2(?:\s*!important)?/i.test(r.body) &&
+            /pointer-events\s*:\s*none(?:\s*!important)?/i.test(r.body)
+        );
+        expect(
+          plateLayerRule,
+          `${label}: leaf-plate backing plate z-index:-2/pointer-events:none rule under ${modeAttr}='1'`
+        ).toBeDefined();
+
+        // Host rule MUST NOT match when neither stage-active nor stage-passthrough is set or when inactive
+        setRootAttrs({ 'data-apogee-active': '1' });
+        expect(
+          matchesTarget(hostIsolationRule!.selector, leafHost),
+          `${label}: leaf-plate host rule MUST NOT match without stage-active/passthrough`
+        ).toBe(false);
+
+        setRootAttrs({});
+        expect(
+          matchesTarget(hostIsolationRule!.selector, leafHost),
+          `${label}: leaf-plate host rule MUST NOT match when inactive`
+        ).toBe(false);
+      }
+
+      // 1c. Floating-button Backdrop-Root-free child fade rules
+      document.body.replaceChildren();
+      const floatBtn = document.createElement('button');
+      floatBtn.setAttribute('data-apogee-glass-host', 'leaf-plate');
+      floatBtn.setAttribute('data-apogee-glass-role', 'floating-button');
+      const floatPlate = document.createElement('div');
+      floatPlate.setAttribute('data-apogee-glass-plate', '1');
+      const floatIcon = document.createElement('span');
+      floatBtn.append(floatPlate, floatIcon);
+      document.body.appendChild(floatBtn);
+
+      for (const modeAttr of ['data-apogee-stage-active', 'data-apogee-stage-passthrough'] as const) {
+        setRootAttrs({ 'data-apogee-active': '1', [modeAttr]: '1' });
+        floatBtn.removeAttribute('data-apogee-floating-btn-hidden');
+
+        const hostOpacityLockRule = rules.find(
+          (r) =>
+            matchesTarget(r.selector, floatBtn) &&
+            /data-apogee-glass-role\s*=\s*['"]?floating-button['"]?/i.test(r.selector) &&
+            /(?:^|;)\s*opacity\s*:\s*1\s*!important/i.test(r.body)
+        );
+        expect(
+          hostOpacityLockRule,
+          `${label}: floating-button host opacity: 1 !important under ${modeAttr}='1'`
+        ).toBeDefined();
+
+        const childTransitionRule = rules.find(
+          (r) =>
+            matchesTarget(r.selector, floatIcon) &&
+            matchesTarget(r.selector, floatPlate) &&
+            /data-apogee-glass-role\s*=\s*['"]?floating-button['"]?/i.test(r.selector) &&
+            /transition(?:-property)?\s*:[^;]*opacity/i.test(r.body)
+        );
+        expect(
+          childTransitionRule,
+          `${label}: floating-button > * opacity transition rule under ${modeAttr}='1'`
+        ).toBeDefined();
+
+        // Hidden state: > * opacity: 0 !important under [data-apogee-floating-btn-hidden='1']
+        const hiddenRuleWhileVisible = rules.find(
+          (r) =>
+            matchesTarget(r.selector, floatIcon) &&
+            /data-apogee-floating-btn-hidden/i.test(r.selector) &&
+            /(?:^|;)\s*opacity\s*:\s*0\s*!important/i.test(r.body)
+        );
+        expect(
+          hiddenRuleWhileVisible,
+          `${label}: hidden child rule MUST NOT match while floating button is visible`
+        ).toBeUndefined();
+
+        floatBtn.setAttribute('data-apogee-floating-btn-hidden', '1');
+        const childHiddenRule = rules.find(
+          (r) =>
+            matchesTarget(r.selector, floatIcon) &&
+            matchesTarget(r.selector, floatPlate) &&
+            /data-apogee-floating-btn-hidden\s*=\s*['"]?1['"]?/i.test(r.selector) &&
+            /(?:^|;)\s*opacity\s*:\s*0\s*!important/i.test(r.body)
+        );
+        expect(
+          childHiddenRule,
+          `${label}: floating-button[data-apogee-floating-btn-hidden='1'] > * opacity: 0 !important under ${modeAttr}='1'`
+        ).toBeDefined();
+
+        // Motion-off: transition: none !important under [data-apogee-motion='off']
+        setRootAttrs({
+          'data-apogee-active': '1',
+          [modeAttr]: '1',
+          'data-apogee-motion': 'off',
+        });
+        const motionOffRule = rules.find(
+          (r) =>
+            matchesTarget(r.selector, floatIcon) &&
+            /data-apogee-motion\s*=\s*['"]?off['"]?/i.test(r.selector) &&
+            /transition\s*:\s*none\s*!important/i.test(r.body)
+        );
+        expect(
+          motionOffRule,
+          `${label}: floating-button > * transition: none !important under [data-apogee-motion='off'] & ${modeAttr}='1'`
+        ).toBeDefined();
+      }
+
+      // 1d. Hive hexagonal glass & Option A optical filament rules (dark & light)
+      document.body.replaceChildren();
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const hiveStage = document.createElement('div');
+      hiveStage.setAttribute('data-apogee-hive-glass-active', '1');
+      const hiveGlassLayer = document.createElement('div');
+      hiveGlassLayer.setAttribute('data-apogee-hive-glass-layer', '1');
+      const hiveProgOverlay = document.createElementNS(SVG_NS, 'svg');
+      hiveProgOverlay.setAttribute('data-apogee-hive-prog-overlay', '1');
+      const hiveTrack = document.createElementNS(SVG_NS, 'path');
+      hiveTrack.setAttribute('data-apogee-hive-track', '1');
+      const hiveFilament = document.createElementNS(SVG_NS, 'path');
+      hiveFilament.setAttribute('data-apogee-hive-filament', '1');
+      const hiveFilamentGlow = document.createElementNS(SVG_NS, 'path');
+      hiveFilamentGlow.setAttribute('data-apogee-hive-filament-glow', '1');
+      const hiveSelHalo = document.createElementNS(SVG_NS, 'path');
+      hiveSelHalo.setAttribute('data-apogee-hive-sel-halo', '1');
+      const hiveWashes = (['full', 'busy', 'warn', 'bad', 'sel'] as const).map((status) => {
+        const w = document.createElementNS(SVG_NS, 'path');
+        w.setAttribute('data-apogee-hive-wash', status);
+        return { status, el: w };
+      });
+      hiveProgOverlay.append(
+        hiveTrack,
+        hiveFilament,
+        hiveFilamentGlow,
+        hiveSelHalo,
+        ...hiveWashes.map((w) => w.el)
+      );
+      const hiveSvg = document.createElementNS(SVG_NS, 'svg');
+      hiveSvg.setAttribute('data-apogee-hive-svg', '1');
+      const hiveCellClear = document.createElementNS(SVG_NS, 'path');
+      hiveCellClear.setAttribute('data-apogee-hive-cell-clear', '1');
+      hiveSvg.appendChild(hiveCellClear);
+      const hiveBees = document.createElement('div');
+      hiveBees.setAttribute('data-apogee-hive-bees', '1');
+      hiveStage.append(hiveGlassLayer, hiveProgOverlay, hiveSvg, hiveBees);
+      document.body.appendChild(hiveStage);
+
+      setRootAttrs({
+        'data-apogee-active': '1',
+        'data-apogee-surface-role': 'sub-panel',
+        'data-apogee-stage-passthrough': '1',
+        'data-apogee-scheme': 'dark',
+      });
+
+      const hiveActiveRule = rules.find(
+        (r) =>
+          matchesTarget(r.selector, hiveStage) &&
+          /data-apogee-hive-glass-active/i.test(r.selector)
+      );
+      expect(hiveActiveRule, `${label}: [data-apogee-hive-glass-active='1'] rule`).toBeDefined();
+
+      const hiveLayerRule = rules.find(
+        (r) =>
+          matchesTarget(r.selector, hiveGlassLayer) &&
+          /data-apogee-hive-glass-layer/i.test(r.selector) &&
+          /position\s*:\s*absolute/i.test(r.body) &&
+          /pointer-events\s*:\s*none/i.test(r.body)
+      );
+      expect(hiveLayerRule, `${label}: [data-apogee-hive-glass-layer='1'] rule`).toBeDefined();
+
+      const hiveProgOverlayRule = rules.find(
+        (r) =>
+          matchesTarget(r.selector, hiveProgOverlay) &&
+          /data-apogee-hive-prog-overlay/i.test(r.selector) &&
+          /position\s*:\s*absolute/i.test(r.body) &&
+          /pointer-events\s*:\s*none/i.test(r.body)
+      );
+      expect(
+        hiveProgOverlayRule,
+        `${label}: [data-apogee-hive-prog-overlay='1'] rule`
+      ).toBeDefined();
+
+      const hiveSvgRule = rules.find(
+        (r) =>
+          matchesTarget(r.selector, hiveSvg) &&
+          /data-apogee-hive-svg/i.test(r.selector) &&
+          /position\s*:\s*absolute\s*!important/i.test(r.body) &&
+          /z-index\s*:\s*2\s*!important/i.test(r.body)
+      );
+      expect(
+        hiveSvgRule,
+        `${label}: [data-apogee-hive-svg='1'] position: absolute !important; z-index: 2 !important`
+      ).toBeDefined();
+
+      const hiveBeesRule = rules.find(
+        (r) =>
+          matchesTarget(r.selector, hiveBees) &&
+          /data-apogee-hive-bees/i.test(r.selector) &&
+          /z-index\s*:\s*[3-9]\d*\s*!important/i.test(r.body)
+      );
+      expect(hiveBeesRule, `${label}: [data-apogee-hive-bees='1'] z-index >= 3 rule`).toBeDefined();
+
+      // [data-apogee-hive-cell-clear='1'] MUST transparentize native cell while PRESERVING pointer-events
+      const hiveCellClearRules = rules.filter(
+        (r) =>
+          matchesTarget(r.selector, hiveCellClear) &&
+          /data-apogee-hive-cell-clear/i.test(r.selector)
+      );
+      expect(
+        hiveCellClearRules.length,
+        `${label}: [data-apogee-hive-cell-clear='1'] rule exists`
+      ).toBeGreaterThanOrEqual(1);
+      expect(
+        hiveCellClearRules.some((r) =>
+          /fill\s*:\s*(?:transparent|#0000|rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\))\s*!important/i.test(
+            r.body
+          )
+        ),
+        `${label}: [data-apogee-hive-cell-clear='1'] transparentizes fill`
+      ).toBe(true);
+      expect(
+        hiveCellClearRules.some((r) => /pointer-events\s*:\s*fill\s*!important/i.test(r.body)),
+        `${label}: [data-apogee-hive-cell-clear='1'] preserves fill pointer-events`
+      ).toBe(true);
+      for (const r of hiveCellClearRules) {
+        expect(
+          r.body,
+          `${label}: [data-apogee-hive-cell-clear='1'] MUST preserve pointer-events (never pointer-events: none)`
+        ).not.toMatch(/pointer-events\s*:\s*none/i);
+      }
+
+      // Dark & Light variants for filament, track, and semantic washes
+      for (const scheme of ['dark', 'light'] as const) {
+        setRootAttrs({
+          'data-apogee-active': '1',
+          'data-apogee-surface-role': 'sub-panel',
+          'data-apogee-stage-passthrough': '1',
+          'data-apogee-scheme': scheme,
+        });
+
+        const filamentMatches = rules.filter(
+          (r) =>
+            matchesTarget(r.selector, hiveFilament) &&
+            /data-apogee-hive-filament\s*=\s*['"]?1['"]?/i.test(r.selector)
+        );
+        expect(
+          filamentMatches.length,
+          `${label} (${scheme}): [data-apogee-hive-filament='1'] rule matches`
+        ).toBeGreaterThanOrEqual(1);
+        expect(
+          filamentMatches.some((r) => /stroke\s*:/i.test(r.body)),
+          `${label} (${scheme}): filament sets stroke`
+        ).toBe(true);
+
+        const trackMatches = rules.filter(
+          (r) =>
+            matchesTarget(r.selector, hiveTrack) &&
+            /data-apogee-hive-track\s*=\s*['"]?1['"]?/i.test(r.selector)
+        );
+        expect(
+          trackMatches.length,
+          `${label} (${scheme}): [data-apogee-hive-track='1'] rule matches`
+        ).toBeGreaterThanOrEqual(1);
+        expect(
+          trackMatches.some((r) => /stroke\s*:/i.test(r.body)),
+          `${label} (${scheme}): track sets stroke`
+        ).toBe(true);
+
+        for (const { status, el } of hiveWashes) {
+          const washMatches = rules.filter(
+            (r) =>
+              matchesTarget(r.selector, el) &&
+              new RegExp(`data-apogee-hive-wash\\s*=\\s*['"]?${status}['"]?`, 'i').test(r.selector)
+          );
+          expect(
+            washMatches.length,
+            `${label} (${scheme}): [data-apogee-hive-wash='${status}'] rule matches`
+          ).toBeGreaterThanOrEqual(1);
+          expect(
+            washMatches.some((r) => /fill\s*:/i.test(r.body)),
+            `${label} (${scheme}): wash='${status}' sets fill`
+          ).toBe(true);
+        }
+      }
+
+      // Explicitly verify dedicated light-scheme overrides exist for Hive filament glow, track, and all washes
+      setRootAttrs({
+        'data-apogee-active': '1',
+        'data-apogee-surface-role': 'sub-panel',
+        'data-apogee-stage-passthrough': '1',
+        'data-apogee-scheme': 'light',
+      });
+      expect(
+        rules.some(
+          (r) =>
+            /data-apogee-scheme\s*=\s*['"]?light['"]?/i.test(r.selector) &&
+            (matchesTarget(r.selector, hiveFilament) || matchesTarget(r.selector, hiveFilamentGlow))
+        ),
+        `${label}: explicit light-scheme override for Hive filament/glow`
+      ).toBe(true);
+      expect(
+        rules.some(
+          (r) =>
+            /data-apogee-scheme\s*=\s*['"]?light['"]?/i.test(r.selector) &&
+            matchesTarget(r.selector, hiveTrack)
+        ),
+        `${label}: explicit light-scheme override for [data-apogee-hive-track='1']`
+      ).toBe(true);
+      for (const { status, el } of hiveWashes) {
+        expect(
+          rules.some(
+            (r) =>
+              /data-apogee-scheme\s*=\s*['"]?light['"]?/i.test(r.selector) &&
+              matchesTarget(r.selector, el)
+          ),
+          `${label}: explicit light-scheme override for [data-apogee-hive-wash='${status}']`
+        ).toBe(true);
+      }
+    }
+  });
+
+  it('2. Primary floating scroll buttons (.agy-scroll-bottom): attaches circular leaf-plate Soft Glass without SmoothHeight, stamps hidden state on mount, flips via targeted attribute observer with 0 full scans, and leaves 0 residue on stage none or abort()', async () => {
+    const ro = installScopedResizeObserver();
+    const waapi = installWaapiMock();
+    const gfx = installWebgl2And2DMock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+
+      // Initially hidden ↓ scroll-to-bottom button (circular 32x32)
+      const btnHidden = document.createElement('button');
+      btnHidden.className = 'agy-scroll-bottom opacity-0 pointer-events-none';
+      btnHidden.style.borderRadius = '9999px';
+      mockLayoutAndRect(btnHidden, { top: 820, left: 1180, width: 32, height: 32 });
+      dom.convView.appendChild(btnHidden);
+
+      // Initially visible ↑ scroll-to-top button (circular 36x36)
+      const btnVisible = document.createElement('button');
+      btnVisible.className = 'agy-scroll-bottom';
+      btnVisible.style.borderRadius = '9999px';
+      mockLayoutAndRect(btnVisible, { top: 96, left: 1180, width: 36, height: 36 });
+      dom.convView.appendChild(btnVisible);
+
+      // Decoy button inside active browser-hole -> MUST be ignored
+      const holeWrap = document.createElement('div');
+      holeWrap.setAttribute('data-browser-hole', 'true');
+      const btnInHole = document.createElement('button');
+      btnInHole.className = 'agy-scroll-bottom opacity-0 pointer-events-none';
+      mockLayoutAndRect(btnInHole, { top: 700, left: 1400, width: 32, height: 32 });
+      holeWrap.appendChild(btnInHole);
+      dom.mainBody.appendChild(holeWrap);
+
+      // Decoy nested button inside composerCard -> MUST NEVER nest Soft Glass
+      const btnNested = document.createElement('button');
+      btnNested.className = 'agy-scroll-bottom';
+      mockLayoutAndRect(btnNested, { top: 890, left: 900, width: 32, height: 32 });
+      dom.composerCard.appendChild(btnNested);
+
+      const attachOptsByPlate = new WeakMap<HTMLElement, Parameters<SoftGlassEngine['attachSurface']>[1]>();
+      const origAttach = SoftGlassEngine.prototype.attachSurface;
+      vi.spyOn(SoftGlassEngine.prototype, 'attachSurface').mockImplementation(function (
+        this: SoftGlassEngine,
+        el,
+        opts
+      ) {
+        attachOptsByPlate.set(el, opts);
+        return origAttach.call(this, el, opts);
+      });
+
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      // 1. Both valid floating scroll buttons receive leaf-plate Soft Glass with circular radiusPx
+      expect(btnHidden.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(btnHidden.getAttribute('data-apogee-glass-role')).toBe('floating-button');
+      const hiddenPlate = btnHidden.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+      expect(hiddenPlate).not.toBeNull();
+      expect(hiddenPlate.getAttribute('data-apogee-glass-attached')).toBe('1');
+      expect(hiddenPlate.style.borderRadius).toBe('16px');
+      expect(attachOptsByPlate.get(hiddenPlate)?.params?.cornerRadius).toBe(16);
+
+      expect(btnVisible.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(btnVisible.getAttribute('data-apogee-glass-role')).toBe('floating-button');
+      const visiblePlate = btnVisible.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+      expect(visiblePlate).not.toBeNull();
+      expect(visiblePlate.getAttribute('data-apogee-glass-attached')).toBe('1');
+      expect(visiblePlate.style.borderRadius).toBe('18px');
+      expect(attachOptsByPlate.get(visiblePlate)?.params?.cornerRadius).toBe(18);
+
+      // 2. NO SmoothHeight attached to floating buttons
+      const waapiCallsBefore = waapi.calls.length;
+      mockLayoutAndRect(btnVisible, { top: 96, left: 1180, width: 36, height: 52 });
+      ro.trigger(btnVisible, 36, 52);
+      expect(waapi.calls.length).toBe(waapiCallsBefore);
+      expect(btnVisible.getAttribute('data-apogee-smooth-height')).toBeNull();
+      mockLayoutAndRect(btnVisible, { top: 96, left: 1180, width: 36, height: 36 });
+
+      // 3. Stamped data-apogee-floating-btn-hidden="1" immediately on mount ONLY on initially hidden button
+      expect(btnHidden.getAttribute('data-apogee-floating-btn-hidden')).toBe('1');
+      expect(btnVisible.getAttribute('data-apogee-floating-btn-hidden')).toBeNull();
+
+      // 4. Browser-hole & nested decoys excluded, zero nested Soft Glass globally
+      for (const decoy of [btnInHole, btnNested]) {
+        expect(decoy.getAttribute('data-apogee-glass-host')).toBeNull();
+        expect(decoy.getAttribute('data-apogee-glass-role')).toBeNull();
+        expect(decoy.getAttribute('data-apogee-floating-btn-hidden')).toBeNull();
+        expect(decoy.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+      }
+      assertZeroNestedSoftGlass(document);
+
+      // 5. Targeted attribute observer flips data-apogee-floating-btn-hidden on class mutation
+      //    WITHOUT config change or full layout scan
+      const collectTargetsSpy = vi.spyOn(h.host, 'collectSoftGlassTargets');
+
+      btnHidden.classList.remove('opacity-0', 'pointer-events-none');
+      await flushMicrotasks(8);
+      expect(btnHidden.getAttribute('data-apogee-floating-btn-hidden')).toBeNull();
+      expect(collectTargetsSpy).not.toHaveBeenCalled();
+
+      btnHidden.classList.add('opacity-0', 'pointer-events-none');
+      await flushMicrotasks(8);
+      expect(btnHidden.getAttribute('data-apogee-floating-btn-hidden')).toBe('1');
+      expect(collectTargetsSpy).not.toHaveBeenCalled();
+
+      btnVisible.classList.add('opacity-0', 'pointer-events-none');
+      await flushMicrotasks(8);
+      expect(btnVisible.getAttribute('data-apogee-floating-btn-hidden')).toBe('1');
+      expect(collectTargetsSpy).not.toHaveBeenCalled();
+
+      btnVisible.classList.remove('opacity-0', 'pointer-events-none');
+      await flushMicrotasks(8);
+      expect(btnVisible.getAttribute('data-apogee-floating-btn-hidden')).toBeNull();
+      expect(collectTargetsSpy).not.toHaveBeenCalled();
+
+      // Zero runaway MO loops
+      await flushMicrotasks(12);
+      raf!.flushAll(10);
+      expect(collectTargetsSpy).not.toHaveBeenCalled();
+
+      // 6. Stage -> none leaves zero residue & stops observing class mutations
+      const noneCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
+      h.setConfig(noneCfg);
+      themeOpticsPlugin.onConfig?.(noneCfg);
+      raf!.flushAll(10);
+      await flushMicrotasks(8);
+
+      for (const btn of [btnHidden, btnVisible]) {
+        expect(btn.getAttribute('data-apogee-floating-btn-hidden')).toBeNull();
+        expect(btn.getAttribute('data-apogee-glass-host')).toBeNull();
+        expect(btn.getAttribute('data-apogee-glass-role')).toBeNull();
+        expect(btn.getAttribute('data-apogee-glass-attached')).toBeNull();
+        expect(btn.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+        expect(btn.querySelector(':scope > .sg-point-light-local')).toBeNull();
+      }
+
+      // Mutating classes while stage is none MUST NOT re-stamp hidden attr
+      btnVisible.classList.add('opacity-0', 'pointer-events-none');
+      await flushMicrotasks(8);
+      expect(btnVisible.getAttribute('data-apogee-floating-btn-hidden')).toBeNull();
+      btnVisible.classList.remove('opacity-0', 'pointer-events-none');
+
+      // 7. Re-enable stage -> re-attaches, then abort() leaves zero residue & ignores post-abort mutations
+      h.setConfig(cfg);
+      themeOpticsPlugin.onConfig?.(cfg);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+      expect(btnHidden.getAttribute('data-apogee-floating-btn-hidden')).toBe('1');
+      expect(btnHidden.querySelector(':scope > [data-apogee-glass-plate="1"]')).not.toBeNull();
+
+      ac.abort();
+      raf!.flushAll(10);
+      await flushMicrotasks(8);
+
+      for (const btn of [btnHidden, btnVisible]) {
+        expect(btn.getAttribute('data-apogee-floating-btn-hidden')).toBeNull();
+        expect(btn.getAttribute('data-apogee-glass-host')).toBeNull();
+        expect(btn.getAttribute('data-apogee-glass-role')).toBeNull();
+        expect(btn.getAttribute('data-apogee-glass-attached')).toBeNull();
+        expect(btn.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+        expect(btn.querySelector(':scope > .sg-point-light-local')).toBeNull();
+      }
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+      // Post-abort class toggle MUST NOT stamp anything
+      btnHidden.classList.remove('opacity-0', 'pointer-events-none');
+      btnHidden.classList.add('opacity-0', 'pointer-events-none');
+      await flushMicrotasks(8);
+      expect(btnHidden.getAttribute('data-apogee-floating-btn-hidden')).toBeNull();
+    } finally {
+      gfx.restore();
+      waapi.restore();
+      ro.restore();
+    }
+  });
+
+  it('3a. Swarm sub-panel: empty/non-Swarm keeps getSharedSoftGlassRefCount === 0, Swarm Overview attaches leaf-plate strictly to bounded cards & #jump-latest (excluding .feed .msg, .o2-mrow, nested .o2-ask/.o2-tile), releases engine back to 0 when cleared, and leaves 0 residue on stage none & abort()', async () => {
+    const gfx = installWebgl2And2DMock();
+    try {
+      // Phase 1: Non-Swarm / empty sub-panel -> ZERO WebGL2 engine acquisition
+      const plain = document.createElement('div');
+      plain.className = 'artifact-preview';
+      plain.textContent = 'Non-Swarm artifact webview';
+      document.body.appendChild(plain);
+
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.getElementById(REGION_A_GLASS_ID)).toBeNull();
+      expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBe('1');
+
+      // Even a #board containing ONLY unbounded .feed .msg & .o2-mrow keeps refCount === 0
+      const board = document.createElement('div');
+      board.id = 'board';
+      const main = document.createElement('main');
+      main.className = 'main';
+      const tabOverview = document.createElement('section');
+      tabOverview.id = 'tab-overview';
+      const mrow = document.createElement('div');
+      mrow.className = 'o2-mrow';
+      mockLayoutAndRect(mrow, { top: 420, left: 20, width: 520, height: 42 });
+      tabOverview.appendChild(mrow);
+
+      const feed = document.createElement('div');
+      feed.className = 'feed';
+      const msg1 = document.createElement('div');
+      msg1.className = 'msg';
+      mockLayoutAndRect(msg1, { top: 500, left: 20, width: 520, height: 64 });
+      const nestedCardInFeed = document.createElement('div');
+      nestedCardInFeed.className = 'o2-card';
+      mockLayoutAndRect(nestedCardInFeed, { top: 510, left: 30, width: 480, height: 44 });
+      msg1.appendChild(nestedCardInFeed);
+      const msg2 = document.createElement('div');
+      msg2.className = 'msg';
+      mockLayoutAndRect(msg2, { top: 576, left: 20, width: 520, height: 64 });
+      feed.append(msg1, msg2);
+
+      main.append(tabOverview, feed);
+      board.appendChild(main);
+      document.body.replaceChildren(board);
+
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+      // Phase 2: Mount bounded Swarm Overview cards + nested decoys + #jump-latest
+      const goal = document.createElement('div');
+      goal.className = 'o2-goal';
+      mockLayoutAndRect(goal, { top: 60, left: 20, width: 520, height: 72 });
+      const nestedAsk = document.createElement('div');
+      nestedAsk.className = 'o2-ask';
+      mockLayoutAndRect(nestedAsk, { top: 70, left: 30, width: 220, height: 40 });
+      const nestedTile = document.createElement('div');
+      nestedTile.className = 'o2-tile';
+      mockLayoutAndRect(nestedTile, { top: 70, left: 260, width: 220, height: 40 });
+      goal.append(nestedAsk, nestedTile);
+
+      const prog = document.createElement('div');
+      prog.className = 'o2-prog';
+      mockLayoutAndRect(prog, { top: 144, left: 20, width: 520, height: 56 });
+
+      const thread = document.createElement('div');
+      thread.className = 'o2-th';
+      mockLayoutAndRect(thread, { top: 212, left: 20, width: 520, height: 84 });
+      const threadHeader = document.createElement('div');
+      threadHeader.setAttribute('data-o2t', 't1');
+      const threadNestedTile = document.createElement('div');
+      threadNestedTile.className = 'o2-tile';
+      mockLayoutAndRect(threadNestedTile, { top: 240, left: 30, width: 160, height: 32 });
+      thread.append(threadHeader, threadNestedTile);
+
+      const lead = document.createElement('div');
+      lead.className = 'o2-lead';
+      mockLayoutAndRect(lead, { top: 308, left: 20, width: 520, height: 68 });
+      const nestedCardInLead = document.createElement('div');
+      nestedCardInLead.className = 'o2-card';
+      mockLayoutAndRect(nestedCardInLead, { top: 316, left: 30, width: 200, height: 44 });
+      lead.appendChild(nestedCardInLead);
+
+      const jumpLatest = document.createElement('button');
+      jumpLatest.id = 'jump-latest';
+      jumpLatest.style.borderRadius = '9999px';
+      mockLayoutAndRect(jumpLatest, { top: 860, left: 220, width: 112, height: 28 });
+
+      tabOverview.prepend(goal, prog, thread, lead);
+      board.appendChild(jumpLatest);
+
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      // Lazily acquired single shared engine
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+      expect(document.getElementById(REGION_A_GLASS_ID)).toBeNull();
+
+      // Bounded cards attached strictly as leaf-plate swarm-card
+      for (const card of [goal, prog, thread, lead]) {
+        expect(card.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+        expect(card.getAttribute('data-apogee-glass-role')).toBe('swarm-card');
+        const plate = card.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+        expect(plate).not.toBeNull();
+        expect(plate!.getAttribute('data-apogee-glass-attached')).toBe('1');
+      }
+
+      // #jump-latest attached strictly as leaf-plate floating-button with pill radius
+      expect(jumpLatest.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(jumpLatest.getAttribute('data-apogee-glass-role')).toBe('floating-button');
+      const jumpPlate = jumpLatest.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+      expect(jumpPlate).not.toBeNull();
+      expect(jumpPlate!.getAttribute('data-apogee-glass-attached')).toBe('1');
+      expect(jumpPlate!.style.borderRadius).toBe('14px');
+
+      // Excluded unbounded items & nested children MUST NEVER receive Soft Glass
+      for (const excluded of [
+        msg1,
+        msg2,
+        nestedCardInFeed,
+        mrow,
+        nestedAsk,
+        nestedTile,
+        threadNestedTile,
+        nestedCardInLead,
+      ]) {
+        expect(excluded.getAttribute('data-apogee-glass-host')).toBeNull();
+        expect(excluded.getAttribute('data-apogee-glass-role')).toBeNull();
+        expect(excluded.getAttribute('data-apogee-glass-attached')).toBeNull();
+        expect(excluded.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+      }
+      assertZeroNestedSoftGlass(document);
+
+      // Zero runaway MO loops under sustained microtask + rAF flushes
+      const collectTargetsSpy = vi.spyOn(h.host, 'collectSoftGlassTargets');
+      const collectHiveSpy = vi.spyOn(h.host, 'collectSwarmHiveStages');
+      await flushMicrotasks(15);
+      raf!.flushAll(15);
+      await flushMicrotasks(15);
+      expect(collectTargetsSpy).not.toHaveBeenCalled();
+      expect(collectHiveSpy).not.toHaveBeenCalled();
+
+      // Phase 3: Remove all bounded Swarm cards & #jump-latest -> refCount drops cleanly back to 0!
+      for (const el of [goal, prog, thread, lead, jumpLatest]) {
+        el.remove();
+      }
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.querySelectorAll('[data-apogee-glass-plate="1"]')).toHaveLength(0);
+
+      // Phase 4: Re-attach cards -> stage none leaves 0 residue -> re-enable -> abort() leaves 0 residue
+      tabOverview.prepend(goal, prog);
+      board.appendChild(jumpLatest);
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+
+      const noneCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
+      h.setConfig(noneCfg);
+      themeOpticsPlugin.onConfig?.(noneCfg);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBeNull();
+      expect(document.querySelectorAll('[data-apogee-glass-plate="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-host]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-attached]')).toHaveLength(0);
+      expect(document.querySelectorAll('.sg-point-light-local')).toHaveLength(0);
+
+      // Re-enable -> abort() leaves 100% zero residue
+      h.setConfig(cfg);
+      themeOpticsPlugin.onConfig?.(cfg);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+
+      ac.abort();
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.getElementById(STYLE_ID)).toBeNull();
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-host]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-plate="1"]')).toHaveLength(0);
+      for (const attr of Array.from(document.documentElement.attributes)) {
+        expect(attr.name.startsWith('data-apogee-')).toBe(false);
+      }
+    } finally {
+      gfx.restore();
+    }
+  });
+
+  it('3b. Swarm sub-panel cross-re-render SmoothHeight: replacing .o2-prog with a brand-new taller .o2-prog.open node after pointerdown attaches Soft Glass and glides via WAAPI from prior height (no snap), disables under reduced/off, with 0 MO loops and 0 residue', async () => {
+    const ro = installScopedResizeObserver();
+    const waapi = installWaapiMock();
+    const gfx = installWebgl2And2DMock();
+    try {
+      const board = document.createElement('div');
+      board.id = 'board';
+      const tabOverview = document.createElement('section');
+      tabOverview.id = 'tab-overview';
+
+      const prog1 = document.createElement('div');
+      prog1.className = 'o2-prog';
+      mockLayoutAndRect(prog1, { top: 100, left: 20, width: 520, height: 56 });
+
+      const thread1 = document.createElement('div');
+      thread1.className = 'o2-th';
+      const t1Marker = document.createElement('div');
+      t1Marker.setAttribute('data-o2t', 't1');
+      thread1.appendChild(t1Marker);
+      mockLayoutAndRect(thread1, { top: 168, left: 20, width: 520, height: 84 });
+
+      tabOverview.append(prog1, thread1);
+      board.appendChild(tabOverview);
+      document.body.appendChild(board);
+
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+
+      expect(prog1.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(thread1.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(waapi.calls).toHaveLength(0);
+
+      // 1. Simulate pointerdown click + full subtree replacement of .o2-prog -> taller .o2-prog.open
+      dispatchPointerDown(prog1);
+      const prog2 = document.createElement('div');
+      prog2.className = 'o2-prog open';
+      mockLayoutAndRect(prog2, { top: 100, left: 20, width: 520, height: 220 });
+      prog1.replaceWith(prog2);
+
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      // Immediately attached Soft Glass on brand-new node
+      expect(prog2.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(prog2.getAttribute('data-apogee-glass-role')).toBe('swarm-card');
+      const prog2Plate = prog2.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]');
+      expect(prog2Plate).not.toBeNull();
+      expect(prog2Plate!.getAttribute('data-apogee-glass-attached')).toBe('1');
+
+      // WAAPI SmoothHeight triggered on prog2 starting from prior height 56px -> 220px (NO snap!)
+      const prog2Anims = waapi.calls.filter((c) => c.element === prog2);
+      expect(prog2Anims.length).toBe(1);
+      expect(prog2Anims[0].keyframes.length).toBeGreaterThanOrEqual(2);
+      expect(prog2Anims[0].keyframes[0].height).toBe('56px');
+      expect(prog2Anims[0].keyframes[prog2Anims[0].keyframes.length - 1].height).toBe('220px');
+      expect(prog2.getAttribute('data-apogee-smooth-height')).toBe('1');
+      expect(prog2.getAttribute('data-apogee-smooth-height-mode')).toBe('overflow-clip');
+
+      // Settle animation
+      prog2Anims[0].triggerFinish();
+      raf!.flushAll(6);
+      await flushMicrotasks(6);
+      expect(prog2.getAttribute('data-apogee-smooth-height')).toBeNull();
+
+      // Also verify keyed .o2-th[data-o2t="t1"] cross-re-render glides from 84px -> 196px
+      dispatchPointerDown(thread1);
+      const thread2 = document.createElement('div');
+      thread2.className = 'o2-th open';
+      const t1Marker2 = document.createElement('div');
+      t1Marker2.setAttribute('data-o2t', 't1');
+      thread2.appendChild(t1Marker2);
+      mockLayoutAndRect(thread2, { top: 332, left: 20, width: 520, height: 196 });
+      thread1.replaceWith(thread2);
+
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      const thread2Anims = waapi.calls.filter((c) => c.element === thread2);
+      expect(thread2Anims.length).toBe(1);
+      expect(thread2Anims[0].keyframes[0].height).toBe('84px');
+      expect(thread2Anims[0].keyframes[thread2Anims[0].keyframes.length - 1].height).toBe('196px');
+      thread2Anims[0].triggerFinish();
+      raf!.flushAll(8);
+      await flushMicrotasks(8);
+      raf!.flushAll(8);
+
+      // Zero runaway MO loops after settle
+      const collectSpy = vi.spyOn(h.host, 'collectSoftGlassTargets');
+      await flushMicrotasks(15);
+      raf!.flushAll(15);
+      expect(collectSpy).not.toHaveBeenCalled();
+
+      // 2. Under motion: 'reduced' -> Soft Glass still attaches on replacement, ZERO WAAPI SmoothHeight!
+      const reducedCfg = makeDefaultConfig({
+        theme: { motion: 'reduced' },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      h.setConfig(reducedCfg);
+      themeOpticsPlugin.onConfig?.(reducedCfg);
+      raf!.flushAll(8);
+      await flushMicrotasks(6);
+
+      const callsBeforeReduced = waapi.calls.length;
+      dispatchPointerDown(prog2);
+      const prog3 = document.createElement('div');
+      prog3.className = 'o2-prog';
+      mockLayoutAndRect(prog3, { top: 100, left: 20, width: 520, height: 56 });
+      prog2.replaceWith(prog3);
+
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(prog3.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(prog3.querySelector(':scope > [data-apogee-glass-plate="1"][data-apogee-glass-attached="1"]')).not.toBeNull();
+      expect(waapi.calls.length).toBe(callsBeforeReduced);
+      expect(prog3.getAttribute('data-apogee-smooth-height')).toBeNull();
+
+      // 3. Under motion: 'off' -> Soft Glass still attaches on replacement, ZERO WAAPI SmoothHeight!
+      const offCfg = makeDefaultConfig({
+        theme: { motion: 'off' },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      h.setConfig(offCfg);
+      themeOpticsPlugin.onConfig?.(offCfg);
+      raf!.flushAll(8);
+      await flushMicrotasks(6);
+
+      const callsBeforeOff = waapi.calls.length;
+      dispatchPointerDown(prog3);
+      const prog4 = document.createElement('div');
+      prog4.className = 'o2-prog open';
+      mockLayoutAndRect(prog4, { top: 100, left: 20, width: 520, height: 240 });
+      prog3.replaceWith(prog4);
+
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(prog4.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(prog4.querySelector(':scope > [data-apogee-glass-plate="1"][data-apogee-glass-attached="1"]')).not.toBeNull();
+      expect(waapi.calls.length).toBe(callsBeforeOff);
+      expect(prog4.getAttribute('data-apogee-smooth-height')).toBeNull();
+
+      // 4. Clean zero-residue teardown on abort()
+      ac.abort();
+      raf!.flushAll(10);
+      await flushMicrotasks(8);
+
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(prog4.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(prog4.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(prog4.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+    } finally {
+      gfx.restore();
+      waapi.restore();
+      ro.restore();
+    }
+  });
+
+  it('4. Swarm Honeycomb Hive hexagonal Soft Glass & Option A progress filament: exact sibling order, pooled flat-top hexagon <filter>, native path transparentization/hiding, Option A inner-inset filament/track/wash/sel-halo rules, SVG child-replacement survival, ineligible fallback (tiny / 20 cells / R < 36px), and 0-residue teardown', async () => {
+    const gfx = installWebgl2And2DMock();
+    try {
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const board = document.createElement('div');
+      board.id = 'board';
+      const hvRoot = document.createElement('div');
+      hvRoot.className = 'hv';
+      hvRoot.setAttribute('data-size', 'full');
+      const hvView = document.createElement('div');
+      hvView.className = 'hv-view';
+      const hvStage = document.createElement('div');
+      hvStage.className = 'hv-stage';
+      hvStage.style.width = '640px';
+      hvStage.style.height = '420px';
+      mockLayoutAndRect(hvStage, { top: 80, left: 40, width: 640, height: 420 });
+
+      const hvSvg = document.createElementNS(SVG_NS, 'svg');
+      hvSvg.setAttribute('class', 'hv-svg');
+      hvSvg.setAttribute('viewBox', '0 0 640 420');
+      mockRect(hvSvg as unknown as HTMLElement, { top: 80, left: 40, width: 640, height: 420 });
+
+      const hvBees = document.createElement('div');
+      hvBees.className = 'hv-bees';
+      mockLayoutAndRect(hvBees, { top: 80, left: 40, width: 640, height: 420 });
+
+      const baseCells: HiveCellSpec[] = [
+        { key: 'c0', cx: 120, cy: 120, radius: 54, progress: 1.0, status: 'full' },
+        { key: 'c1', cx: 240, cy: 120, radius: 54, progress: 0.5, status: 'busy', selected: true },
+        { key: 'c2', cx: 360, cy: 120, radius: 54, progress: 0.0, status: 'warn' },
+        { key: 'c3', cx: 180, cy: 230, radius: 54, progress: 0.25, status: 'bad' },
+        { key: 'c4', cx: 300, cy: 230, radius: 54, progress: 0.0, status: 'busy' },
+        { key: 'c5', cx: 420, cy: 230, radius: 54, progress: 0.0, status: 'default' },
+      ];
+      const initialSvg = populateHiveSvg(hvSvg, baseCells);
+
+      hvStage.append(hvSvg, hvBees);
+      hvView.appendChild(hvStage);
+      hvRoot.appendChild(hvView);
+      board.appendChild(hvRoot);
+      document.body.appendChild(board);
+
+      const attachRecords: Array<{
+        el: HTMLElement;
+        opts: Parameters<SoftGlassEngine['attachSurface']>[1];
+        handle: SurfaceHandle;
+      }> = [];
+      const origAttach = SoftGlassEngine.prototype.attachSurface;
+      vi.spyOn(SoftGlassEngine.prototype, 'attachSurface').mockImplementation(function (
+        this: SoftGlassEngine,
+        el,
+        opts
+      ) {
+        const handle = origAttach.call(this, el, opts);
+        attachRecords.push({ el, opts, handle });
+        return handle;
+      });
+
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      // 1. Strict owned sibling order: glass-layer -> prog-overlay -> .hv-svg -> .hv-bees
+      expect(hvStage.getAttribute('data-apogee-hive-glass-active')).toBe('1');
+      const glassLayer = hvStage.querySelector<HTMLElement>(':scope > [data-apogee-hive-glass-layer="1"]');
+      const progOverlay = hvStage.querySelector<SVGElement>(':scope > [data-apogee-hive-prog-overlay="1"]');
+      expect(glassLayer).not.toBeNull();
+      expect(progOverlay).not.toBeNull();
+      expect(glassLayer!.getAttribute('data-apogee-owned')).toBe('1');
+      expect(progOverlay!.getAttribute('data-apogee-owned')).toBe('1');
+      expect(hvSvg.getAttribute('data-apogee-hive-svg')).toBe('1');
+      expect(hvBees.getAttribute('data-apogee-hive-bees')).toBe('1');
+
+      const stageChildren = Array.from(hvStage.children);
+      expect(stageChildren).toEqual([glassLayer, progOverlay, hvSvg, hvBees]);
+
+      // 2. Hexagon flat-top local-underlay Soft Glass per cell + single shared pooled <filter>
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+      const hexRecords = attachRecords.filter((r) => glassLayer!.contains(r.el));
+      expect(hexRecords).toHaveLength(6);
+
+      const filterIds = new Set<string>();
+      for (const rec of hexRecords) {
+        expect(rec.opts?.shape).toEqual({ kind: 'hexagon', orientation: 'flat-top' });
+        expect(rec.opts?.pointLightLayer).toBe('local-underlay');
+        expect(rec.el.getAttribute('data-apogee-glass-attached')).toBe('1');
+        const fid = rec.handle.getDiagnostics().filterId;
+        expect(fid).toBeTruthy();
+        filterIds.add(fid);
+      }
+      expect(filterIds.size, 'all 5 equal-radius hex cells share ONE pooled <filter>').toBe(1);
+
+      const engine = getSharedSoftGlassEngine(document);
+      try {
+        expect(engine.getFilterPoolStats().uniqueFilters).toBe(1);
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+      assertZeroNestedSoftGlass(document);
+
+      // 3. Transparentizes native .hv-cell & hides native .hv-prog / .hv-selring
+      const cssRules = extractCssRuleBlocks(stripCssComments(REAL_THEME_CSS));
+      const isHiddenByThemeCss = (el: Element): boolean => {
+        if (el instanceof HTMLElement || el instanceof SVGElement) {
+          const styleDisp = el.style.display;
+          const styleVis = el.style.visibility;
+          const styleOp = el.style.opacity;
+          if (styleDisp === 'none' || styleVis === 'hidden' || styleOp === '0') return true;
+        }
+        return cssRules.some((r) => {
+          if (
+            !/display\s*:\s*none|opacity\s*:\s*0\b|visibility\s*:\s*hidden/i.test(r.body)
+          ) {
+            return false;
+          }
+          try {
+            return Array.from(document.querySelectorAll(r.selector)).includes(el);
+          } catch {
+            return false;
+          }
+        });
+      };
+
+      for (const cellEl of initialSvg.cellEls) {
+        expect(cellEl.getAttribute('data-apogee-hive-cell-clear')).toBe('1');
+        expect(cellEl.style.pointerEvents).not.toBe('none');
+      }
+      for (const progEl of initialSvg.progEls) {
+        expect(isHiddenByThemeCss(progEl), 'native .hv-prog must be hidden').toBe(true);
+      }
+      expect(isHiddenByThemeCss(initialSvg.selRingEl), 'native .hv-selring must be hidden').toBe(true);
+
+      // 4. Option A inner-inset filament + glow, recessed track ONLY for 0 < progress < 1, wash, & outer selection halo
+      const filaments = Array.from(
+        progOverlay!.querySelectorAll<SVGElement>('[data-apogee-hive-filament="1"]')
+      );
+      const filamentGlows = Array.from(
+        progOverlay!.querySelectorAll<SVGElement>('[data-apogee-hive-filament-glow="1"]')
+      );
+      // Cells with progress > 0: c0 (1.0), c1 (0.5), c3 (0.25) -> 3 filaments & 3 glows
+      expect(filaments).toHaveLength(3);
+      expect(filamentGlows).toHaveLength(3);
+
+      const expectedFilamentCenters = [
+        { cx: 120, cy: 120 },
+        { cx: 240, cy: 120 },
+        { cx: 180, cy: 230 },
+      ];
+      for (const fil of filaments) {
+        const d = fil.getAttribute('d') ?? '';
+        // Conformal rounded-hex uses curved corners (Q/C/A)
+        expect(d).toMatch(/[QCA]/i);
+        const bounds = parseSvgElementWorldBounds(fil);
+        expect(bounds.count).toBeGreaterThanOrEqual(6);
+        // Strictly inner-inset inside cell width (2 * 54 = 108px)
+        expect(bounds.width).toBeLessThan(108 - 4);
+        expect(bounds.width).toBeGreaterThan(80);
+        const matchedCenter = expectedFilamentCenters.some(
+          (c) => Math.abs(bounds.cx - c.cx) < 2 && Math.abs(bounds.cy - c.cy) < 2
+        );
+        expect(matchedCenter, `filament centered on a progress>0 cell (${bounds.cx},${bounds.cy})`).toBe(true);
+      }
+
+      // Recessed track ONLY when 0 < progress < 1: c1 (0.5) and c3 (0.25) -> strictly 2 tracks (NOT c0=1.0, c2=0, c4=0!)
+      const tracks = Array.from(
+        progOverlay!.querySelectorAll<SVGElement>('[data-apogee-hive-track="1"]')
+      );
+      expect(tracks).toHaveLength(2);
+      const expectedTrackCenters = [
+        { cx: 240, cy: 120 },
+        { cx: 180, cy: 230 },
+      ];
+      for (const tr of tracks) {
+        const bounds = parseSvgElementWorldBounds(tr);
+        expect(bounds.width).toBeLessThan(108 - 4);
+        const matchedCenter = expectedTrackCenters.some(
+          (c) => Math.abs(bounds.cx - c.cx) < 2 && Math.abs(bounds.cy - c.cy) < 2
+        );
+        expect(matchedCenter, `track centered strictly on 0<progress<1 cell (${bounds.cx},${bounds.cy})`).toBe(true);
+      }
+
+      // Subtle inner semantic washes (full, sel, warn, bad, busy; default cell c5 has none)
+      const washes = Array.from(
+        progOverlay!.querySelectorAll<SVGElement>('[data-apogee-hive-wash]')
+      );
+      const washStatuses = washes.map((w) => w.getAttribute('data-apogee-hive-wash')).sort();
+      expect(washStatuses).toEqual(['bad', 'busy', 'full', 'sel', 'warn']);
+      for (const w of washes) {
+        const bounds = parseSvgElementWorldBounds(w);
+        expect(bounds.width).toBeLessThan(108);
+      }
+
+      // Outer selection halo strictly on selected cell c1 (240, 120)
+      const selHalos = Array.from(
+        progOverlay!.querySelectorAll<SVGElement>('[data-apogee-hive-sel-halo="1"]')
+      );
+      expect(selHalos).toHaveLength(1);
+      const haloBounds = parseSvgElementWorldBounds(selHalos[0]);
+      expect(haloBounds.cx).toBeCloseTo(240, 1);
+      expect(haloBounds.cy).toBeCloseTo(120, 1);
+      expect(haloBounds.width).toBeGreaterThanOrEqual(108);
+
+      // 5. Survives svg.hv-svg child replacement without leaking duplicate layers or MO loops
+      const updatedCells: HiveCellSpec[] = [
+        { key: 'c0', cx: 120, cy: 120, radius: 54, progress: 1.0, status: 'full' },
+        { key: 'c1', cx: 240, cy: 120, radius: 54, progress: 1.0, status: 'full' },
+        { key: 'c2', cx: 360, cy: 120, radius: 54, progress: 0.6, status: 'busy', selected: true },
+        { key: 'c3', cx: 180, cy: 230, radius: 54, progress: 0.25, status: 'bad' },
+        { key: 'c4', cx: 300, cy: 230, radius: 54, progress: 0.0, status: 'default' },
+      ];
+      const replacedSvg = populateHiveSvg(hvSvg, updatedCells);
+
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(hvStage.querySelectorAll('[data-apogee-hive-glass-layer="1"]')).toHaveLength(1);
+      expect(hvStage.querySelectorAll('[data-apogee-hive-prog-overlay="1"]')).toHaveLength(1);
+      const liveGlassLayer = hvStage.querySelector<HTMLElement>(':scope > [data-apogee-hive-glass-layer="1"]')!;
+      const liveProgOverlay = hvStage.querySelector<SVGElement>(':scope > [data-apogee-hive-prog-overlay="1"]')!;
+      expect(Array.from(hvStage.children)).toEqual([liveGlassLayer, liveProgOverlay, hvSvg, hvBees]);
+
+      // Newly created native paths are re-stamped & hidden
+      for (const cellEl of replacedSvg.cellEls) {
+        expect(cellEl.getAttribute('data-apogee-hive-cell-clear')).toBe('1');
+      }
+      for (const progEl of replacedSvg.progEls) {
+        expect(isHiddenByThemeCss(progEl), 'replaced .hv-prog hidden').toBe(true);
+      }
+      expect(isHiddenByThemeCss(replacedSvg.selRingEl), 'replaced .hv-selring hidden').toBe(true);
+
+      // Selection halo moved to c2 (360, 120), tracks are now strictly c2 (0.6) & c3 (0.25)
+      const movedHalos = Array.from(
+        liveProgOverlay.querySelectorAll<SVGElement>('[data-apogee-hive-sel-halo="1"]')
+      );
+      expect(movedHalos).toHaveLength(1);
+      const movedHaloBounds = parseSvgElementWorldBounds(movedHalos[0]);
+      expect(movedHaloBounds.cx).toBeCloseTo(360, 1);
+      expect(movedHaloBounds.cy).toBeCloseTo(120, 1);
+
+      const updatedTracks = Array.from(
+        liveProgOverlay.querySelectorAll<SVGElement>('[data-apogee-hive-track="1"]')
+      );
+      expect(updatedTracks).toHaveLength(2);
+      expect(
+        updatedTracks.every((tr) => {
+          const b = parseSvgElementWorldBounds(tr);
+          return (
+            (Math.abs(b.cx - 360) < 2 && Math.abs(b.cy - 120) < 2) ||
+            (Math.abs(b.cx - 180) < 2 && Math.abs(b.cy - 230) < 2)
+          );
+        })
+      ).toBe(true);
+
+      // Zero MO loops after child replacement
+      const collectHiveSpy = vi.spyOn(h.host, 'collectSwarmHiveStages');
+      await flushMicrotasks(15);
+      raf!.flushAll(15);
+      await flushMicrotasks(15);
+      expect(collectHiveSpy).not.toHaveBeenCalled();
+
+      // 6. Ineligible fallback tests:
+      //    (a) data-size="tiny"
+      hvRoot.setAttribute('data-size', 'tiny');
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(hvStage.querySelector('[data-apogee-hive-glass-layer="1"]')).toBeNull();
+      expect(hvStage.querySelector('[data-apogee-hive-prog-overlay="1"]')).toBeNull();
+      expect(hasAnyApogeeHiveAttrs(hvRoot)).toEqual([]);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+      //    (b) Boundary eligible check: data-size="mid", 19 cells, R = 36px -> MUST mount!
+      hvRoot.setAttribute('data-size', 'mid');
+      const cells19: HiveCellSpec[] = Array.from({ length: 19 }, (_, idx) => ({
+        key: `m${idx}`,
+        cx: 60 + (idx % 5) * 90,
+        cy: 60 + Math.floor(idx / 5) * 80,
+        radius: 36,
+        progress: idx === 0 ? 0.5 : 0,
+        status: idx === 0 ? 'busy' : 'default',
+      }));
+      populateHiveSvg(hvSvg, cells19);
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(hvStage.getAttribute('data-apogee-hive-glass-active')).toBe('1');
+      expect(hvStage.querySelectorAll('[data-apogee-hive-glass-layer="1"]')).toHaveLength(1);
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+
+      //    (c) 20 cells (> 19 cap) -> ineligible! Tears down cleanly & strips all attrs
+      const cells20: HiveCellSpec[] = [
+        ...cells19,
+        { key: 'm19', cx: 510, cy: 300, radius: 36, progress: 0.5, status: 'busy' },
+      ];
+      populateHiveSvg(hvSvg, cells20);
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(hvStage.querySelector('[data-apogee-hive-glass-layer="1"]')).toBeNull();
+      expect(hvStage.querySelector('[data-apogee-hive-prog-overlay="1"]')).toBeNull();
+      expect(hasAnyApogeeHiveAttrs(hvRoot)).toEqual([]);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+      //    (d) Re-mount eligible 5 cells, then shrink radius to R = 35px (< 36px) -> ineligible!
+      hvRoot.setAttribute('data-size', 'full');
+      populateHiveSvg(hvSvg, baseCells);
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+      expect(hvStage.getAttribute('data-apogee-hive-glass-active')).toBe('1');
+
+      populateHiveSvg(
+        hvSvg,
+        baseCells.map((c) => ({ ...c, radius: 35 }))
+      );
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(hvStage.querySelector('[data-apogee-hive-glass-layer="1"]')).toBeNull();
+      expect(hvStage.querySelector('[data-apogee-hive-prog-overlay="1"]')).toBeNull();
+      expect(hasAnyApogeeHiveAttrs(hvRoot)).toEqual([]);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+      // 7. Restore eligible stage -> verify 100% zero-residue teardown on stage none AND abort()
+      populateHiveSvg(hvSvg, baseCells);
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+      expect(hvStage.getAttribute('data-apogee-hive-glass-active')).toBe('1');
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+
+      const noneCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
+      h.setConfig(noneCfg);
+      themeOpticsPlugin.onConfig?.(noneCfg);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(hvStage.querySelector('[data-apogee-hive-glass-layer="1"]')).toBeNull();
+      expect(hvStage.querySelector('[data-apogee-hive-prog-overlay="1"]')).toBeNull();
+      expect(hasAnyApogeeHiveAttrs(hvRoot)).toEqual([]);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(Array.from(hvStage.children)).toEqual([hvSvg, hvBees]);
+
+      // Re-enable -> abort() leaves 0 residue & ignores post-abort SVG mutations
+      h.setConfig(cfg);
+      themeOpticsPlugin.onConfig?.(cfg);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+      expect(hvStage.getAttribute('data-apogee-hive-glass-active')).toBe('1');
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+
+      ac.abort();
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(hvStage.querySelector('[data-apogee-hive-glass-layer="1"]')).toBeNull();
+      expect(hvStage.querySelector('[data-apogee-hive-prog-overlay="1"]')).toBeNull();
+      expect(hasAnyApogeeHiveAttrs(hvRoot)).toEqual([]);
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(Array.from(hvStage.children)).toEqual([hvSvg, hvBees]);
+
+      // Post-abort SVG replacement MUST NOT re-mount Hive glass
+      populateHiveSvg(hvSvg, updatedCells);
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      expect(hvStage.querySelector('[data-apogee-hive-glass-layer="1"]')).toBeNull();
+      expect(hasAnyApogeeHiveAttrs(hvRoot)).toEqual([]);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+    } finally {
+      gfx.restore();
+    }
+  });
+
+  it('5a. Primary -> Sub-Panel cross-divider pointer bridge: posts with exact targetOrigin ("plugin://swarm--swarm_board-54282") ONLY to visible local plugin:// iframe and never to https://evil.example/ or http://localhost', async () => {
+    const gfx = installWebgl2And2DMock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+      const pointer = trackPointer(document);
+
+      const makeMockIframe = (
+        src: string,
+        rect: { top: number; left: number; width: number; height: number },
+        hidden = false
+      ) => {
+        const iframe = document.createElement('iframe');
+        iframe.setAttribute('src', src);
+        if (hidden) {
+          iframe.style.display = 'none';
+        }
+        const postMessage = vi.fn();
+        Object.defineProperty(iframe, 'contentWindow', {
+          configurable: true,
+          value: { postMessage },
+        });
+        mockRect(iframe, rect);
+        dom.mainBody.appendChild(iframe);
+        return { iframe, postMessage };
+      };
+
+      const local = makeMockIframe('plugin://swarm--swarm_board-54282/?tab=1', {
+        top: 46,
+        left: 1000,
+        width: 900,
+        height: 956,
+      });
+      const evil = makeMockIframe('https://evil.example/', {
+        top: 46,
+        left: 1000,
+        width: 900,
+        height: 956,
+      });
+      const localhost = makeMockIframe('http://localhost:3000/app', {
+        top: 46,
+        left: 1000,
+        width: 900,
+        height: 956,
+      });
+      const hiddenLocal = makeMockIframe(
+        'plugin://swarm--hidden-panel/?tab=0',
+        { top: 46, left: 1000, width: 900, height: 956 },
+        true
+      );
+
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'primary', pointer });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      pointer.setNativePointer({
+        inside: true,
+        client_x_phys: 960,
+        client_y_phys: 300,
+        client_w_phys: 1911,
+        client_h_phys: 1002,
+      });
+      raf!.flushAll(4);
+
+      expect(local.postMessage).toHaveBeenCalledTimes(1);
+      const [firstPayload, firstOrigin] = local.postMessage.mock.calls[0];
+      expect(firstPayload.type).toBe('apogee:subpanel-pointer');
+      expect(firstPayload.inside).toBe(true);
+      expect(firstPayload.x).toBeCloseTo(-40, 3);
+      expect(firstPayload.y).toBeCloseTo(254, 3);
+      expect(firstOrigin).toBe('plugin://swarm--swarm_board-54282');
+
+      expect(evil.postMessage).not.toHaveBeenCalled();
+      expect(localhost.postMessage).not.toHaveBeenCalled();
+      expect(hiddenLocal.postMessage).not.toHaveBeenCalled();
+    } finally {
+      gfx.restore();
+    }
+  });
+
+  it('5b. Primary -> Sub-Panel cross-divider pointer bridge: 520px proximity projection, single non-spamming exit on >520px / window leave, clean exit on stage none and abort(), and zero post-abort calls', async () => {
+    const gfx = installWebgl2And2DMock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+      const pointer = trackPointer(document);
+
+      const makeMockIframe = (
+        src: string,
+        rect: { top: number; left: number; width: number; height: number },
+        hidden = false
+      ) => {
+        const iframe = document.createElement('iframe');
+        iframe.setAttribute('src', src);
+        if (hidden) {
+          iframe.style.display = 'none';
+        }
+        const postMessage = vi.fn();
+        Object.defineProperty(iframe, 'contentWindow', {
+          configurable: true,
+          value: { postMessage },
+        });
+        mockRect(iframe, rect);
+        dom.mainBody.appendChild(iframe);
+        return { iframe, postMessage };
+      };
+
+      const local = makeMockIframe('plugin://swarm--swarm_board-54282/?tab=1', {
+        top: 46,
+        left: 1000,
+        width: 900,
+        height: 956,
+      });
+      const evil = makeMockIframe('https://evil.example/', {
+        top: 46,
+        left: 1000,
+        width: 900,
+        height: 956,
+      });
+      const localhost = makeMockIframe('http://localhost:3000/app', {
+        top: 46,
+        left: 1000,
+        width: 900,
+        height: 956,
+      });
+      const hiddenLocal = makeMockIframe(
+        'plugin://swarm--hidden-panel/?tab=0',
+        { top: 46, left: 1000, width: 900, height: 956 },
+        true
+      );
+
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'primary', pointer });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      const moveNative = (x: number, y: number, inside = true) => {
+        pointer.setNativePointer({
+          inside,
+          client_x_phys: x,
+          client_y_phys: y,
+          client_w_phys: 1911,
+          client_h_phys: 1002,
+        });
+      };
+
+      // 1. Move within 520px of local iframe left edge: x = 960 -> localX = -40, y = 300 -> localY = 254
+      moveNative(960, 300, true);
+      raf!.flushAll(4);
+
+      expect(local.postMessage).toHaveBeenCalledTimes(1);
+      const [firstPayload] = local.postMessage.mock.calls[0];
+      expect(firstPayload.type).toBe('apogee:subpanel-pointer');
+      expect(firstPayload.inside).toBe(true);
+      expect(firstPayload.x).toBeCloseTo(-40, 3);
+      expect(firstPayload.y).toBeCloseTo(254, 3);
+
+      // 2. Move beyond 520px (x = 400 -> localX = -600): sends EXACTLY ONE { inside: false } exit message
+      moveNative(400, 300, true);
+      raf!.flushAll(4);
+
+      expect(local.postMessage).toHaveBeenCalledTimes(2);
+      expect(local.postMessage.mock.calls[1][0]).toMatchObject({
+        type: 'apogee:subpanel-pointer',
+        inside: false,
+      });
+
+      // Further pointer moves beyond 520px MUST NOT spam exit messages
+      moveNative(350, 310, true);
+      moveNative(200, 320, true);
+      moveNative(100, 330, true);
+      raf!.flushAll(6);
+      expect(local.postMessage).toHaveBeenCalledTimes(2);
+
+      // 3. Re-enter proximity (localX = -20) -> posts inside:true, then pointer leaves window -> single exit
+      moveNative(980, 246, true);
+      raf!.flushAll(4);
+      expect(local.postMessage).toHaveBeenCalledTimes(3);
+      expect(local.postMessage.mock.calls[2][0].type).toBe('apogee:subpanel-pointer');
+      expect(local.postMessage.mock.calls[2][0].inside).toBe(true);
+      expect(local.postMessage.mock.calls[2][0].x).toBeCloseTo(-20, 3);
+      expect(local.postMessage.mock.calls[2][0].y).toBeCloseTo(200, 3);
+
+      moveNative(0, 0, false);
+      raf!.flushAll(4);
+      expect(local.postMessage).toHaveBeenCalledTimes(4);
+      expect(local.postMessage.mock.calls[3][0]).toMatchObject({
+        type: 'apogee:subpanel-pointer',
+        inside: false,
+      });
+
+      // Repeated leave calls MUST NOT spam
+      moveNative(0, 0, false);
+      raf!.flushAll(4);
+      expect(local.postMessage).toHaveBeenCalledTimes(4);
+
+      // 4. Stage disable (none) sends { inside: false } cleanly & halts further bridging
+      moveNative(960, 300, true);
+      raf!.flushAll(4);
+      expect(local.postMessage).toHaveBeenCalledTimes(5);
+      expect(local.postMessage.mock.calls[4][0].inside).toBe(true);
+
+      const noneCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
+      h.setConfig(noneCfg);
+      themeOpticsPlugin.onConfig?.(noneCfg);
+      raf!.flushAll(6);
+      await flushMicrotasks(6);
+
+      expect(local.postMessage).toHaveBeenCalledTimes(6);
+      expect(local.postMessage.mock.calls[5][0]).toMatchObject({
+        type: 'apogee:subpanel-pointer',
+        inside: false,
+      });
+
+      // Pointer moves while stage is disabled MUST NOT bridge
+      moveNative(970, 310, true);
+      moveNative(1050, 320, true);
+      raf!.flushAll(4);
+      expect(local.postMessage).toHaveBeenCalledTimes(6);
+
+      // 5. Re-enable stage -> bridge active -> abort() sends clean exit & zero post-abort calls
+      h.setConfig(cfg);
+      themeOpticsPlugin.onConfig?.(cfg);
+      raf!.flushAll(10);
+      await flushMicrotasks(6);
+
+      moveNative(960, 300, true);
+      raf!.flushAll(4);
+      const countBeforeAbort = local.postMessage.mock.calls.length;
+      expect(local.postMessage.mock.calls[countBeforeAbort - 1][0].inside).toBe(true);
+
+      ac.abort();
+      raf!.flushAll(6);
+      await flushMicrotasks(6);
+
+      const countAfterAbort = local.postMessage.mock.calls.length;
+      expect(countAfterAbort).toBe(countBeforeAbort + 1);
+      expect(local.postMessage.mock.calls[countAfterAbort - 1][0]).toMatchObject({
+        type: 'apogee:subpanel-pointer',
+        inside: false,
+      });
+
+      // Post-abort pointer traffic MUST produce ZERO postMessage calls
+      moveNative(950, 290, true);
+      moveNative(1020, 310, true);
+      moveNative(0, 0, false);
+      raf!.flushAll(6);
+      expect(local.postMessage).toHaveBeenCalledTimes(countAfterAbort);
+
+      // Disallowed and hidden iframes NEVER received a single postMessage across the entire run
+      expect(evil.postMessage).not.toHaveBeenCalled();
+      expect(localhost.postMessage).not.toHaveBeenCalled();
+      expect(hiddenLocal.postMessage).not.toHaveBeenCalled();
+    } finally {
+      gfx.restore();
+    }
+  });
+
+  it('6. Swarm sub-panel CSS (raw & LightningCSS-minified): neutralizes ancestor CSS animation on [data-apogee-swarm-clip="header"] under data-apogee-stage-passthrough="1", with 0 raw host selectors and 0 border-radius declarations', () => {
+    const rawNoComments = stripCssComments(REAL_THEME_CSS);
+    const minified = new TextDecoder().decode(
+      lightningTransform({
+        filename: 'theme.css',
+        code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+        minify: true,
+      }).code
+    );
+
+    const setRootAttrs = (attrs: Record<string, string | null>): void => {
+      for (const attr of Array.from(document.documentElement.attributes)) {
+        if (attr.name.startsWith('data-apogee-')) {
+          document.documentElement.removeAttribute(attr.name);
+        }
+      }
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v !== null) document.documentElement.setAttribute(k, v);
+      }
+    };
+
+    const matchesTarget = (selector: string, target: Element): boolean => {
+      try {
+        return Array.from(document.querySelectorAll(selector)).includes(target);
+      } catch {
+        return false;
+      }
+    };
+
+    const headerClipTab = document.createElement('section');
+    headerClipTab.setAttribute('data-apogee-swarm-clip', 'header');
+    const toolbarClipFeed = document.createElement('div');
+    toolbarClipFeed.setAttribute('data-apogee-swarm-clip', 'toolbar');
+    const unstampedTab = document.createElement('section');
+    document.body.append(headerClipTab, toolbarClipFeed, unstampedTab);
+
+    for (const [label, css] of [
+      ['raw', rawNoComments],
+      ['minified', minified],
+    ] as const) {
+      // Zero raw host selectors & zero border-radius declarations in theme.css
+      expect(css, `${label}: zero data-testid=`).not.toMatch(/data-testid\s*=/i);
+      expect(css, `${label}: zero .agy-`).not.toMatch(/(?:^|[^\w-])\.agy-/);
+      expect(css, `${label}: zero .o2-`).not.toMatch(/(?:^|[^\w-])\.o2-/);
+      expect(css, `${label}: zero .hv-`).not.toMatch(/(?:^|[^\w-])\.hv-/);
+      expect(css, `${label}: zero #board`).not.toMatch(/#board\b/i);
+      expect(css, `${label}: zero #tab-graph`).not.toMatch(/#tab-graph\b/i);
+      expect(css, `${label}: zero #tab-overview`).not.toMatch(/#tab-overview\b/i);
+      expect(css, `${label}: zero .tab-body`).not.toMatch(/(?:^|[^\w-])\.tab-body\b/i);
+      expect(css, `${label}: zero #jump-latest`).not.toMatch(/#jump-latest\b/i);
+      expect(css, `${label}: zero border-radius:`).not.toMatch(/border-radius\s*:/i);
+      expect(css, `${label}: zero @keyframes`).not.toMatch(/@keyframes\b/i);
+      expect(css, `${label}: zero @property`).not.toMatch(/@property\b/i);
+
+      const rules = extractCssRuleBlocks(css);
+      const animationNeutralizeRules = rules.filter(
+        (r) =>
+          /data-apogee-swarm-clip/i.test(r.selector) &&
+          /(?:^|;)\s*animation(?:-name)?\s*:\s*none\s*!important\b/i.test(r.body)
+      );
+
+      // Active sub-panel with stage passthrough -> MUST neutralize CSS animation on [data-apogee-swarm-clip='header']
+      setRootAttrs({
+        'data-apogee-active': '1',
+        'data-apogee-surface-role': 'sub-panel',
+        'data-apogee-stage-passthrough': '1',
+      });
+
+      expect(
+        animationNeutralizeRules.some((r) => matchesTarget(r.selector, headerClipTab)),
+        `${label}: [data-apogee-swarm-clip='header'] must match animation: none !important under stage-passthrough='1'`
+      ).toBe(true);
+
+      // Must NOT leak onto unstamped sections
+      expect(
+        animationNeutralizeRules.some((r) => matchesTarget(r.selector, unstampedTab)),
+        `${label}: unstamped <section> must NOT match swarm-clip animation override`
+      ).toBe(false);
+
+      // Negative scoping: inactive stage (no data-apogee-stage-passthrough) MUST NOT match
+      setRootAttrs({
+        'data-apogee-active': '1',
+        'data-apogee-surface-role': 'sub-panel',
+      });
+      expect(
+        animationNeutralizeRules.some((r) => matchesTarget(r.selector, headerClipTab)),
+        `${label}: MUST NOT neutralize animation when data-apogee-stage-passthrough is absent`
+      ).toBe(false);
+
+      // Negative scoping: plugin inactive (no data-apogee-active) MUST NOT match
+      setRootAttrs({
+        'data-apogee-surface-role': 'sub-panel',
+        'data-apogee-stage-passthrough': '1',
+      });
+      expect(
+        animationNeutralizeRules.some((r) => matchesTarget(r.selector, headerClipTab)),
+        `${label}: MUST NOT neutralize animation when data-apogee-active is absent`
+      ).toBe(false);
+    }
+  });
+
+  it('7. Swarm tab switch end-to-end: switching #tab-graph from inactive (display: none) to .tab-body.active (even with opacity: 0) immediately mounts hexagonal Soft Glass (data-apogee-hive-glass-active="1" and 1 plate per eligible cell) without a cell click, and cleanly tears down on switch away or plugin abort', async () => {
+    const gfx = installWebgl2And2DMock();
+    try {
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+
+      // Real Swarm tab stylesheet: inactive .tab-body is display:none; active .tab-body.active starts Frame 0 at opacity:0
+      const hostTabStyle = document.createElement('style');
+      hostTabStyle.textContent = `
+        .tab-body { display: none; }
+        .tab-body.active { display: block; opacity: 0; }
+      `;
+      document.head.appendChild(hostTabStyle);
+
+      const board = document.createElement('div');
+      board.id = 'board';
+      const header = document.createElement('header');
+      header.className = 'header';
+      mockLayoutAndRect(header, { top: 0, left: 0, width: 720, height: 48 });
+
+      const main = document.createElement('main');
+      main.className = 'main';
+
+      // Tab 1: Overview (initially active, even at Frame 0 opacity:0)
+      const tabOverview = document.createElement('section');
+      tabOverview.id = 'tab-overview';
+      tabOverview.className = 'tab-body active';
+      const goalCard = document.createElement('div');
+      goalCard.className = 'o2-goal';
+      mockLayoutAndRect(goalCard, { top: 72, left: 20, width: 520, height: 76 });
+      tabOverview.appendChild(goalCard);
+
+      // Tab 2: Graph (initially INACTIVE -> display: none) with pre-rendered 5-cell Honeycomb Hive
+      const tabGraph = document.createElement('section');
+      tabGraph.id = 'tab-graph';
+      tabGraph.className = 'tab-body';
+
+      const hvRoot = document.createElement('div');
+      hvRoot.className = 'hv';
+      hvRoot.setAttribute('data-size', 'full');
+      const hvView = document.createElement('div');
+      hvView.className = 'hv-view';
+      const hvStage = document.createElement('div');
+      hvStage.className = 'hv-stage';
+      hvStage.style.width = '640px';
+      hvStage.style.height = '420px';
+
+      const hvSvg = document.createElementNS(SVG_NS, 'svg');
+      hvSvg.setAttribute('class', 'hv-svg');
+      hvSvg.setAttribute('viewBox', '0 0 640 420');
+
+      const hvBees = document.createElement('div');
+      hvBees.className = 'hv-bees';
+
+      // Dynamic geometry mirroring Chromium: 0x0 while #tab-graph is display:none, 640x420 when .active!
+      const defineStageGeometry = (node: Element) => {
+        Object.defineProperty(node, 'getBoundingClientRect', {
+          configurable: true,
+          value: () => {
+            const visible = tabGraph.classList.contains('active') && tabGraph.style.display !== 'none';
+            const r = visible
+              ? { top: 80, left: 40, width: 640, height: 420 }
+              : { top: 0, left: 0, width: 0, height: 0 };
+            return {
+              ...r,
+              right: r.left + r.width,
+              bottom: r.top + r.height,
+              x: r.left,
+              y: r.top,
+              toJSON: () => r,
+            };
+          },
+        });
+      };
+      defineStageGeometry(hvStage);
+      defineStageGeometry(hvSvg);
+      defineStageGeometry(hvBees);
+
+      const hiveCells: HiveCellSpec[] = [
+        { key: 'g0', cx: 120, cy: 120, radius: 54, progress: 1.0, status: 'full' },
+        { key: 'g1', cx: 240, cy: 120, radius: 54, progress: 0.5, status: 'busy', selected: true },
+        { key: 'g2', cx: 360, cy: 120, radius: 54, progress: 0.0, status: 'warn' },
+        { key: 'g3', cx: 180, cy: 230, radius: 54, progress: 0.3, status: 'bad' },
+        { key: 'g4', cx: 300, cy: 230, radius: 54, progress: 0.0, status: 'default' },
+      ];
+      populateHiveSvg(hvSvg, hiveCells);
+
+      hvStage.append(hvSvg, hvBees);
+      hvView.appendChild(hvStage);
+      hvRoot.appendChild(hvView);
+      tabGraph.appendChild(hvRoot);
+
+      // Tab 3: Empty Raw tab (for verifying switch away drops engine refCount cleanly to 0)
+      const tabRaw = document.createElement('section');
+      tabRaw.id = 'tab-raw';
+      tabRaw.className = 'tab-body';
+
+      main.append(tabOverview, tabGraph, tabRaw);
+      board.append(header, main);
+      document.body.appendChild(board);
+
+      // Sanity check initial tab computed styles
+      expect(window.getComputedStyle(tabGraph).display).toBe('none');
+      expect(window.getComputedStyle(tabOverview).display).toBe('block');
+      expect(window.getComputedStyle(tabOverview).opacity).toBe('0');
+
+      const attachRecords: Array<{
+        el: HTMLElement;
+        opts: Parameters<SoftGlassEngine['attachSurface']>[1];
+        handle: SurfaceHandle;
+      }> = [];
+      const origAttach = SoftGlassEngine.prototype.attachSurface;
+      vi.spyOn(SoftGlassEngine.prototype, 'attachSurface').mockImplementation(function (
+        this: SoftGlassEngine,
+        el,
+        opts
+      ) {
+        const handle = origAttach.call(this, el, opts);
+        attachRecords.push({ el, opts, handle });
+        return handle;
+      });
+
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+
+      // 1. Before tab switch: #tab-graph is inactive (display: none) -> ZERO Hive glass mounted;
+      //    #tab-overview is active (even with opacity: 0) -> .o2-goal mounted!
+      expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBe('1');
+      expect(tabOverview.getAttribute('data-apogee-swarm-clip')).toBe('header');
+      expect(tabGraph.getAttribute('data-apogee-swarm-clip')).toBe('header');
+      expect(hvStage.getAttribute('data-apogee-hive-glass-active')).toBeNull();
+      expect(hvStage.querySelector('[data-apogee-hive-glass-layer="1"]')).toBeNull();
+      expect(hvStage.querySelector('[data-apogee-hive-prog-overlay="1"]')).toBeNull();
+      expect(hasAnyApogeeHiveAttrs(hvRoot)).toEqual([]);
+      expect(goalCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(goalCard.querySelector(':scope > [data-apogee-glass-plate="1"][data-apogee-glass-attached="1"]')).not.toBeNull();
+
+      // 2. Switch tab: Overview -> Graph via pure class toggle ONLY (NO cell click, NO SVG child mutation!)
+      //    #tab-graph becomes .tab-body.active with computed display:block & opacity:0 (Frame 0).
+      attachRecords.length = 0;
+      tabOverview.classList.remove('active');
+      tabGraph.classList.add('active');
+      expect(window.getComputedStyle(tabGraph).display).toBe('block');
+      expect(window.getComputedStyle(tabGraph).opacity).toBe('0');
+
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      // Immediately mounts hexagonal Soft Glass (data-apogee-hive-glass-active="1" and 1 plate per eligible cell)!
+      expect(hvStage.getAttribute('data-apogee-hive-glass-active')).toBe('1');
+      const glassLayer = hvStage.querySelector<HTMLElement>(':scope > [data-apogee-hive-glass-layer="1"]');
+      const progOverlay = hvStage.querySelector<SVGElement>(':scope > [data-apogee-hive-prog-overlay="1"]');
+      expect(glassLayer).not.toBeNull();
+      expect(progOverlay).not.toBeNull();
+      expect(Array.from(hvStage.children)).toEqual([glassLayer, progOverlay, hvSvg, hvBees]);
+
+      const attachedPlates = Array.from(
+        glassLayer!.querySelectorAll<HTMLElement>('[data-apogee-glass-attached="1"]')
+      );
+      expect(attachedPlates).toHaveLength(hiveCells.length);
+
+      const hexAttachRecs = attachRecords.filter((r) => glassLayer!.contains(r.el));
+      expect(hexAttachRecs).toHaveLength(hiveCells.length);
+      const uniqueFilterIds = new Set(hexAttachRecs.map((r) => r.handle.getDiagnostics().filterId));
+      expect(uniqueFilterIds.size).toBe(1);
+      for (const rec of hexAttachRecs) {
+        expect(rec.opts?.shape).toEqual({ kind: 'hexagon', orientation: 'flat-top' });
+        expect(rec.opts?.pointLightLayer).toBe('local-underlay');
+      }
+
+      // Previously active Overview card cleanly detached when Overview went inactive
+      expect(goalCard.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(goalCard.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+      assertZeroNestedSoftGlass(document);
+
+      // Zero runaway MO loops after mounting
+      const collectHiveSpy = vi.spyOn(h.host, 'collectSwarmHiveStages');
+      await flushMicrotasks(12);
+      raf!.flushAll(12);
+      await flushMicrotasks(12);
+      expect(collectHiveSpy).not.toHaveBeenCalled();
+
+      // 3. Switch away from #tab-graph -> empty #tab-raw: cleanly tears down Hive glass & releases engine to 0
+      tabGraph.classList.remove('active');
+      tabRaw.classList.add('active');
+      expect(window.getComputedStyle(tabGraph).display).toBe('none');
+
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(hvStage.getAttribute('data-apogee-hive-glass-active')).toBeNull();
+      expect(hvStage.querySelector('[data-apogee-hive-glass-layer="1"]')).toBeNull();
+      expect(hvStage.querySelector('[data-apogee-hive-prog-overlay="1"]')).toBeNull();
+      expect(hasAnyApogeeHiveAttrs(hvRoot)).toEqual([]);
+      expect(Array.from(hvStage.children)).toEqual([hvSvg, hvBees]);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+      // 4. Switch back to #tab-graph (with explicit inline opacity: 0 on #tab-graph, still NO cell click) ->
+      //    re-mounts immediately, then plugin abort() leaves 0 residue and ignores post-abort switches
+      tabRaw.classList.remove('active');
+      tabGraph.classList.add('active');
+      tabGraph.style.display = 'block';
+      tabGraph.style.opacity = '0';
+
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(hvStage.getAttribute('data-apogee-hive-glass-active')).toBe('1');
+      const remountedLayer = hvStage.querySelector<HTMLElement>(':scope > [data-apogee-hive-glass-layer="1"]');
+      expect(remountedLayer).not.toBeNull();
+      expect(remountedLayer!.querySelectorAll('[data-apogee-glass-attached="1"]')).toHaveLength(
+        hiveCells.length
+      );
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+
+      ac.abort();
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(hvStage.getAttribute('data-apogee-hive-glass-active')).toBeNull();
+      expect(hvStage.querySelector('[data-apogee-hive-glass-layer="1"]')).toBeNull();
+      expect(hvStage.querySelector('[data-apogee-hive-prog-overlay="1"]')).toBeNull();
+      expect(hasAnyApogeeHiveAttrs(hvRoot)).toEqual([]);
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(Array.from(hvStage.children)).toEqual([hvSvg, hvBees]);
+
+      // Post-abort tab toggle MUST NOT re-mount Hive glass
+      tabGraph.classList.remove('active');
+      tabGraph.classList.add('active');
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      expect(hvStage.getAttribute('data-apogee-hive-glass-active')).toBeNull();
+      expect(hvStage.querySelector('[data-apogee-hive-glass-layer="1"]')).toBeNull();
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+    } finally {
+      gfx.restore();
+    }
+  });
+
+  it('8. theme.css (raw & LightningCSS-minified): neutralizes animation: none !important on [data-apogee-swarm-tab-pane="1"] (sub-panel passthrough) AND [data-apogee-glass-role="floating-button"][data-apogee-glass-host="leaf-plate"], with 0 raw host selectors and 0 border-radius declarations', () => {
+    const rawNoComments = stripCssComments(REAL_THEME_CSS);
+    const minified = new TextDecoder().decode(
+      lightningTransform({
+        filename: 'theme.css',
+        code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+        minify: true,
+      }).code
+    );
+
+    const setRootAttrs = (attrs: Record<string, string | null>): void => {
+      for (const attr of Array.from(document.documentElement.attributes)) {
+        if (attr.name.startsWith('data-apogee-')) {
+          document.documentElement.removeAttribute(attr.name);
+        }
+      }
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v !== null) document.documentElement.setAttribute(k, v);
+      }
+    };
+
+    const matchesTarget = (selector: string, target: Element): boolean => {
+      try {
+        return Array.from(document.querySelectorAll(selector)).includes(target);
+      } catch {
+        return false;
+      }
+    };
+
+    const tabPane = document.createElement('section');
+    tabPane.setAttribute('data-apogee-swarm-tab-pane', '1');
+    const plainSection = document.createElement('section');
+
+    const floatBtn = document.createElement('button');
+    floatBtn.setAttribute('data-apogee-glass-role', 'floating-button');
+    floatBtn.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    const cardHost = document.createElement('div');
+    cardHost.setAttribute('data-apogee-glass-role', 'swarm-card');
+    cardHost.setAttribute('data-apogee-glass-host', 'leaf-plate');
+    const plainBtn = document.createElement('button');
+
+    document.body.append(tabPane, plainSection, floatBtn, cardHost, plainBtn);
+
+    for (const [label, css] of [
+      ['raw', rawNoComments],
+      ['minified', minified],
+    ] as const) {
+      // Zero raw host selectors & zero border-radius declarations
+      expect(css, `${label}: zero data-testid=`).not.toMatch(/data-testid\s*=/i);
+      expect(css, `${label}: zero .agy-`).not.toMatch(/(?:^|[^\w-])\.agy-/);
+      expect(css, `${label}: zero .o2-`).not.toMatch(/(?:^|[^\w-])\.o2-/);
+      expect(css, `${label}: zero .hv-`).not.toMatch(/(?:^|[^\w-])\.hv-/);
+      expect(css, `${label}: zero #board`).not.toMatch(/#board\b/i);
+      expect(css, `${label}: zero #tab-graph`).not.toMatch(/#tab-graph\b/i);
+      expect(css, `${label}: zero #tab-overview`).not.toMatch(/#tab-overview\b/i);
+      expect(css, `${label}: zero #tab-feed`).not.toMatch(/#tab-feed\b/i);
+      expect(css, `${label}: zero .tab-body`).not.toMatch(/(?:^|[^\w-])\.tab-body\b/i);
+      expect(css, `${label}: zero #jump-latest`).not.toMatch(/#jump-latest\b/i);
+      expect(css, `${label}: zero border-radius:`).not.toMatch(/border-radius\s*:/i);
+      expect(css, `${label}: zero @keyframes`).not.toMatch(/@keyframes\b/i);
+      expect(css, `${label}: zero @property`).not.toMatch(/@property\b/i);
+
+      const rules = extractCssRuleBlocks(css);
+      const animNoneRe = /(?:^|;)\s*animation(?:-name)?\s*:\s*none\s*!important\b/i;
+
+      // 8a. [data-apogee-swarm-tab-pane='1'] under sub-panel passthrough -> animation: none !important
+      const tabPaneAnimRules = rules.filter(
+        (r) => /data-apogee-swarm-tab-pane/i.test(r.selector) && animNoneRe.test(r.body)
+      );
+      expect(
+        tabPaneAnimRules.length,
+        `${label}: must contain animation: none !important rule for [data-apogee-swarm-tab-pane='1']`
+      ).toBeGreaterThanOrEqual(1);
+
+      setRootAttrs({
+        'data-apogee-active': '1',
+        'data-apogee-surface-role': 'sub-panel',
+        'data-apogee-stage-passthrough': '1',
+      });
+      expect(
+        tabPaneAnimRules.some((r) => matchesTarget(r.selector, tabPane)),
+        `${label}: [data-apogee-swarm-tab-pane='1'] must match animation: none !important under sub-panel passthrough`
+      ).toBe(true);
+      expect(
+        tabPaneAnimRules.some((r) => matchesTarget(r.selector, plainSection)),
+        `${label}: unstamped <section> must NOT match swarm-tab-pane animation rule`
+      ).toBe(false);
+
+      // Negative scoping for [data-apogee-swarm-tab-pane='1']
+      setRootAttrs({
+        'data-apogee-active': '1',
+        'data-apogee-surface-role': 'sub-panel',
+      });
+      expect(
+        tabPaneAnimRules.some((r) => matchesTarget(r.selector, tabPane)),
+        `${label}: MUST NOT neutralize tab-pane animation when data-apogee-stage-passthrough is absent`
+      ).toBe(false);
+
+      setRootAttrs({
+        'data-apogee-surface-role': 'sub-panel',
+        'data-apogee-stage-passthrough': '1',
+      });
+      expect(
+        tabPaneAnimRules.some((r) => matchesTarget(r.selector, tabPane)),
+        `${label}: MUST NOT neutralize tab-pane animation when data-apogee-active is absent`
+      ).toBe(false);
+
+      setRootAttrs({
+        'data-apogee-active': '1',
+        'data-apogee-surface-role': 'primary',
+        'data-apogee-stage-active': '1',
+      });
+      expect(
+        tabPaneAnimRules.some((r) => matchesTarget(r.selector, tabPane)),
+        `${label}: MUST NOT neutralize tab-pane animation on primary surface without stage-passthrough`
+      ).toBe(false);
+
+      // 8b. [data-apogee-glass-role='floating-button'][data-apogee-glass-host='leaf-plate'] -> animation: none !important
+      const floatingBtnAnimRules = rules.filter(
+        (r) =>
+          /data-apogee-glass-role\s*=\s*['"]?floating-button['"]?/i.test(r.selector) &&
+          animNoneRe.test(r.body)
+      );
+      expect(
+        floatingBtnAnimRules.length,
+        `${label}: must contain animation: none !important rule for floating-button leaf-plate`
+      ).toBeGreaterThanOrEqual(1);
+
+      for (const modeAttr of ['data-apogee-stage-active', 'data-apogee-stage-passthrough'] as const) {
+        setRootAttrs({
+          'data-apogee-active': '1',
+          [modeAttr]: '1',
+        });
+        expect(
+          floatingBtnAnimRules.some((r) => matchesTarget(r.selector, floatBtn)),
+          `${label}: floating-button leaf-plate must match animation: none !important under ${modeAttr}='1'`
+        ).toBe(true);
+        expect(
+          floatingBtnAnimRules.some((r) => matchesTarget(r.selector, plainBtn)),
+          `${label}: unstamped <button> must NOT match floating-button animation rule`
+        ).toBe(false);
+        expect(
+          floatingBtnAnimRules.some((r) => matchesTarget(r.selector, cardHost)),
+          `${label}: swarm-card leaf-plate must NOT match floating-button animation rule`
+        ).toBe(false);
+      }
+
+      // Negative scoping for floating-button animation neutralization
+      setRootAttrs({ 'data-apogee-active': '1' });
+      expect(
+        floatingBtnAnimRules.some((r) => matchesTarget(r.selector, floatBtn)),
+        `${label}: floating-button animation rule MUST NOT match without stage-active or stage-passthrough`
+      ).toBe(false);
+
+      setRootAttrs({ 'data-apogee-stage-passthrough': '1' });
+      expect(
+        floatingBtnAnimRules.some((r) => matchesTarget(r.selector, floatBtn)),
+        `${label}: floating-button animation rule MUST NOT match when data-apogee-active is absent`
+      ).toBe(false);
+    }
+  });
+
+  it('9. Swarm sub-panel E2E: Overview -> Board (#tab-feed.tab-body.active) where #jump-latest removes .hidden with inline opacity: 0 mounts leaf-plate Soft Glass immediately and stamps data-apogee-swarm-tab-pane="1"; Overview -> Board -> Overview reuses cached SDF maps with 0 toDataURL re-encodes while releasing getSharedSoftGlassRefCount(document) to 0 when idle; ac.abort() removes all data-apogee-swarm-tab-pane attributes (0 residue)', async () => {
+    const gfx = installWebgl2And2DMock();
+    try {
+      const getToDataUrlCount = (): number =>
+        (HTMLCanvasElement.prototype.toDataURL as unknown as ReturnType<typeof vi.fn>).mock.calls
+          .length;
+
+      const hostStyle = document.createElement('style');
+      hostStyle.textContent = `
+        .tab-body { display: none; }
+        .tab-body.active { display: block; opacity: 0; }
+        #jump-latest.hidden { display: none; }
+      `;
+      document.head.appendChild(hostStyle);
+
+      const board = document.createElement('div');
+      board.id = 'board';
+      const header = document.createElement('header');
+      header.className = 'header';
+      mockLayoutAndRect(header, { top: 0, left: 0, width: 720, height: 48 });
+
+      const main = document.createElement('main');
+      main.className = 'main';
+
+      // Tab 1: Overview (initially active)
+      const tabOverview = document.createElement('section');
+      tabOverview.id = 'tab-overview';
+      tabOverview.className = 'tab-body active';
+
+      const goalCard = document.createElement('div');
+      goalCard.className = 'o2-goal';
+      const progCard = document.createElement('div');
+      progCard.className = 'o2-prog';
+
+      const bindDynamicRect = (
+        node: HTMLElement,
+        isVisible: () => boolean,
+        rect: { top: number; left: number; width: number; height: number }
+      ) => {
+        Object.defineProperty(node, 'offsetWidth', {
+          configurable: true,
+          get: () => (isVisible() ? rect.width : 0),
+        });
+        Object.defineProperty(node, 'offsetHeight', {
+          configurable: true,
+          get: () => (isVisible() ? rect.height : 0),
+        });
+        Object.defineProperty(node, 'getBoundingClientRect', {
+          configurable: true,
+          value: () => {
+            const r = isVisible() ? rect : { top: 0, left: 0, width: 0, height: 0 };
+            return {
+              ...r,
+              right: r.left + r.width,
+              bottom: r.top + r.height,
+              x: r.left,
+              y: r.top,
+              toJSON: () => r,
+            };
+          },
+        });
+      };
+
+      bindDynamicRect(
+        goalCard,
+        () => tabOverview.classList.contains('active'),
+        { top: 72, left: 20, width: 520, height: 76 }
+      );
+      bindDynamicRect(
+        progCard,
+        () => tabOverview.classList.contains('active'),
+        { top: 160, left: 20, width: 520, height: 56 }
+      );
+      tabOverview.append(goalCard, progCard);
+
+      // Tab 2: Board / Feed (initially inactive, #jump-latest initially .hidden)
+      const tabFeed = document.createElement('section');
+      tabFeed.id = 'tab-feed';
+      tabFeed.className = 'tab-body';
+
+      const feedList = document.createElement('div');
+      feedList.id = 'feed';
+      feedList.className = 'feed';
+      const feedMsg = document.createElement('article');
+      feedMsg.className = 'msg';
+      mockLayoutAndRect(feedMsg, { top: 100, left: 20, width: 520, height: 64 });
+      feedList.appendChild(feedMsg);
+
+      const jumpLatest = document.createElement('button');
+      jumpLatest.id = 'jump-latest';
+      jumpLatest.className = 'hidden';
+      jumpLatest.textContent = '↓ Latest';
+      jumpLatest.style.borderRadius = '9999px';
+      bindDynamicRect(
+        jumpLatest,
+        () =>
+          tabFeed.classList.contains('active') && !jumpLatest.classList.contains('hidden'),
+        { top: 820, left: 300, width: 112, height: 28 }
+      );
+      tabFeed.append(feedList, jumpLatest);
+
+      // Tab 3 & Tab 4: Graph & Empty Raw
+      const tabGraph = document.createElement('section');
+      tabGraph.id = 'tab-graph';
+      tabGraph.className = 'tab-body';
+
+      const tabRaw = document.createElement('section');
+      tabRaw.id = 'tab-raw';
+      tabRaw.className = 'tab-body';
+
+      // Decoys: owned .tab-body inside #board & orphan .tab-body outside #board MUST NEVER be stamped
+      const ownedTabDecoy = document.createElement('section');
+      ownedTabDecoy.className = 'tab-body';
+      ownedTabDecoy.setAttribute('data-apogee-owned', '1');
+      const orphanTabDecoy = document.createElement('section');
+      orphanTabDecoy.className = 'tab-body';
+
+      main.append(tabOverview, tabFeed, tabGraph, tabRaw, ownedTabDecoy);
+      board.append(header, main);
+      document.body.append(board, orphanTabDecoy);
+
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+      const ac = trackAc();
+
+      // Phase 1: Mount in sub-panel mode on Overview
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+
+      // All non-owned #board .tab-body panes are stamped with data-apogee-swarm-tab-pane="1"
+      for (const pane of [tabOverview, tabFeed, tabGraph, tabRaw]) {
+        expect(
+          pane.getAttribute('data-apogee-swarm-tab-pane'),
+          `expected ${pane.id} to be stamped with data-apogee-swarm-tab-pane="1"`
+        ).toBe('1');
+      }
+      expect(ownedTabDecoy.getAttribute('data-apogee-swarm-tab-pane')).toBeNull();
+      expect(orphanTabDecoy.getAttribute('data-apogee-swarm-tab-pane')).toBeNull();
+
+      // Overview cards mounted leaf-plate Soft Glass; #jump-latest (hidden) is not mounted
+      expect(goalCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(progCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(jumpLatest.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(feedMsg.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+      expect(getToDataUrlCount()).toBeGreaterThan(0);
+
+      // Phase 2: Switch Overview -> Board (#tab-feed.tab-body.active) while #jump-latest is STILL .hidden
+      // -> Overview detaches and engine drops cleanly to refCount === 0 (idle)
+      tabOverview.classList.remove('active');
+      tabFeed.classList.add('active');
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(goalCard.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(progCard.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(jumpLatest.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(tabFeed.getAttribute('data-apogee-swarm-tab-pane')).toBe('1');
+
+      // Phase 3: #jump-latest removes .hidden WITH inline opacity: 0 (Frame-0 rise inside opacity: 0 #tab-feed)
+      // -> IMMEDIATELY mounts leaf-plate Soft Glass on #jump-latest!
+      jumpLatest.classList.remove('hidden');
+      jumpLatest.style.opacity = '0';
+      expect(window.getComputedStyle(tabFeed).opacity).toBe('0');
+      expect(window.getComputedStyle(jumpLatest).opacity).toBe('0');
+
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(jumpLatest.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(jumpLatest.getAttribute('data-apogee-glass-role')).toBe('floating-button');
+      expect(jumpLatest.getAttribute('data-apogee-floating-btn-hidden')).toBeNull();
+      const jumpPlate = jumpLatest.querySelector<HTMLElement>(
+        ':scope > [data-apogee-glass-plate="1"][data-apogee-glass-attached="1"]'
+      );
+      expect(jumpPlate).not.toBeNull();
+      expect(jumpPlate!.style.borderRadius).toBe('14px');
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+      assertZeroNestedSoftGlass(document);
+
+      // Snapshot toDataURL encode count now that BOTH Overview & Board (#jump-latest) have warmed the shared cache
+      const encodesAfterWarmup = getToDataUrlCount();
+      expect(encodesAfterWarmup).toBeGreaterThan(0);
+
+      // Phase 4: Hide #jump-latest -> idle releases engine back to refCount === 0
+      jumpLatest.classList.add('hidden');
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(jumpLatest.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(document.querySelectorAll('[data-apogee-glass-plate="1"]')).toHaveLength(0);
+
+      // Phase 5: Switch back Board -> Overview -> Board -> Overview (including idle transition)
+      // MUST reuse cached SDF maps with 0 new toDataURL re-encodes!
+
+      // 5a. Idle Board -> Overview
+      tabFeed.classList.remove('active');
+      tabOverview.classList.add('active');
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+      expect(goalCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(progCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(getToDataUrlCount()).toBe(encodesAfterWarmup);
+
+      // 5b. Overview -> Board (with #jump-latest revealing at inline opacity: 0)
+      tabOverview.classList.remove('active');
+      tabFeed.classList.add('active');
+      jumpLatest.classList.remove('hidden');
+      jumpLatest.style.opacity = '0';
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+      expect(jumpLatest.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(
+        jumpLatest.querySelector(':scope > [data-apogee-glass-plate="1"][data-apogee-glass-attached="1"]')
+      ).not.toBeNull();
+      expect(goalCard.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(getToDataUrlCount()).toBe(encodesAfterWarmup);
+
+      // 5c. Board -> Empty Raw (idle refCount === 0) -> Overview -> 0 new toDataURL re-encodes!
+      tabFeed.classList.remove('active');
+      tabRaw.classList.add('active');
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.querySelectorAll('[data-apogee-glass-plate="1"]')).toHaveLength(0);
+
+      tabRaw.classList.remove('active');
+      tabOverview.classList.add('active');
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+      expect(goalCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(progCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(getToDataUrlCount()).toBe(encodesAfterWarmup);
+
+      // 5d. Final Overview -> Board -> Overview cycle -> STILL 0 new toDataURL re-encodes
+      tabOverview.classList.remove('active');
+      tabFeed.classList.add('active');
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+      expect(jumpLatest.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(getToDataUrlCount()).toBe(encodesAfterWarmup);
+
+      tabFeed.classList.remove('active');
+      tabOverview.classList.add('active');
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+      expect(goalCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(getToDataUrlCount()).toBe(encodesAfterWarmup);
+
+      // All non-owned .tab-body panes remained stamped throughout
+      for (const pane of [tabOverview, tabFeed, tabGraph, tabRaw]) {
+        expect(pane.getAttribute('data-apogee-swarm-tab-pane')).toBe('1');
+      }
+
+      // Phase 6: Stage none clears data-apogee-swarm-tab-pane & releases refCount -> 0; re-enable still incurs 0 re-encodes
+      const noneCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
+      h.setConfig(noneCfg);
+      themeOpticsPlugin.onConfig?.(noneCfg);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(document.querySelectorAll('[data-apogee-swarm-tab-pane]')).toHaveLength(0);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+      h.setConfig(cfg);
+      themeOpticsPlugin.onConfig?.(cfg);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+      for (const pane of [tabOverview, tabFeed, tabGraph, tabRaw]) {
+        expect(pane.getAttribute('data-apogee-swarm-tab-pane')).toBe('1');
+      }
+      expect(getToDataUrlCount()).toBe(encodesAfterWarmup);
+
+      // Phase 7: ac.abort() removes ALL data-apogee-swarm-tab-pane attributes and leaves 0 residue
+      ac.abort();
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      expect(document.querySelectorAll('[data-apogee-swarm-tab-pane]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-host]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-glass-plate="1"]')).toHaveLength(0);
+      expect(Array.from(document.querySelectorAll('[data-apogee-owned="1"]'))).toEqual([
+        ownedTabDecoy,
+      ]);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+      // Post-abort tab switch & #jump-latest toggle MUST NOT re-stamp or re-mount anything
+      tabOverview.classList.remove('active');
+      tabFeed.classList.add('active');
+      jumpLatest.classList.remove('hidden');
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+
+      expect(document.querySelectorAll('[data-apogee-swarm-tab-pane]')).toHaveLength(0);
+      expect(jumpLatest.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+    } finally {
+      gfx.restore();
+    }
+  });
+});

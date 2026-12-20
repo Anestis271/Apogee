@@ -47,6 +47,7 @@ import {
   computeParametricWedgeBucket,
   computeSquircleCornerSpan,
   getBlueNoiseDataUrl,
+  getSharedDataUrlSdfCache,
   quantizeDimension,
   resolveLPanelGeometry,
   resolveOpenEdges,
@@ -58,7 +59,7 @@ import {
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const BLOOM_LUT_STEPS = 32;
 const MAX_FILTER_POOL_ENTRIES = 64;
-const DEFAULT_SDF_CACHE_ENTRIES = 128;
+const DEFAULT_SDF_CACHE_ENTRIES = 256;
 
 let globalEngineInstanceSeq = 0;
 
@@ -755,6 +756,12 @@ function cloneShape(shape?: SoftGlassShape): SoftGlassShape {
       innerCornerRadius: shape.innerCornerRadius,
     };
   }
+  if (shape.kind === 'hexagon') {
+    return {
+      kind: 'hexagon',
+      orientation: shape.orientation,
+    };
+  }
   return shape.openEdges
     ? { ...shape, openEdges: { ...shape.openEdges } }
     : { ...shape };
@@ -827,6 +834,7 @@ export class SvgGlassFilterEngine {
   private readonly doc: Document;
   private readonly engineId: string;
   private readonly cache: SdfMapCache;
+  private readonly ownsCache: boolean;
   private readonly pointLight: GlassPointLightEngine;
   private readonly surfaces = new Map<HTMLElement, SurfaceRecord>();
   private readonly scopes = new Map<ScopeRoot, TreeScopeContainer>();
@@ -856,11 +864,17 @@ export class SvgGlassFilterEngine {
       SOFT_GLASS_PRESETS[this.activePreset],
       options?.params
     );
-    this.cache = new SdfMapCache(
-      this.doc,
-      options?.sdfMapMode ?? 'data-url',
-      options?.maxCacheEntries ?? DEFAULT_SDF_CACHE_ENTRIES
-    );
+    const resolvedMode = options?.sdfMapMode ?? 'data-url';
+    const useSharedCache =
+      resolvedMode === 'data-url' && options?.maxCacheEntries === undefined;
+    this.ownsCache = !useSharedCache;
+    this.cache = useSharedCache
+      ? getSharedDataUrlSdfCache(this.doc, DEFAULT_SDF_CACHE_ENTRIES)
+      : new SdfMapCache(
+          this.doc,
+          resolvedMode,
+          options?.maxCacheEntries ?? DEFAULT_SDF_CACHE_ENTRIES
+        );
     this.pointLight = new GlassPointLightEngine(this.doc, options?.pointLight, {
       dodgeZIndex: options?.dodgeZIndex,
       overlayZIndex: options?.overlayZIndex,
@@ -1306,7 +1320,9 @@ export class SvgGlassFilterEngine {
     this.scopes.clear();
 
     this.pointLight.dispose();
-    this.cache.dispose();
+    if (this.ownsCache) {
+      this.cache.dispose();
+    }
   }
 
   private assertNotDisposed(): void {

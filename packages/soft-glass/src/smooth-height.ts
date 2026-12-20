@@ -53,6 +53,16 @@ export interface SmoothHeightOptions {
   motionTier?: MotionTier;
   /** Disables smooth transitions immediately when true (e.g. `theme.motion !== 'precision'`). Default: false. */
   disabled?: boolean;
+  /**
+   * Optional prior border-box height (CSS px) to glide from immediately on mount
+   * (supports host views that replace collapsible card subtrees on re-render).
+   */
+  initialHeightPx?: number;
+  /**
+   * Optional prior border-box width (CSS px) paired with `initialHeightPx` so width changes
+   * (e.g. pane resize) bypass the initial glide cleanly.
+   */
+  initialWidthPx?: number;
   /** Optional lifecycle hook invoked when a height animation begins (`true`) or settles (`false`). */
   onAnimationStateChange?: (animating: boolean) => void;
 }
@@ -405,6 +415,8 @@ export class SmoothHeightController implements SmoothHeightHandle {
   private seeded = false;
   private lastW = 0;
   private lastH = 0;
+  private lastViewportInnerW = 0;
+  private lastDocClientW = 0;
 
   private animating = false;
   private activeAnim: Animation | null = null;
@@ -492,10 +504,47 @@ export class SmoothHeightController implements SmoothHeightHandle {
     this.onAnimationStateChange = options.onAnimationStateChange;
 
     const initial = measureLayoutSize(this.element);
+    const seedH =
+      typeof options.initialHeightPx === 'number' &&
+      Number.isFinite(options.initialHeightPx) &&
+      options.initialHeightPx >= 8
+        ? options.initialHeightPx
+        : null;
+    const hasExplicitSeedW = options.initialWidthPx !== undefined;
+    const seedW =
+      typeof options.initialWidthPx === 'number' &&
+      Number.isFinite(options.initialWidthPx) &&
+      options.initialWidthPx >= 8
+        ? options.initialWidthPx
+        : null;
+
+    const initVp = this.measureViewportWidths();
     if (initial.width >= 8 && initial.height >= 8) {
       this.seeded = true;
       this.lastW = initial.width;
-      this.lastH = initial.height;
+      this.lastViewportInnerW = initVp.innerW;
+      this.lastDocClientW = initVp.clientW;
+      const widthMatchesSeed = hasExplicitSeedW
+        ? seedW !== null && Math.abs(initial.width - seedW) <= this.maxWidthDeltaPx
+        : true;
+      if (
+        seedH !== null &&
+        widthMatchesSeed &&
+        !this.isEffectivelyDisabled() &&
+        Math.abs(initial.height - seedH) >= this.minDeltaPx &&
+        !isSuppressedByPopupPhase(this.element)
+      ) {
+        this.lastH = seedH;
+        this.startAnimation(seedH, initial.height, this.durationMs, 0);
+      } else {
+        this.lastH = initial.height;
+      }
+    } else if (seedH !== null && seedW !== null) {
+      this.seeded = true;
+      this.lastW = seedW;
+      this.lastH = seedH;
+      this.lastViewportInnerW = initVp.innerW;
+      this.lastDocClientW = initVp.clientW;
     }
 
     this.unobserveResize = observeSharedResize(this.doc, this.element, (entry) => {
@@ -566,16 +615,59 @@ export class SmoothHeightController implements SmoothHeightHandle {
       : Date.now();
   }
 
+  private measureViewportWidths(): { innerW: number; clientW: number } {
+    const win = this.doc.defaultView;
+    const innerW = win && Number.isFinite(win.innerWidth) ? win.innerWidth : 0;
+    const docEl = this.doc.documentElement;
+    const clientW = docEl && Number.isFinite(docEl.clientWidth) ? docEl.clientWidth : 0;
+    return { innerW, clientW };
+  }
+
+  /**
+   * Distinguishes a vertical scrollbar gutter appearing/disappearing during a height animation
+   * (`window.innerWidth` invariant, `documentElement.clientWidth` shifts by `1..24px`, and the
+   * element's own width shifts by the exact same gutter delta) from real sash drags or window
+   * resizes (which must still cancel immediately with 0ms lag).
+   */
+  private isScrollbarGutterWidthShift(
+    prevW: number,
+    nextW: number,
+    curVp: { innerW: number; clientW: number }
+  ): boolean {
+    if (
+      this.lastViewportInnerW <= 0 ||
+      curVp.innerW <= 0 ||
+      this.lastDocClientW <= 0 ||
+      curVp.clientW <= 0
+    ) {
+      return false;
+    }
+    if (Math.abs(curVp.innerW - this.lastViewportInnerW) > this.maxWidthDeltaPx) {
+      return false;
+    }
+    const clientDelta = curVp.clientW - this.lastDocClientW;
+    if (Math.abs(clientDelta) < 1 || Math.abs(clientDelta) > 24) {
+      return false;
+    }
+    const elemDelta = nextW - prevW;
+    return Math.abs(elemDelta - clientDelta) <= this.maxWidthDeltaPx;
+  }
+
   private seedFromCurrentBox(): void {
     const box = measureLayoutSize(this.element);
+    const vp = this.measureViewportWidths();
     if (box.width >= 8 && box.height >= 8) {
       this.seeded = true;
       this.lastW = box.width;
       this.lastH = box.height;
+      this.lastViewportInnerW = vp.innerW;
+      this.lastDocClientW = vp.clientW;
     } else {
       this.seeded = false;
       this.lastW = 0;
       this.lastH = 0;
+      this.lastViewportInnerW = 0;
+      this.lastDocClientW = 0;
     }
   }
 
@@ -782,8 +874,11 @@ export class SmoothHeightController implements SmoothHeightHandle {
     this.clearAnimatingAttributes();
 
     const settled = measureLayoutSize(this.element);
+    const settledVp = this.measureViewportWidths();
     const widthStable =
-      settled.width >= 8 && Math.abs(settled.width - this.lastW) <= this.maxWidthDeltaPx;
+      settled.width >= 8 &&
+      (Math.abs(settled.width - this.lastW) <= this.maxWidthDeltaPx ||
+        this.isScrollbarGutterWidthShift(this.lastW, settled.width, settledVp));
 
     if (
       !this.isEffectivelyDisabled() &&
@@ -794,6 +889,9 @@ export class SmoothHeightController implements SmoothHeightHandle {
       this.activeChainDepth < MAX_CHAIN_RETARGETS &&
       !isSuppressedByPopupPhase(this.element)
     ) {
+      this.lastW = settled.width;
+      this.lastViewportInnerW = settledVp.innerW;
+      this.lastDocClientW = settledVp.clientW;
       this.startAnimation(
         this.targetH,
         settled.height,
@@ -808,6 +906,8 @@ export class SmoothHeightController implements SmoothHeightHandle {
     if (settled.width >= 8 && settled.height >= 8) {
       this.lastW = settled.width;
       this.lastH = settled.height;
+      this.lastViewportInnerW = settledVp.innerW;
+      this.lastDocClientW = settledVp.clientW;
     } else {
       this.lastH = this.targetH;
     }
@@ -858,10 +958,14 @@ export class SmoothHeightController implements SmoothHeightHandle {
     this.clearAnimatingAttributes();
 
     const natural = measureLayoutSize(this.element);
+    const naturalVp = this.measureViewportWidths();
+    const naturalWidthStable =
+      natural.width >= 8 &&
+      (Math.abs(natural.width - this.lastW) <= this.maxWidthDeltaPx ||
+        this.isScrollbarGutterWidthShift(this.lastW, natural.width, naturalVp));
     if (
-      natural.width < 8 ||
+      !naturalWidthStable ||
       natural.height < 8 ||
-      Math.abs(natural.width - this.lastW) > this.maxWidthDeltaPx ||
       isSuppressedByPopupPhase(this.element)
     ) {
       this.animating = false;
@@ -869,12 +973,17 @@ export class SmoothHeightController implements SmoothHeightHandle {
       if (natural.width >= 8 && natural.height >= 8) {
         this.lastW = natural.width;
         this.lastH = natural.height;
+        this.lastViewportInnerW = naturalVp.innerW;
+        this.lastDocClientW = naturalVp.clientW;
       } else {
         this.seeded = false;
       }
       this.onAnimationStateChange?.(false);
       return;
     }
+    this.lastW = natural.width;
+    this.lastViewportInnerW = naturalVp.innerW;
+    this.lastDocClientW = naturalVp.clientW;
 
     const targetChanged = Math.abs(natural.height - this.targetH) >= 2;
     const deltaFromVisual = Math.abs(natural.height - visualH);
@@ -905,6 +1014,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
       return;
     }
     const { width: nextW, height: nextH } = measureLayoutSize(this.element, entry);
+    const curVp = this.measureViewportWidths();
     if (nextW < 8 || nextH < 8) {
       if (this.animating) {
         this.cancelActiveAnimation(true);
@@ -912,6 +1022,8 @@ export class SmoothHeightController implements SmoothHeightHandle {
       this.seeded = false;
       this.lastW = 0;
       this.lastH = 0;
+      this.lastViewportInnerW = 0;
+      this.lastDocClientW = 0;
       return;
     }
 
@@ -919,17 +1031,31 @@ export class SmoothHeightController implements SmoothHeightHandle {
       this.seeded = true;
       this.lastW = nextW;
       this.lastH = nextH;
+      this.lastViewportInnerW = curVp.innerW;
+      this.lastDocClientW = curVp.clientW;
       return;
     }
 
     // Width changed (e.g. sidebar drag or window resize) -> cancel animation & track 1:1 instantly.
+    // Exception: vertical scrollbar gutter appearing/disappearing mid-animation with invariant innerWidth.
     if (Math.abs(nextW - this.lastW) > this.maxWidthDeltaPx) {
-      if (this.animating) {
-        this.cancelActiveAnimation(true);
+      if (this.isScrollbarGutterWidthShift(this.lastW, nextW, curVp)) {
+        this.lastW = nextW;
+        this.lastViewportInnerW = curVp.innerW;
+        this.lastDocClientW = curVp.clientW;
+      } else {
+        if (this.animating) {
+          this.cancelActiveAnimation(true);
+        }
+        this.lastW = nextW;
+        this.lastH = nextH;
+        this.lastViewportInnerW = curVp.innerW;
+        this.lastDocClientW = curVp.clientW;
+        return;
       }
-      this.lastW = nextW;
-      this.lastH = nextH;
-      return;
+    } else {
+      this.lastViewportInnerW = curVp.innerW;
+      this.lastDocClientW = curVp.clientW;
     }
 
     if (this.animating) {

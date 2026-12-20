@@ -9,6 +9,7 @@
 
 import type {
   SoftGlassExcludeRect,
+  SoftGlassHexagonOrientation,
   SoftGlassInsetBox,
   SoftGlassLPanelOrientation,
   SoftGlassOpenEdges,
@@ -331,6 +332,50 @@ export interface SdfCacheStats {
 }
 
 const SQRT1_2_COMPLEMENT = 1 - Math.SQRT1_2; // ~0.2928932188
+const SQRT3 = Math.sqrt(3);
+const SQRT3_2 = SQRT3 * 0.5; // ~0.8660254038
+const INV_SQRT3 = 1 / SQRT3; // ~0.5773502692
+
+export interface ResolvedHexagonGeometry {
+  cx: number;
+  cy: number;
+  inradius: number;
+  circumradius: number;
+  cornerRadius: number;
+  orientation: SoftGlassHexagonOrientation;
+}
+
+/**
+ * Resolves the maximal inscribed regular hexagon inside `[0, width] x [0, height]`
+ * together with a clamped fillet radius (`0 <= cornerRadius <= inradius * 0.35`).
+ */
+export function resolveHexagonGeometry(
+  rawWidth: number,
+  rawHeight: number,
+  rawCornerRadius: number,
+  orientation: SoftGlassHexagonOrientation = 'flat-top'
+): ResolvedHexagonGeometry {
+  const width = sanitizeDim(rawWidth);
+  const height = sanitizeDim(rawHeight);
+  const resolvedOrientation: SoftGlassHexagonOrientation =
+    orientation === 'pointy-top' ? 'pointy-top' : 'flat-top';
+  const inradius = Math.max(
+    0.5,
+    resolvedOrientation === 'pointy-top'
+      ? Math.min(width * 0.5, height * 0.5 * SQRT3_2)
+      : Math.min(height * 0.5, width * 0.5 * SQRT3_2)
+  );
+  const circumradius = inradius / SQRT3_2;
+  const cornerRadius = clamp(sanitizeNonNeg(rawCornerRadius, 0), 0, inradius * 0.35);
+  return {
+    cx: width * 0.5,
+    cy: height * 0.5,
+    inradius,
+    circumradius,
+    cornerRadius,
+    orientation: resolvedOrientation,
+  };
+}
 // Keep <feImage> dimensions <= 300px (and SDF clip/specular masks <= 256px) to stay below Skia's >320px HiDPI resample cliff
 const MAX_RIM_MAP_DIM = 300;
 const MAX_SPEC_MAP_DIM = 256;
@@ -347,15 +392,35 @@ let cachedBlueNoiseField: Float32Array | null = null;
 let cachedBlueNoiseDataUrl: string | null = null;
 const normalBufferLru = new Map<string, PointLightNormalBuffer>();
 const MAX_NORMAL_LRU_ENTRIES = 48;
+const sharedDataUrlSdfCaches = new WeakMap<Document, { epoch: number; cache: SdfMapCache }>();
+let sharedDataUrlCacheEpoch = 0;
 
 /**
- * Clears module-level procedural caches (`normalBufferLru`, blue-noise field & data URL)
- * for deterministic test isolation across Vitest runs.
+ * Returns a per-Document reusable `data-url` `SdfMapCache` (pure immutable PNG data-URL strings,
+ * zero DOM nodes, zero ObjectURLs, zero WebGL2 contexts) so ephemeral sub-panel / overlay
+ * `SoftGlassEngine` lifecycles (e.g. Swarm Overview <-> Board <-> Graph tab switches) avoid
+ * synchronously re-encoding hundreds of SDF PNGs on every re-entry. Automatically GC'd with `doc`
+ * and reset cleanly by `clearSoftGlassModuleCaches()`.
+ */
+export function getSharedDataUrlSdfCache(doc: Document, maxEntries = 256): SdfMapCache {
+  const existing = sharedDataUrlSdfCaches.get(doc);
+  if (existing && existing.epoch === sharedDataUrlCacheEpoch) {
+    return existing.cache;
+  }
+  const cache = new SdfMapCache(doc, 'data-url', maxEntries);
+  sharedDataUrlSdfCaches.set(doc, { epoch: sharedDataUrlCacheEpoch, cache });
+  return cache;
+}
+
+/**
+ * Clears module-level procedural caches (`normalBufferLru`, blue-noise field & data URL,
+ * and shared per-Document `data-url` `SdfMapCache` instances) for deterministic test isolation.
  */
 export function clearSoftGlassModuleCaches(): void {
   normalBufferLru.clear();
   cachedBlueNoiseField = null;
   cachedBlueNoiseDataUrl = null;
+  sharedDataUrlCacheEpoch += 1;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -438,6 +503,9 @@ export function serializeShapeKey(shape?: SoftGlassShape): string {
         ? roundKey(shape.innerCornerRadius, 1)
         : 'auto';
     return `hollow:${ins}:ir${ir}`;
+  }
+  if (shape.kind === 'hexagon') {
+    return shape.orientation === 'pointy-top' ? 'hex:p' : 'hex:f';
   }
   const ir =
     shape.innerCornerRadius !== undefined
@@ -704,6 +772,9 @@ export function computeMinBarThickness(
     const effW = oe.left && oe.right ? width * 4 : width;
     const effH = oe.top && oe.bottom ? height * 4 : height;
     minBar = Math.min(effArmW, effArmH, effW, effH);
+  } else if (shape.kind === 'hexagon') {
+    const g = resolveHexagonGeometry(width, height, 0, shape.orientation);
+    minBar = g.inradius * 2;
   }
   return Math.max(1, minBar);
 }
@@ -1145,6 +1216,156 @@ function evaluateOpenRectSdf(
  * - `l-panel`: vertical + horizontal arms with G2 270-deg concave inner reflex superellipse fillet
  *   (with optional `openEdges` so window-flush outer edges carry zero bevel/rim/light optics)
  */
+/**
+ * Evaluates the exact Euclidean signed distance and C1-continuous outward unit normal
+ * for a rounded regular hexagon (`flat-top` or `pointy-top`) inscribed inside
+ * `[0, width] x [0, height]`.
+ */
+export function evaluateHexagonSdf(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  cornerRadius: number,
+  orientation: SoftGlassHexagonOrientation = 'flat-top'
+): SdfEvalResult {
+  const g = resolveHexagonGeometry(width, height, cornerRadius, orientation);
+  const swap = g.orientation === 'pointy-top';
+  const rawDx = x - g.cx;
+  const rawDy = y - g.cy;
+  const dx = swap ? rawDy : rawDx;
+  const dy = swap ? rawDx : rawDy;
+
+  const sx = dx < 0 ? -1 : 1;
+  const sy = dy < 0 ? -1 : 1;
+  let px = Math.abs(dx);
+  let py = Math.abs(dy);
+
+  // Reflect across the 60-deg symmetry axis k = (-sqrt(3)/2, 0.5) when dot(k, p) < 0.
+  const kx = -SQRT3_2;
+  const ky = 0.5;
+  const dotK = kx * px + ky * py;
+  const reflected = dotK < 0;
+  if (reflected) {
+    const dRef = 2 * dotK;
+    px -= dRef * kx;
+    py -= dRef * ky;
+  }
+
+  const r = g.cornerRadius;
+  const rEff = Math.max(0.5, g.inradius - r);
+  const halfEdge = rEff * INV_SQRT3;
+  const qx = px - clamp(px, -halfEdge, halfEdge);
+  const qy = py - rEff;
+
+  let distance: number;
+  let fnx = 0;
+  let fny = 1;
+  if (qy <= 0 && Math.abs(qx) <= 1e-6) {
+    distance = qy - r;
+    fnx = 0;
+    fny = 1;
+  } else {
+    const len = Math.hypot(qx, qy);
+    if (len > 1e-6) {
+      distance = (qy < 0 ? -len : len) - r;
+      const signFlip = qy < 0 ? -1 : 1;
+      fnx = (qx / len) * signFlip;
+      fny = (qy / len) * signFlip;
+    } else {
+      distance = -r;
+      fnx = 0;
+      fny = 1;
+    }
+  }
+
+  if (reflected) {
+    const nd = 2 * (kx * fnx + ky * fny);
+    fnx -= nd * kx;
+    fny -= nd * ky;
+  }
+
+  const ux = sx * fnx;
+  const uy = sy * fny;
+  return {
+    distance,
+    nx: swap ? uy : ux,
+    ny: swap ? ux : uy,
+  };
+}
+
+/**
+ * Generates an exact rounded regular hexagon SVG path (`M/L/A...Z`) matching
+ * `evaluateHexagonSdf` to sub-pixel precision.
+ *
+ * `startAngleDeg` defaults to `0` (`flat-top` right vertex) or `-90` (`pointy-top` top vertex);
+ * callers such as Swarm Hive progress rings can pass `-120` to start clockwise from top-left.
+ */
+export function buildHexagonPathData(
+  width: number,
+  height: number,
+  cornerRadius: number,
+  orientation: SoftGlassHexagonOrientation = 'flat-top',
+  startAngleDeg?: number
+): string {
+  const g = resolveHexagonGeometry(width, height, cornerRadius, orientation);
+  const baseAngle =
+    typeof startAngleDeg === 'number' && Number.isFinite(startAngleDeg)
+      ? startAngleDeg
+      : g.orientation === 'pointy-top'
+        ? -90
+        : 0;
+  const verts: Array<readonly [number, number]> = [];
+  for (let i = 0; i < 6; i++) {
+    const rad = ((baseAngle + i * 60) * Math.PI) / 180;
+    verts.push([
+      g.cx + g.circumradius * Math.cos(rad),
+      g.cy + g.circumradius * Math.sin(rad),
+    ]);
+  }
+
+  const fmtPt = (n: number) => Number(n.toFixed(2));
+  const r = g.cornerRadius;
+  if (r <= 0.05) {
+    const parts = verts.map(
+      ([vx, vy], idx) => `${idx === 0 ? 'M' : 'L'}${fmtPt(vx)} ${fmtPt(vy)}`
+    );
+    return `${parts.join(' ')} Z`;
+  }
+
+  // Tangent pullback along each edge from the 120-deg corner vertex: r * tan(30deg) = r / sqrt(3).
+  const pullback = r * INV_SQRT3;
+  const rStr = fmtPt(r);
+  const segs: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    const prev = verts[(i + 5) % 6];
+    const curr = verts[i];
+    const next = verts[(i + 1) % 6];
+
+    const inDx = prev[0] - curr[0];
+    const inDy = prev[1] - curr[1];
+    const inLen = Math.hypot(inDx, inDy) || 1;
+    const tIn = Math.min(pullback, inLen * 0.45);
+    const inX = curr[0] + (inDx / inLen) * tIn;
+    const inY = curr[1] + (inDy / inLen) * tIn;
+
+    const outDx = next[0] - curr[0];
+    const outDy = next[1] - curr[1];
+    const outLen = Math.hypot(outDx, outDy) || 1;
+    const tOut = Math.min(pullback, outLen * 0.45);
+    const outX = curr[0] + (outDx / outLen) * tOut;
+    const outY = curr[1] + (outDy / outLen) * tOut;
+
+    if (i === 0) {
+      segs.push(`M${fmtPt(inX)} ${fmtPt(inY)}`);
+    } else {
+      segs.push(`L${fmtPt(inX)} ${fmtPt(inY)}`);
+    }
+    segs.push(`A${rStr} ${rStr} 0 0 1 ${fmtPt(outX)} ${fmtPt(outY)}`);
+  }
+  return `${segs.join(' ')} Z`;
+}
+
 export function evaluateShapeSdf(
   x: number,
   y: number,
@@ -1163,6 +1384,10 @@ export function evaluateShapeSdf(
       squircleExponent
     );
     return evaluateOpenRectSdf(x, y, width, height, span, squircleExponent, oe);
+  }
+
+  if (shape.kind === 'hexagon') {
+    return evaluateHexagonSdf(x, y, width, height, cornerRadius, shape.orientation);
   }
 
   if (shape.kind === 'hollow-rect') {
@@ -1486,6 +1711,10 @@ export function buildShapeClipPathData(
 
   if (!shape || shape.kind === 'rect') {
     return buildSquirclePathData(w, h, cornerRadius, squircleExponent, segmentsPerCorner);
+  }
+
+  if (shape.kind === 'hexagon') {
+    return buildHexagonPathData(w, h, cornerRadius, shape.orientation);
   }
 
   if (shape.kind === 'hollow-rect') {

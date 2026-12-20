@@ -154,6 +154,8 @@ export interface SoftGlassOpenEdges {
   readonly left?: boolean;
 }
 
+export type SoftGlassHexagonOrientation = 'flat-top' | 'pointy-top';
+
 export type SoftGlassShape =
   | {
       kind: 'rect';
@@ -179,6 +181,11 @@ export type SoftGlassShape =
       armHeight: number;
       innerCornerRadius?: number;
       openEdges?: SoftGlassOpenEdges;
+    }
+  | {
+      kind: 'hexagon';
+      /** Flat-top (horizontal top/bottom edges, default) or pointy-top regular hexagon. */
+      orientation?: SoftGlassHexagonOrientation;
     };
 
 export interface SoftGlassExcludeRect {

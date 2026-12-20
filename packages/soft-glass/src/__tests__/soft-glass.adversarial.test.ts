@@ -16,6 +16,7 @@ import {
   SmoothHeightController,
   SvgGlassFilterEngine,
   attachSmoothHeight,
+  buildHexagonPathData,
   buildLinearGradientCss,
   buildShapeClipPathData,
   buildUnifiedPointLightPatch,
@@ -29,8 +30,10 @@ import {
   computeParametricMaskCap,
   computeParametricWedgeBucket,
   createSoftGlassEngine,
+  evaluateHexagonSdf,
   evaluateShapeSdf,
   getPointLightNormalBuffer,
+  getSharedDataUrlSdfCache,
   getSharedSoftGlassEngine,
   getSharedSoftGlassRefCount,
   isColorThemePreset,
@@ -42,6 +45,7 @@ import {
   quantizeDimension,
   releaseSharedSoftGlassEngine,
   resolveColorTheme,
+  resolveHexagonGeometry,
   resolveLPanelGeometry,
   resolveOpenEdges,
   resolveParametricLayoutMode,
@@ -56,11 +60,13 @@ import {
   type ParametricRimLensingPackResult,
   type ParametricRimMaskPackParams,
   type ParametricSpecularMaskPackParams,
+  type ResolvedHexagonGeometry,
   type ResolvedOpenEdges,
   type SdfMaskTileResult,
   type SmoothHeightClipMode,
   type SmoothHeightHandle,
   type SmoothHeightOptions,
+  type SoftGlassHexagonOrientation,
   type SoftGlassLPanelOrientation,
   type SoftGlassOpenEdges,
   type SoftGlassPointLightConfig,
@@ -22017,5 +22023,2081 @@ describe('Adversarial: Issue #6 — Unified Shape- & Size-Invariant Local (dn, d
     const orthNegIn = evalUnifiedPointLightModel(-2, 180, 1, 0, 1.0);
     expect(orthNegOut.orthBell).toBeGreaterThan(0.5);
     expect(orthNegIn.orthBell / orthNegOut.orthBell).toBeLessThanOrEqual(0.25 + 1e-6);
+  });
+});
+
+describe('Adversarial: Hexagon Soft Glass Geometry, Exact Euclidean SDF, Conformal Path, Filter Pooling & WebGL2 uShapeKind=4', () => {
+  const SQRT3 = Math.sqrt(3);
+
+  interface SampledPathContour {
+    points: Array<{ x: number; y: number }>;
+    firstMoveTo: { x: number; y: number } | null;
+    commands: string[];
+    closed: boolean;
+  }
+
+  function sampleSvgPathContour(d: string, samplesPerCurve = 12): SampledPathContour {
+    const tokens = d.match(/[MLQCAZmlqcaz]|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/g) ?? [];
+    const points: Array<{ x: number; y: number }> = [];
+    const commands: string[] = [];
+    let firstMoveTo: { x: number; y: number } | null = null;
+    let closed = false;
+    let idx = 0;
+    let curX = 0;
+    let curY = 0;
+    let startX = 0;
+    let startY = 0;
+    let cmd = '';
+
+    const nextNum = (): number => {
+      const raw = tokens[idx++];
+      const v = Number(raw);
+      if (!Number.isFinite(v)) {
+        throw new Error(`Invalid numeric SVG path token: ${String(raw)} in path "${d}"`);
+      }
+      return v;
+    };
+
+    while (idx < tokens.length) {
+      const tok = tokens[idx];
+      if (/^[MLQCAZmlqcaz]$/.test(tok)) {
+        cmd = tok;
+        commands.push(cmd);
+        idx += 1;
+        if (cmd === 'Z' || cmd === 'z') {
+          closed = true;
+          // Sample closing segment back to start
+          if (Math.hypot(startX - curX, startY - curY) > 1e-6) {
+            for (let s = 1; s <= 4; s += 1) {
+              const t = s / 4;
+              points.push({ x: curX + (startX - curX) * t, y: curY + (startY - curY) * t });
+            }
+          }
+          curX = startX;
+          curY = startY;
+          continue;
+        }
+      }
+
+      if (cmd === 'M' || cmd === 'L') {
+        const x = nextNum();
+        const y = nextNum();
+        if (cmd === 'M') {
+          startX = x;
+          startY = y;
+          if (!firstMoveTo) firstMoveTo = { x, y };
+          points.push({ x, y });
+          cmd = 'L';
+        } else {
+          for (let s = 1; s <= 6; s += 1) {
+            const t = s / 6;
+            points.push({ x: curX + (x - curX) * t, y: curY + (y - curY) * t });
+          }
+        }
+        curX = x;
+        curY = y;
+      } else if (cmd === 'Q') {
+        const cx = nextNum();
+        const cy = nextNum();
+        const x = nextNum();
+        const y = nextNum();
+        for (let s = 1; s <= samplesPerCurve; s += 1) {
+          const t = s / samplesPerCurve;
+          const omt = 1 - t;
+          points.push({
+            x: omt * omt * curX + 2 * omt * t * cx + t * t * x,
+            y: omt * omt * curY + 2 * omt * t * cy + t * t * y,
+          });
+        }
+        curX = x;
+        curY = y;
+      } else if (cmd === 'C') {
+        const c1x = nextNum();
+        const c1y = nextNum();
+        const c2x = nextNum();
+        const c2y = nextNum();
+        const x = nextNum();
+        const y = nextNum();
+        for (let s = 1; s <= samplesPerCurve; s += 1) {
+          const t = s / samplesPerCurve;
+          const omt = 1 - t;
+          points.push({
+            x:
+              omt * omt * omt * curX +
+              3 * omt * omt * t * c1x +
+              3 * omt * t * t * c2x +
+              t * t * t * x,
+            y:
+              omt * omt * omt * curY +
+              3 * omt * omt * t * c1y +
+              3 * omt * t * t * c2y +
+              t * t * t * y,
+          });
+        }
+        curX = x;
+        curY = y;
+      } else if (cmd === 'A') {
+        const rxRaw = Math.abs(nextNum());
+        const ryRaw = Math.abs(nextNum());
+        const phiDeg = nextNum();
+        const largeArc = nextNum() !== 0 ? 1 : 0;
+        const sweep = nextNum() !== 0 ? 1 : 0;
+        const x2 = nextNum();
+        const y2 = nextNum();
+        const phi = (phiDeg * Math.PI) / 180;
+        const cosP = Math.cos(phi);
+        const sinP = Math.sin(phi);
+        const dx2 = (curX - x2) * 0.5;
+        const dy2 = (curY - y2) * 0.5;
+        const x1p = cosP * dx2 + sinP * dy2;
+        const y1p = -sinP * dx2 + cosP * dy2;
+        let rx = rxRaw;
+        let ry = ryRaw;
+        if (rx > 1e-9 && ry > 1e-9 && Math.hypot(x2 - curX, y2 - curY) > 1e-9) {
+          const lam = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+          if (lam > 1) {
+            const s = Math.sqrt(lam);
+            rx *= s;
+            ry *= s;
+          }
+          const rx2 = rx * rx;
+          const ry2 = ry * ry;
+          const x1p2 = x1p * x1p;
+          const y1p2 = y1p * y1p;
+          const num = Math.max(0, rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2);
+          const den = Math.max(1e-12, rx2 * y1p2 + ry2 * x1p2);
+          const coef = (largeArc === sweep ? -1 : 1) * Math.sqrt(num / den);
+          const cxp = (coef * rx * y1p) / ry;
+          const cyp = (-coef * ry * x1p) / rx;
+          const cx = cosP * cxp - sinP * cyp + (curX + x2) * 0.5;
+          const cy = sinP * cxp + cosP * cyp + (curY + y2) * 0.5;
+
+          const angleBetween = (ux: number, uy: number, vx: number, vy: number): number => {
+            const dot = ux * vx + uy * vy;
+            const len = Math.max(1e-12, Math.hypot(ux, uy) * Math.hypot(vx, vy));
+            const ang = Math.acos(Math.max(-1, Math.min(1, dot / len)));
+            return ux * vy - uy * vx < 0 ? -ang : ang;
+          };
+
+          const ux = (x1p - cxp) / rx;
+          const uy = (y1p - cyp) / ry;
+          const vx = (-x1p - cxp) / rx;
+          const vy = (-y1p - cyp) / ry;
+          const theta1 = angleBetween(1, 0, ux, uy);
+          let dTheta = angleBetween(ux, uy, vx, vy);
+          if (sweep === 0 && dTheta > 0) dTheta -= Math.PI * 2;
+          if (sweep === 1 && dTheta < 0) dTheta += Math.PI * 2;
+
+          for (let s = 1; s <= samplesPerCurve; s += 1) {
+            const theta = theta1 + (dTheta * s) / samplesPerCurve;
+            const px = rx * Math.cos(theta);
+            const py = ry * Math.sin(theta);
+            points.push({
+              x: cosP * px - sinP * py + cx,
+              y: sinP * px + cosP * py + cy,
+            });
+          }
+        } else {
+          points.push({ x: x2, y: y2 });
+        }
+        curX = x2;
+        curY = y2;
+      } else {
+        throw new Error(`Unsupported SVG path command "${cmd}" in "${d}"`);
+      }
+    }
+
+    return { points, firstMoveTo, commands, closed };
+  }
+
+  function signedScreenArea(pts: ReadonlyArray<{ x: number; y: number }>): number {
+    let area2 = 0;
+    for (let i = 0; i < pts.length; i += 1) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      area2 += a.x * b.y - b.x * a.y;
+    }
+    return area2 * 0.5;
+  }
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1440, 900);
+  });
+
+  afterEach(() => {
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it('1. resolveHexagonGeometry computes maximal inscribed geometry for flat-top/pointy-top and safely clamps degenerate/negative/huge/NaN boxes & cornerRadius', () => {
+    // Ideal flat-top aspect ratio (W = 2R, H = sqrt(3)*R)
+    const R = 100;
+    const flatIdeal: ResolvedHexagonGeometry = resolveHexagonGeometry(2 * R, SQRT3 * R, 12, 'flat-top');
+    expect(flatIdeal.orientation).toBe('flat-top');
+    expect(flatIdeal.cx).toBeCloseTo(100, 6);
+    expect(flatIdeal.cy).toBeCloseTo((SQRT3 * R) / 2, 6);
+    expect(flatIdeal.circumradius).toBeCloseTo(R, 6);
+    expect(flatIdeal.inradius).toBeCloseTo((SQRT3 * R) / 2, 6);
+    expect(flatIdeal.cornerRadius).toBeCloseTo(12, 6);
+
+    // Ideal pointy-top aspect ratio (W = sqrt(3)*R, H = 2R)
+    const pointyIdeal = resolveHexagonGeometry(SQRT3 * R, 2 * R, 14, 'pointy-top');
+    expect(pointyIdeal.orientation).toBe('pointy-top');
+    expect(pointyIdeal.cx).toBeCloseTo((SQRT3 * R) / 2, 6);
+    expect(pointyIdeal.cy).toBeCloseTo(100, 6);
+    expect(pointyIdeal.circumradius).toBeCloseTo(R, 6);
+    expect(pointyIdeal.inradius).toBeCloseTo((SQRT3 * R) / 2, 6);
+    expect(pointyIdeal.cornerRadius).toBeCloseTo(14, 6);
+
+    // Default orientation falls back to flat-top on omitted or invalid orientation
+    expect(resolveHexagonGeometry(160, 140, 10).orientation).toBe('flat-top');
+    expect(
+      resolveHexagonGeometry(160, 140, 10, 'diagonal' as unknown as SoftGlassHexagonOrientation).orientation
+    ).toBe('flat-top');
+
+    // Non-square aspect ratios MUST stay strictly inscribed inside [0, W] x [0, H] with tight limiting axis
+    const cases: Array<[number, number, SoftGlassHexagonOrientation]> = [
+      [400, 100, 'flat-top'],
+      [100, 400, 'flat-top'],
+      [120, 120, 'flat-top'],
+      [400, 100, 'pointy-top'],
+      [100, 400, 'pointy-top'],
+      [120, 120, 'pointy-top'],
+    ];
+    for (const [w, h, orient] of cases) {
+      const g = resolveHexagonGeometry(w, h, 8, orient);
+      expect(g.circumradius).toBeCloseTo((g.inradius * 2) / SQRT3, 6);
+      if (orient === 'flat-top') {
+        expect(g.circumradius).toBeLessThanOrEqual(w * 0.5 + 1e-6);
+        expect(g.inradius).toBeLessThanOrEqual(h * 0.5 + 1e-6);
+        const hitsWidth = Math.abs(g.circumradius - w * 0.5) < 1e-6;
+        const hitsHeight = Math.abs(g.inradius - h * 0.5) < 1e-6;
+        expect(hitsWidth || hitsHeight, `flat-top ${w}x${h} must be maximal inscribed`).toBe(true);
+      } else {
+        expect(g.inradius).toBeLessThanOrEqual(w * 0.5 + 1e-6);
+        expect(g.circumradius).toBeLessThanOrEqual(h * 0.5 + 1e-6);
+        const hitsWidth = Math.abs(g.inradius - w * 0.5) < 1e-6;
+        const hitsHeight = Math.abs(g.circumradius - h * 0.5) < 1e-6;
+        expect(hitsWidth || hitsHeight, `pointy-top ${w}x${h} must be maximal inscribed`).toBe(true);
+      }
+    }
+
+    // Corner radius clamping & degenerate / NaN / Infinity / tiny boxes MUST remain finite & bounded
+    const degenerateInputs: Array<[number, number, number, SoftGlassHexagonOrientation]> = [
+      [120, 104, 0, 'flat-top'],
+      [120, 104, -50, 'flat-top'],
+      [120, 104, 99999, 'flat-top'],
+      [120, 104, Number.NaN, 'flat-top'],
+      [120, 104, Number.POSITIVE_INFINITY, 'pointy-top'],
+      [120, 104, Number.NEGATIVE_INFINITY, 'pointy-top'],
+      [1, 1, 10, 'flat-top'],
+      [0, 0, 5, 'pointy-top'],
+      [-20, -40, 12, 'flat-top'],
+      [Number.NaN, Number.POSITIVE_INFINITY, Number.NaN, 'pointy-top'],
+    ];
+    for (const [w, h, r, orient] of degenerateInputs) {
+      const g = resolveHexagonGeometry(w, h, r, orient);
+      expect(Number.isFinite(g.cx)).toBe(true);
+      expect(Number.isFinite(g.cy)).toBe(true);
+      expect(Number.isFinite(g.inradius) && g.inradius > 0).toBe(true);
+      expect(Number.isFinite(g.circumradius) && g.circumradius > 0).toBe(true);
+      expect(Number.isFinite(g.cornerRadius)).toBe(true);
+      expect(g.cornerRadius).toBeGreaterThanOrEqual(0);
+      expect(g.cornerRadius).toBeLessThanOrEqual(g.inradius + 1e-9);
+    }
+  });
+
+  it('2. evaluateHexagonSdf & evaluateShapeSdf enforce exact 6-fold rotational symmetry, sign convention, unit outward normals, and finite-difference gradient consistency', () => {
+    for (const orientation of ['flat-top', 'pointy-top'] as const) {
+      const W = orientation === 'flat-top' ? 200 : 174;
+      const H = orientation === 'flat-top' ? 174 : 200;
+      const cornerRadii = [0, 14, 40];
+
+      for (const r of cornerRadii) {
+        const g = resolveHexagonGeometry(W, H, r, orientation);
+
+        // 2a. Center is strictly interior at exact distance = -inradius
+        const centerRes = evaluateHexagonSdf(g.cx, g.cy, W, H, r, orientation);
+        expect(centerRes.distance).toBeCloseTo(-g.inradius, 5);
+        expect(Number.isFinite(centerRes.nx) && Number.isFinite(centerRes.ny)).toBe(true);
+        expect(Math.hypot(centerRes.nx, centerRes.ny)).toBeCloseTo(1, 5);
+
+        // 2b. Edge midpoints have exact distance = 0, outward unit normal, and linear +/- offset along normal
+        const edgeBaseDeg = orientation === 'flat-top' ? 30 : 0;
+        for (let k = 0; k < 6; k += 1) {
+          const theta = ((edgeBaseDeg + k * 60) * Math.PI) / 180;
+          const cosT = Math.cos(theta);
+          const sinT = Math.sin(theta);
+
+          const onEdge = evaluateHexagonSdf(
+            g.cx + g.inradius * cosT,
+            g.cy + g.inradius * sinT,
+            W,
+            H,
+            r,
+            orientation
+          );
+          expect(onEdge.distance, `${orientation} r=${r} edge ${k} contour`).toBeCloseTo(0, 5);
+          expect(onEdge.nx).toBeCloseTo(cosT, 5);
+          expect(onEdge.ny).toBeCloseTo(sinT, 5);
+
+          const insidePt = evaluateHexagonSdf(
+            g.cx + (g.inradius - 10) * cosT,
+            g.cy + (g.inradius - 10) * sinT,
+            W,
+            H,
+            r,
+            orientation
+          );
+          expect(insidePt.distance).toBeCloseTo(-10, 5);
+
+          const outsidePt = evaluateHexagonSdf(
+            g.cx + (g.inradius + 15) * cosT,
+            g.cy + (g.inradius + 15) * sinT,
+            W,
+            H,
+            r,
+            orientation
+          );
+          expect(outsidePt.distance).toBeCloseTo(15, 5);
+          expect(outsidePt.nx).toBeCloseTo(cosT, 5);
+          expect(outsidePt.ny).toBeCloseTo(sinT, 5);
+        }
+
+        // 2c. Vertex rays: rounded vertex tip sits at (2/sqrt(3))*(inradius - r) + r; sharp corner outside when r > 0
+        const vertBaseDeg = orientation === 'flat-top' ? 0 : 30;
+        const innerVertexDist = (2 / SQRT3) * (g.inradius - g.cornerRadius);
+        const roundedTipDist = innerVertexDist + g.cornerRadius;
+        for (let k = 0; k < 6; k += 1) {
+          const theta = ((vertBaseDeg + k * 60) * Math.PI) / 180;
+          const cosT = Math.cos(theta);
+          const sinT = Math.sin(theta);
+
+          const onTip = evaluateHexagonSdf(
+            g.cx + roundedTipDist * cosT,
+            g.cy + roundedTipDist * sinT,
+            W,
+            H,
+            r,
+            orientation
+          );
+          expect(onTip.distance, `${orientation} r=${r} vertex tip ${k}`).toBeCloseTo(0, 5);
+          expect(Math.hypot(onTip.nx, onTip.ny)).toBeCloseTo(1, 5);
+          if (g.cornerRadius > 0) {
+            // Rounded vertex arc is C1-smooth: exact radial outward normal (cosT, sinT)
+            expect(onTip.nx).toBeCloseTo(cosT, 4);
+            expect(onTip.ny).toBeCloseTo(sinT, 4);
+
+            const atSharpCorner = evaluateHexagonSdf(
+              g.cx + g.circumradius * cosT,
+              g.cy + g.circumradius * sinT,
+              W,
+              H,
+              r,
+              orientation
+            );
+            expect(atSharpCorner.distance).toBeCloseTo((2 / SQRT3 - 1) * g.cornerRadius, 5);
+            expect(atSharpCorner.distance).toBeGreaterThan(0);
+          } else {
+            // Sharp r=0 vertex is a 120-deg corner singularity: normal lies in the outward normal cone
+            // spanned by adjacent faces (dot >= sqrt(3)/2), while points strictly outside along vertex ray
+            // are smooth with exact outward normal (cosT, sinT) and exact Euclidean distance.
+            expect(onTip.nx * cosT + onTip.ny * sinT).toBeGreaterThanOrEqual(SQRT3 * 0.5 - 1e-5);
+            const outsideSharpVert = evaluateHexagonSdf(
+              g.cx + (g.circumradius + 5) * cosT,
+              g.cy + (g.circumradius + 5) * sinT,
+              W,
+              H,
+              r,
+              orientation
+            );
+            expect(outsideSharpVert.distance).toBeCloseTo(5, 5);
+            expect(outsideSharpVert.nx).toBeCloseTo(cosT, 4);
+            expect(outsideSharpVert.ny).toBeCloseTo(sinT, 4);
+          }
+        }
+
+        // 2d. Exact 6-fold rotational symmetry for arbitrary off-axis interior, boundary, corner, and exterior points
+        const probeOffsets: Array<[number, number]> = [
+          [17, 11],
+          [g.inradius * 0.65, 22],
+          [g.inradius * 0.92, 31],
+          [g.circumradius * 0.88, 19],
+          [g.circumradius * 1.15, 27],
+          [-23, g.inradius * 0.85],
+        ];
+        for (const [ox, oy] of probeOffsets) {
+          const base = evaluateHexagonSdf(g.cx + ox, g.cy + oy, W, H, r, orientation);
+          // evaluateShapeSdf delegation parity (independent of squircleExponent)
+          const viaShape = evaluateShapeSdf(g.cx + ox, g.cy + oy, W, H, r, 4.7, {
+            kind: 'hexagon',
+            orientation,
+          });
+          expect(viaShape.distance).toBeCloseTo(base.distance, 9);
+          expect(viaShape.nx).toBeCloseTo(base.nx, 9);
+          expect(viaShape.ny).toBeCloseTo(base.ny, 9);
+
+          for (let k = 1; k < 6; k += 1) {
+            const ang = (k * Math.PI) / 3;
+            const c = Math.cos(ang);
+            const s = Math.sin(ang);
+            const rx = c * ox - s * oy;
+            const ry = s * ox + c * oy;
+            const rot = evaluateHexagonSdf(g.cx + rx, g.cy + ry, W, H, r, orientation);
+
+            expect(
+              rot.distance,
+              `6-fold rotational distance symmetry (${orientation}, r=${r}, k=${k})`
+            ).toBeCloseTo(base.distance, 6);
+            expect(Math.hypot(rot.nx, rot.ny)).toBeCloseTo(1, 5);
+
+            const expectedNx = c * base.nx - s * base.ny;
+            const expectedNy = s * base.nx + c * base.ny;
+            expect(rot.nx, `6-fold nx symmetry k=${k}`).toBeCloseTo(expectedNx, 5);
+            expect(rot.ny, `6-fold ny symmetry k=${k}`).toBeCloseTo(expectedNy, 5);
+          }
+        }
+
+        // 2e. Finite-difference gradient consistency (|grad d| = 1 and grad d === (nx, ny)) at smooth points
+        const eps = 1e-4;
+        const smoothAnglesDeg = [12, 37, 68, 103, 142, 197, 251, 319];
+        const radiiScales = [0.62, 0.9, 1.04, 1.28];
+        for (const deg of smoothAnglesDeg) {
+          const rad = (deg * Math.PI) / 180;
+          for (const scale of radiiScales) {
+            const px = g.cx + g.inradius * scale * Math.cos(rad);
+            const py = g.cy + g.inradius * scale * Math.sin(rad);
+            const res = evaluateHexagonSdf(px, py, W, H, r, orientation);
+            expect(Math.hypot(res.nx, res.ny)).toBeCloseTo(1, 5);
+
+            const dxPlus = evaluateHexagonSdf(px + eps, py, W, H, r, orientation).distance;
+            const dxMinus = evaluateHexagonSdf(px - eps, py, W, H, r, orientation).distance;
+            const dyPlus = evaluateHexagonSdf(px, py + eps, W, H, r, orientation).distance;
+            const dyMinus = evaluateHexagonSdf(px, py - eps, W, H, r, orientation).distance;
+            const gx = (dxPlus - dxMinus) / (2 * eps);
+            const gy = (dyPlus - dyMinus) / (2 * eps);
+
+            // Exact Euclidean SDF satisfies |grad d| === 1 away from cut-locus
+            expect(Math.hypot(gx, gy), `|grad d| at deg=${deg} scale=${scale}`).toBeCloseTo(1, 3);
+            expect(res.nx, `nx vs fd-gx at deg=${deg} scale=${scale} r=${r}`).toBeCloseTo(gx, 3);
+            expect(res.ny, `ny vs fd-gy at deg=${deg} scale=${scale} r=${r}`).toBeCloseTo(gy, 3);
+          }
+        }
+      }
+    }
+
+    // 2f. Degenerate boxes and extreme cornerRadius never emit NaN or throw
+    for (const [w, h, r] of [
+      [1, 1, 999],
+      [0, 0, -5],
+      [300, 12, 50],
+      [12, 300, 0],
+      [Number.NaN, 100, Number.POSITIVE_INFINITY],
+    ] as const) {
+      const res = evaluateHexagonSdf(5, 5, w, h, r, 'flat-top');
+      expect(Number.isFinite(res.distance)).toBe(true);
+      expect(Number.isFinite(res.nx)).toBe(true);
+      expect(Number.isFinite(res.ny)).toBe(true);
+      expect(Math.hypot(res.nx, res.ny)).toBeCloseTo(1, 5);
+    }
+  });
+
+  it('3. buildHexagonPathData & buildShapeClipPathData trace exact evaluateHexagonSdf === 0 contour for both orientations and honor startAngleDeg = -120 clockwise winding from top-left vertex', () => {
+    for (const orientation of ['flat-top', 'pointy-top'] as const) {
+      const W = orientation === 'flat-top' ? 180 : 156;
+      const H = orientation === 'flat-top' ? 156 : 180;
+      for (const r of [0, 10, 26, 999]) {
+        const path = buildHexagonPathData(W, H, r, orientation);
+        const clipPath = buildShapeClipPathData(W, H, r, 3.2, { kind: 'hexagon', orientation });
+        expect(clipPath).toBe(path);
+        expect(path).not.toMatch(/NaN|Infinity/i);
+
+        const sampled = sampleSvgPathContour(path, 16);
+        expect(sampled.closed).toBe(true);
+        expect(sampled.firstMoveTo).not.toBeNull();
+        expect(sampled.points.length).toBeGreaterThanOrEqual(24);
+
+        // Clockwise winding in SVG screen space (+x right, +y down => positive shoelace area)
+        expect(
+          signedScreenArea(sampled.points),
+          `${orientation} r=${r} must wind clockwise in screen space`
+        ).toBeGreaterThan(0);
+
+        // Every sampled contour point lies inside [0, W] x [0, H] and satisfies evaluateHexagonSdf === 0
+        for (const pt of sampled.points) {
+          expect(pt.x).toBeGreaterThanOrEqual(-0.02);
+          expect(pt.x).toBeLessThanOrEqual(W + 0.02);
+          expect(pt.y).toBeGreaterThanOrEqual(-0.02);
+          expect(pt.y).toBeLessThanOrEqual(H + 0.02);
+
+          const sdf = evaluateHexagonSdf(pt.x, pt.y, W, H, r, orientation);
+          expect(
+            Math.abs(sdf.distance),
+            `${orientation} r=${r} contour point (${pt.x.toFixed(2)}, ${pt.y.toFixed(2)}) must satisfy SDF === 0`
+          ).toBeLessThan(0.05);
+        }
+      }
+    }
+
+    // Specific startAngleDeg = -120 clockwise winding from top-left vertex (flat-top Swarm Hive progress alignment)
+    const W = 160;
+    const H = 138.564;
+    const gSharp = resolveHexagonGeometry(W, H, 0, 'flat-top');
+    const sharpStart = sampleSvgPathContour(buildHexagonPathData(W, H, 0, 'flat-top', -120));
+    const expectedTopLeftX = gSharp.cx + gSharp.circumradius * Math.cos((-120 * Math.PI) / 180);
+    const expectedTopLeftY = gSharp.cy + gSharp.circumradius * Math.sin((-120 * Math.PI) / 180);
+    expect(sharpStart.firstMoveTo!.x).toBeCloseTo(expectedTopLeftX, 2);
+    expect(sharpStart.firstMoveTo!.y).toBeCloseTo(expectedTopLeftY, 2);
+    expect(signedScreenArea(sharpStart.points)).toBeGreaterThan(0);
+
+    // Rounded hexagon with startAngleDeg = -120 starts at/adjacent to the top-left (-120 deg) vertex and winds clockwise
+    const roundedPath = buildHexagonPathData(W, H, 12, 'flat-top', -120);
+    const roundedSampled = sampleSvgPathContour(roundedPath, 16);
+    expect(roundedSampled.closed).toBe(true);
+    expect(roundedSampled.firstMoveTo!.x).toBeLessThan(gSharp.cx);
+    expect(roundedSampled.firstMoveTo!.y).toBeLessThan(gSharp.cy);
+    expect(signedScreenArea(roundedSampled.points)).toBeGreaterThan(0);
+
+    // Monotonic clockwise angular progression around center from -120 deg
+    const unwrappedAngles: number[] = [];
+    for (const pt of roundedSampled.points) {
+      let deg = (Math.atan2(pt.y - gSharp.cy, pt.x - gSharp.cx) * 180) / Math.PI;
+      if (unwrappedAngles.length > 0) {
+        const prev = unwrappedAngles[unwrappedAngles.length - 1];
+        while (deg < prev - 180) deg += 360;
+        while (deg > prev + 180) deg -= 360;
+      }
+      unwrappedAngles.push(deg);
+    }
+    expect(unwrappedAngles[0]).toBeGreaterThanOrEqual(-150);
+    expect(unwrappedAngles[0]).toBeLessThanOrEqual(-90);
+    for (let i = 1; i < unwrappedAngles.length; i += 1) {
+      expect(
+        unwrappedAngles[i],
+        `clockwise angle monotonicity at sample ${i}`
+      ).toBeGreaterThanOrEqual(unwrappedAngles[i - 1] - 0.5);
+    }
+    expect(unwrappedAngles[unwrappedAngles.length - 1] - unwrappedAngles[0]).toBeCloseTo(360, 0);
+
+    // Non-finite startAngleDeg degrades cleanly without NaN
+    const nanStartPath = buildHexagonPathData(W, H, 10, 'flat-top', Number.NaN);
+    expect(nanStartPath).not.toMatch(/NaN|Infinity/i);
+    expect(sampleSvgPathContour(nanStartPath).closed).toBe(true);
+  });
+
+  it('4. SoftGlassEngine pools equal-radius hexagon SVG filters into uniqueFilters === 1, isolates orientation/size mismatches, and uploads WebGL2 uShapeKind = 4 with exact hexagon uniforms on local-underlay', () => {
+    const capture = installDetailedWebGL2Capture();
+    const engine = createSoftGlassEngine(document);
+    try {
+      // 4a. Mount 5 equal-radius flat-top hexagon plates (like a Swarm Honeycomb Hive)
+      const hexEls: HTMLDivElement[] = [];
+      const hexHandles = [];
+      for (let i = 0; i < 5; i += 1) {
+        const host = document.createElement('div');
+        host.style.position = 'relative';
+        const plate = document.createElement('div');
+        plate.setAttribute('data-apogee-glass-plate', '1');
+        mockRect(plate, { top: 80 + i * 110, left: 100 + i * 20, width: 120, height: 104 });
+        host.appendChild(plate);
+        document.body.appendChild(host);
+        hexEls.push(plate);
+        hexHandles.push(
+          engine.attachSurface(plate, {
+            preset: 'ide-dark-card',
+            params: { cornerRadius: 12 },
+            shape: { kind: 'hexagon', orientation: 'flat-top' },
+            pointLightLayer: 'local-underlay',
+            viewportCulling: false,
+          })
+        );
+      }
+
+      // All 5 equal-radius hexagons MUST share a SINGLE pooled SVG <filter>
+      const poolStats = engine.getFilterPoolStats();
+      expect(poolStats.uniqueFilters).toBe(1);
+      expect(poolStats.activeSurfaces).toBe(5);
+      expect(document.querySelectorAll('svg[data-apogee-owned="1"] filter')).toHaveLength(1);
+
+      const sharedFilterId = hexHandles[0].getDiagnostics().filterId;
+      for (const h of hexHandles) {
+        const diag = h.getDiagnostics();
+        expect(diag.filterId).toBe(sharedFilterId);
+        expect(diag.shapeKind).toBe('hexagon');
+        expect(diag.sharedFilterRefCount).toBe(5);
+      }
+
+      // 4b. Pointy-top hexagon with same box dimensions MUST NOT collide in filter pool
+      const pointyHost = document.createElement('div');
+      pointyHost.style.position = 'relative';
+      const pointyPlate = document.createElement('div');
+      pointyPlate.setAttribute('data-apogee-glass-plate', '1');
+      mockRect(pointyPlate, { top: 100, left: 320, width: 104, height: 120 });
+      pointyHost.appendChild(pointyPlate);
+      document.body.appendChild(pointyHost);
+
+      const pointyHandle = engine.attachSurface(pointyPlate, {
+        preset: 'ide-dark-card',
+        params: { cornerRadius: 9 },
+        shape: { kind: 'hexagon', orientation: 'pointy-top' },
+        pointLightLayer: 'local-underlay',
+        viewportCulling: false,
+      });
+      expect(engine.getFilterPoolStats().uniqueFilters).toBe(2);
+      expect(pointyHandle.getDiagnostics().filterId).not.toBe(sharedFilterId);
+      expect(
+        serializeShapeKey({ kind: 'hexagon', orientation: 'flat-top' })
+      ).not.toBe(serializeShapeKey({ kind: 'hexagon', orientation: 'pointy-top' }));
+
+      // 4c. Trigger WebGL2 local-underlay point-light draw near both hexagons
+      capture.draws.length = 0;
+      engine.setPointLightCursor(220, 140, true, true);
+
+      // Fragment shader must include analytical hexagon SDF branch (uShapeKind == 4)
+      expect(capture.fragmentShaderSources.some((s) => s.includes('uShapeKind == 4'))).toBe(true);
+
+      const hexDraws = capture.draws.filter((d) => d.shapeKind === 4);
+      expect(hexDraws.length).toBeGreaterThanOrEqual(2);
+
+      // Verify exact flat-top hexagon uniforms
+      const gFlat = resolveHexagonGeometry(120, 104, 12, 'flat-top');
+      const flatDraw = hexDraws.find(
+        (d) => Math.abs(d.quadRect[2] - 120) < 0.5 && Math.abs(d.quadRect[3] - 104) < 0.5
+      );
+      expect(flatDraw, 'expected WebGL2 draw for flat-top hexagon').toBeDefined();
+      expect(flatDraw!.renderRole).toBe(3); // local-underlay unified premultiplied additive pass
+      expect(flatDraw!.shapeKind).toBe(4);
+      expect(flatDraw!.shapeParams0[0]).toBeCloseTo(gFlat.cx, 4);
+      expect(flatDraw!.shapeParams0[1]).toBeCloseTo(gFlat.cy, 4);
+      expect(flatDraw!.shapeParams0[2]).toBeCloseTo(gFlat.inradius, 4);
+      expect(flatDraw!.shapeParams0[3]).toBeCloseTo(gFlat.cornerRadius, 4);
+      expect(flatDraw!.shapeParams1[0]).toBe(0); // flat-top orientation flag
+      expect(flatDraw!.collimation).toBeCloseTo(0.8, 5);
+
+      // Verify exact pointy-top hexagon uniforms
+      const gPointy = resolveHexagonGeometry(104, 120, 9, 'pointy-top');
+      const pointyDraw = hexDraws.find(
+        (d) => Math.abs(d.quadRect[2] - 104) < 0.5 && Math.abs(d.quadRect[3] - 120) < 0.5
+      );
+      expect(pointyDraw, 'expected WebGL2 draw for pointy-top hexagon').toBeDefined();
+      expect(pointyDraw!.renderRole).toBe(3);
+      expect(pointyDraw!.shapeKind).toBe(4);
+      expect(pointyDraw!.shapeParams0[0]).toBeCloseTo(gPointy.cx, 4);
+      expect(pointyDraw!.shapeParams0[1]).toBeCloseTo(gPointy.cy, 4);
+      expect(pointyDraw!.shapeParams0[2]).toBeCloseTo(gPointy.inradius, 4);
+      expect(pointyDraw!.shapeParams0[3]).toBeCloseTo(gPointy.cornerRadius, 4);
+      expect(pointyDraw!.shapeParams1[0]).toBe(1); // pointy-top orientation flag
+      expect(pointyDraw!.collimation).toBeCloseTo(0.8, 5);
+
+      // Local-underlay sibling canvas mounted right after hexagon plate with data-apogee-owned="1"
+      const localCanvas = pointyPlate.nextElementSibling as HTMLCanvasElement | null;
+      expect(localCanvas).not.toBeNull();
+      expect(localCanvas!.tagName).toBe('CANVAS');
+      expect(localCanvas!.getAttribute('data-apogee-owned')).toBe('1');
+      expect(localCanvas!.style.zIndex).toBe('-1');
+
+      // Disposing 4 of 5 flat-top hexagons keeps shared filter alive; disposing 5th releases it
+      for (let i = 0; i < 4; i += 1) {
+        hexHandles[i].dispose();
+      }
+      expect(engine.getFilterPoolStats().uniqueFilters).toBe(2);
+      hexHandles[4].dispose();
+      expect(engine.getFilterPoolStats().uniqueFilters).toBe(1);
+    } finally {
+      engine.dispose();
+      capture.restore();
+    }
+
+    expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+  });
+});
+
+describe('Adversarial: attachSmoothHeight Initial Seed Glide (initialHeightPx / initialWidthPx) & Bypass Guards', () => {
+  let ro: ControlledResizeObserverHarness | null = null;
+  let waapi: WaapiMockHarness | null = null;
+  let raf: ManualRafHarness | null = null;
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1440, 900);
+    ro = installControlledResizeObserver();
+    waapi = installWaapiMock();
+    raf = installSoftGlassManualRaf();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    raf?.restore();
+    raf = null;
+    waapi?.restore();
+    waapi = null;
+    ro?.restore();
+    ro = null;
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  function parseLinearStops(easing: string): number[] {
+    expect(easing.startsWith('linear(') && easing.endsWith(')')).toBe(true);
+    const inner = easing.slice('linear('.length, -1);
+    return inner.split(',').map((seg) => {
+      const firstToken = seg.trim().split(/\s+/)[0];
+      const val = Number.parseFloat(firstToken);
+      expect(Number.isFinite(val), `invalid linear() stop "${seg}"`).toBe(true);
+      return val;
+    });
+  }
+
+  it('1. immediately starts a zero-overshoot critically-damped glide on mount when initialWidthPx matches within maxWidthDeltaPx and |delta| >= minDeltaPx (both grow & shrink)', () => {
+    // 1a. Grow glide (96px -> 220px) with slight sub-threshold width jitter (+1.2px <= 1.5px)
+    const cardGrow = document.createElement('div');
+    cardGrow.style.overflow = 'visible';
+    mockLayoutBox(cardGrow, { width: 320, height: 220 });
+    document.body.appendChild(cardGrow);
+
+    const states: boolean[] = [];
+    const handleGrow = attachSmoothHeight(cardGrow, {
+      initialHeightPx: 96,
+      initialWidthPx: 321.2,
+      onAnimationStateChange: (a) => states.push(a),
+    });
+
+    try {
+      // MUST start immediately on attachSmoothHeight() before any ResizeObserver fires
+      expect(handleGrow.isAnimating()).toBe(true);
+      expect(states).toEqual([true]);
+      expect(waapi!.calls).toHaveLength(1);
+      expect(waapi!.calls[0].keyframes).toEqual([{ height: '96px' }, { height: '220px' }]);
+      expect(cardGrow.getAttribute('data-apogee-smooth-height')).toBe('1');
+      expect(cardGrow.style.getPropertyValue('overflow')).toBe('clip');
+
+      // Critically-damped zero-overshoot CSS linear() curve: monotonic in [0, 1], 0% overshoot
+      const opts = waapi!.calls[0].options as KeyframeAnimationOptions;
+      expect(typeof opts.easing).toBe('string');
+      const stops = parseLinearStops(opts.easing as string);
+      expect(stops[0]).toBeCloseTo(0, 4);
+      expect(stops[stops.length - 1]).toBeCloseTo(1, 4);
+      for (let i = 0; i < stops.length; i += 1) {
+        expect(stops[i], `zero overshoot at stop ${i}`).toBeGreaterThanOrEqual(-1e-4);
+        expect(stops[i], `zero overshoot at stop ${i}`).toBeLessThanOrEqual(1 + 1e-4);
+        if (i > 0) {
+          expect(stops[i], `monotonic critically-damped stop ${i}`).toBeGreaterThanOrEqual(
+            stops[i - 1] - 1e-4
+          );
+        }
+      }
+
+      // Finishing leaves zero inline height residue and restores original inline overflow
+      waapi!.calls[0].triggerFinish();
+      expect(handleGrow.isAnimating()).toBe(false);
+      expect(states).toEqual([true, false]);
+      expect(cardGrow.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(cardGrow.style.height).toBe('');
+      expect(cardGrow.style.overflow).toBe('visible');
+    } finally {
+      handleGrow.dispose();
+    }
+
+    // 1b. Shrink glide (260px -> 108px) at exact boundary |deltaW| === maxWidthDeltaPx (1.5px) and exact |deltaH| === minDeltaPx (4px)
+    const cardShrink = document.createElement('div');
+    mockLayoutBox(cardShrink, { width: 400, height: 108 });
+    document.body.appendChild(cardShrink);
+    const hShrink = attachSmoothHeight(cardShrink, {
+      initialHeightPx: 260,
+      initialWidthPx: 398.5, // exact 1.5px boundary
+    });
+    expect(hShrink.isAnimating()).toBe(true);
+    expect(waapi!.calls).toHaveLength(2);
+    expect(waapi!.calls[1].keyframes).toEqual([{ height: '260px' }, { height: '108px' }]);
+    hShrink.dispose();
+
+    const cardMinBoundary = document.createElement('div');
+    mockLayoutBox(cardMinBoundary, { width: 300, height: 104 });
+    document.body.appendChild(cardMinBoundary);
+    const hMin = attachSmoothHeight(cardMinBoundary, {
+      initialHeightPx: 100, // exact 4px minDeltaPx boundary
+      initialWidthPx: 300,
+    });
+    expect(hMin.isAnimating()).toBe(true);
+    expect(waapi!.calls).toHaveLength(3);
+    expect(waapi!.calls[2].keyframes).toEqual([{ height: '100px' }, { height: '104px' }]);
+    hMin.dispose();
+  });
+
+  it('2. bypasses initial seed glide on width mismatch (> maxWidthDeltaPx), sub-threshold delta (< minDeltaPx), non-precision motionTier, disabled:true, popup phase ancestors, and NaN/Infinity/negative/sub-8px inputs', () => {
+    const bypassCases: Array<{
+      name: string;
+      box: { width: number; height: number };
+      options: SmoothHeightOptions;
+      ancestorAttr?: [string, string];
+    }> = [
+      {
+        name: 'width changed beyond default maxWidthDeltaPx (2px > 1.5px)',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: 100, initialWidthPx: 322 },
+      },
+      {
+        name: 'width changed beyond custom maxWidthDeltaPx (3.1px > 3px)',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: 100, initialWidthPx: 323.1, maxWidthDeltaPx: 3 },
+      },
+      {
+        name: 'height delta below default minDeltaPx (3.9px < 4px)',
+        box: { width: 320, height: 120 },
+        options: { initialHeightPx: 116.1, initialWidthPx: 320 },
+      },
+      {
+        name: 'zero height delta',
+        box: { width: 320, height: 120 },
+        options: { initialHeightPx: 120, initialWidthPx: 320 },
+      },
+      {
+        name: 'height delta below custom minDeltaPx (9px < 10px)',
+        box: { width: 320, height: 120 },
+        options: { initialHeightPx: 111, initialWidthPx: 320, minDeltaPx: 10 },
+      },
+      {
+        name: 'motionTier: reduced',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: 100, initialWidthPx: 320, motionTier: 'reduced' },
+      },
+      {
+        name: 'motionTier: off',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: 100, initialWidthPx: 320, motionTier: 'off' },
+      },
+      {
+        name: 'disabled: true',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: 100, initialWidthPx: 320, disabled: true },
+      },
+      {
+        name: 'initialHeightPx = NaN',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: Number.NaN, initialWidthPx: 320 },
+      },
+      {
+        name: 'initialHeightPx = +Infinity',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: Number.POSITIVE_INFINITY, initialWidthPx: 320 },
+      },
+      {
+        name: 'initialHeightPx = -Infinity',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: Number.NEGATIVE_INFINITY, initialWidthPx: 320 },
+      },
+      {
+        name: 'initialHeightPx = negative (-50)',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: -50, initialWidthPx: 320 },
+      },
+      {
+        name: 'initialHeightPx = 0',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: 0, initialWidthPx: 320 },
+      },
+      {
+        name: 'initialHeightPx sub-8px (7.9)',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: 7.9, initialWidthPx: 320 },
+      },
+      {
+        name: 'initialWidthPx = NaN',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: 100, initialWidthPx: Number.NaN },
+      },
+      {
+        name: 'initialWidthPx = +Infinity',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: 100, initialWidthPx: Number.POSITIVE_INFINITY },
+      },
+      {
+        name: 'initialWidthPx = negative (-320)',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: 100, initialWidthPx: -320 },
+      },
+      {
+        name: 'initialWidthPx sub-8px (7.5)',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: 100, initialWidthPx: 7.5 },
+      },
+      {
+        name: 'natural element sub-8px height (6px)',
+        box: { width: 320, height: 6 },
+        options: { initialHeightPx: 100, initialWidthPx: 320 },
+      },
+      {
+        name: 'popup starting-style ancestor suppresses initial glide',
+        box: { width: 320, height: 220 },
+        options: { initialHeightPx: 100, initialWidthPx: 320 },
+        ancestorAttr: ['data-starting-style', ''],
+      },
+    ];
+
+    const unexpectedAnimations: string[] = [];
+    for (const tc of bypassCases) {
+      const callsBefore = waapi!.calls.length;
+      const wrapper = document.createElement('div');
+      if (tc.ancestorAttr) {
+        wrapper.setAttribute(tc.ancestorAttr[0], tc.ancestorAttr[1]);
+      }
+      const el = document.createElement('div');
+      mockLayoutBox(el, tc.box);
+      wrapper.appendChild(el);
+      document.body.appendChild(wrapper);
+
+      const stateChanges: boolean[] = [];
+      const handle = attachSmoothHeight(el, {
+        ...tc.options,
+        onAnimationStateChange: (a) => stateChanges.push(a),
+      });
+
+      if (
+        handle.isAnimating() ||
+        waapi!.calls.length !== callsBefore ||
+        stateChanges.length !== 0 ||
+        el.getAttribute('data-apogee-smooth-height') !== null ||
+        el.style.height !== ''
+      ) {
+        unexpectedAnimations.push(tc.name);
+      }
+
+      handle.dispose();
+      wrapper.remove();
+    }
+    expect(unexpectedAnimations, 'all bypass cases MUST suppress initial glide').toEqual([]);
+
+    // After a width-mismatch bypass, baseline MUST be seeded to current box so subsequent width-invariant resize animates cleanly
+    const elFollowup = document.createElement('div');
+    mockLayoutBox(elFollowup, { width: 360, height: 180 });
+    document.body.appendChild(elFollowup);
+    const hFollowup = attachSmoothHeight(elFollowup, {
+      initialHeightPx: 90,
+      initialWidthPx: 280, // width changed by 80px -> bypass initial glide
+    });
+    expect(hFollowup.isAnimating()).toBe(false);
+    expect(waapi!.calls).toHaveLength(0);
+
+    // Subsequent width-invariant collapse (180 -> 110 at width 360) glides normally from seeded 180px
+    mockLayoutBox(elFollowup, { width: 360, height: 110 });
+    ro!.trigger(elFollowup, { borderBoxWidth: 360, borderBoxHeight: 110 });
+    expect(hFollowup.isAnimating()).toBe(true);
+    expect(waapi!.calls).toHaveLength(1);
+    expect(waapi!.calls[0].keyframes).toEqual([{ height: '180px' }, { height: '110px' }]);
+    hFollowup.dispose();
+  });
+});
+
+describe('Adversarial: attachSmoothHeight Vertical Scrollbar Gutter Preservation & Width-Spoof Bypass', () => {
+  let ro: ControlledResizeObserverHarness | null = null;
+  let waapi: WaapiMockHarness | null = null;
+  let raf: ManualRafHarness | null = null;
+
+  function setViewportWidths(innerWidth: number, clientWidth: number): void {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: innerWidth });
+    Object.defineProperty(document.documentElement, 'clientWidth', {
+      configurable: true,
+      value: clientWidth,
+    });
+  }
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1440, 900);
+    ro = installControlledResizeObserver();
+    waapi = installWaapiMock();
+    raf = installSoftGlassManualRaf();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    raf?.restore();
+    raf = null;
+    waapi?.restore();
+    waapi = null;
+    ro?.restore();
+    ro = null;
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it('1. preserves active height glides, chains settle reflows, and animates discrete height changes when a vertical scrollbar gutter (1..24px) appears or disappears with invariant window.innerWidth', () => {
+    // 1a. Mid-flight scrollbar appearance (-15px) during active growth + chained reflow on settle
+    setViewportWidths(1440, 1440);
+    const elGrow = document.createElement('div');
+    elGrow.style.overflow = 'auto';
+    let curW = 520;
+    let visualH = 100;
+    let naturalH = 100;
+    let animRunning = false;
+
+    Object.defineProperty(elGrow, 'offsetWidth', { configurable: true, get: () => curW });
+    Object.defineProperty(elGrow, 'offsetHeight', {
+      configurable: true,
+      get: () => (animRunning ? visualH : naturalH),
+    });
+    mockRect(elGrow, { top: 0, left: 0, width: 520, height: 100 });
+    document.body.appendChild(elGrow);
+
+    waapi!.onCancel = () => {
+      animRunning = false;
+    };
+
+    const growStates: boolean[] = [];
+    const hGrow = attachSmoothHeight(elGrow, {
+      onAnimationStateChange: (a) => growStates.push(a),
+    });
+
+    try {
+      // Trigger growth 100 -> 260 at width 520
+      naturalH = 260;
+      visualH = 260;
+      ro!.trigger(elGrow, { borderBoxWidth: 520, borderBoxHeight: 260 });
+      animRunning = true;
+
+      expect(hGrow.isAnimating()).toBe(true);
+      expect(waapi!.calls).toHaveLength(1);
+      expect(waapi!.calls[0].keyframes).toEqual([{ height: '100px' }, { height: '260px' }]);
+      expect(growStates).toEqual([true]);
+
+      // Mid-flight: vertical scrollbar appears (15px gutter -> clientWidth 1440 -> 1425, innerWidth invariant 1440)
+      // Element narrows by matching -15px (520 -> 505) and text wraps taller (naturalH 260 -> 296).
+      setViewportWidths(1440, 1425);
+      curW = 505;
+      visualH = 172;
+      naturalH = 296;
+      ro!.trigger(elGrow, { borderBoxWidth: 505, borderBoxHeight: 172 });
+
+      // MUST NOT cancel the active height animation!
+      expect(waapi!.calls[0].cancelled).toBe(false);
+      expect(hGrow.isAnimating()).toBe(true);
+      expect(growStates).toEqual([true]);
+      expect(elGrow.getAttribute('data-apogee-smooth-height')).toBe('1');
+
+      // When anim #1 finishes, reflowed naturalH=296 at new width 505 chains cleanly without cancellation
+      animRunning = false;
+      waapi!.calls[0].triggerFinish();
+      animRunning = true;
+
+      expect(waapi!.calls).toHaveLength(2);
+      expect(waapi!.calls[1].keyframes).toEqual([{ height: '260px' }, { height: '296px' }]);
+      expect(hGrow.isAnimating()).toBe(true);
+      expect(growStates).toEqual([true]);
+
+      // Final settle cleans up cleanly
+      animRunning = false;
+      waapi!.calls[1].triggerFinish();
+      expect(hGrow.isAnimating()).toBe(false);
+      expect(growStates).toEqual([true, false]);
+      expect(elGrow.getAttribute('data-apogee-smooth-height')).toBeNull();
+      expect(elGrow.style.overflow).toBe('auto');
+      expect(elGrow.style.height).toBe('');
+
+      // 1b. Mid-flight click retargeting when scrollbar disappears (+15px gutter: clientWidth 1425 -> 1440, width 505 -> 520)
+      growStates.length = 0;
+      const callsBeforeRetarget = waapi!.calls.length;
+      naturalH = 180;
+      visualH = 180;
+      ro!.trigger(elGrow, { borderBoxWidth: 505, borderBoxHeight: 180 });
+      animRunning = true;
+      expect(waapi!.calls).toHaveLength(callsBeforeRetarget + 1);
+      expect(growStates).toEqual([true]);
+
+      setViewportWidths(1440, 1440);
+      curW = 520;
+      visualH = 230;
+      naturalH = 120;
+      ro!.trigger(elGrow, { borderBoxWidth: 520, borderBoxHeight: 230 });
+      expect(waapi!.calls[callsBeforeRetarget].cancelled).toBe(false);
+      expect(hGrow.isAnimating()).toBe(true);
+
+      elGrow.dispatchEvent(new Event('click', { bubbles: true }));
+      expect(raf!.pendingCount()).toBe(1);
+      raf!.flushOne();
+      animRunning = true;
+
+      expect(waapi!.calls).toHaveLength(callsBeforeRetarget + 2);
+      expect(waapi!.calls[callsBeforeRetarget + 1].keyframes).toEqual([
+        { height: '230px' },
+        { height: '120px' },
+      ]);
+      expect(hGrow.isAnimating()).toBe(true);
+      expect(growStates).toEqual([true]);
+
+      animRunning = false;
+      waapi!.calls[callsBeforeRetarget + 1].triggerFinish();
+      expect(hGrow.isAnimating()).toBe(false);
+    } finally {
+      hGrow.dispose();
+    }
+
+    // 1c. Mid-flight scrollbar disappearance (+12px) during active shrink glide
+    setViewportWidths(1440, 1428);
+    const elShrink = document.createElement('div');
+    elShrink.style.overflow = 'auto';
+    mockLayoutBox(elShrink, { width: 508, height: 320 });
+    document.body.appendChild(elShrink);
+    const shrinkStates: boolean[] = [];
+    const hShrink = attachSmoothHeight(elShrink, {
+      onAnimationStateChange: (a) => shrinkStates.push(a),
+    });
+    try {
+      const idx = waapi!.calls.length;
+      mockLayoutBox(elShrink, { width: 508, height: 108 });
+      ro!.trigger(elShrink, { borderBoxWidth: 508, borderBoxHeight: 108 });
+      expect(hShrink.isAnimating()).toBe(true);
+      expect(waapi!.calls).toHaveLength(idx + 1);
+
+      // Scrollbar disappears mid-flight (+12px)
+      setViewportWidths(1440, 1440);
+      mockLayoutBox(elShrink, { width: 520, height: 196 });
+      ro!.trigger(elShrink, { borderBoxWidth: 520, borderBoxHeight: 196 });
+
+      expect(waapi!.calls[idx].cancelled).toBe(false);
+      expect(hShrink.isAnimating()).toBe(true);
+      expect(shrinkStates).toEqual([true]);
+
+      mockLayoutBox(elShrink, { width: 520, height: 108 });
+      waapi!.calls[idx].triggerFinish();
+      expect(hShrink.isAnimating()).toBe(false);
+      expect(shrinkStates).toEqual([true, false]);
+    } finally {
+      hShrink.dispose();
+    }
+
+    // 1d. Simultaneous discrete height change + scrollbar gutter appear/disappear from rest across 1..24px bounds
+    //     and with window.innerWidth sub-pixel jitter within maxWidthDeltaPx (1.5px)
+    const validGutterCases: Array<{
+      name: string;
+      initInner: number;
+      initClient: number;
+      initW: number;
+      initH: number;
+      nextInner: number;
+      nextClient: number;
+      nextW: number;
+      nextH: number;
+    }> = [
+      {
+        name: '2px gutter appear (just above 1.5px maxWidthDeltaPx)',
+        initInner: 1440,
+        initClient: 1440,
+        initW: 520,
+        initH: 100,
+        nextInner: 1440,
+        nextClient: 1438,
+        nextW: 518,
+        nextH: 180,
+      },
+      {
+        name: '12px gutter appear',
+        initInner: 1440,
+        initClient: 1440,
+        initW: 520,
+        initH: 100,
+        nextInner: 1440,
+        nextClient: 1428,
+        nextW: 508,
+        nextH: 220,
+      },
+      {
+        name: '24px exact upper-bound gutter appear',
+        initInner: 1440,
+        initClient: 1440,
+        initW: 520,
+        initH: 100,
+        nextInner: 1440,
+        nextClient: 1416,
+        nextW: 496,
+        nextH: 240,
+      },
+      {
+        name: '24px exact upper-bound gutter disappear',
+        initInner: 1440,
+        initClient: 1416,
+        initW: 496,
+        initH: 240,
+        nextInner: 1440,
+        nextClient: 1440,
+        nextW: 520,
+        nextH: 100,
+      },
+      {
+        name: '15px gutter appear with invariant innerWidth within maxWidthDeltaPx (+1px)',
+        initInner: 1440,
+        initClient: 1440,
+        initW: 520,
+        initH: 100,
+        nextInner: 1441,
+        nextClient: 1425,
+        nextW: 505,
+        nextH: 200,
+      },
+    ];
+
+    for (const tc of validGutterCases) {
+      setViewportWidths(tc.initInner, tc.initClient);
+      const node = document.createElement('div');
+      mockLayoutBox(node, { width: tc.initW, height: tc.initH });
+      document.body.appendChild(node);
+      const h = attachSmoothHeight(node);
+      const callsBefore = waapi!.calls.length;
+      try {
+        setViewportWidths(tc.nextInner, tc.nextClient);
+        mockLayoutBox(node, { width: tc.nextW, height: tc.nextH });
+        ro!.trigger(node, { borderBoxWidth: tc.nextW, borderBoxHeight: tc.nextH });
+
+        expect(h.isAnimating(), `${tc.name}: MUST animate instead of bypassing`).toBe(true);
+        expect(waapi!.calls.length, `${tc.name}: expected 1 WAAPI call`).toBe(callsBefore + 1);
+        expect(waapi!.calls[callsBefore].keyframes).toEqual([
+          { height: `${tc.initH}px` },
+          { height: `${tc.nextH}px` },
+        ]);
+      } finally {
+        h.dispose();
+        node.remove();
+      }
+    }
+
+    // 1e. Post-gutter baseline update: after a genuine -15px gutter shift, a subsequent -15px sash drag
+    //     with unchanged clientWidth MUST NOT be fooled by the old pre-gutter clientWidth and MUST cancel!
+    setViewportWidths(1440, 1440);
+    const elBaseline = document.createElement('div');
+    elBaseline.style.overflow = 'auto';
+    mockLayoutBox(elBaseline, { width: 520, height: 100 });
+    document.body.appendChild(elBaseline);
+    const hBase = attachSmoothHeight(elBaseline);
+    try {
+      const idx1 = waapi!.calls.length;
+      setViewportWidths(1440, 1425);
+      mockLayoutBox(elBaseline, { width: 505, height: 190 });
+      ro!.trigger(elBaseline, { borderBoxWidth: 505, borderBoxHeight: 190 });
+      expect(hBase.isAnimating()).toBe(true);
+      waapi!.calls[idx1].triggerFinish();
+      expect(hBase.isAnimating()).toBe(false);
+
+      // Start new width-invariant glide 190 -> 280 at width 505 (clientWidth still 1425)
+      const idx2 = waapi!.calls.length;
+      mockLayoutBox(elBaseline, { width: 505, height: 280 });
+      ro!.trigger(elBaseline, { borderBoxWidth: 505, borderBoxHeight: 280 });
+      expect(hBase.isAnimating()).toBe(true);
+
+      // Now drag sash -15px (505 -> 490) while innerWidth=1440 and clientWidth STAYS 1425 -> MUST cancel!
+      mockLayoutBox(elBaseline, { width: 490, height: 310 });
+      ro!.trigger(elBaseline, { borderBoxWidth: 490, borderBoxHeight: 310 });
+      expect(waapi!.calls[idx2].cancelled).toBe(true);
+      expect(hBase.isAnimating()).toBe(false);
+    } finally {
+      hBase.dispose();
+    }
+
+    // 1f. Initial-seed glide (Swarm cross-re-render card expansion) + mid-flight scrollbar appearance -> MUST NOT cancel
+    setViewportWidths(1440, 1440);
+    const elSeed = document.createElement('div');
+    elSeed.style.overflow = 'auto';
+    mockLayoutBox(elSeed, { width: 520, height: 240 });
+    document.body.appendChild(elSeed);
+    const seedStates: boolean[] = [];
+    const idxSeed = waapi!.calls.length;
+    const hSeed = attachSmoothHeight(elSeed, {
+      initialHeightPx: 60,
+      initialWidthPx: 520,
+      onAnimationStateChange: (a) => seedStates.push(a),
+    });
+    try {
+      expect(hSeed.isAnimating()).toBe(true);
+      expect(waapi!.calls).toHaveLength(idxSeed + 1);
+      expect(waapi!.calls[idxSeed].keyframes).toEqual([{ height: '60px' }, { height: '240px' }]);
+
+      // Vertical scrollbar appears mid-glide (-14px) -> MUST NOT cancel initial-seed glide
+      setViewportWidths(1440, 1426);
+      mockLayoutBox(elSeed, { width: 506, height: 150 });
+      ro!.trigger(elSeed, { borderBoxWidth: 506, borderBoxHeight: 150 });
+      expect(waapi!.calls[idxSeed].cancelled).toBe(false);
+      expect(hSeed.isAnimating()).toBe(true);
+      expect(seedStates).toEqual([true]);
+
+      mockLayoutBox(elSeed, { width: 506, height: 240 });
+      waapi!.calls[idxSeed].triggerFinish();
+      expect(hSeed.isAnimating()).toBe(false);
+      expect(seedStates).toEqual([true, false]);
+    } finally {
+      hSeed.dispose();
+    }
+
+    // 1g. Scrollbar gutter appearing right before finishAnimation (no intermediate RO) STILL chains reflow cleanly
+    setViewportWidths(1440, 1440);
+    const elLateGutter = document.createElement('div');
+    elLateGutter.style.overflow = 'auto';
+    let lateW = 520;
+    let lateH = 100;
+    Object.defineProperty(elLateGutter, 'offsetWidth', { configurable: true, get: () => lateW });
+    Object.defineProperty(elLateGutter, 'offsetHeight', { configurable: true, get: () => lateH });
+    mockRect(elLateGutter, { top: 0, left: 0, width: 520, height: 100 });
+    document.body.appendChild(elLateGutter);
+    const hLate = attachSmoothHeight(elLateGutter);
+    try {
+      const idxLate = waapi!.calls.length;
+      lateH = 220;
+      ro!.trigger(elLateGutter, { borderBoxWidth: 520, borderBoxHeight: 220 });
+      expect(hLate.isAnimating()).toBe(true);
+
+      // No intermediate RO; scrollbar appears (-12px) and reflows natural height to 264 right before finish
+      setViewportWidths(1440, 1428);
+      lateW = 508;
+      lateH = 264;
+      waapi!.calls[idxLate].triggerFinish();
+
+      expect(waapi!.calls).toHaveLength(idxLate + 2);
+      expect(waapi!.calls[idxLate + 1].keyframes).toEqual([{ height: '220px' }, { height: '264px' }]);
+      expect(hLate.isAnimating()).toBe(true);
+      waapi!.calls[idxLate + 1].triggerFinish();
+      expect(hLate.isAnimating()).toBe(false);
+    } finally {
+      hLate.dispose();
+    }
+  });
+
+  it('2. adversarial width-spoof vectors (sash drag, window/iframe resize, >24px gutter, mismatched element delta) STILL cancel active glides and bypass from rest immediately (0ms 1:1 tracking)', () => {
+    const spoofVectors: Array<{
+      name: string;
+      initInner: number;
+      initClient: number;
+      initW: number;
+      nextInner: number;
+      nextClient: number;
+      nextW: number;
+    }> = [
+      // (a) Sidebar/split sash drag: innerWidth & clientWidth BOTH unchanged, element width changes > maxWidthDeltaPx
+      {
+        name: '(a1) sash drag narrow (-12px) with innerWidth & clientWidth unchanged',
+        initInner: 1440,
+        initClient: 1440,
+        initW: 520,
+        nextInner: 1440,
+        nextClient: 1440,
+        nextW: 508,
+      },
+      {
+        name: '(a2) sash drag widen (+12px) with innerWidth & clientWidth unchanged',
+        initInner: 1440,
+        initClient: 1440,
+        initW: 520,
+        nextInner: 1440,
+        nextClient: 1440,
+        nextW: 532,
+      },
+      {
+        name: '(a3) sash drag (-15px) while a 15px scrollbar is ALREADY open (clientWidth unchanged at 1425)',
+        initInner: 1440,
+        initClient: 1425,
+        initW: 505,
+        nextInner: 1440,
+        nextClient: 1425,
+        nextW: 490,
+      },
+      // (b) Window/iframe resize: innerWidth & clientWidth BOTH shift by same delta matching element width
+      {
+        name: '(b1) window/iframe shrink (-10px): innerWidth, clientWidth, and element width all -10px',
+        initInner: 1440,
+        initClient: 1440,
+        initW: 520,
+        nextInner: 1430,
+        nextClient: 1430,
+        nextW: 510,
+      },
+      {
+        name: '(b2) window/iframe widen (+12px): innerWidth, clientWidth, and element width all +12px',
+        initInner: 1440,
+        initClient: 1440,
+        initW: 520,
+        nextInner: 1452,
+        nextClient: 1452,
+        nextW: 532,
+      },
+      {
+        name: '(b3) window resize with simultaneous scrollbar shift (innerWidth -10px, clientWidth -20px, el -20px)',
+        initInner: 1440,
+        initClient: 1440,
+        initW: 520,
+        nextInner: 1430,
+        nextClient: 1420,
+        nextW: 500,
+      },
+      // (c) Excessive gutter delta (> 24px) with invariant innerWidth
+      {
+        name: '(c1) excessive negative gutter (-30px > 24px) with invariant innerWidth',
+        initInner: 1440,
+        initClient: 1440,
+        initW: 520,
+        nextInner: 1440,
+        nextClient: 1410,
+        nextW: 490,
+      },
+      {
+        name: '(c2) boundary-exceeding negative gutter (-25px > 24px) with invariant innerWidth',
+        initInner: 1440,
+        initClient: 1440,
+        initW: 520,
+        nextInner: 1440,
+        nextClient: 1415,
+        nextW: 495,
+      },
+      {
+        name: '(c3) excessive positive gutter (+30px > 24px) with invariant innerWidth',
+        initInner: 1440,
+        initClient: 1410,
+        initW: 490,
+        nextInner: 1440,
+        nextClient: 1440,
+        nextW: 520,
+      },
+      // (d) Mismatched element width delta vs clientWidth delta
+      {
+        name: '(d1) clientWidth -10px but element width -20px (2x mismatch)',
+        initInner: 1440,
+        initClient: 1440,
+        initW: 520,
+        nextInner: 1440,
+        nextClient: 1430,
+        nextW: 500,
+      },
+      {
+        name: '(d2) clientWidth -10px but element width +10px (opposite sign)',
+        initInner: 1440,
+        initClient: 1440,
+        initW: 520,
+        nextInner: 1440,
+        nextClient: 1430,
+        nextW: 530,
+      },
+      {
+        name: '(d3) clientWidth -10px but element width -4px (6px discrepancy > maxWidthDeltaPx)',
+        initInner: 1440,
+        initClient: 1440,
+        initW: 520,
+        nextInner: 1440,
+        nextClient: 1430,
+        nextW: 516,
+      },
+      {
+        name: '(d4) clientWidth +10px but element width -10px (opposite sign on disappear)',
+        initInner: 1440,
+        initClient: 1430,
+        initW: 510,
+        nextInner: 1440,
+        nextClient: 1440,
+        nextW: 500,
+      },
+      {
+        name: '(d5) clientWidth +10px but element width +20px (2x mismatch on disappear)',
+        initInner: 1440,
+        initClient: 1430,
+        initW: 510,
+        nextInner: 1440,
+        nextClient: 1440,
+        nextW: 530,
+      },
+    ];
+
+    for (const vec of spoofVectors) {
+      // Mode 1: From rest -> MUST bypass with 0 WAAPI calls (0ms 1:1 tracking)
+      setViewportWidths(vec.initInner, vec.initClient);
+      const elRest = document.createElement('div');
+      elRest.style.overflow = 'auto';
+      mockLayoutBox(elRest, { width: vec.initW, height: 100 });
+      document.body.appendChild(elRest);
+      const restStates: boolean[] = [];
+      const hRest = attachSmoothHeight(elRest, {
+        onAnimationStateChange: (a) => restStates.push(a),
+      });
+      const callsBeforeRest = waapi!.calls.length;
+      try {
+        setViewportWidths(vec.nextInner, vec.nextClient);
+        mockLayoutBox(elRest, { width: vec.nextW, height: 220 });
+        ro!.trigger(elRest, { borderBoxWidth: vec.nextW, borderBoxHeight: 220 });
+
+        expect(hRest.isAnimating(), `${vec.name} [from rest]: MUST NOT animate`).toBe(false);
+        expect(waapi!.calls.length, `${vec.name} [from rest]: 0 WAAPI calls`).toBe(callsBeforeRest);
+        expect(restStates, `${vec.name} [from rest]: no state events`).toEqual([]);
+        expect(elRest.getAttribute('data-apogee-smooth-height')).toBeNull();
+        expect(elRest.style.height).toBe('');
+      } finally {
+        hRest.dispose();
+        elRest.remove();
+      }
+
+      // Mode 2: Mid-flight during active height glide -> MUST immediately cancel & restore overflow/attrs
+      setViewportWidths(vec.initInner, vec.initClient);
+      const elMid = document.createElement('div');
+      elMid.style.overflow = 'auto';
+      mockLayoutBox(elMid, { width: vec.initW, height: 100 });
+      document.body.appendChild(elMid);
+      const midStates: boolean[] = [];
+      const hMid = attachSmoothHeight(elMid, {
+        onAnimationStateChange: (a) => midStates.push(a),
+      });
+      const idxMid = waapi!.calls.length;
+      try {
+        // Start legitimate width-invariant glide 100 -> 240
+        mockLayoutBox(elMid, { width: vec.initW, height: 240 });
+        ro!.trigger(elMid, { borderBoxWidth: vec.initW, borderBoxHeight: 240 });
+        expect(hMid.isAnimating(), `${vec.name} [mid-flight setup]`).toBe(true);
+        expect(waapi!.calls).toHaveLength(idxMid + 1);
+        expect(midStates).toEqual([true]);
+
+        // Deliver adversarial width spoof mid-flight
+        setViewportWidths(vec.nextInner, vec.nextClient);
+        mockLayoutBox(elMid, { width: vec.nextW, height: 270 });
+        ro!.trigger(elMid, { borderBoxWidth: vec.nextW, borderBoxHeight: 270 });
+
+        expect(waapi!.calls[idxMid].cancelled, `${vec.name} [mid-flight]: MUST cancel active animation`).toBe(true);
+        expect(hMid.isAnimating(), `${vec.name} [mid-flight]: isAnimating MUST be false`).toBe(false);
+        expect(midStates, `${vec.name} [mid-flight]: MUST emit [true, false]`).toEqual([true, false]);
+        expect(elMid.getAttribute('data-apogee-smooth-height')).toBeNull();
+        expect(elMid.getAttribute('data-apogee-smooth-height-mode')).toBeNull();
+        expect(elMid.style.overflow).toBe('auto');
+        expect(elMid.style.height).toBe('');
+        expect(waapi!.calls.length, `${vec.name} [mid-flight]: MUST NOT start replacement anim`).toBe(
+          idxMid + 1
+        );
+      } finally {
+        hMid.dispose();
+        elMid.remove();
+      }
+    }
+
+    // Adversarial late sash-drag right before finishAnimation (no intermediate RO): MUST NOT chain!
+    setViewportWidths(1440, 1440);
+    const elLateSash = document.createElement('div');
+    let sashW = 520;
+    let sashH = 100;
+    Object.defineProperty(elLateSash, 'offsetWidth', { configurable: true, get: () => sashW });
+    Object.defineProperty(elLateSash, 'offsetHeight', { configurable: true, get: () => sashH });
+    mockRect(elLateSash, { top: 0, left: 0, width: 520, height: 100 });
+    document.body.appendChild(elLateSash);
+    const hLateSash = attachSmoothHeight(elLateSash);
+    try {
+      const idx = waapi!.calls.length;
+      sashH = 220;
+      ro!.trigger(elLateSash, { borderBoxWidth: 520, borderBoxHeight: 220 });
+      expect(hLateSash.isAnimating()).toBe(true);
+
+      // Sash narrows element -12px (innerWidth & clientWidth unchanged) + reflows height to 270 before finish
+      sashW = 508;
+      sashH = 270;
+      waapi!.calls[idx].triggerFinish();
+      expect(hLateSash.isAnimating(), 'sash width change at finish MUST NOT chain').toBe(false);
+      expect(waapi!.calls).toHaveLength(idx + 1);
+    } finally {
+      hLateSash.dispose();
+    }
+
+    // Degenerate zero clientWidth (unlaid-out documentElement): width change MUST still cancel/bypass
+    setViewportWidths(1440, 0);
+    const elZeroClient = document.createElement('div');
+    mockLayoutBox(elZeroClient, { width: 520, height: 100 });
+    document.body.appendChild(elZeroClient);
+    const hZeroClient = attachSmoothHeight(elZeroClient);
+    try {
+      const idx = waapi!.calls.length;
+      mockLayoutBox(elZeroClient, { width: 520, height: 200 });
+      ro!.trigger(elZeroClient, { borderBoxWidth: 520, borderBoxHeight: 200 });
+      expect(hZeroClient.isAnimating()).toBe(true);
+
+      setViewportWidths(1440, 12); // clientWidth jumps from 0 -> 12
+      mockLayoutBox(elZeroClient, { width: 532, height: 220 });
+      ro!.trigger(elZeroClient, { borderBoxWidth: 532, borderBoxHeight: 220 });
+      expect(waapi!.calls[idx].cancelled).toBe(true);
+      expect(hZeroClient.isAnimating()).toBe(false);
+    } finally {
+      hZeroClient.dispose();
+    }
+  });
+});
+
+describe('Adversarial: per-Document shared data-url SdfMapCache reuse, clearSoftGlassModuleCaches reset & isolation boundaries', () => {
+  let recorder: Canvas2DRecorder | null = null;
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1440, 900);
+    clearSoftGlassModuleCaches();
+    recorder = installCanvas2DRecorder('shared-sdf-adv');
+  });
+
+  afterEach(() => {
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    recorder?.restore();
+    recorder = null;
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  function createSizedEl(
+    doc: Document,
+    rect: { top: number; left: number; width: number; height: number }
+  ): HTMLDivElement {
+    const el = doc.createElement('div');
+    mockRect(el, rect);
+    doc.body.appendChild(el);
+    return el;
+  }
+
+  it('1. default data-url SvgGlassFilterEngine reuses per-Document shared SdfMapCache across dispose() + fresh engine cycles for both rect and hexagon with 0 new toDataURL encodes', () => {
+    const sharedBefore = getSharedDataUrlSdfCache(document);
+    expect(sharedBefore.getStats()).toEqual({ entries: 0, activeObjectUrls: 0 });
+    expect(recorder!.getEncodeCount()).toBe(0);
+
+    // Cycle 1 (cold): default SvgGlassFilterEngine(document) encodes rect + hexagon into shared cache
+    const engine1 = new SvgGlassFilterEngine(document);
+    expect(engine1.getCacheStats()).toEqual({ entries: 0, activeObjectUrls: 0 });
+
+    const rect1 = createSizedEl(document, { top: 40, left: 40, width: 280, height: 140 });
+    const hex1 = createSizedEl(document, { top: 220, left: 40, width: 108, height: 94 });
+
+    const hRect1 = engine1.attachSurface(rect1, {
+      preset: 'ide-dark-card',
+      shape: { kind: 'rect' },
+      params: { cornerRadius: 14 },
+      viewportCulling: false,
+    });
+    const hHex1 = engine1.attachSurface(hex1, {
+      preset: 'ide-dark-card',
+      shape: { kind: 'hexagon', orientation: 'flat-top' },
+      params: { cornerRadius: 8 },
+      viewportCulling: false,
+    });
+
+    const diagRect1 = hRect1.getDiagnostics();
+    const diagHex1 = hHex1.getDiagnostics();
+    expect(diagRect1.shapeKind).toBe('rect');
+    expect(diagHex1.shapeKind).toBe('hexagon');
+    expect(diagRect1.sdfMapMode).toBe('data-url');
+    expect(diagHex1.sdfMapMode).toBe('data-url');
+    expect(diagRect1.cacheHit).toBe(false);
+    expect(diagHex1.cacheHit).toBe(false);
+
+    const encodesAfterCold = recorder!.getEncodeCount();
+    const entriesAfterWarm = engine1.getCacheStats().entries;
+    expect(encodesAfterCold).toBeGreaterThan(0);
+    expect(entriesAfterWarm).toBeGreaterThan(0);
+    expect(engine1.getCacheStats().activeObjectUrls).toBe(0);
+    expect(getSharedDataUrlSdfCache(document)).toBe(sharedBefore);
+    expect(getSharedDataUrlSdfCache(document).getStats().entries).toBe(entriesAfterWarm);
+
+    // Disposing engine1 MUST tear down DOM/surfaces cleanly WITHOUT clearing the shared data-url cache
+    engine1.dispose();
+    expect(engine1.getSurfaceCount()).toBe(0);
+    expect(document.querySelectorAll('svg[data-apogee-owned="1"]')).toHaveLength(0);
+    expect(getSharedDataUrlSdfCache(document)).toBe(sharedBefore);
+    expect(getSharedDataUrlSdfCache(document).getStats().entries).toBe(entriesAfterWarm);
+
+    // Cycle 2 (warm): fresh default SvgGlassFilterEngine(document) MUST hit cache for BOTH rect & hexagon with 0 new toDataURL encodes
+    const engine2 = new SvgGlassFilterEngine(document);
+    expect(engine2.getCacheStats()).toEqual({ entries: entriesAfterWarm, activeObjectUrls: 0 });
+
+    const rect2 = createSizedEl(document, { top: 40, left: 360, width: 280, height: 140 });
+    const hex2 = createSizedEl(document, { top: 220, left: 360, width: 108, height: 94 });
+
+    const hRect2 = engine2.attachSurface(rect2, {
+      preset: 'ide-dark-card',
+      shape: { kind: 'rect' },
+      params: { cornerRadius: 14 },
+      viewportCulling: false,
+    });
+    const hHex2 = engine2.attachSurface(hex2, {
+      preset: 'ide-dark-card',
+      shape: { kind: 'hexagon', orientation: 'flat-top' },
+      params: { cornerRadius: 8 },
+      viewportCulling: false,
+    });
+
+    expect(hRect2.getDiagnostics().cacheHit).toBe(true);
+    expect(hHex2.getDiagnostics().cacheHit).toBe(true);
+    expect(recorder!.getEncodeCount()).toBe(encodesAfterCold);
+    expect(recorder!.getImageDataCalls()).toBe(0);
+    engine2.dispose();
+
+    // Cycle 3 (explicit sdfMapMode: 'data-url', no custom maxCacheEntries): still reuses shared cache with 0 new encodes
+    const engine3 = new SvgGlassFilterEngine(document, { sdfMapMode: 'data-url' });
+    expect(engine3.getCacheStats().entries).toBe(entriesAfterWarm);
+
+    const rect3 = createSizedEl(document, { top: 40, left: 680, width: 280, height: 140 });
+    const hex3 = createSizedEl(document, { top: 220, left: 680, width: 108, height: 94 });
+
+    const hRect3 = engine3.attachSurface(rect3, {
+      preset: 'ide-dark-card',
+      shape: { kind: 'rect' },
+      params: { cornerRadius: 14 },
+      viewportCulling: false,
+    });
+    const hHex3 = engine3.attachSurface(hex3, {
+      preset: 'ide-dark-card',
+      shape: { kind: 'hexagon', orientation: 'flat-top' },
+      params: { cornerRadius: 8 },
+      viewportCulling: false,
+    });
+
+    expect(hRect3.getDiagnostics().cacheHit).toBe(true);
+    expect(hHex3.getDiagnostics().cacheHit).toBe(true);
+    expect(recorder!.getEncodeCount()).toBe(encodesAfterCold);
+    engine3.dispose();
+  });
+
+  it('2. clearSoftGlassModuleCaches() resets the per-Document shared cache so subsequent engines start cold (entries === 0) and re-encode cleanly', () => {
+    const engineWarm = new SvgGlassFilterEngine(document);
+    const rect1 = createSizedEl(document, { top: 30, left: 30, width: 240, height: 96 });
+    const hex1 = createSizedEl(document, { top: 160, left: 30, width: 96, height: 84 });
+
+    engineWarm.attachSurface(rect1, {
+      preset: 'ide-popover',
+      shape: { kind: 'rect' },
+      params: { cornerRadius: 12 },
+      viewportCulling: false,
+    });
+    engineWarm.attachSurface(hex1, {
+      preset: 'ide-popover',
+      shape: { kind: 'hexagon', orientation: 'flat-top' },
+      params: { cornerRadius: 7 },
+      viewportCulling: false,
+    });
+
+    const preClearShared = getSharedDataUrlSdfCache(document);
+    expect(preClearShared.getStats().entries).toBeGreaterThan(0);
+    engineWarm.dispose();
+
+    // Reset module caches -> shared cache MUST be cold (entries === 0)
+    clearSoftGlassModuleCaches();
+
+    const postClearShared = getSharedDataUrlSdfCache(document);
+    expect(postClearShared).not.toBe(preClearShared);
+    expect(postClearShared.getStats()).toEqual({ entries: 0, activeObjectUrls: 0 });
+
+    const engineCold = new SvgGlassFilterEngine(document);
+    expect(engineCold.getCacheStats()).toEqual({ entries: 0, activeObjectUrls: 0 });
+
+    const encodesBeforeCold = recorder!.getEncodeCount();
+    const rect2 = createSizedEl(document, { top: 30, left: 320, width: 240, height: 96 });
+    const hex2 = createSizedEl(document, { top: 160, left: 320, width: 96, height: 84 });
+
+    const hRectCold = engineCold.attachSurface(rect2, {
+      preset: 'ide-popover',
+      shape: { kind: 'rect' },
+      params: { cornerRadius: 12 },
+      viewportCulling: false,
+    });
+    const hHexCold = engineCold.attachSurface(hex2, {
+      preset: 'ide-popover',
+      shape: { kind: 'hexagon', orientation: 'flat-top' },
+      params: { cornerRadius: 7 },
+      viewportCulling: false,
+    });
+
+    expect(hRectCold.getDiagnostics().cacheHit).toBe(false);
+    expect(hHexCold.getDiagnostics().cacheHit).toBe(false);
+    const encodesAfterCold = recorder!.getEncodeCount();
+    expect(encodesAfterCold).toBeGreaterThan(encodesBeforeCold);
+    expect(engineCold.getCacheStats().entries).toBeGreaterThan(0);
+    engineCold.dispose();
+
+    // Re-warmed cache works again on next engine with 0 new encodes
+    const engineRewarmed = new SvgGlassFilterEngine(document);
+    const rect3 = createSizedEl(document, { top: 30, left: 600, width: 240, height: 96 });
+    const hex3 = createSizedEl(document, { top: 160, left: 600, width: 96, height: 84 });
+
+    expect(
+      engineRewarmed
+        .attachSurface(rect3, {
+          preset: 'ide-popover',
+          shape: { kind: 'rect' },
+          params: { cornerRadius: 12 },
+          viewportCulling: false,
+        })
+        .getDiagnostics().cacheHit
+    ).toBe(true);
+    expect(
+      engineRewarmed
+        .attachSurface(hex3, {
+          preset: 'ide-popover',
+          shape: { kind: 'hexagon', orientation: 'flat-top' },
+          params: { cornerRadius: 7 },
+          viewportCulling: false,
+        })
+        .getDiagnostics().cacheHit
+    ).toBe(true);
+    expect(recorder!.getEncodeCount()).toBe(encodesAfterCold);
+    engineRewarmed.dispose();
+  });
+
+  it('3. isolates per-Document shared caches across distinct Documents with zero cross-document leakage', () => {
+    // Warm primary document
+    const engineDoc1 = new SvgGlassFilterEngine(document);
+    const d1Rect = createSizedEl(document, { top: 20, left: 20, width: 260, height: 120 });
+    const d1Hex = createSizedEl(document, { top: 180, left: 20, width: 104, height: 90 });
+
+    engineDoc1.attachSurface(d1Rect, {
+      preset: 'ide-dark-card',
+      shape: { kind: 'rect' },
+      params: { cornerRadius: 14 },
+      viewportCulling: false,
+    });
+    engineDoc1.attachSurface(d1Hex, {
+      preset: 'ide-dark-card',
+      shape: { kind: 'hexagon', orientation: 'flat-top' },
+      params: { cornerRadius: 8 },
+      viewportCulling: false,
+    });
+
+    const doc1Cache = getSharedDataUrlSdfCache(document);
+    const doc1Entries = doc1Cache.getStats().entries;
+    const encodesAfterDoc1 = recorder!.getEncodeCount();
+    expect(doc1Entries).toBeGreaterThan(0);
+    engineDoc1.dispose();
+
+    // Independent second Document MUST start completely cold (0 cross-document leakage)
+    const doc2 = document.implementation.createHTMLDocument('second-isolated-doc');
+    const doc2Cache = getSharedDataUrlSdfCache(doc2);
+    expect(doc2Cache).not.toBe(doc1Cache);
+    expect(doc2Cache.getStats()).toEqual({ entries: 0, activeObjectUrls: 0 });
+
+    const engineDoc2 = new SvgGlassFilterEngine(doc2);
+    expect(engineDoc2.getCacheStats()).toEqual({ entries: 0, activeObjectUrls: 0 });
+
+    const d2Rect = createSizedEl(doc2, { top: 20, left: 20, width: 260, height: 120 });
+    const d2Hex = createSizedEl(doc2, { top: 180, left: 20, width: 104, height: 90 });
+
+    const hD2Rect = engineDoc2.attachSurface(d2Rect, {
+      preset: 'ide-dark-card',
+      shape: { kind: 'rect' },
+      params: { cornerRadius: 14 },
+      viewportCulling: false,
+    });
+    const hD2Hex = engineDoc2.attachSurface(d2Hex, {
+      preset: 'ide-dark-card',
+      shape: { kind: 'hexagon', orientation: 'flat-top' },
+      params: { cornerRadius: 8 },
+      viewportCulling: false,
+    });
+
+    expect(hD2Rect.getDiagnostics().cacheHit).toBe(false);
+    expect(hD2Hex.getDiagnostics().cacheHit).toBe(false);
+    const encodesAfterDoc2 = recorder!.getEncodeCount();
+    expect(encodesAfterDoc2).toBeGreaterThan(encodesAfterDoc1);
+    const doc2Entries = engineDoc2.getCacheStats().entries;
+    expect(doc2Entries).toBeGreaterThan(0);
+    engineDoc2.dispose();
+
+    // Second engine on doc2 hits doc2's own shared cache with 0 new encodes, while doc1 cache remains intact
+    const engineDoc2Reuse = new SvgGlassFilterEngine(doc2);
+    expect(engineDoc2Reuse.getCacheStats().entries).toBe(doc2Entries);
+
+    const d2Rect2 = createSizedEl(doc2, { top: 20, left: 320, width: 260, height: 120 });
+    const d2Hex2 = createSizedEl(doc2, { top: 180, left: 320, width: 104, height: 90 });
+    expect(
+      engineDoc2Reuse
+        .attachSurface(d2Rect2, {
+          preset: 'ide-dark-card',
+          shape: { kind: 'rect' },
+          params: { cornerRadius: 14 },
+          viewportCulling: false,
+        })
+        .getDiagnostics().cacheHit
+    ).toBe(true);
+    expect(
+      engineDoc2Reuse
+        .attachSurface(d2Hex2, {
+          preset: 'ide-dark-card',
+          shape: { kind: 'hexagon', orientation: 'flat-top' },
+          params: { cornerRadius: 8 },
+          viewportCulling: false,
+        })
+        .getDiagnostics().cacheHit
+    ).toBe(true);
+    expect(recorder!.getEncodeCount()).toBe(encodesAfterDoc2);
+    engineDoc2Reuse.dispose();
+
+    expect(doc1Cache.getStats().entries).toBe(doc1Entries);
+
+    // clearSoftGlassModuleCaches() resets BOTH documents
+    clearSoftGlassModuleCaches();
+    const cold1 = new SvgGlassFilterEngine(document);
+    const cold2 = new SvgGlassFilterEngine(doc2);
+    expect(cold1.getCacheStats().entries).toBe(0);
+    expect(cold2.getCacheStats().entries).toBe(0);
+    cold1.dispose();
+    cold2.dispose();
+  });
+
+  it('4. isolates engines using sdfMapMode: "blob-url" OR explicit custom maxCacheEntries: dispose() clears own entries and revokes all ObjectURLs (activeObjectUrls === 0) without disturbing shared data-url cache', () => {
+    const liveObjectUrls = new Set<string>();
+    let blobSeq = 0;
+    const urlTargets = new Set<typeof URL>([URL]);
+    if (document.defaultView?.URL) {
+      urlTargets.add(document.defaultView.URL);
+    }
+    for (const api of urlTargets) {
+      vi.spyOn(api, 'createObjectURL').mockImplementation(() => {
+        blobSeq += 1;
+        const url = `blob:apogee-test/${blobSeq}`;
+        liveObjectUrls.add(url);
+        return url;
+      });
+      vi.spyOn(api, 'revokeObjectURL').mockImplementation((url: string) => {
+        liveObjectUrls.delete(url);
+      });
+    }
+
+    // 4a. Warm shared data-url cache on document
+    const warmEngine = new SvgGlassFilterEngine(document);
+    const warmRect = createSizedEl(document, { top: 24, left: 24, width: 260, height: 112 });
+    const warmHex = createSizedEl(document, { top: 160, left: 24, width: 108, height: 94 });
+    warmEngine.attachSurface(warmRect, {
+      preset: 'ide-dark-card',
+      shape: { kind: 'rect' },
+      params: { cornerRadius: 14 },
+      viewportCulling: false,
+    });
+    warmEngine.attachSurface(warmHex, {
+      preset: 'ide-dark-card',
+      shape: { kind: 'hexagon', orientation: 'flat-top' },
+      params: { cornerRadius: 8 },
+      viewportCulling: false,
+    });
+    const sharedCache = getSharedDataUrlSdfCache(document);
+    const sharedEntriesBefore = sharedCache.getStats().entries;
+    expect(sharedEntriesBefore).toBeGreaterThan(0);
+    warmEngine.dispose();
+
+    // 4b. sdfMapMode: 'blob-url' owns an isolated cache & revokes all ObjectURLs on dispose()
+    const blobEngine = new SvgGlassFilterEngine(document, { sdfMapMode: 'blob-url' });
+    expect(blobEngine.getCacheStats()).toEqual({ entries: 0, activeObjectUrls: 0 });
+
+    const blobRect = createSizedEl(document, { top: 24, left: 320, width: 260, height: 112 });
+    const blobHex = createSizedEl(document, { top: 160, left: 320, width: 108, height: 94 });
+    const hBlobRect = blobEngine.attachSurface(blobRect, {
+      preset: 'ide-dark-card',
+      shape: { kind: 'rect' },
+      params: { cornerRadius: 14 },
+      viewportCulling: false,
+    });
+    const hBlobHex = blobEngine.attachSurface(blobHex, {
+      preset: 'ide-dark-card',
+      shape: { kind: 'hexagon', orientation: 'flat-top' },
+      params: { cornerRadius: 8 },
+      viewportCulling: false,
+    });
+
+    expect(hBlobRect.getDiagnostics().sdfMapMode).toBe('blob-url');
+    expect(hBlobHex.getDiagnostics().sdfMapMode).toBe('blob-url');
+    expect(hBlobRect.getDiagnostics().cacheHit).toBe(false);
+    expect(hBlobHex.getDiagnostics().cacheHit).toBe(false);
+    expect(blobEngine.getCacheStats().entries).toBeGreaterThan(0);
+    expect(blobEngine.getCacheStats().activeObjectUrls).toBeGreaterThan(0);
+    expect(liveObjectUrls.size).toBe(blobEngine.getCacheStats().activeObjectUrls);
+
+    blobEngine.dispose();
+    expect(blobEngine.getCacheStats()).toEqual({ entries: 0, activeObjectUrls: 0 });
+    expect(liveObjectUrls.size).toBe(0);
+    expect(getSharedDataUrlSdfCache(document)).toBe(sharedCache);
+    expect(sharedCache.getStats().entries).toBe(sharedEntriesBefore);
+
+    // 4c. Explicit custom maxCacheEntries (both smaller cap and matching default 256) owns an isolated data-url cache
+    for (const cap of [16, 256]) {
+      const customEngine = new SvgGlassFilterEngine(document, { maxCacheEntries: cap });
+      expect(customEngine.getCacheStats()).toEqual({ entries: 0, activeObjectUrls: 0 });
+
+      const encodesBeforeCustom = recorder!.getEncodeCount();
+      const cRect = createSizedEl(document, { top: 24, left: 620, width: 260, height: 112 });
+      const cHex = createSizedEl(document, { top: 160, left: 620, width: 108, height: 94 });
+
+      const hCRect = customEngine.attachSurface(cRect, {
+        preset: 'ide-dark-card',
+        shape: { kind: 'rect' },
+        params: { cornerRadius: 14 },
+        viewportCulling: false,
+      });
+      const hCHex = customEngine.attachSurface(cHex, {
+        preset: 'ide-dark-card',
+        shape: { kind: 'hexagon', orientation: 'flat-top' },
+        params: { cornerRadius: 8 },
+        viewportCulling: false,
+      });
+
+      expect(hCRect.getDiagnostics().cacheHit).toBe(false);
+      expect(hCHex.getDiagnostics().cacheHit).toBe(false);
+      expect(recorder!.getEncodeCount()).toBeGreaterThan(encodesBeforeCustom);
+      expect(customEngine.getCacheStats().entries).toBeGreaterThan(0);
+
+      customEngine.dispose();
+      expect(customEngine.getCacheStats()).toEqual({ entries: 0, activeObjectUrls: 0 });
+      expect(getSharedDataUrlSdfCache(document)).toBe(sharedCache);
+      expect(sharedCache.getStats().entries).toBe(sharedEntriesBefore);
+    }
+
+    // 4d. blob-url + explicit maxCacheEntries also revokes all ObjectURLs without disturbing shared cache
+    const blobCustomEngine = new SvgGlassFilterEngine(document, {
+      sdfMapMode: 'blob-url',
+      maxCacheEntries: 32,
+    });
+    const bcRect = createSizedEl(document, { top: 24, left: 920, width: 260, height: 112 });
+    blobCustomEngine.attachSurface(bcRect, {
+      preset: 'ide-dark-card',
+      shape: { kind: 'rect' },
+      params: { cornerRadius: 14 },
+      viewportCulling: false,
+    });
+    expect(blobCustomEngine.getCacheStats().activeObjectUrls).toBeGreaterThan(0);
+    blobCustomEngine.dispose();
+    expect(blobCustomEngine.getCacheStats()).toEqual({ entries: 0, activeObjectUrls: 0 });
+    expect(liveObjectUrls.size).toBe(0);
+
+    // 4e. Shared data-url cache remained completely untouched -> fresh default engine hits cache with 0 new encodes!
+    const encodesBeforeVerify = recorder!.getEncodeCount();
+    const verifyEngine = new SvgGlassFilterEngine(document);
+    expect(verifyEngine.getCacheStats()).toEqual({
+      entries: sharedEntriesBefore,
+      activeObjectUrls: 0,
+    });
+
+    const vRect = createSizedEl(document, { top: 300, left: 24, width: 260, height: 112 });
+    const vHex = createSizedEl(document, { top: 300, left: 320, width: 108, height: 94 });
+    expect(
+      verifyEngine
+        .attachSurface(vRect, {
+          preset: 'ide-dark-card',
+          shape: { kind: 'rect' },
+          params: { cornerRadius: 14 },
+          viewportCulling: false,
+        })
+        .getDiagnostics().cacheHit
+    ).toBe(true);
+    expect(
+      verifyEngine
+        .attachSurface(vHex, {
+          preset: 'ide-dark-card',
+          shape: { kind: 'hexagon', orientation: 'flat-top' },
+          params: { cornerRadius: 8 },
+          viewportCulling: false,
+        })
+        .getDiagnostics().cacheHit
+    ).toBe(true);
+    expect(recorder!.getEncodeCount()).toBe(encodesBeforeVerify);
+    verifyEngine.dispose();
   });
 });

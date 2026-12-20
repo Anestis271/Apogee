@@ -20,6 +20,7 @@ import {
   evaluateShapeSdf,
   evaluateSquircleSdf,
   getPointLightNormalBuffer,
+  resolveHexagonGeometry,
   resolveHollowGeometry,
   resolveLPanelGeometry,
   resolveOpenEdges,
@@ -245,6 +246,7 @@ void main() {
  * - 1: Analytical `hollow-rect` evaluated directly at native CSS pixel coordinates
  * - 2: Analytical `l-panel` evaluated directly at native CSS pixel coordinates (with optional uOpenEdges)
  * - 3: Analytical `rect` / squircle evaluated directly at native CSS pixel coordinates (zero corner spike, optional uOpenEdges)
+ * - 4: Analytical `hexagon` (flat-top or pointy-top regular hexagon with rounded vertices)
  */
 const FRAGMENT_SHADER_SRC = `#version 300 es
 precision highp float;
@@ -550,12 +552,59 @@ SdfRes evalLPanelSdf(vec2 p, vec2 size) {
   return SdfRes(canonical.dist, outN);
 }
 
+SdfRes evalHexagonSdf(vec2 p) {
+  vec2 center = uShapeParams0.xy;
+  float inradius = uShapeParams0.z;
+  float r = uShapeParams0.w;
+  bool swapXY = uShapeParams1.x > 0.5;
+
+  vec2 rawD = p - center;
+  vec2 d = swapXY ? rawD.yx : rawD;
+  vec2 s = vec2(d.x < 0.0 ? -1.0 : 1.0, d.y < 0.0 ? -1.0 : 1.0);
+  vec2 q = abs(d);
+
+  const vec2 k = vec2(-0.866025404, 0.5);
+  const float invSqrt3 = 0.577350269;
+  float dotK = dot(k, q);
+  bool reflected = dotK < 0.0;
+  if (reflected) {
+    q -= 2.0 * dotK * k;
+  }
+
+  float rEff = max(0.5, inradius - r);
+  float halfEdge = rEff * invSqrt3;
+  vec2 seg = vec2(q.x - clamp(q.x, -halfEdge, halfEdge), q.y - rEff);
+
+  float dist;
+  vec2 fn = vec2(0.0, 1.0);
+  if (seg.y <= 0.0 && abs(seg.x) <= 1e-5) {
+    dist = seg.y - r;
+  } else {
+    float len = length(seg);
+    if (len > 1e-5) {
+      float signFlip = seg.y < 0.0 ? -1.0 : 1.0;
+      dist = len * signFlip - r;
+      fn = (seg / len) * signFlip;
+    } else {
+      dist = -r;
+    }
+  }
+
+  if (reflected) {
+    fn -= 2.0 * dot(k, fn) * k;
+  }
+  vec2 u = s * fn;
+  return SdfRes(dist, swapXY ? u.yx : u);
+}
+
 float evalAnalyticalSignedDepth(vec2 localPos, vec2 localSize) {
   SdfRes res;
   if (uShapeKind == 1) {
     res = evalHollowRectSdf(localPos, localSize);
   } else if (uShapeKind == 2) {
     res = evalLPanelSdf(localPos, localSize);
+  } else if (uShapeKind == 4) {
+    res = evalHexagonSdf(localPos);
   } else {
     res = evalOpenRectSdf(
       localPos,
@@ -621,6 +670,8 @@ void main() {
       res = evalHollowRectSdf(localPos, localSize);
     } else if (uShapeKind == 2) {
       res = evalLPanelSdf(localPos, localSize);
+    } else if (uShapeKind == 4) {
+      res = evalHexagonSdf(localPos);
     } else {
       res = evalOpenRectSdf(
         localPos,
@@ -3986,6 +4037,18 @@ export class GlassPointLightEngine {
       gl.uniform1i(uniforms.uShapeKind, 1);
       gl.uniform4f(uniforms.uShapeParams0, g.holeX, g.holeY, g.holeW, g.holeH);
       gl.uniform4f(uniforms.uShapeParams1, outSpan, inSpan, nExp, effBevel);
+      gl.uniform2f(uniforms.uShapeFlip, 0, 0);
+    } else if (shape.kind === 'hexagon') {
+      const g = resolveHexagonGeometry(w, h, desc.cornerRadius, shape.orientation);
+      gl.uniform1i(uniforms.uShapeKind, 4);
+      gl.uniform4f(uniforms.uShapeParams0, g.cx, g.cy, g.inradius, g.cornerRadius);
+      gl.uniform4f(
+        uniforms.uShapeParams1,
+        g.orientation === 'pointy-top' ? 1 : 0,
+        0,
+        2,
+        effBevel
+      );
       gl.uniform2f(uniforms.uShapeFlip, 0, 0);
     } else {
       const g = resolveLPanelGeometry(

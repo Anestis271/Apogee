@@ -2,6 +2,7 @@ import type {
   ApogeePlugin,
   BoxRect,
   ComposerParts,
+  HostPointerSnapshot,
   HostSlotId,
   PluginContext,
   PopupFadeHostDescriptor,
@@ -10,6 +11,8 @@ import type {
   SidebarRowFadeDescriptor,
   SoftGlassTargetDescriptor,
   SoftGlassTargetRole,
+  SubPanelIframeTarget,
+  SwarmHiveStageDescriptor,
 } from '@apogee/kernel';
 import type {
   ActivityState,
@@ -26,6 +29,7 @@ import {
 } from '@apogee/motion';
 import {
   attachSmoothHeight,
+  buildHexagonPathData,
   buildLinearGradientCss,
   buildUnifiedPointLightPatch,
   getSharedSoftGlassEngine,
@@ -121,10 +125,48 @@ interface ManagedPlane2Surface {
   readonly role: SoftGlassTargetRole;
   readonly mountMode: 'direct' | 'leaf-plate';
   readonly smoothHeightAllowed: boolean;
+  readonly smoothHeightKey?: string;
   radiusPx: number;
+  hiddenByOpacity: boolean;
+  lastLayoutW: number;
+  lastLayoutH: number;
+  lastViewportInnerW: number;
+  lastDocClientW: number;
   readonly handle: SurfaceHandle;
   readonly smoothHeight: SmoothHeightHandle | null;
 }
+
+interface ManagedHiveCell {
+  readonly cellKey: string;
+  readonly hostEl: HTMLDivElement;
+  readonly plateEl: HTMLDivElement;
+  readonly handle: SurfaceHandle;
+  geomKey: string;
+  cornerRadius: number;
+  width: number;
+  height: number;
+}
+
+interface ManagedHiveStage {
+  readonly stageEl: HTMLElement;
+  svgEl: SVGElement;
+  beesEl: HTMLElement | null;
+  viewEl: HTMLElement | null;
+  readonly glassLayerEl: HTMLDivElement;
+  readonly progOverlayEl: SVGSVGElement;
+  readonly cells: Map<string, ManagedHiveCell>;
+  readonly stampedClearCells: Set<SVGElement>;
+  readonly stampedHiddenProgs: Set<SVGElement>;
+  stampedSelRing: SVGElement | null;
+  scrollAc: AbortController | null;
+  overlayKey: string;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SUBPANEL_BRIDGE_FALLBACK_TYPE = 'apogee:subpanel-pointer';
+const SUBPANEL_BRIDGE_PROXIMITY_PX = 520;
+const INV_SQRT3_HALF = 2 / Math.sqrt(3);
+const SQRT3 = Math.sqrt(3);
 
 type PopupFadeAppliedPhase = 'starting' | 'entering' | 'ending' | 'steady';
 
@@ -531,6 +573,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     const stampedModifierMirrors = new Set<HTMLElement>();
     const stampedSwarmToolbars = new Set<HTMLElement>();
     const stampedSwarmToolbarStuck = new Set<HTMLElement>();
+    const stampedSwarmTabPanes = new Set<HTMLElement>();
     const stampedTopFadeEls = new Set<HTMLElement>();
     const mirroredDocs = new Set<Document>();
     const sidebarModifierAttr = ctx.host.getSidebarModifierHeldAttribute();
@@ -552,7 +595,15 @@ const themeOpticsPlugin: ApogeePlugin = {
     let modifierObserverAc: AbortController | null = null;
 
     const managedPlane2 = new Map<HTMLElement, ManagedPlane2Surface>();
+    const managedHiveStages = new Map<HTMLElement, ManagedHiveStage>();
     const managedPopupFadeHosts = new Map<HTMLElement, ManagedPopupFadeHost>();
+
+    let cachedSubPanelIframes: SubPanelIframeTarget[] = [];
+    const bridgedIframeActive = new WeakMap<HTMLIFrameElement, boolean>();
+    let observedFloatingBtnEls: HTMLElement[] = [];
+    let floatingBtnObserverAc: AbortController | null = null;
+    let subPanelScrollAc: AbortController | null = null;
+    let subPanelInteractionAc: AbortController | null = null;
 
     let latestCfg: ApogeeConfig = ctx.getConfig();
     let latestActivity: ActivityState = ctx.perf.state;
@@ -628,6 +679,90 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const postPointerToSubPanelIframe = (
+      target: SubPanelIframeTarget,
+      x: number,
+      y: number,
+      inside: boolean
+    ) => {
+      if (!target.iframe.isConnected) return;
+      const win = target.iframe.contentWindow;
+      if (!win) return;
+      try {
+        win.postMessage(
+          {
+            type: ctx.pointer?.bridgeMessageType ?? SUBPANEL_BRIDGE_FALLBACK_TYPE,
+            x,
+            y,
+            inside,
+          },
+          target.targetOrigin
+        );
+      } catch {
+        // Ignore cross-origin / torn-down frame postMessage errors.
+      }
+    };
+
+    const forwardPointerToSubPanels = (snap: HostPointerSnapshot) => {
+      if (ctx.surfaceRole !== 'primary' || cachedSubPanelIframes.length === 0) return;
+      for (let i = 0; i < cachedSubPanelIframes.length; i += 1) {
+        const target = cachedSubPanelIframes[i];
+        if (!target.iframe.isConnected) continue;
+        const localX = snap.x - target.rect.left;
+        const localY = snap.y - target.rect.top;
+        const inProx =
+          snap.inside &&
+          Number.isFinite(localX) &&
+          Number.isFinite(localY) &&
+          localX >= -SUBPANEL_BRIDGE_PROXIMITY_PX &&
+          localX <= target.rect.width + SUBPANEL_BRIDGE_PROXIMITY_PX &&
+          localY >= -SUBPANEL_BRIDGE_PROXIMITY_PX &&
+          localY <= target.rect.height + SUBPANEL_BRIDGE_PROXIMITY_PX;
+        const wasActive = bridgedIframeActive.get(target.iframe) === true;
+        if (inProx) {
+          bridgedIframeActive.set(target.iframe, true);
+          postPointerToSubPanelIframe(target, localX, localY, true);
+        } else if (wasActive) {
+          bridgedIframeActive.set(target.iframe, false);
+          postPointerToSubPanelIframe(target, localX, localY, false);
+        }
+      }
+    };
+
+    const clearSubPanelPointerBridge = () => {
+      for (let i = 0; i < cachedSubPanelIframes.length; i += 1) {
+        const target = cachedSubPanelIframes[i];
+        if (bridgedIframeActive.get(target.iframe) === true) {
+          bridgedIframeActive.set(target.iframe, false);
+          postPointerToSubPanelIframe(target, -9999, -9999, false);
+        }
+      }
+      cachedSubPanelIframes = [];
+    };
+
+    const refreshSubPanelIframes = () => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) {
+        clearSubPanelPointerBridge();
+        return;
+      }
+      const next =
+        typeof ctx.host.collectSubPanelIframes === 'function'
+          ? ctx.host.collectSubPanelIframes()
+          : [];
+      const nextSet = new Set(next.map((t) => t.iframe));
+      for (let i = 0; i < cachedSubPanelIframes.length; i += 1) {
+        const prev = cachedSubPanelIframes[i];
+        if (!nextSet.has(prev.iframe) && bridgedIframeActive.get(prev.iframe) === true) {
+          bridgedIframeActive.set(prev.iframe, false);
+          postPointerToSubPanelIframe(prev, -9999, -9999, false);
+        }
+      }
+      cachedSubPanelIframes = next;
+      if (ctx.pointer && ctx.pointer.state.inside && next.length > 0) {
+        forwardPointerToSubPanels(ctx.pointer.state);
+      }
+    };
+
     const detachPointerSub = () => {
       pointerSubAc?.abort();
       pointerSubAc = null;
@@ -637,7 +772,11 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const ensureSoftGlassEngine = (): SoftGlassEngine | null => {
-      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) {
+      if (
+        signal.aborted ||
+        (ctx.surfaceRole !== 'primary' && ctx.surfaceRole !== 'sub-panel') ||
+        !stageEnabled()
+      ) {
         return null;
       }
       if (!softGlassEngine) {
@@ -650,10 +789,16 @@ const themeOpticsPlugin: ApogeePlugin = {
           ctx.pointer.subscribe((snap) => {
             if (signal.aborted || !softGlassEngine || softGlassEngine.isDisposed()) return;
             softGlassEngine.setPointLightCursor(snap.x, snap.y, snap.inside, false);
+            if (ctx.surfaceRole === 'primary') {
+              forwardPointerToSubPanels(snap);
+            }
           }, pAc.signal);
           const initSnap = ctx.pointer.state;
           if (initSnap.inside) {
             softGlassEngine.setPointLightCursor(initSnap.x, initSnap.y, true, false);
+            if (ctx.surfaceRole === 'primary') {
+              forwardPointerToSubPanels(initSnap);
+            }
           }
         }
       }
@@ -1007,6 +1152,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       swarmTimelineSource = null;
       syncAttrSet(stampedSwarmToolbars, [], 'data-apogee-swarm-toolbar', false);
       syncAttrSet(stampedSwarmToolbarStuck, [], 'data-apogee-swarm-toolbar-stuck', false);
+      syncAttrSet(stampedSwarmTabPanes, [], 'data-apogee-swarm-tab-pane', false);
     };
 
     const computeSwarmFallbackTransform = (kind: SwarmClipKind, scrollY: number): string => {
@@ -1051,7 +1197,9 @@ const themeOpticsPlugin: ApogeePlugin = {
         headerGapPx,
         headerEl,
         mainPaddingBottomPx,
+        tabPanes,
       } = ctx.host.collectSwarmStickyClipTargets();
+      syncAttrSet(stampedSwarmTabPanes, tabPanes ?? [], 'data-apogee-swarm-tab-pane', true);
       const swarmToolbars = ctx.host.collectSwarmToolbars();
       syncAttrSet(
         stampedSwarmToolbars,
@@ -1787,6 +1935,168 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const detachFloatingButtonObservers = () => {
+      floatingBtnObserverAc?.abort();
+      floatingBtnObserverAc = null;
+      observedFloatingBtnEls = [];
+    };
+
+    const syncFloatingButtonHiddenAttr = (entry: ManagedPlane2Surface, hidden: boolean) => {
+      const next = Boolean(hidden);
+      if (entry.hiddenByOpacity === next) {
+        toggleAttr(entry.hostEl, 'data-apogee-floating-btn-hidden', next);
+        return;
+      }
+      entry.hiddenByOpacity = next;
+      toggleAttr(entry.hostEl, 'data-apogee-floating-btn-hidden', next);
+      if (!signal.aborted && stageEnabled()) {
+        softGlassEngine?.notifySurfacePositionChanged();
+      }
+    };
+
+    const bindFloatingButtonObservers = () => {
+      if (signal.aborted || !stageEnabled()) {
+        detachFloatingButtonObservers();
+        return;
+      }
+      const btns: HTMLElement[] = [];
+      for (const entry of managedPlane2.values()) {
+        if (entry.role === 'floating-button' && entry.hostEl.isConnected) {
+          btns.push(entry.hostEl);
+        }
+      }
+      if (sameElementList(observedFloatingBtnEls, btns)) return;
+      detachFloatingButtonObservers();
+      if (btns.length === 0) return;
+
+      const ac = new AbortController();
+      floatingBtnObserverAc = ac;
+      observedFloatingBtnEls = [...btns];
+      for (const btn of btns) {
+        ctx.domHub.observeMutations(
+          btn,
+          { attributes: true, attributeFilter: ['class', 'style', 'hidden'] },
+          () => {
+            if (signal.aborted || !stageEnabled()) return;
+            const entry = managedPlane2.get(btn);
+            if (!entry || entry.role !== 'floating-button') return;
+            const hidden =
+              typeof ctx.host.isFloatingButtonHidden === 'function'
+                ? ctx.host.isFloatingButtonHidden(btn)
+                : btn.hidden || btn.classList.contains('opacity-0');
+            syncFloatingButtonHiddenAttr(entry, hidden);
+          },
+          ac.signal
+        );
+      }
+    };
+
+    const measureHostLayoutBox = (el: HTMLElement): { w: number; h: number } => {
+      const offW = el.offsetWidth;
+      const offH = el.offsetHeight;
+      if (offW >= 8 && offH >= 8) return { w: offW, h: offH };
+      try {
+        const r = el.getBoundingClientRect();
+        if (
+          Number.isFinite(r.width) &&
+          Number.isFinite(r.height) &&
+          r.width >= 8 &&
+          r.height >= 8
+        ) {
+          return { w: r.width, h: r.height };
+        }
+      } catch {
+        // Ignore restricted layout reads.
+      }
+      return { w: 0, h: 0 };
+    };
+
+    const currentViewportWidths = (): { innerW: number; clientW: number } => {
+      const view = doc.defaultView ?? window;
+      const innerW = Number.isFinite(view?.innerWidth) ? view.innerWidth : 0;
+      const clientW = Number.isFinite(doc.documentElement?.clientWidth)
+        ? doc.documentElement.clientWidth
+        : 0;
+      return { innerW, clientW };
+    };
+
+    const snapshotSwarmCardHeights = () => {
+      if (signal.aborted || ctx.surfaceRole !== 'sub-panel') return;
+      const vpW = currentViewportWidths();
+      for (const entry of managedPlane2.values()) {
+        if (!entry.smoothHeightKey || !entry.hostEl.isConnected) continue;
+        // Prefer getBoundingClientRect() when animating so mid-flight clicks glide seamlessly
+        // from the exact current visual height rather than snapping to a stale rest height.
+        let w = 0;
+        let h = 0;
+        try {
+          const r = entry.hostEl.getBoundingClientRect();
+          if (Number.isFinite(r.width) && Number.isFinite(r.height) && r.width >= 8 && r.height >= 8) {
+            w = r.width;
+            h = r.height;
+          }
+        } catch {
+          // Fallback below.
+        }
+        if (w < 8 || h < 8) {
+          const box = measureHostLayoutBox(entry.hostEl);
+          w = box.w;
+          h = box.h;
+        }
+        if (w >= 8 && h >= 8) {
+          entry.lastLayoutW = w;
+          entry.lastLayoutH = h;
+          entry.lastViewportInnerW = vpW.innerW;
+          entry.lastDocClientW = vpW.clientW;
+        }
+      }
+    };
+
+    const detachSubPanelListeners = () => {
+      subPanelScrollAc?.abort();
+      subPanelScrollAc = null;
+      subPanelInteractionAc?.abort();
+      subPanelInteractionAc = null;
+    };
+
+    const syncSubPanelListeners = () => {
+      if (signal.aborted || ctx.surfaceRole !== 'sub-panel' || !stageEnabled()) {
+        detachSubPanelListeners();
+        return;
+      }
+      const hasGlass = managedPlane2.size > 0 || managedHiveStages.size > 0;
+      if (!hasGlass) {
+        detachSubPanelListeners();
+        return;
+      }
+      if (!subPanelScrollAc) {
+        const ac = new AbortController();
+        subPanelScrollAc = ac;
+        (doc.defaultView ?? window).addEventListener(
+          'scroll',
+          () => {
+            if (signal.aborted || !stageEnabled()) return;
+            softGlassEngine?.notifySurfacePositionChanged();
+          },
+          { passive: true, signal: ac.signal }
+        );
+      }
+      if (!subPanelInteractionAc) {
+        const ac = new AbortController();
+        subPanelInteractionAc = ac;
+        doc.addEventListener('pointerdown', snapshotSwarmCardHeights, {
+          capture: true,
+          passive: true,
+          signal: ac.signal,
+        });
+        doc.addEventListener('keydown', snapshotSwarmCardHeights, {
+          capture: true,
+          passive: true,
+          signal: ac.signal,
+        });
+      }
+    };
+
     const detachManagedSurface = (entry: ManagedPlane2Surface) => {
       try {
         entry.smoothHeight?.dispose();
@@ -1799,6 +2109,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         // Ignore already-disposed handle.
       }
       entry.glassEl.removeAttribute('data-apogee-glass-attached');
+      entry.hostEl.removeAttribute('data-apogee-floating-btn-hidden');
       if (entry.plateEl) {
         entry.plateEl.remove();
         entry.hostEl.removeAttribute('data-apogee-glass-host');
@@ -1811,10 +2122,392 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const detachAllPlane2Surfaces = () => {
+      detachFloatingButtonObservers();
       for (const entry of managedPlane2.values()) {
         detachManagedSurface(entry);
       }
       managedPlane2.clear();
+    };
+
+    const detachManagedHiveStage = (managed: ManagedHiveStage) => {
+      managed.scrollAc?.abort();
+      managed.scrollAc = null;
+      for (const cell of managed.cells.values()) {
+        try {
+          cell.handle.dispose();
+        } catch {
+          // Ignore already-disposed handle.
+        }
+        cell.plateEl.removeAttribute('data-apogee-glass-attached');
+        cell.hostEl.remove();
+      }
+      managed.cells.clear();
+      managed.glassLayerEl.remove();
+      managed.progOverlayEl.remove();
+      managed.stageEl.removeAttribute('data-apogee-hive-glass-active');
+      managed.svgEl.removeAttribute('data-apogee-hive-svg');
+      managed.beesEl?.removeAttribute('data-apogee-hive-bees');
+      for (const el of managed.stampedClearCells) {
+        el.removeAttribute('data-apogee-hive-cell-clear');
+      }
+      managed.stampedClearCells.clear();
+      for (const el of managed.stampedHiddenProgs) {
+        el.removeAttribute('data-apogee-hive-prog-hidden');
+      }
+      managed.stampedHiddenProgs.clear();
+      if (managed.stampedSelRing) {
+        managed.stampedSelRing.removeAttribute('data-apogee-hive-sel-hidden');
+        managed.stampedSelRing = null;
+      }
+    };
+
+    const clearSwarmHiveGlass = () => {
+      for (const managed of managedHiveStages.values()) {
+        detachManagedHiveStage(managed);
+      }
+      managedHiveStages.clear();
+    };
+
+    const syncSwarmHiveGlass = (stages: readonly SwarmHiveStageDescriptor[]) => {
+      if (signal.aborted || ctx.surfaceRole !== 'sub-panel' || !stageEnabled()) {
+        clearSwarmHiveGlass();
+        return;
+      }
+
+      const nextEligible = new Map<HTMLElement, SwarmHiveStageDescriptor>();
+      for (const stage of stages) {
+        if (stage.eligible && stage.stageEl.isConnected && stage.svgEl.isConnected) {
+          nextEligible.set(stage.stageEl, stage);
+        }
+      }
+
+      for (const [stageEl, managed] of Array.from(managedHiveStages.entries())) {
+        if (!nextEligible.has(stageEl) || !stageEl.isConnected) {
+          detachManagedHiveStage(managed);
+          managedHiveStages.delete(stageEl);
+        }
+      }
+
+      if (nextEligible.size === 0) return;
+
+      const engine = ensureSoftGlassEngine();
+      if (!engine) {
+        clearSwarmHiveGlass();
+        return;
+      }
+
+      let anyTopologyChanged = false;
+
+      for (const [stageEl, stage] of nextEligible) {
+        let managed = managedHiveStages.get(stageEl);
+        if (!managed) {
+          const glassLayerEl = doc.createElement('div');
+          glassLayerEl.setAttribute('data-apogee-owned', '1');
+          glassLayerEl.setAttribute('data-apogee-hive-glass-layer', '1');
+          glassLayerEl.setAttribute('aria-hidden', 'true');
+
+          const progOverlayEl = doc.createElementNS(SVG_NS, 'svg');
+          progOverlayEl.setAttribute('data-apogee-owned', '1');
+          progOverlayEl.setAttribute('data-apogee-hive-prog-overlay', '1');
+          progOverlayEl.setAttribute('aria-hidden', 'true');
+
+          managed = {
+            stageEl,
+            svgEl: stage.svgEl,
+            beesEl: stage.beesEl,
+            viewEl: null,
+            glassLayerEl,
+            progOverlayEl,
+            cells: new Map(),
+            stampedClearCells: new Set(),
+            stampedHiddenProgs: new Set(),
+            stampedSelRing: null,
+            scrollAc: null,
+            overlayKey: '',
+          };
+          managedHiveStages.set(stageEl, managed);
+        }
+
+        if (managed.svgEl !== stage.svgEl) {
+          managed.svgEl.removeAttribute('data-apogee-hive-svg');
+          managed.svgEl = stage.svgEl;
+        }
+        if (managed.beesEl !== stage.beesEl) {
+          managed.beesEl?.removeAttribute('data-apogee-hive-bees');
+          managed.beesEl = stage.beesEl;
+        }
+
+        // Maintain exact sibling order strictly behind .hv-svg:
+        // [glassLayerEl (z=0)] -> [progOverlayEl (z=1)] -> [.hv-svg (z=2)] -> [.hv-bees (z=3)].
+        if (managed.progOverlayEl.nextSibling !== stage.svgEl) {
+          stageEl.insertBefore(managed.progOverlayEl, stage.svgEl);
+        }
+        if (managed.glassLayerEl.nextSibling !== managed.progOverlayEl) {
+          stageEl.insertBefore(managed.glassLayerEl, managed.progOverlayEl);
+        }
+
+        toggleAttr(stageEl, 'data-apogee-hive-glass-active', true);
+        if (stage.svgEl.getAttribute('data-apogee-hive-svg') !== '1') {
+          stage.svgEl.setAttribute('data-apogee-hive-svg', '1');
+        }
+        if (stage.beesEl) {
+          toggleAttr(stage.beesEl, 'data-apogee-hive-bees', true);
+        }
+
+        // Sync zoomed `.hv-view` scroll listener so panned/scrolled hex cells update point-light rects.
+        if (managed.viewEl !== stage.viewEl) {
+          managed.scrollAc?.abort();
+          managed.scrollAc = null;
+          managed.viewEl = stage.viewEl;
+          if (stage.viewEl && stage.viewEl.isConnected) {
+            const ac = new AbortController();
+            managed.scrollAc = ac;
+            stage.viewEl.addEventListener(
+              'scroll',
+              () => {
+                if (signal.aborted || !stageEnabled()) return;
+                softGlassEngine?.notifySurfacePositionChanged();
+              },
+              { passive: true, signal: ac.signal }
+            );
+          }
+        }
+
+        // Transparentize native `.hv-cell` fills (preserving hit-testing) and hide native `.hv-prog`/`.hv-selring`.
+        const nextClearCells = new Set<SVGElement>();
+        const nextHiddenProgs = new Set<SVGElement>();
+        for (const cell of stage.cells) {
+          nextClearCells.add(cell.cellEl);
+          if (cell.progEl) nextHiddenProgs.add(cell.progEl);
+        }
+        for (const prev of Array.from(managed.stampedClearCells)) {
+          if (!nextClearCells.has(prev)) {
+            prev.removeAttribute('data-apogee-hive-cell-clear');
+            managed.stampedClearCells.delete(prev);
+          }
+        }
+        for (const el of nextClearCells) {
+          if (el.getAttribute('data-apogee-hive-cell-clear') !== '1') {
+            el.setAttribute('data-apogee-hive-cell-clear', '1');
+          }
+          managed.stampedClearCells.add(el);
+        }
+
+        for (const prev of Array.from(managed.stampedHiddenProgs)) {
+          if (!nextHiddenProgs.has(prev)) {
+            prev.removeAttribute('data-apogee-hive-prog-hidden');
+            managed.stampedHiddenProgs.delete(prev);
+          }
+        }
+        for (const el of nextHiddenProgs) {
+          if (el.getAttribute('data-apogee-hive-prog-hidden') !== '1') {
+            el.setAttribute('data-apogee-hive-prog-hidden', '1');
+          }
+          managed.stampedHiddenProgs.add(el);
+        }
+
+        if (managed.stampedSelRing !== stage.selRingEl) {
+          managed.stampedSelRing?.removeAttribute('data-apogee-hive-sel-hidden');
+          managed.stampedSelRing = stage.selRingEl;
+        }
+        if (stage.selRingEl && stage.selRingEl.getAttribute('data-apogee-hive-sel-hidden') !== '1') {
+          stage.selRingEl.setAttribute('data-apogee-hive-sel-hidden', '1');
+        }
+
+        // Reconcile per-cell hexagonal Soft Glass surfaces (equal-radius cells share 1 pooled <filter>).
+        const nextCellKeys = new Set(stage.cells.map((c) => c.cellKey));
+        for (const [key, cellEntry] of Array.from(managed.cells.entries())) {
+          if (!nextCellKeys.has(key) || !cellEntry.hostEl.isConnected) {
+            try {
+              cellEntry.handle.dispose();
+            } catch {
+              // Ignore already-disposed handle.
+            }
+            cellEntry.plateEl.removeAttribute('data-apogee-glass-attached');
+            cellEntry.hostEl.remove();
+            managed.cells.delete(key);
+            anyTopologyChanged = true;
+          }
+        }
+
+        const overlayKeyParts: string[] = [
+          `${stage.stageWidth.toFixed(1)}x${stage.stageHeight.toFixed(1)}`,
+        ];
+
+        for (const cell of stage.cells) {
+          const outerCornerR = Number(Math.max(4, Math.min(7, cell.circumradius * 0.065)).toFixed(2));
+          const left = cell.cx - cell.width * 0.5;
+          const top = cell.cy - cell.height * 0.5;
+          const width = cell.width;
+          const height = cell.height;
+          const geomKey = `${left.toFixed(1)}|${top.toFixed(1)}|${width.toFixed(1)}|${height.toFixed(1)}|${outerCornerR}`;
+          overlayKeyParts.push(
+            `${cell.cellKey}:${cell.cx.toFixed(1)},${cell.cy.toFixed(1)},${cell.circumradius.toFixed(1)},${cell.progress.toFixed(3)},${cell.status},${cell.selected ? 1 : 0}`
+          );
+
+          const existing = managed.cells.get(cell.cellKey);
+          if (existing) {
+            if (existing.geomKey !== geomKey) {
+              existing.hostEl.style.left = `${left.toFixed(2)}px`;
+              existing.hostEl.style.top = `${top.toFixed(2)}px`;
+              existing.hostEl.style.width = `${width.toFixed(2)}px`;
+              existing.hostEl.style.height = `${height.toFixed(2)}px`;
+              if (Math.abs(existing.cornerRadius - outerCornerR) >= 0.25) {
+                existing.cornerRadius = outerCornerR;
+                existing.handle.updateParams({ cornerRadius: outerCornerR });
+              }
+              if (
+                Math.abs(existing.width - width) >= 0.5 ||
+                Math.abs(existing.height - height) >= 0.5
+              ) {
+                existing.width = width;
+                existing.height = height;
+                existing.handle.updateGeometry({ width, height });
+              }
+              existing.geomKey = geomKey;
+              anyTopologyChanged = true;
+            }
+          } else {
+            const hostEl = doc.createElement('div');
+            hostEl.setAttribute('data-apogee-owned', '1');
+            hostEl.setAttribute('data-apogee-hive-hex-host', '1');
+            hostEl.setAttribute('data-apogee-hive-cell-key', cell.cellKey);
+            hostEl.setAttribute('aria-hidden', 'true');
+            hostEl.style.left = `${left.toFixed(2)}px`;
+            hostEl.style.top = `${top.toFixed(2)}px`;
+            hostEl.style.width = `${width.toFixed(2)}px`;
+            hostEl.style.height = `${height.toFixed(2)}px`;
+
+            const plateEl = doc.createElement('div');
+            plateEl.setAttribute('data-apogee-owned', '1');
+            plateEl.setAttribute('data-apogee-glass-plate', '1');
+            plateEl.setAttribute('data-apogee-glass-attached', '1');
+            hostEl.appendChild(plateEl);
+            managed.glassLayerEl.appendChild(hostEl);
+
+            const handle = engine.attachSurface(plateEl, {
+              shape: { kind: 'hexagon', orientation: 'flat-top' },
+              params: {
+                cornerRadius: outerCornerR,
+                squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
+              },
+              viewportCulling: true,
+              sizeQuantization: 4,
+              pointLightLayer: 'local-underlay',
+              label: 'swarm-hive-cell',
+            });
+
+            managed.cells.set(cell.cellKey, {
+              cellKey: cell.cellKey,
+              hostEl,
+              plateEl,
+              handle,
+              geomKey,
+              cornerRadius: outerCornerR,
+              width,
+              height,
+            });
+            anyTopologyChanged = true;
+          }
+        }
+
+        // Rebuild Option A inner-inset rounded-hex progress filaments, subtle semantic washes,
+        // and outer selection halo strictly when stage/cell geometry or progress changes.
+        const nextOverlayKey = overlayKeyParts.join(';');
+        if (managed.overlayKey !== nextOverlayKey) {
+          managed.overlayKey = nextOverlayKey;
+          const vbW = Math.max(1, stage.stageWidth);
+          const vbH = Math.max(1, stage.stageHeight);
+          managed.progOverlayEl.setAttribute('viewBox', `0 0 ${vbW} ${vbH}`);
+          managed.progOverlayEl.replaceChildren();
+
+          const appendPath = (attrs: Record<string, string>) => {
+            const p = doc.createElementNS(SVG_NS, 'path');
+            for (const [k, v] of Object.entries(attrs)) {
+              p.setAttribute(k, v);
+            }
+            managed!.progOverlayEl.appendChild(p);
+          };
+
+          for (const cell of stage.cells) {
+            const outerCornerR = Math.max(4, Math.min(7, cell.circumradius * 0.065));
+
+            // 1. Restrained ~5-8% inner semantic tint wash (inset 1.5px so outer glass bevel stays crisp)
+            if (cell.selected || cell.status !== 'default') {
+              const washR = Math.max(8, cell.circumradius - 1.5 * INV_SQRT3_HALF);
+              const washW = washR * 2;
+              const washH = washR * SQRT3;
+              const washCornerR = Math.max(2, outerCornerR - 0.7);
+              const washD = buildHexagonPathData(washW, washH, washCornerR, 'flat-top', 0);
+              appendPath({
+                d: washD,
+                transform: `translate(${(cell.cx - washW * 0.5).toFixed(2)} ${(cell.cy - washH * 0.5).toFixed(2)})`,
+                'data-apogee-hive-wash': cell.selected ? 'sel' : cell.status,
+              });
+            }
+
+            // 2. Option A inner-inset rounded-hex optical task-progress filament (inset ~4.5px)
+            if (cell.progress > 0.001) {
+              const insetPx = Math.max(4.0, Math.min(5.5, cell.circumradius * 0.075));
+              const innerR = Math.max(8, cell.circumradius - insetPx * INV_SQRT3_HALF);
+              const innerW = innerR * 2;
+              const innerH = innerR * SQRT3;
+              const innerCornerR = Math.max(2, outerCornerR - insetPx * 0.45);
+              const filamentD = buildHexagonPathData(innerW, innerH, innerCornerR, 'flat-top', -120);
+              const translate = `translate(${(cell.cx - innerW * 0.5).toFixed(2)} ${(cell.cy - innerH * 0.5).toFixed(2)})`;
+
+              if (cell.progress < 0.999) {
+                appendPath({
+                  d: filamentD,
+                  transform: translate,
+                  'data-apogee-hive-track': '1',
+                });
+              }
+
+              const dash = `${Math.min(1, cell.progress).toFixed(3)} 1`;
+              appendPath({
+                d: filamentD,
+                transform: translate,
+                pathLength: '1',
+                'stroke-dasharray': dash,
+                'data-apogee-hive-filament-glow': '1',
+              });
+              appendPath({
+                d: filamentD,
+                transform: translate,
+                pathLength: '1',
+                'stroke-dasharray': dash,
+                'data-apogee-hive-filament': '1',
+              });
+            }
+
+            // 3. Outer accent selection halo (fits cleanly inside the 7px inter-cell gap)
+            if (cell.selected) {
+              const selR = cell.circumradius + 1.75 * INV_SQRT3_HALF;
+              const selW = selR * 2;
+              const selH = selR * SQRT3;
+              const selCornerR = outerCornerR + 1.5;
+              const selD = buildHexagonPathData(selW, selH, selCornerR, 'flat-top', 0);
+              const selTranslate = `translate(${(cell.cx - selW * 0.5).toFixed(2)} ${(cell.cy - selH * 0.5).toFixed(2)})`;
+              appendPath({
+                d: selD,
+                transform: selTranslate,
+                'data-apogee-hive-sel-glow': '1',
+              });
+              appendPath({
+                d: selD,
+                transform: selTranslate,
+                'data-apogee-hive-sel-halo': '1',
+              });
+            }
+          }
+        }
+      }
+
+      if (anyTopologyChanged) {
+        engine.notifySurfaceOrderChanged();
+        engine.notifySurfacePositionChanged();
+      }
     };
 
     const ensureRegionAElement = (): HTMLDivElement | null => {
@@ -1964,7 +2657,26 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const releaseSubPanelEngineIfIdle = () => {
+      if (ctx.surfaceRole !== 'sub-panel') return;
+      if (managedPlane2.size > 0 || managedHiveStages.size > 0) return;
+      detachPointerSub();
+      if (ownsEngineRef) {
+        ownsEngineRef = false;
+        softGlassEngine = null;
+        lastPointLightPatchKey = null;
+        releaseSharedSoftGlassEngine(doc);
+      } else {
+        softGlassEngine = null;
+        lastPointLightPatchKey = null;
+      }
+    };
+
     const reconcilePlane2SoftGlass = (targets: readonly SoftGlassTargetDescriptor[]) => {
+      if (ctx.surfaceRole === 'sub-panel' && targets.length === 0) {
+        detachAllPlane2Surfaces();
+        return;
+      }
       const engine = ensureSoftGlassEngine();
       if (!engine) {
         detachAllPlane2Surfaces();
@@ -1972,10 +2684,19 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
 
       const nextByHost = new Map<HTMLElement, SoftGlassTargetDescriptor>();
+      const nextSmoothKeys = new Set<string>();
       for (const target of targets) {
         nextByHost.set(target.element, target);
+        if (target.smoothHeightKey) {
+          nextSmoothKeys.add(target.smoothHeightKey);
+        }
       }
 
+      const vpW = currentViewportWidths();
+      const replacedCardDims = new Map<
+        string,
+        { w: number; h: number; innerW: number; clientW: number }
+      >();
       let topologyChanged = false;
 
       // 1. Detach removed, disconnected, or mode-changed surfaces
@@ -1990,6 +2711,29 @@ const themeOpticsPlugin: ApogeePlugin = {
           nextSmoothAllowed !== entry.smoothHeightAllowed ||
           (entry.plateEl && !entry.plateEl.isConnected)
         ) {
+          if (entry.smoothHeightKey && nextSmoothKeys.has(entry.smoothHeightKey)) {
+            let prevW = entry.lastLayoutW;
+            let prevH = entry.lastLayoutH;
+            let prevInnerW = entry.lastViewportInnerW;
+            let prevClientW = entry.lastDocClientW;
+            if (hostEl.isConnected) {
+              const live = measureHostLayoutBox(hostEl);
+              if (live.w >= 8 && live.h >= 8) {
+                prevW = live.w;
+                prevH = live.h;
+                prevInnerW = vpW.innerW;
+                prevClientW = vpW.clientW;
+              }
+            }
+            if (prevW >= 8 && prevH >= 8) {
+              replacedCardDims.set(entry.smoothHeightKey, {
+                w: prevW,
+                h: prevH,
+                innerW: prevInnerW,
+                clientW: prevClientW,
+              });
+            }
+          }
           detachManagedSurface(entry);
           managedPlane2.delete(hostEl);
           topologyChanged = true;
@@ -2003,6 +2747,18 @@ const themeOpticsPlugin: ApogeePlugin = {
           if (Math.abs(existing.radiusPx - target.radiusPx) >= 0.5) {
             existing.radiusPx = target.radiusPx;
             existing.handle.updateParams({ cornerRadius: target.radiusPx });
+          }
+          if (existing.role === 'floating-button') {
+            syncFloatingButtonHiddenAttr(existing, Boolean(target.hiddenByOpacity));
+          }
+          if (existing.smoothHeightKey && !existing.smoothHeight?.isAnimating()) {
+            const box = measureHostLayoutBox(existing.hostEl);
+            if (box.w >= 8 && box.h >= 8) {
+              existing.lastLayoutW = box.w;
+              existing.lastLayoutH = box.h;
+              existing.lastViewportInnerW = vpW.innerW;
+              existing.lastDocClientW = vpW.clientW;
+            }
           }
           continue;
         }
@@ -2018,6 +2774,9 @@ const themeOpticsPlugin: ApogeePlugin = {
           const cs = doc.defaultView?.getComputedStyle(target.element);
           const isStatic = !cs || cs.position === '' || cs.position === 'static';
           const isAutoZ = !cs || cs.zIndex === '' || cs.zIndex === 'auto';
+          const initialHidden =
+            target.role === 'floating-button' ? Boolean(target.hiddenByOpacity) : false;
+
           target.element.setAttribute('data-apogee-glass-host', 'leaf-plate');
           target.element.setAttribute('data-apogee-glass-role', target.role);
           if (isStatic) {
@@ -2030,6 +2789,9 @@ const themeOpticsPlugin: ApogeePlugin = {
           } else {
             target.element.removeAttribute('data-apogee-leaf-host-auto-z');
           }
+          if (target.role === 'floating-button') {
+            toggleAttr(target.element, 'data-apogee-floating-btn-hidden', initialHidden);
+          }
 
           const plate = doc.createElement('div');
           plate.setAttribute('data-apogee-owned', '1');
@@ -2037,61 +2799,112 @@ const themeOpticsPlugin: ApogeePlugin = {
           target.element.prepend(plate);
 
           plate.setAttribute('data-apogee-glass-attached', '1');
-          const isBubble = target.role === 'user-bubble';
-          const handle = engine.attachSurface(plate, {
-            shape: { kind: 'rect' },
-            params: {
-              cornerRadius: target.radiusPx,
-              squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
-            },
-            viewportCulling: isBubble,
-            sizeQuantization: 4,
-            pointLightLayer: 'local-underlay',
-            label: target.role,
-          });
-          let smoothHeight: SmoothHeightHandle | null = null;
+
           const smoothHeightAllowed = !target.disableSmoothHeight;
-          if (
+          const wantsSmoothHeight =
             smoothHeightAllowed &&
             (target.role === 'composer' ||
               target.role === 'menu' ||
               target.role === 'popover' ||
-              target.role === 'overview')
-          ) {
+              target.role === 'overview' ||
+              target.role === 'swarm-card');
+
+          let handle: SurfaceHandle | null = null;
+          let entryRef: ManagedPlane2Surface | null = null;
+          let smoothHeight: SmoothHeightHandle | null = null;
+
+          if (wantsSmoothHeight) {
             const effectiveTier: MotionTier = resolveEffectiveMotionTier(
               latestCfg.theme.motion,
               doc.defaultView
             );
+            const prevDims = target.smoothHeightKey
+              ? replacedCardDims.get(target.smoothHeightKey)
+              : undefined;
+            // Compensate strictly for a vertical scrollbar gutter appearing/disappearing when a
+            // Swarm card expands/collapses across the iframe scroll threshold (window.innerWidth
+            // is invariant while documentElement.clientWidth shifts by <= 24px). Real sash/window
+            // resizes alter innerWidth and still bypass SmoothHeight immediately.
+            let seedWidthPx = prevDims?.w;
+            if (
+              prevDims &&
+              prevDims.innerW > 0 &&
+              vpW.innerW > 0 &&
+              Math.abs(vpW.innerW - prevDims.innerW) <= 1.5 &&
+              prevDims.clientW > 0 &&
+              vpW.clientW > 0
+            ) {
+              const scrollbarDelta = prevDims.clientW - vpW.clientW;
+              if (Math.abs(scrollbarDelta) > 0 && Math.abs(scrollbarDelta) <= 24) {
+                seedWidthPx = prevDims.w - scrollbarDelta;
+              }
+            }
             smoothHeight = attachSmoothHeight(target.element, {
               perceptualMs: target.role === 'overview' ? 225 : SPRING_PRESETS.morph.perceptualMs,
               clipMode: target.role === 'composer' ? 'composer-flex' : 'overflow-clip',
               motionTier: effectiveTier,
               disabled: effectiveTier !== 'precision',
+              initialHeightPx: prevDims?.h,
+              initialWidthPx: seedWidthPx,
               onAnimationStateChange: (animating) => {
                 if (!animating) {
                   const settledW = plate.offsetWidth || target.element.offsetWidth;
                   const settledH = plate.offsetHeight || target.element.offsetHeight;
                   if (settledW >= 2 && settledH >= 2) {
-                    handle.updateGeometry({ width: settledW, height: settledH });
+                    handle?.updateGeometry({ width: settledW, height: settledH });
+                    if (entryRef) {
+                      const settledVp = currentViewportWidths();
+                      entryRef.lastLayoutW = settledW;
+                      entryRef.lastLayoutH = settledH;
+                      entryRef.lastViewportInnerW = settledVp.innerW;
+                      entryRef.lastDocClientW = settledVp.clientW;
+                    }
                   }
                   if (!signal.aborted && stageEnabled()) {
                     softGlassEngine?.notifySurfacePositionChanged();
+                    if (ctx.surfaceRole === 'sub-panel') {
+                      scheduleSubPanelSync();
+                    }
                   }
                 }
               },
             });
           }
-          managedPlane2.set(target.element, {
+
+          const useViewportCulling =
+            target.role === 'user-bubble' || target.role === 'swarm-card';
+          handle = engine.attachSurface(plate, {
+            shape: { kind: 'rect' },
+            params: {
+              cornerRadius: target.radiusPx,
+              squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
+            },
+            viewportCulling: useViewportCulling,
+            sizeQuantization: 4,
+            pointLightLayer: 'local-underlay',
+            label: target.role,
+          });
+
+          const initBox = measureHostLayoutBox(target.element);
+          const entry: ManagedPlane2Surface = {
             hostEl: target.element,
             glassEl: plate,
             plateEl: plate,
             role: target.role,
             mountMode: 'leaf-plate',
             smoothHeightAllowed,
+            smoothHeightKey: target.smoothHeightKey,
             radiusPx: target.radiusPx,
+            hiddenByOpacity: initialHidden,
+            lastLayoutW: initBox.w,
+            lastLayoutH: initBox.h,
+            lastViewportInnerW: vpW.innerW,
+            lastDocClientW: vpW.clientW,
             handle,
             smoothHeight,
-          });
+          };
+          entryRef = entry;
+          managedPlane2.set(target.element, entry);
           topologyChanged = true;
         } else {
           // Runtime ancestor + descendant anti-nesting guard for direct surfaces
@@ -2101,17 +2914,19 @@ const themeOpticsPlugin: ApogeePlugin = {
           target.element.setAttribute('data-apogee-glass-role', target.role);
           target.element.setAttribute('data-apogee-glass-attached', '1');
 
-          const isBubble = target.role === 'user-bubble';
+          const useViewportCulling =
+            target.role === 'user-bubble' || target.role === 'swarm-card';
           const handle = engine.attachSurface(target.element, {
             shape: { kind: 'rect' },
             params: {
               cornerRadius: target.radiusPx,
               squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
             },
-            viewportCulling: isBubble,
+            viewportCulling: useViewportCulling,
             sizeQuantization: 4,
             label: target.role,
           });
+          const initBox = measureHostLayoutBox(target.element);
           managedPlane2.set(target.element, {
             hostEl: target.element,
             glassEl: target.element,
@@ -2119,13 +2934,21 @@ const themeOpticsPlugin: ApogeePlugin = {
             role: target.role,
             mountMode: 'direct',
             smoothHeightAllowed: !target.disableSmoothHeight,
+            smoothHeightKey: target.smoothHeightKey,
             radiusPx: target.radiusPx,
+            hiddenByOpacity: false,
+            lastLayoutW: initBox.w,
+            lastLayoutH: initBox.h,
+            lastViewportInnerW: vpW.innerW,
+            lastDocClientW: vpW.clientW,
             handle,
             smoothHeight: null,
           });
           topologyChanged = true;
         }
       }
+
+      bindFloatingButtonObservers();
 
       if (topologyChanged) {
         engine.notifySurfaceOrderChanged();
@@ -2403,9 +3226,13 @@ const themeOpticsPlugin: ApogeePlugin = {
       detachAuxSplitResizeObservers();
       detachComposerResizeObservers();
       detachPortalObservers();
+      detachFloatingButtonObservers();
+      detachSubPanelListeners();
+      clearSubPanelPointerBridge();
       clearBrowserHoleCutout();
       clearComposerAdaptation();
       detachAllPopupFadeHosts();
+      clearSwarmHiveGlass();
       detachAllPlane2Surfaces();
       disposeRegionAGlass();
 
@@ -2446,6 +3273,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         regionAGeomSyncQueued = false;
         if (signal.aborted || !stageEnabled()) return;
         const regionAFrame = ctx.host.measureRegionAFrame();
+        refreshSubPanelIframes();
         const syncHole = browserHoleActive;
         const hasHole = syncHole ? ctx.host.hasActiveBrowserHole() : false;
         const holeEls = syncHole ? ctx.host.collectBrowserHoleElements() : [];
@@ -2519,6 +3347,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             ctx.domHub.scheduleRead(() => {
               auxPosSyncQueued = false;
               if (signal.aborted || !stageEnabled()) return;
+              refreshSubPanelIframes();
               softGlassEngine?.notifySurfacePositionChanged();
               if (browserHoleActive) {
                 scheduleBrowserHoleCutoutSync();
@@ -2735,7 +3564,7 @@ const themeOpticsPlugin: ApogeePlugin = {
 
     // Sub-panel iframes (e.g. background Swarm tabs) have `display: none` where Chromium suspends
     // `requestAnimationFrame()` indefinitely (`0 Hz`). Coalesce via microtask instead of rAF so
-    // transparentization completes BEFORE the iframe ever becomes visible (0ms first-frame flash).
+    // transparentization and Soft Glass reconciliation complete BEFORE first paint (0ms flash).
     const scheduleSubPanelSync = () => {
       if (signal.aborted || ctx.surfaceRole !== 'sub-panel' || !stageEnabled()) return;
       if (subPanelSyncQueued) return;
@@ -2747,6 +3576,19 @@ const themeOpticsPlugin: ApogeePlugin = {
         const clearTargets = ctx.host.collectCanvasBackdropClearTargets('sub-panel');
         syncAttrSet(stampedStageClear, clearTargets, 'data-apogee-stage-clear', true);
         syncSwarmStickyClips();
+        const subTargets = ctx.host.collectSoftGlassTargets('sub-panel');
+        const hiveStages =
+          typeof ctx.host.collectSwarmHiveStages === 'function'
+            ? ctx.host.collectSwarmHiveStages()
+            : [];
+        reconcilePlane2SoftGlass(subTargets);
+        syncSwarmHiveGlass(hiveStages);
+        syncSubPanelListeners();
+        releaseSubPanelEngineIfIdle();
+        if (softGlassEngine && !softGlassEngine.isDisposed()) {
+          syncEnginePointLight(lastObservedHostScheme);
+          softGlassEngine.notifySurfacePositionChanged();
+        }
       });
     };
 
@@ -2762,6 +3604,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         const hostScheme = ctx.host.detectHostColorScheme();
         lastObservedHostScheme = hostScheme;
         const regionAFrame = ctx.host.measureRegionAFrame();
+        refreshSubPanelIframes();
         const clearTargets = ctx.host.collectCanvasBackdropClearTargets('primary');
         const noBgTransitionTargets = ctx.host.collectStageNoBgTransitionTargets();
         const scrimTargets = ctx.host.collectStageScrimOverlays();
@@ -2960,7 +3803,6 @@ const themeOpticsPlugin: ApogeePlugin = {
           }
           schedulePrimarySync();
         } else if (ctx.surfaceRole === 'sub-panel' && active) {
-          teardownSoftGlassPipeline();
           syncAttrSet(
             stampedStageClear,
             ctx.host.collectCanvasBackdropClearTargets('sub-panel'),
@@ -2968,6 +3810,22 @@ const themeOpticsPlugin: ApogeePlugin = {
             true
           );
           syncSwarmStickyClips();
+          reconcilePlane2SoftGlass(ctx.host.collectSoftGlassTargets('sub-panel'));
+          syncSwarmHiveGlass(
+            typeof ctx.host.collectSwarmHiveStages === 'function'
+              ? ctx.host.collectSwarmHiveStages()
+              : []
+          );
+          syncSubPanelListeners();
+          releaseSubPanelEngineIfIdle();
+          if (softGlassEngine && !softGlassEngine.isDisposed()) {
+            syncEnginePointLight(hostScheme);
+            const effectiveTier = resolveEffectiveMotionTier(cfg.theme.motion, doc.defaultView);
+            for (const entry of managedPlane2.values()) {
+              entry.smoothHeight?.setMotionTier(effectiveTier);
+              entry.smoothHeight?.setDisabled(effectiveTier !== 'precision');
+            }
+          }
         } else {
           teardownSoftGlassPipeline();
           clearSwarmStickyClips();
@@ -3192,12 +4050,27 @@ const themeOpticsPlugin: ApogeePlugin = {
           childList: true,
           subtree: true,
           attributes: true,
-          attributeFilter: ['class', 'hidden', 'style', 'data-state'],
+          attributeFilter: ['class', 'hidden', 'style', 'data-state', 'data-size'],
         },
         (records) => {
-          const relevant = records.filter(
-            (r) => !isOwnedOnlyChildListMutation(r) && !isSwarmClipOnlyMutation(r)
-          );
+          const relevant = records.filter((r) => {
+            if (r.target instanceof Element && r.target.closest('[data-apogee-owned="1"]') !== null) {
+              return false;
+            }
+            if (isOwnedOnlyChildListMutation(r) || isSwarmClipOnlyMutation(r)) {
+              return false;
+            }
+            if (
+              r.type === 'attributes' &&
+              r.attributeName === 'style' &&
+              r.target instanceof HTMLElement &&
+              managedPlane2.has(r.target) &&
+              r.target.style.display !== 'none'
+            ) {
+              return false;
+            }
+            return true;
+          });
           if (relevant.length === 0) return;
           if (stageEnabled()) {
             scheduleSubPanelSync();
