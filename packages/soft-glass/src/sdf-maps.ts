@@ -443,7 +443,11 @@ export function serializeShapeKey(shape?: SoftGlassShape): string {
     shape.innerCornerRadius !== undefined
       ? roundKey(shape.innerCornerRadius, 1)
       : 'auto';
-  return `l:${shape.orientation}:aw${roundKey(shape.armWidth, 2)}:ah${roundKey(shape.armHeight, 2)}:ir${ir}${oeSuffix}`;
+  const awPart =
+    typeof shape.armWidthPx === 'number' && Number.isFinite(shape.armWidthPx)
+      ? `awp${roundKey(shape.armWidthPx, 2)}`
+      : `aw${roundKey(shape.armWidth, 2)}`;
+  return `l:${shape.orientation}:${awPart}:ah${roundKey(shape.armHeight, 2)}:ir${ir}${oeSuffix}`;
 }
 
 export function serializeExcludeRectsKey(
@@ -545,7 +549,8 @@ export function resolveLPanelGeometry(
   rawArmWidth: number,
   rawArmHeight: number,
   innerCornerRadius?: number,
-  openEdges?: SoftGlassOpenEdges
+  openEdges?: SoftGlassOpenEdges,
+  rawArmWidthPx?: number
 ): ResolvedLPanelGeometry {
   const width = sanitizeDim(rawWidth);
   const height = sanitizeDim(rawHeight);
@@ -553,9 +558,15 @@ export function resolveLPanelGeometry(
   const squircleExponent = Number.isFinite(rawSquircleExponent)
     ? clamp(rawSquircleExponent, 2, 8)
     : 2.4;
+  const hasExplicitArmWidthPx =
+    typeof rawArmWidthPx === 'number' && Number.isFinite(rawArmWidthPx);
   const armWidth = sanitizeNonNeg(rawArmWidth);
   const armHeight = sanitizeNonNeg(rawArmHeight);
-  const rawArmW = armWidth > 0 && armWidth <= 1 ? armWidth * width : armWidth;
+  const rawArmW = hasExplicitArmWidthPx
+    ? rawArmWidthPx
+    : armWidth > 0 && armWidth <= 1
+      ? armWidth * width
+      : armWidth;
   const rawArmH = armHeight > 0 && armHeight <= 1 ? armHeight * height : armHeight;
 
   const flipX = orientation === 'bottom-right' || orientation === 'top-right';
@@ -565,22 +576,52 @@ export function resolveLPanelGeometry(
 
   // Closed L-panels keep a 12px structural arm floor so opposing glass walls stay non-degenerate.
   // Open-outer-edge arms (e.g. Region A sidebar sliding off the viewport edge) allow continuous
-  // collapse down to 1px so the vertical glass wall never stalls at 12px before disappearing.
-  const minW = openBackX ? Math.min(1, width * 0.25) : Math.min(12, width * 0.25);
+  // collapse down to 1px (legacy `armWidth`) or down to `-innerR` (explicit signed `armWidthPx`)
+  // so the vertical glass wall and its concave fillet slide completely off-screen with zero pop.
   const minH = openBackY ? Math.min(1, height * 0.25) : Math.min(12, height * 0.25);
-  const armW = clamp(rawArmW, minW, Math.max(minW, width - 8));
   const armH = clamp(rawArmH, minH, Math.max(minH, height - 8));
-
-  const notchW = Math.max(4, width - armW);
   const notchH = Math.max(4, height - armH);
-
-  const rv = computeSquircleCornerSpan(armW, height, cornerRadius, squircleExponent);
   const rh = computeSquircleCornerSpan(width, armH, cornerRadius, squircleExponent);
+
+  let minW: number;
+  if (hasExplicitArmWidthPx && openBackX) {
+    const collapsedFreeNotch = Math.max(0, Math.min(notchH, width));
+    const collapsedRawInnerR =
+      innerCornerRadius !== undefined
+        ? sanitizeNonNeg(innerCornerRadius, 0)
+        : Math.min(cornerRadius * 0.75, collapsedFreeNotch * 0.48);
+    const collapsedInnerFillet =
+      collapsedFreeNotch <= 0.5
+        ? 0
+        : Math.min(
+            collapsedFreeNotch * 0.96,
+            computeSquircleCornerSpan(
+              collapsedFreeNotch * 2,
+              collapsedFreeNotch * 2,
+              collapsedRawInnerR,
+              squircleExponent
+            )
+          );
+    minW = -collapsedInnerFillet;
+  } else {
+    minW = openBackX ? Math.min(1, width * 0.25) : Math.min(12, width * 0.25);
+  }
+  const armW = clamp(rawArmW, minW, Math.max(minW, width - 8));
+
+  const visibleNotchW = Math.max(0, width - Math.max(0, armW));
+  const notchW = Math.max(4, visibleNotchW);
+
+  const rv = computeSquircleCornerSpan(
+    Math.max(0, armW),
+    height,
+    cornerRadius,
+    squircleExponent
+  );
   const armCornerSpan = Math.min(rv, rh);
 
   const freeNotchSpan = Math.max(
     0,
-    Math.min(notchH - armCornerSpan, notchW - armCornerSpan)
+    Math.min(notchH - armCornerSpan, visibleNotchW - armCornerSpan)
   );
   const rawInnerR =
     innerCornerRadius !== undefined
@@ -645,12 +686,15 @@ export function computeMinBarThickness(
       shape.armWidth,
       shape.armHeight,
       shape.innerCornerRadius,
-      shape.openEdges
+      shape.openEdges,
+      shape.armWidthPx
     );
     const openBackX = g.flipX ? oe.right : oe.left;
     const openBackY = g.flipY ? oe.top : oe.bottom;
-    const rawEffArmW = openBackX ? g.armW * 2 : g.armW;
-    const rawEffArmH = openBackY ? g.armH * 2 : g.armH;
+    const safeArmW = Math.max(0, g.armW);
+    const safeArmH = Math.max(0, g.armH);
+    const rawEffArmW = openBackX ? safeArmW * 2 : safeArmW;
+    const rawEffArmH = openBackY ? safeArmH * 2 : safeArmH;
     // When both outer backs are open (Region A sliding off the viewport edge), a collapsing
     // vertical arm has no opposing outer wall and must never choke the surviving horizontal
     // arm's optical bevel/lensing scale or trigger per-pixel parametric filter rebuilds.
@@ -1172,7 +1216,8 @@ export function evaluateShapeSdf(
     shape.armWidth,
     shape.armHeight,
     shape.innerCornerRadius,
-    shape.openEdges
+    shape.openEdges,
+    shape.armWidthPx
   );
 
   const u = g.flipX ? width - x : x;
@@ -1484,7 +1529,8 @@ export function buildShapeClipPathData(
     shape.armWidth,
     shape.armHeight,
     shape.innerCornerRadius,
-    shape.openEdges
+    shape.openEdges,
+    shape.armWidthPx
   );
 
   const n = clamp(squircleExponent, 2, 8);
@@ -1514,84 +1560,104 @@ export function buildShapeClipPathData(
     canonicalPts.push([u, v]);
   };
 
-  // 1. Top edge of vertical arm -> top-right convex corner (armW, 0)
-  push(R, 0);
-  if (g.armW - R > R + 0.01) {
-    push(g.armW - R, 0);
-  }
-  if (R > 0.25) {
-    const cx = g.armW - R;
-    const cy = R;
-    for (let i = 1; i <= steps; i++) {
-      push(cx + R * unitU[i], cy - R * unitV[i]);
+  if (g.armW <= 0) {
+    // Open-back vertical arm slid to <= 0px (down to -rIn): anchor canonical outer-left edge
+    // at u0 = g.armW so the closed contour never self-intersects, while its visible intersection
+    // with u >= 0 exposes ONLY the remaining concave fillet width max(0, armW + rIn) + horizontal arm.
+    const u0 = g.armW;
+    if (rIn > 0.25) {
+      push(u0, g.notchH - rIn);
+      const cu = g.armW + rIn;
+      const cv = g.notchH - rIn;
+      for (let i = 1; i <= steps; i++) {
+        push(cu - rIn * unitV[i], cv + rIn * unitU[i]);
+      }
+    } else {
+      push(u0, g.notchH);
     }
-  } else {
-    push(g.armW, 0);
-  }
-
-  // 2. Inner vertical wall down -> concave 270-deg reflex fillet around (armW + rIn, notchH - rIn)
-  if (rIn > 0.25) {
-    push(g.armW, g.notchH - rIn);
-    const cu = g.armW + rIn;
-    const cv = g.notchH - rIn;
-    for (let i = 1; i <= steps; i++) {
-      push(cu - rIn * unitV[i], cv + rIn * unitU[i]);
-    }
-  } else {
-    push(g.armW, g.notchH);
-  }
-
-  // 3. Inner horizontal wall right -> right-top convex corner (w, notchH)
-  if (w - R > g.armW + rIn + 0.01) {
-    push(w - R, g.notchH);
-  }
-  if (R > 0.25) {
-    const cx = w - R;
-    const cy = g.notchH + R;
-    for (let i = 1; i <= steps; i++) {
-      push(cx + R * unitU[i], cy - R * unitV[i]);
-    }
-  } else {
     push(w, g.notchH);
-  }
-
-  // 4. Right outer wall down -> bottom-right convex corner (w, h)
-  if (h - R > g.notchH + R + 0.01) {
-    push(w, h - R);
-  }
-  if (R > 0.25) {
-    const cx = w - R;
-    const cy = h - R;
-    for (let i = 1; i <= steps; i++) {
-      push(cx + R * unitV[i], cy + R * unitU[i]);
-    }
-  } else {
     push(w, h);
-  }
-
-  // 5. Bottom outer wall left -> bottom-left convex corner (0, h)
-  if (w - R > R + 0.01) {
-    push(R, h);
-  }
-  if (R > 0.25) {
-    const cx = R;
-    const cy = h - R;
-    for (let i = 1; i <= steps; i++) {
-      push(cx - R * unitU[i], cy + R * unitV[i]);
-    }
+    push(u0, h);
   } else {
-    push(0, h);
-  }
+    // 1. Top edge of vertical arm -> top-right convex corner (armW, 0)
+    push(R, 0);
+    if (g.armW - R > R + 0.01) {
+      push(g.armW - R, 0);
+    }
+    if (R > 0.25) {
+      const cx = g.armW - R;
+      const cy = R;
+      for (let i = 1; i <= steps; i++) {
+        push(cx + R * unitU[i], cy - R * unitV[i]);
+      }
+    } else {
+      push(g.armW, 0);
+    }
 
-  // 6. Left outer wall up -> top-left convex corner (0, 0)
-  if (h - R > R + 0.01) {
-    push(0, R);
-  }
-  if (R > 0.25) {
-    const cx = R;
-    const cy = R;
-    for (let i = 1; i < steps; i++) {
-      push(cx - R * unitV[i], cy - R * unitU[i]);
+    // 2. Inner vertical wall down -> concave 270-deg reflex fillet around (armW + rIn, notchH - rIn)
+    if (rIn > 0.25) {
+      push(g.armW, g.notchH - rIn);
+      const cu = g.armW + rIn;
+      const cv = g.notchH - rIn;
+      for (let i = 1; i <= steps; i++) {
+        push(cu - rIn * unitV[i], cv + rIn * unitU[i]);
+      }
+    } else {
+      push(g.armW, g.notchH);
+    }
+
+    // 3. Inner horizontal wall right -> right-top convex corner (w, notchH)
+    if (w - R > g.armW + rIn + 0.01) {
+      push(w - R, g.notchH);
+    }
+    if (R > 0.25) {
+      const cx = w - R;
+      const cy = g.notchH + R;
+      for (let i = 1; i <= steps; i++) {
+        push(cx + R * unitU[i], cy - R * unitV[i]);
+      }
+    } else {
+      push(w, g.notchH);
+    }
+
+    // 4. Right outer wall down -> bottom-right convex corner (w, h)
+    if (h - R > g.notchH + R + 0.01) {
+      push(w, h - R);
+    }
+    if (R > 0.25) {
+      const cx = w - R;
+      const cy = h - R;
+      for (let i = 1; i <= steps; i++) {
+        push(cx + R * unitV[i], cy + R * unitU[i]);
+      }
+    } else {
+      push(w, h);
+    }
+
+    // 5. Bottom outer wall left -> bottom-left convex corner (0, h)
+    if (w - R > R + 0.01) {
+      push(R, h);
+    }
+    if (R > 0.25) {
+      const cx = R;
+      const cy = h - R;
+      for (let i = 1; i <= steps; i++) {
+        push(cx - R * unitU[i], cy + R * unitV[i]);
+      }
+    } else {
+      push(0, h);
+    }
+
+    // 6. Left outer wall up -> top-left convex corner (0, 0)
+    if (h - R > R + 0.01) {
+      push(0, R);
+    }
+    if (R > 0.25) {
+      const cx = R;
+      const cy = R;
+      for (let i = 1; i < steps; i++) {
+        push(cx - R * unitV[i], cy - R * unitU[i]);
+      }
     }
   }
 
@@ -2173,7 +2239,8 @@ function planDisjointMaskTiles(
       shape.armWidth,
       shape.armHeight,
       shape.innerCornerRadius,
-      shape.openEdges
+      shape.openEdges,
+      shape.armWidthPx
     );
     const armX = g.flipX ? width - g.armW : g.armW;
     // Canonical l-panel is 'bottom-left' (horizontal arm at bottom y=height-armH..height).
@@ -2569,7 +2636,8 @@ function buildLocalizedOpenEdgeTaps(
     shape.armWidth,
     shape.armHeight,
     shape.innerCornerRadius,
-    shape.openEdges
+    shape.openEdges,
+    shape.armWidthPx
   );
   const armX = g.flipX ? width - g.armW : g.armW;
   // Canonical l-panel is 'bottom-left' (horizontal arm at bottom, inner edge y = height - armH, normal -Y).
@@ -4711,7 +4779,8 @@ function resolveSafeOpenLPanelInnerRadius(
     shape.armWidth,
     shape.armHeight,
     shape.innerCornerRadius,
-    shape.openEdges
+    shape.openEdges,
+    shape.armWidthPx
   );
   const rawR =
     shape.innerCornerRadius !== undefined

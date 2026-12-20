@@ -33,6 +33,7 @@ import {
   type ParametricOctantTapResult,
   type ParametricRectSpec,
   type ParametricRimLensingPackResult,
+  type ResolvedParametricRect,
   SdfMapCache,
   type SdfMapEncodingMode,
   type SdfMaskTileResult,
@@ -605,7 +606,8 @@ function computeParametricStructuralKey(
       options.shape.armWidth,
       options.shape.armHeight,
       options.shape.innerCornerRadius,
-      options.shape.openEdges
+      options.shape.openEdges,
+      options.shape.armWidthPx
     );
     geomSig = `lp:${options.shape.orientation}:if${fmt(Math.min(256, g.innerFilletSpan), 2)}`;
   } else if (mode === 'rect-single-edge') {
@@ -659,12 +661,51 @@ function resolveArmCoords(
     shape.armWidth,
     shape.armHeight,
     shape.innerCornerRadius,
-    shape.openEdges
+    shape.openEdges,
+    shape.armWidthPx
   );
   return {
     armX: g.flipX ? width - g.armW : g.armW,
     armY: g.flipY ? g.armH : height - g.armH,
   };
+}
+
+function resolveSafeParametricImageRect(
+  spec: ParametricRectSpec,
+  width: number,
+  height: number,
+  armX: number,
+  armY: number,
+  clipPad: number,
+  filterPad: number
+): ResolvedParametricRect {
+  const r = resolveParametricRect(spec, width, height, armX, armY);
+  const ceilW = Math.ceil(width);
+  const ceilH = Math.ceil(height);
+  const eps = 0.01;
+  const minBoundX = -filterPad + eps;
+  const maxBoundX = Math.max(minBoundX, ceilW + filterPad - eps);
+  const minBoundY = -filterPad + eps;
+  const maxBoundY = Math.max(minBoundY, ceilH + filterPad - eps);
+
+  let x = r.x;
+  let y = r.y;
+  let w = r.width;
+  let h = r.height;
+
+  // Off-screen / degenerate tiles (e.g. open-back L-panel vertical arm sliding past x <= 0
+  // or x >= width): clamp coordinate inside the filter margin and zero span so off-screen
+  // tiles never drift outside filter bounds or trigger filter rebuilds / PNG encodes.
+  if (w <= 0 || x + w <= -clipPad || x >= ceilW + clipPad) {
+    x = clamp(x, minBoundX, maxBoundX);
+    w = 0;
+  }
+  if (h <= 0 || y + h <= -clipPad || y >= ceilH + clipPad) {
+    y = clamp(y, minBoundY, maxBoundY);
+    h = 0;
+  }
+
+  return { x, y, width: w, height: h };
 }
 
 function restoreInlineProperty(
@@ -2123,7 +2164,11 @@ export class SvgGlassFilterEngine {
     // Parametric live-binding accumulators (populated ONLY when parametricActive === true)
     const boxCropEls: SVGElement[] = [];
     const paddedCropEls: Array<{ el: SVGElement; pad: number }> = [];
-    const rectImageBindings: Array<{ el: SVGElement; spec: ParametricRectSpec }> = [];
+    const rectImageBindings: Array<{
+      el: SVGElement;
+      spec: ParametricRectSpec;
+      clipPad: number;
+    }> = [];
     const clampedBboxBindings: Array<{
       els: SVGElement[];
       spec: ParametricRectSpec;
@@ -2367,7 +2412,15 @@ export class SvgGlassFilterEngine {
       }
       if (tiles.length === 1) {
         const t = tiles[0];
-        const r = resolveParametricRect(t.spec, width, height, initArmX, initArmY);
+        const r = resolveSafeParametricImageRect(
+          t.spec,
+          width,
+          height,
+          initArmX,
+          initArmY,
+          0,
+          pad
+        );
         const imgEl = createSvgElement(this.doc, 'feImage', {
           href: t.url,
           x: fmt(r.x, 2),
@@ -2379,7 +2432,7 @@ export class SvgGlassFilterEngine {
           result: resultId,
         });
         if (isRectSpecDynamic(t.spec)) {
-          rectImageBindings.push({ el: imgEl, spec: t.spec });
+          rectImageBindings.push({ el: imgEl, spec: t.spec, clipPad: 0 });
         }
         targetFilter.appendChild(imgEl);
         return;
@@ -2389,7 +2442,15 @@ export class SvgGlassFilterEngine {
       for (let i = 0; i < tiles.length; i++) {
         const t = tiles[i];
         const tileId = `${resultId}_t${i}`;
-        const r = resolveParametricRect(t.spec, width, height, initArmX, initArmY);
+        const r = resolveSafeParametricImageRect(
+          t.spec,
+          width,
+          height,
+          initArmX,
+          initArmY,
+          0,
+          pad
+        );
         const imgEl = createSvgElement(this.doc, 'feImage', {
           href: t.url,
           x: fmt(r.x, 2),
@@ -2401,7 +2462,7 @@ export class SvgGlassFilterEngine {
           result: tileId,
         });
         if (isRectSpecDynamic(t.spec)) {
-          rectImageBindings.push({ el: imgEl, spec: t.spec });
+          rectImageBindings.push({ el: imgEl, spec: t.spec, clipPad: 0 });
         }
         targetFilter.appendChild(imgEl);
         if (i === 0) {
@@ -2574,10 +2635,10 @@ export class SvgGlassFilterEngine {
           continue;
         }
         const br = resolveParametricRect(tap.bboxSpec, width, height, initArmX, initArmY);
-        const bx0 = Math.max(minDomX, Math.floor(br.x));
-        const by0 = Math.max(minDomY, Math.floor(br.y));
-        const bx1 = Math.min(maxDomX, Math.ceil(br.x + br.width));
-        const by1 = Math.min(maxDomY, Math.ceil(br.y + br.height));
+        const bx0 = clamp(Math.floor(br.x), minDomX, maxDomX);
+        const by0 = clamp(Math.floor(br.y), minDomY, maxDomY);
+        const bx1 = clamp(Math.ceil(br.x + br.width), minDomX, maxDomX);
+        const by1 = clamp(Math.ceil(br.y + br.height), minDomY, maxDomY);
         const bw = Math.max(0, bx1 - bx0);
         const bh = Math.max(0, by1 - by0);
         const bxStr = String(bx0);
@@ -2592,7 +2653,15 @@ export class SvgGlassFilterEngine {
 
         if (tap.maskTiles.length === 1) {
           const mt = tap.maskTiles[0];
-          const mr = resolveParametricRect(mt.spec, width, height, initArmX, initArmY);
+          const mr = resolveSafeParametricImageRect(
+            mt.spec,
+            width,
+            height,
+            initArmX,
+            initArmY,
+            domainPad,
+            pad
+          );
           const imgEl = createSvgElement(this.doc, 'feImage', {
             href: mt.url,
             x: fmt(mr.x, 2),
@@ -2603,7 +2672,7 @@ export class SvgGlassFilterEngine {
             result: maskId,
           });
           if (isRectSpecDynamic(mt.spec)) {
-            rectImageBindings.push({ el: imgEl, spec: mt.spec });
+            rectImageBindings.push({ el: imgEl, spec: mt.spec, clipPad: domainPad });
           }
           filterEl.appendChild(imgEl);
         } else {
@@ -2611,7 +2680,15 @@ export class SvgGlassFilterEngine {
           for (let j = 0; j < tap.maskTiles.length; j++) {
             const mt = tap.maskTiles[j];
             const partId = `${maskId}_p${j}`;
-            const mr = resolveParametricRect(mt.spec, width, height, initArmX, initArmY);
+            const mr = resolveSafeParametricImageRect(
+              mt.spec,
+              width,
+              height,
+              initArmX,
+              initArmY,
+              domainPad,
+              pad
+            );
             const imgEl = createSvgElement(this.doc, 'feImage', {
               href: mt.url,
               x: fmt(mr.x, 2),
@@ -2622,7 +2699,7 @@ export class SvgGlassFilterEngine {
               result: partId,
             });
             if (isRectSpecDynamic(mt.spec)) {
-              rectImageBindings.push({ el: imgEl, spec: mt.spec });
+              rectImageBindings.push({ el: imgEl, spec: mt.spec, clipPad: domainPad });
             }
             filterEl.appendChild(imgEl);
             if (j === 0) {
@@ -4241,7 +4318,15 @@ export class SvgGlassFilterEngine {
 
           for (let i = 0; i < rectImageBindings.length; i++) {
             const b = rectImageBindings[i];
-            const r = resolveParametricRect(b.spec, nextW, nextH, armX, armY);
+            const r = resolveSafeParametricImageRect(
+              b.spec,
+              nextW,
+              nextH,
+              armX,
+              armY,
+              b.clipPad,
+              pad
+            );
             const xStr = fmt(r.x, 2);
             const yStr = fmt(r.y, 2);
             const wStr = fmt(r.width, 2);
@@ -4255,10 +4340,14 @@ export class SvgGlassFilterEngine {
           for (let i = 0; i < clampedBboxBindings.length; i++) {
             const b = clampedBboxBindings[i];
             const r = resolveParametricRect(b.spec, nextW, nextH, armX, armY);
-            const bx0 = Math.max(-b.pad, Math.floor(r.x));
-            const by0 = Math.max(-b.pad, Math.floor(r.y));
-            const bx1 = Math.min(nextCeilW + b.pad, Math.ceil(r.x + r.width));
-            const by1 = Math.min(nextCeilH + b.pad, Math.ceil(r.y + r.height));
+            const minX = -b.pad;
+            const maxX = nextCeilW + b.pad;
+            const minY = -b.pad;
+            const maxY = nextCeilH + b.pad;
+            const bx0 = clamp(Math.floor(r.x), minX, maxX);
+            const by0 = clamp(Math.floor(r.y), minY, maxY);
+            const bx1 = clamp(Math.ceil(r.x + r.width), minX, maxX);
+            const by1 = clamp(Math.ceil(r.y + r.height), minY, maxY);
             const bxStr = String(bx0);
             const byStr = String(by0);
             const bwStr = String(Math.max(0, bx1 - bx0));

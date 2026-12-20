@@ -35,9 +35,9 @@
 | 光学平面 | 承载节点 / 归属 | 视觉职责与几何形态 | 性能与反嵌套契约 |
 | :--- | :--- | :--- | :--- |
 | **Plane 0 — 全窗背景舞台** | `#apogee-bg-stage`（`wallpaper`） | 贯穿全窗 `100vw × 100vh` 的媒体或统一程序化背景舞台（`StaticImage`、`VideoLoop`、`WallpaperEngine`、`AuroraRipple`） | `contain: strict; isolation: isolate`；`PerfGovernor` 在 `streaming`/`scrolling`/`blurred`/`hidden` 时硬停帧至 `0 FPS` |
-| **Plane 1 — Region A L 形柔光玻璃** | `#apogee-region-a-glass`（`theme-optics` + `@apogee/soft-glass`） | 覆盖顶部标题栏 + 左侧导航栏的单一 L 形柔光玻璃外框（`shape: 'l-panel'`、`orientation: 'top-left'`、`innerCornerRadius: 12`、`cornerRadius: 0`、`skipFilterSdfClip: true`，窗口贴边外缘启用 `openEdges: { top, right, bottom, left }`） | 严格锚定在 **Region B 之下**（对话画布通过 `--card-gap: 0px` 紧贴右/底边且移除原生 `0.5px` `--card-edge` 发丝边框）；`1:1` 三瓦片内界掩膜 + 局部高精折射使玻璃边缘仅作用于 Region A/B 内交界；对话滚动与流式输出永不使 Plane 1 失效 |
+| **Plane 1 — Region A L 形柔光玻璃** | `#apogee-region-a-glass`（`theme-optics` + `@apogee/soft-glass`） | 覆盖顶部标题栏 + 左侧导航栏的单一 L 形柔光玻璃外框（`shape: 'l-panel'`、`orientation: 'top-left'`、`innerCornerRadius: 12`、`cornerRadius: 0`、`skipFilterSdfClip: true`，窗口贴边外缘启用 `openEdges: { top, right, bottom, left }`，并支持低至 `-innerCornerRadius` 的显式有符号 `armWidthPx` 以实现侧栏与内倒角连续无跳变滑出） | 严格锚定在 **Region B 之下**（对话画布通过 `--card-gap: 0px` 紧贴右/底边且移除原生 `0.5px` `--card-edge` 发丝边框）；`1:1` 三瓦片内界掩膜 + 局部高精折射使玻璃边缘仅作用于 Region A/B 内交界并随有符号 `armWidthPx` 原地跟帧（`0` 次 PNG 编码）；对话滚动与流式输出永不使 Plane 1 失效 |
 | **Plane 2 — 原生 DOM 与控制台柔光玻璃** | 原生 Antigravity 组件 + Shadow DOM 控制台 `.ap-rail` | 统一叶级背板（`z-index: -2`）完整保留原生几何：扁平化 Prompt 输入框、新建对话设备/项目胶囊、用户消息气泡、Overview 面板、Model Picker（+ 子菜单）、权限选择器、Context Viewer、Console `.ap-rail` | **严格禁止嵌套**（结构约束 + 运行时祖先守卫）；宿主 `isolation: auto; overflow: visible` 保障 `backdrop-filter` 畅通与外扩微光不裁切；宽/高矩形采用 `1:1` 三瓦片/八瓦片环形不相交边缘掩膜（`arithmetic k2=1, k3=1`）；Console 在 ShadowRoot 内按 `TreeScope` 挂载 SVG `<defs>` |
-| **Plane 3 — 下沉原生层叠指针点光源** | `GlassPointLightEngine`（Region A 根级 `root-underlay` `z-index: -1` + 全局单离屏 WebGL2 → 逐表面 `local-underlay` `z-index: -1`） | 4× RGSS 抗锯齿倒角高光、6px 纯色外扩微光与柔和内部体积散射严格渲染在**玻璃之上、文字与上层控件之下**（默认 `prism-sectoral`；零顶层 `2147483009/10` 覆层） | **Plane 1 Region A 与 Plane 2 / Console 全平面统一采用单遍 `uRenderRole=3` 预乘硬件叠加（`mix-blend-mode: normal`）** —— 纯黑与亮色背景下各面板亮度响应 100% 一致（无 `color-dodge` 明暗反转）、零 Backdrop Root 阻断、全局仅 2 个 WebGL2 上下文、100% Chromium 原生 DOM 层叠遮挡，具备中轴线准直投影、内部 TIR 导光、`uOpenEdges` 与 `0 FPS` 静止休眠 |
+| **Plane 3 — 下沉原生层叠指针点光源** | `GlassPointLightEngine`（Region A 根级 `root-underlay` `z-index: -1` + 全局单离屏 WebGL2 → 逐表面 `local-underlay` `z-index: -1`） | 4× RGSS 抗锯齿倒角高光、6px 纯色外扩微光与柔和内部体积散射严格渲染在**玻璃之上、文字与上层控件之下**（默认 `prism-sectoral`；零顶层 `2147483009/10` 覆层） | **Plane 1 Region A 与 Plane 2 / Console 全平面统一采用单遍 `uRenderRole=3` 预乘硬件叠加（`mix-blend-mode: normal`）** —— 纯黑与亮色背景下各面板亮度响应 100% 一致（无 `color-dodge` 明暗反转）、零 Backdrop Root 阻断、全局仅 2 个 WebGL2 上下文、100% Chromium 原生 DOM 层叠遮挡，具备形状与尺寸无关的统一局部 `(dn, dt)` 3D 准直与各向异性越边峰桥接、内部 TIR 导光、`uOpenEdges` 与 `0 FPS` 静止休眠 |
 
 ### 2.2 逐组件适配与原生几何校准
 
@@ -53,7 +53,7 @@
 
 ### 2.3 锁定默认光学参数、极简控制与严格反嵌套
 
-- **锁定光学参数（零冗杂滑块）**：全部 **37 项 `SOFT_GLASS_BASE_OPTICS` 参数**（折射、边缘透镜、倒角光泽、色散、蓝噪点抖动等）及形状无关的 **`prism-sectoral`** 点光源物理参数（`bevelSpecular: 1.25`、`bevelRoughness: 0.22`、`frostedScatter: 0.56`、`rimWidth: 2.1`、`collimation: 0.8` 且在 `l-panel` 上局部置 `0`、`orthogonalDim: 0.12`、`volumetricDodge: 0.8`、`damping: 18`）全部**锁定为默认值，不暴露任何调试滑块**；内部仅按宿主组件实际几何（宽高、圆角、超椭圆、形态）自适应调整。
+- **锁定光学参数（零冗杂滑块）**：全部 **37 项 `SOFT_GLASS_BASE_OPTICS` 参数**（折射、边缘透镜、倒角光泽、色散、蓝噪点抖动等）及形状无关的 **`prism-sectoral`** 点光源物理参数（`bevelSpecular: 1.25`、`bevelRoughness: 0.22`、`frostedScatter: 0.56`、`rimWidth: 2.1`、全形态统一且形状/尺寸无关的局部 `(dn, dt)` 3D `collimation: 0.8` 覆盖 `l-panel` / `hollow-rect` / `openEdges` / `rect`、`orthogonalDim: 0.12`、`volumetricDodge: 0.8`、`damping: 18`）全部**锁定为默认值，不暴露任何调试滑块**；内部仅按宿主组件实际几何（宽高、圆角、超椭圆、形态）自适应调整。
 - **极简用户控制（`schemaVersion: 4` `ApogeeConfig.softGlass` 与控制台）**：
   1. **`masterIntensity`**：指针点光源主强度（`0.0..=3.0`，默认 `1.08`）。
   2. **`pureWhiteLight`（`boolean`，默认 `false`）**：可选纯白光源开关，开启后将指针点光源切换为中性柔和白光（`#fffdf7`），同时保持按钮强调色、UI 渐变与 `Aurora Ripple` 舞台继续跟随统一配色方案。

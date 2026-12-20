@@ -757,31 +757,28 @@ void main() {
   float uInt = clamp(1.0 - rEff / max(1.0, uLightRadius * 0.78), 0.0, 1.0);
   float intEnv = pow(uInt, 2.65) * uFrostedScatter;
 
-  // 2. Collimated directional rim vector:
-  //    - Convex rect cards: project cardCenter onto the rect's medial axis (clamped within
-  //      halfSize - min(halfSize.x, halfSize.y)) so 1:1 square cards match cardCenter verbatim
-  //      while wide/tall bars (960x80 composer, 766x40 bubbles, 340x800 console) keep the rim
-  //      hotspot locked directly under the cursor along straight edges and wrap smoothly at corners.
-  //    - Non-convex frames (l-panel / hollow-rect) & open-edge bars: host sets uCollimation = 0.0
-  //      so pure local rays illuminate inner walls and 270-deg reflex fillets crisply.
-  vec2 halfSize = uQuadRect.zw * 0.5;
-  vec2 cardCenter = uQuadRect.xy + halfSize;
-  vec2 excessHalf = max(vec2(0.0), halfSize - vec2(min(halfSize.x, halfSize.y)));
-  vec2 localCenter = cardCenter + clamp(uLightPos - cardCenter, -excessHalf, excessHalf);
-  vec2 cToLight = uLightPos - localCenter;
-  vec2 effDir2D = toLight2D + uCollimation * cToLight;
-  float effLen = length(effDir2D);
-  vec2 uEff = effLen > 1e-4 ? (effDir2D / effLen) : vec2(0.0);
-
-  float ndotl = dot(Nout, uEff);
+  // 2. Unified shape- & size-invariant local (dn, dt) 3D-elevated collimation:
+  //    Identical optical falloff across all shapes (l-panel, hollow-rect, openEdges, and any rect size),
+  //    eliminating card-dimension asymmetry and 45-deg cut-locus pops while keeping hotspots locked
+  //    directly beneath the cursor and bridging edge crossings smoothly via anisotropic overhead crest.
+  float dn = dot(toLight2D, Nout);
+  float dt = length(toLight2D - dn * Nout);
+  float colLever = uCollimation * uLightZ * 0.85;
+  float outRamp = dn > 0.0 ? (dn / (dn + 8.0)) : 0.0;
+  float effDnOut = dn + colLever * outRamp;
+  float effLenOut = length(vec2(effDnOut, dt));
+  float ndotl = effLenOut > 1e-4 ? (effDnOut / effLenOut) : 0.0;
 
   // 3. Sub-pixel AA inner hairline profile + chamfer sheen (already pre-weighted by cleanMask)
   float rimProfileIn =
     rimHairline +
     chamferSheen * cleanMask * edgeMask * 0.075 * clamp(uRimWidth / 2.2, 0.35, 1.35);
 
-  vec2 uLocal = dist2D > 1e-4 ? (toLight2D / dist2D) : vec2(0.0);
-  float ndotlLocal = dot(Nout, uLocal);
+  float ndotlLocal = dist2D > 1e-4 ? (dn / dist2D) : 0.0;
+  float inDist = max(0.0, -dn);
+  float effDnIn = inDist + colLever * 0.48 * (inDist / (inDist + 8.0)) * exp(-inDist / 38.0);
+  float effLenIn = length(vec2(effDnIn, dt));
+  float ndotlIn = effLenIn > 1e-4 ? (effDnIn / effLenIn) : 0.0;
 
   // Smooth corner wrap controlled by roughness (higher roughness -> broader wrap over 45-deg corners)
   float rClamp = clamp(uRoughness, 0.04, 0.85);
@@ -791,12 +788,16 @@ void main() {
 
   // Physical internal glass-slab waveguide / TIR edge highlight when cursor hovers inside the panel:
   // - Strictly gated by uLightInside (0.0 outside -> 100% original external optics, zero false far-edge glow)
-  // - Driven by pure local inward direction (-ndotlLocal) so only the nearest facing edge segment illuminates
-  // - Bridged across dist2D -> 0 by a compact 3D overhead crest term (zero dead spot or pop on edge crossing)
-  float rimFacingIn = pow(clamp((-ndotlLocal + wrap) / (1.0 + wrap), 0.0, 1.0), wrapExp);
+  // - Driven by local inward projection with compact near-edge collimation decay
+  // - Bridged across edge crossings via an anisotropic 3D overhead crest (tight sigN blocks back-edge
+  //   bleed even on narrow pills while tangential sigT prevents pinching as dn -> 0)
+  float rimFacingIn = pow(clamp((ndotlIn + wrap) / (1.0 + wrap), 0.0, 1.0), wrapExp);
   float rimInTerm = rimFacingIn * 0.52 * uLightInside;
-  float crestSigma = max(10.0, uLightZ * 0.22);
-  float rimCrest = exp(-0.5 * pow(dist2D / crestSigma, 2.0)) * mix(0.76, 0.52, uLightInside);
+  float sigN = dn < 0.0 ? mix(8.0, max(10.0, uLightZ * 0.20), uLightInside) : max(12.0, uLightZ * 0.16);
+  float sigT = max(16.0, mix(uLightZ * 0.22, uLightZ * 0.55, clamp(uCollimation / 0.8, 0.0, 1.0)));
+  float rn = dn / sigN;
+  float rt = dt / sigT;
+  float rimCrest = exp(-0.5 * (rn * rn + rt * rt)) * mix(0.92, 0.52, uLightInside);
   float rimFacing = max(max(rimFacingOut, rimInTerm), rimCrest);
 
   float uRim = clamp(1.0 - rEff / max(1.0, uLightRadius * 1.28), 0.0, 1.0);
@@ -804,7 +805,7 @@ void main() {
 
   // Faint opposing-edge dipole reflection (+2.5% physical glass internal bounce when cursor is outside)
   float rimOpp =
-    pow(max(0.0, -ndotl), 2.5) *
+    pow(max(0.0, -ndotlLocal), 2.5) *
     0.025 *
     (1.0 - uLightInside) *
     clamp(1.0 - dist2D / max(1.0, uLightRadius * 1.45), 0.0, 1.0);
@@ -869,23 +870,15 @@ void main() {
   float addGate = step(0.001, addPeak);
   vec3 addRgb = clamp(addSoft + vec3(tpdfDither * addGate), 0.0, 1.0);
 
-  float halfSpan = max(16.0, min(uQuadRect.z, uQuadRect.w) * 0.5);
-  float cLen = length(cToLight);
-  float offCenter = uCollimation > 0.001 ? clamp(cLen / (halfSpan * 0.70), 0.0, 1.0) : 1.0;
-  vec2 cDir = uCollimation > 0.001 ? (cLen > 1e-4 ? (cToLight / cLen) : vec2(0.0)) : uEff;
-  float ndotlGlobal = dot(Nout, cDir);
+  float orthRatio = ndotl / 0.34;
   float orthBell =
-    exp(-0.5 * pow(ndotlGlobal / 0.34, 2.0)) *
+    exp(-0.5 * (orthRatio * orthRatio)) *
     (1.0 - clamp(rimFacing * 2.2, 0.0, 1.0)) *
+    (1.0 - smoothstep(0.0, 12.0, dn)) *
     (1.0 - uLightInside * 0.75);
   float uOrth = clamp(1.0 - dist2D / max(1.0, uLightRadius * 1.45), 0.0, 1.0);
   float rimDim =
-    rimHairline *
-    orthBell *
-    pow(uOrth, 0.85) *
-    offCenter *
-    uOrthogonalDim *
-    clamp(uIntensity, 0.0, 1.4);
+    rimHairline * orthBell * pow(uOrth, 0.85) * uOrthogonalDim * clamp(uIntensity, 0.0, 1.4);
 
   outColor = vec4(addRgb, clamp(rimDim * cleanMask, 0.0, 0.35));
 }
@@ -4004,7 +3997,8 @@ export class GlassPointLightEngine {
         shape.armWidth,
         shape.armHeight,
         shape.innerCornerRadius,
-        shape.openEdges
+        shape.openEdges,
+        shape.armWidthPx
       );
       gl.uniform1i(uniforms.uShapeKind, 2);
       gl.uniform4f(uniforms.uShapeParams0, g.armW, g.armH, g.notchH, g.innerFilletSpan);
@@ -4102,9 +4096,6 @@ export class GlassPointLightEngine {
 
     for (let i = 0; i < candidates.length; i++) {
       const managed = candidates[i];
-      const shapeKind = managed.descriptor.shape?.kind ?? 'rect';
-      const isNonConvex = shapeKind === 'l-panel' || shapeKind === 'hollow-rect';
-      const hasOpenEdges = resolveOpenEdges(managed.descriptor.shape).any;
 
       const scX = Math.max(0, Math.floor(managed.clipLeft * dpr));
       const scRight = Math.min(this.fbWidth, Math.ceil(managed.clipRight * dpr));
@@ -4135,12 +4126,9 @@ export class GlassPointLightEngine {
         gl.uniform1f(uniforms.uZeroLevel, managed.zeroLevel);
       }
 
-      // Non-convex frames (`l-panel`, `hollow-rect`) and open-edge window bars use localized
-      // collimation = 0 so local cursor rays illuminate inner walls and 270-deg reflex fillets crisply.
-      gl.uniform1f(
-        uniforms.uCollimation,
-        isNonConvex || hasOpenEdges ? 0.0 : this.config.collimation
-      );
+      // Unified local (dn, dt) 3D-elevated collimation applies identically to all shapes
+      // (`l-panel`, `hollow-rect`, `openEdges`, and `rect`) for exact cross-plane optical symmetry.
+      gl.uniform1f(uniforms.uCollimation, this.config.collimation);
       gl.uniform1f(
         uniforms.uLightInside,
         computeLightInsideFactor(this.currentX, this.currentY, managed)
@@ -4408,9 +4396,6 @@ export class GlassPointLightEngine {
       }
 
       const { localW, localH, scaleX, scaleY } = this.resolveLocalBoxMetrics(managed);
-      const shapeKind = managed.descriptor.shape?.kind ?? 'rect';
-      const isNonConvex = shapeKind === 'l-panel' || shapeKind === 'hollow-rect';
-      const hasOpenEdges = resolveOpenEdges(managed.descriptor.shape).any;
       const useAnalytical = this.bindAnalyticalShapeUniforms(
         gl,
         uniforms,
@@ -4447,10 +4432,7 @@ export class GlassPointLightEngine {
         Math.max(1, Math.ceil((localH + pad * 2) * dpr))
       );
 
-      gl.uniform1f(
-        uniforms.uCollimation,
-        isNonConvex || hasOpenEdges ? 0.0 : this.config.collimation
-      );
+      gl.uniform1f(uniforms.uCollimation, this.config.collimation);
       gl.uniform1f(
         uniforms.uLightInside,
         computeLightInsideFactor(this.currentX, this.currentY, managed)

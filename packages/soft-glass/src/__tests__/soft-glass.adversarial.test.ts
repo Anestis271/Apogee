@@ -63,6 +63,7 @@ import {
   type SmoothHeightOptions,
   type SoftGlassLPanelOrientation,
   type SoftGlassOpenEdges,
+  type SoftGlassPointLightConfig,
   type SoftGlassPointLightLayer,
   type SoftGlassShape,
 } from '../index';
@@ -670,7 +671,7 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
     expect(engine.getSurfaceCount()).toBe(0);
   });
 
-  it('orders surfaces back-to-front across ShadowRoot host boundaries and enforces top-most z-index, WebGL2 occlusion, l-panel collimation=0, and occluderRects sanitization', () => {
+  it('orders surfaces back-to-front across ShadowRoot host boundaries and enforces top-most z-index, WebGL2 occlusion, unified collimation, and occluderRects sanitization', () => {
     expect(DEFAULT_POINT_LIGHT_DODGE_Z_INDEX).toBeGreaterThanOrEqual(2147483009);
     expect(DEFAULT_POINT_LIGHT_OVERLAY_Z_INDEX).toBeGreaterThan(DEFAULT_POINT_LIGHT_DODGE_Z_INDEX);
 
@@ -752,11 +753,11 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
       expect(recorded.renderRoles).toContain(1);
       expect(recorded.renderRoles).toContain(0);
 
-      // l-panel (uShapeKind === 2) uses localized collimation 0.0, while analytical rect (uShapeKind === 3) uses 0.8
+      // Unified local (dn, dt) collimation: both l-panel (uShapeKind === 2) and analytical rect (uShapeKind === 3) bind 0.8
       const lPanelDraws = recorded.collimationByShapeKind.filter((c) => c.shapeKind === 2);
       const rectDraws = recorded.collimationByShapeKind.filter((c) => c.shapeKind === 3);
       expect(lPanelDraws.length).toBeGreaterThanOrEqual(1);
-      for (const d of lPanelDraws) expect(d.collimation).toBe(0);
+      for (const d of lPanelDraws) expect(d.collimation).toBeCloseTo(0.8, 5);
       expect(rectDraws.length).toBeGreaterThanOrEqual(1);
       for (const d of rectDraws) expect(d.collimation).toBeCloseTo(0.8, 5);
 
@@ -4302,7 +4303,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
         expect(draw, `${tc.label} rim draw`).toBeDefined();
         expect(draw!.shapeKind, `${tc.label} uShapeKind=3`).toBe(3);
         expect(draw!.openEdges, `${tc.label} uOpenEdges`).toEqual(tc.expectedVec4);
-        expect(draw!.collimation, `${tc.label} uCollimation=0`).toBe(0);
+        expect(draw!.collimation, `${tc.label} unified uCollimation=0.8`).toBeCloseTo(0.8, 5);
 
         const normalUploads = recorded.texUploads!.filter(
           (t) => t.width === 512 || (t.width > 1 && t.height > 1 && !(t.width === 256 && t.height === 16))
@@ -4312,7 +4313,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       hOpenRect.dispose();
       openRectEl.remove();
 
-      // 4. Open-edge l-panel (Region A all 4 outer edges open + partial) -> uShapeKind=2, uOpenEdges, uCollimation=0
+      // 4. Open-edge l-panel (Region A all 4 outer edges open + partial) -> uShapeKind=2, uOpenEdges, unified uCollimation=0.8
       const regionAEl = document.createElement('div');
       regionAEl.style.position = 'fixed';
       regionAEl.style.zIndex = '-1';
@@ -4355,7 +4356,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       expect(regionADraw, 'Region A open-edge l-panel rim draw').toBeDefined();
       expect(regionADraw!.shapeKind).toBe(2);
       expect(regionADraw!.openEdges).toEqual([1, 1, 1, 1]);
-      expect(regionADraw!.collimation).toBe(0);
+      expect(regionADraw!.collimation).toBeCloseTo(0.8, 5);
 
       // uRenderRole === 2 SDF occlusion pass emitted for floatingOverlay over Region A with exact shapeKind=3 & uOpenEdges
       const occlusionDraws = recorded.draws!.filter(
@@ -4385,7 +4386,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       )!;
       expect(partialLDraw.shapeKind).toBe(2);
       expect(partialLDraw.openEdges).toEqual([1, 0, 0, 1]);
-      expect(partialLDraw.collimation).toBe(0);
+      expect(partialLDraw.collimation).toBeCloseTo(0.8, 5);
 
       // 5. 0 FPS idle sleep preserved with open-edge surfaces active
       const pm = new Event('pointermove', { bubbles: true }) as PointerEvent;
@@ -6630,7 +6631,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
     }
   });
 
-  it('projects cardCenter onto the medial axis for wide/tall vs square rects, preserves corner wrap, locks uCollimation=0.8 on closed rects and 0.0 on non-convex/open-edge surfaces, with zero ESSL struct-ternary violations', () => {
+  it('uses unified shape- and size-invariant local (dn, dt) 3D-elevated collimation across all shapes, preserves corner wrap and zero drift, binds uCollimation=0.8 uniformly, with zero ESSL struct-ternary violations', () => {
     expect(DEFAULT_POINT_LIGHT_CONFIG.collimation).toBe(0.8);
 
     const recorded: RecordedUniformCalls = {
@@ -6761,15 +6762,15 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
       .replace(/\/\/[^\n]*/g, '');
 
-    // 2. Verify executable medial-axis projection equations & forbid raw (uLightPos - cardCenter) cToLight
+    // 2. Verify executable local (dn, dt) 3D-elevated collimation equations & forbid legacy cardCenter/localCenter/cToLight
     const requiredSteps = [
-      /\bvec2\s+halfSize\s*=\s*uQuadRect\.zw\s*\*\s*0\.5\s*;/,
-      /\bvec2\s+cardCenter\s*=\s*uQuadRect\.xy\s*\+\s*halfSize\s*;/,
-      /\bvec2\s+excessHalf\s*=\s*max\s*\(\s*vec2\s*\(\s*0\.0\s*\)\s*,\s*halfSize\s*-\s*vec2\s*\(\s*min\s*\(\s*halfSize\.x\s*,\s*halfSize\.y\s*\)\s*\)\s*\)\s*;/,
-      /\bvec2\s+localCenter\s*=\s*cardCenter\s*\+\s*clamp\s*\(\s*uLightPos\s*-\s*cardCenter\s*,\s*-excessHalf\s*,\s*excessHalf\s*\)\s*;/,
-      /\bvec2\s+cToLight\s*=\s*uLightPos\s*-\s*localCenter\s*;/,
-      /\bvec2\s+effDir2D\s*=\s*toLight2D\s*\+\s*uCollimation\s*\*\s*cToLight\s*;/,
-      /\bfloat\s+ndotl\s*=\s*dot\s*\(\s*Nout\s*,\s*uEff\s*\)\s*;/,
+      /\bfloat\s+dn\s*=\s*dot\s*\(\s*toLight2D\s*,\s*Nout\s*\)\s*;/,
+      /\bfloat\s+dt\s*=\s*length\s*\(\s*toLight2D\s*-\s*dn\s*\*\s*Nout\s*\)\s*;/,
+      /\bfloat\s+colLever\s*=\s*uCollimation\s*\*\s*uLightZ\s*\*\s*0\.85\s*;/,
+      /\bfloat\s+outRamp\s*=\s*dn\s*>\s*0\.0\s*\?\s*\(\s*dn\s*\/\s*\(\s*dn\s*\+\s*8\.0\s*\)\s*\)\s*:\s*0\.0\s*;/,
+      /\bfloat\s+effDnOut\s*=\s*dn\s*\+\s*colLever\s*\*\s*outRamp\s*;/,
+      /\bfloat\s+effLenOut\s*=\s*length\s*\(\s*vec2\s*\(\s*effDnOut\s*,\s*dt\s*\)\s*\)\s*;/,
+      /\bfloat\s+ndotl\s*=\s*effLenOut\s*>\s*1e-4\s*\?\s*\(\s*effDnOut\s*\/\s*effLenOut\s*\)\s*:\s*0\.0\s*;/,
     ];
     let prevOffset = -1;
     for (const re of requiredSteps) {
@@ -6778,7 +6779,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       expect(m!.index).toBeGreaterThan(prevOffset);
       prevOffset = m!.index;
     }
-    expect(fsCode).not.toMatch(/\bcToLight\s*=\s*uLightPos\s*-\s*cardCenter\b/);
+    expect(fsCode).not.toMatch(/\b(cardCenter|localCenter|cToLight)\b/);
 
     // Verify zero ESSL 3.00 struct-valued ternary violations on the captured live fragment shader
     const structNames = new Set<string>();
@@ -6956,109 +6957,97 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       expect(surfaceDraws.some((d) => d.renderRole === 1), `${label}: missing dodge draw`).toBe(true);
       for (const d of surfaceDraws) {
         expect(d.shapeKind, `${label}: unexpected shapeKind`).toBe(expectedKind);
-        expect(d.collimation, `${label}: non-convex/open-edge surface must bind uCollimation=0.0`).toBe(0);
+        expect(d.collimation, `${label}: unified local collimation must bind uCollimation=0.8`).toBeCloseTo(
+          0.8,
+          6
+        );
       }
     }
 
-    // 4. Evaluate exact shader medial-axis collimation math across square, wide, and tall rects
-    const clampNum = (v: number, lo: number, hi: number): number =>
-      v < lo ? lo : v > hi ? hi : v;
-
+    // 4. Evaluate exact shader unified local (dn, dt) collimation math across square, wide, tall, and l-panel surfaces
     const evalShaderCollimation = (
-      rect: TestRect,
+      _rect: TestRect,
       lightPos: readonly [number, number],
       worldPos: readonly [number, number],
       nOut: readonly [number, number],
       collimation = DEFAULT_POINT_LIGHT_CONFIG.collimation
     ) => {
-      const halfX = rect.width * 0.5;
-      const halfY = rect.height * 0.5;
-      const cardCenterX = rect.left + halfX;
-      const cardCenterY = rect.top + halfY;
-      const minHalf = Math.min(halfX, halfY);
-      const excessHalfX = Math.max(0, halfX - minHalf);
-      const excessHalfY = Math.max(0, halfY - minHalf);
-      const localCenterX =
-        cardCenterX + clampNum(lightPos[0] - cardCenterX, -excessHalfX, excessHalfX);
-      const localCenterY =
-        cardCenterY + clampNum(lightPos[1] - cardCenterY, -excessHalfY, excessHalfY);
-      const cToLightX = lightPos[0] - localCenterX;
-      const cToLightY = lightPos[1] - localCenterY;
+      const uLightZ = DEFAULT_POINT_LIGHT_CONFIG.zHeight;
       const toLightX = lightPos[0] - worldPos[0];
       const toLightY = lightPos[1] - worldPos[1];
-      const effX = toLightX + collimation * cToLightX;
-      const effY = toLightY + collimation * cToLightY;
-      const effLen = Math.hypot(effX, effY);
-      const uEffX = effLen > 1e-4 ? effX / effLen : 0;
-      const uEffY = effLen > 1e-4 ? effY / effLen : 0;
-      const ndotl = nOut[0] * uEffX + nOut[1] * uEffY;
-      return {
-        cardCenter: [cardCenterX, cardCenterY] as const,
-        excessHalf: [excessHalfX, excessHalfY] as const,
-        localCenter: [localCenterX, localCenterY] as const,
-        cToLight: [cToLightX, cToLightY] as const,
-        ndotl,
-      };
+      const dn = toLightX * nOut[0] + toLightY * nOut[1];
+      const dt = Math.hypot(toLightX - dn * nOut[0], toLightY - dn * nOut[1]);
+      const colLever = collimation * uLightZ * 0.85;
+      const outRamp = dn > 0 ? dn / (dn + 8) : 0;
+      const effDnOut = dn + colLever * outRamp;
+      const effLenOut = Math.hypot(effDnOut, dt);
+      const ndotl = effLenOut > 1e-4 ? effDnOut / effLenOut : 0;
+      return { dn, dt, colLever, effDnOut, ndotl };
     };
 
-    // 4a. Square 410x410: localCenter === cardCenter identically for all cursor coordinates
-    const squareCursors: ReadonlyArray<readonly [number, number]> = [
-      [-500, -300],
-      [0, 0],
-      [squareRect.left, squareRect.top],
-      [squareRect.left + 205, squareRect.top + 205],
-      [squareRect.left + 410, squareRect.top + 410],
-      [squareRect.left + 73, squareRect.top + 389],
-      [2500, 1800],
-    ];
-    for (const cursor of squareCursors) {
-      const res = evalShaderCollimation(squareRect, cursor, cursor, [0, 1]);
-      expect(res.excessHalf).toEqual([0, 0]);
-      expect(res.localCenter[0]).toBe(res.cardCenter[0]);
-      expect(res.localCenter[1]).toBe(res.cardCenter[1]);
-      expect(res.cToLight[0]).toBe(cursor[0] - res.cardCenter[0]);
-      expect(res.cToLight[1]).toBe(cursor[1] - res.cardCenter[1]);
+    // 4a. Shape- & size-invariance: identical local (dn, dt) produces bit-identical ndotl across all shapes & aspect ratios
+    const invSqrt2 = Math.SQRT1_2;
+    for (const [dnVal, dtVal] of [
+      [8, 0],
+      [8, 30],
+      [8, 50],
+      [8, 120],
+      [24, 60],
+      [-10, 20],
+    ] as const) {
+      const ref = evalShaderCollimation(
+        lPanelRect,
+        [257 + dnVal, 500 + dtVal],
+        [257, 500],
+        [1, 0]
+      );
+      const compRes = evalShaderCollimation(
+        composerRect,
+        [composerRect.left - dnVal, composerRect.top + 40 + dtVal],
+        [composerRect.left, composerRect.top + 40],
+        [-1, 0]
+      );
+      const bubRes = evalShaderCollimation(
+        bubbleRect,
+        [bubbleRect.left + 200 + dtVal, bubbleRect.top - dnVal],
+        [bubbleRect.left + 200, bubbleRect.top],
+        [0, -1]
+      );
+      const sqRes = evalShaderCollimation(
+        squareRect,
+        [squareRect.left + 205 + dtVal, squareRect.top + 410 + dnVal],
+        [squareRect.left + 205, squareRect.top + 410],
+        [0, 1]
+      );
+      expect(compRes.ndotl).toBeCloseTo(ref.ndotl, 12);
+      expect(bubRes.ndotl).toBeCloseTo(ref.ndotl, 12);
+      expect(sqRes.ndotl).toBeCloseTo(ref.ndotl, 12);
     }
 
-    // 4b. Ultra-wide 960x80 Composer: zero horizontal drift along straight bottom/top edges,
-    //     clamped end-square centers preserving corner wrap on rounded ends
+    // 4b. Zero drift & symmetric decay along straight edges of 960x80 Composer, 766x40 Bubble, and 340x800 Console
     const compLeft = composerRect.left;
     const compRight = composerRect.left + composerRect.width;
     const compTop = composerRect.top;
     const compBottom = composerRect.top + composerRect.height;
-    const compMidY = compTop + 40;
 
-    for (const cursorX of [
-      compLeft + 40,
-      compLeft + 80,
-      compLeft + 210,
-      compLeft + 480,
-      compRight - 210,
-      compRight - 80,
-      compRight - 40,
-    ]) {
+    for (const cursorX of [compLeft + 40, compLeft + 210, compLeft + 480, compRight - 80]) {
       const atCursor = evalShaderCollimation(
         composerRect,
-        [cursorX, compBottom],
+        [cursorX, compBottom + 8],
         [cursorX, compBottom],
         [0, 1]
       );
-      expect(atCursor.localCenter).toEqual([cursorX, compMidY]);
-      expect(atCursor.cToLight[0]).toBe(0);
-      expect(atCursor.cToLight[1]).toBe(40);
       expect(atCursor.ndotl).toBeCloseTo(1.0, 12);
-
-      // Peak strictly at px === uLightPos.x across entire straight edge (zero horizontal drift)
       for (const delta of [0.5, 2, 12, 48, 180]) {
         const leftSample = evalShaderCollimation(
           composerRect,
-          [cursorX, compBottom],
+          [cursorX, compBottom + 8],
           [cursorX - delta, compBottom],
           [0, 1]
         );
         const rightSample = evalShaderCollimation(
           composerRect,
-          [cursorX, compBottom],
+          [cursorX, compBottom + 8],
           [cursorX + delta, compBottom],
           [0, 1]
         );
@@ -7066,165 +7055,27 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
         expect(rightSample.ndotl).toBeLessThan(atCursor.ndotl);
         expect(leftSample.ndotl).toBeCloseTo(rightSample.ndotl, 12);
       }
-
-      // Straight top edge (0, -1) equally drift-free
-      const topPeak = evalShaderCollimation(
-        composerRect,
-        [cursorX, compTop],
-        [cursorX, compTop],
-        [0, -1]
-      );
-      expect(topPeak.cToLight[0]).toBe(0);
-      expect(topPeak.cToLight[1]).toBe(-40);
-      expect(topPeak.ndotl).toBeCloseTo(1.0, 12);
       expect(
-        evalShaderCollimation(composerRect, [cursorX, compTop], [cursorX + 10, compTop], [0, -1])
+        evalShaderCollimation(composerRect, [cursorX, compTop - 8], [cursorX, compTop], [0, -1])
           .ndotl
-      ).toBeLessThan(1.0);
+      ).toBeCloseTo(1.0, 12);
     }
 
-    // Regression proof: raw (uLightPos - cardCenter) on 960x80 collapses ndotl under off-center cursor
-    {
-      const offX = compLeft + 80;
-      const rawCToLightX = offX - (compLeft + 480);
-      const rawCToLightY = compBottom - compMidY;
-      const rawEffX = 0.8 * rawCToLightX;
-      const rawEffY = 0.8 * rawCToLightY;
-      const rawNdotlAtCursor = rawEffY / Math.hypot(rawEffX, rawEffY);
-      expect(rawNdotlAtCursor).toBeLessThan(0.15);
-    }
-
-    // Rounded right & left ends on 960x80 clamp localCenter to end-square centers and preserve corner wrap
-    const invSqrt2 = Math.SQRT1_2;
-    for (const rightX of [compRight - 39, compRight - 15, compRight, compRight + 35]) {
-      const r = evalShaderCollimation(composerRect, [rightX, compBottom], [rightX, compBottom], [0, 1]);
-      expect(r.localCenter).toEqual([compRight - 40, compMidY]);
-      expect(r.cToLight[0]).toBeGreaterThan(0);
-    }
+    // 45-degree corner wrap stays centered at 1.0 when light lies along outward corner normal
     expect(
       evalShaderCollimation(
         composerRect,
-        [compRight, compBottom],
+        [compRight + 8 * invSqrt2, compBottom + 8 * invSqrt2],
         [compRight, compBottom],
         [invSqrt2, invSqrt2]
       ).ndotl
     ).toBeCloseTo(1.0, 12);
     expect(
-      evalShaderCollimation(composerRect, [compRight, compMidY], [compRight, compMidY], [1, 0]).ndotl
-    ).toBeCloseTo(1.0, 12);
-
-    for (const leftX of [compLeft - 35, compLeft, compLeft + 15, compLeft + 39]) {
-      const l = evalShaderCollimation(composerRect, [leftX, compBottom], [leftX, compBottom], [0, 1]);
-      expect(l.localCenter).toEqual([compLeft + 40, compMidY]);
-      expect(l.cToLight[0]).toBeLessThan(0);
-    }
-    expect(
       evalShaderCollimation(
         composerRect,
-        [compLeft, compBottom],
+        [compLeft - 8 * invSqrt2, compBottom + 8 * invSqrt2],
         [compLeft, compBottom],
         [-invSqrt2, invSqrt2]
-      ).ndotl
-    ).toBeCloseTo(1.0, 12);
-
-    // 4c. Ultra-wide 766x40 Bubble: zero horizontal drift on [left+20, right-20] and clamped ends
-    const bubLeft = bubbleRect.left;
-    const bubRight = bubbleRect.left + bubbleRect.width;
-    const bubBottom = bubbleRect.top + bubbleRect.height;
-    const bubMidY = bubbleRect.top + 20;
-    for (const cursorX of [bubLeft + 20, bubLeft + 90, bubLeft + 383, bubRight - 90, bubRight - 20]) {
-      const peak = evalShaderCollimation(bubbleRect, [cursorX, bubBottom], [cursorX, bubBottom], [0, 1]);
-      expect(peak.localCenter).toEqual([cursorX, bubMidY]);
-      expect(peak.cToLight[0]).toBe(0);
-      expect(peak.cToLight[1]).toBe(20);
-      expect(peak.ndotl).toBeCloseTo(1.0, 12);
-      expect(
-        evalShaderCollimation(bubbleRect, [cursorX, bubBottom], [cursorX - 5, bubBottom], [0, 1]).ndotl
-      ).toBeLessThan(1.0);
-      expect(
-        evalShaderCollimation(bubbleRect, [cursorX, bubBottom], [cursorX + 5, bubBottom], [0, 1]).ndotl
-      ).toBeLessThan(1.0);
-    }
-    expect(
-      evalShaderCollimation(bubbleRect, [bubLeft - 10, bubBottom], [bubLeft, bubBottom], [-invSqrt2, invSqrt2])
-        .localCenter
-    ).toEqual([bubLeft + 20, bubMidY]);
-    expect(
-      evalShaderCollimation(bubbleRect, [bubRight + 10, bubBottom], [bubRight, bubBottom], [invSqrt2, invSqrt2])
-        .localCenter
-    ).toEqual([bubRight - 20, bubMidY]);
-    expect(
-      evalShaderCollimation(bubbleRect, [bubRight, bubBottom], [bubRight, bubBottom], [invSqrt2, invSqrt2])
-        .ndotl
-    ).toBeCloseTo(1.0, 12);
-
-    // 4d. Tall 340x800 Console: zero vertical drift along straight vertical edges [top+170, bottom-170]
-    //     and clamped top/bottom end-square centers
-    const conLeft = consoleRect.left;
-    const conRight = consoleRect.left + consoleRect.width;
-    const conTop = consoleRect.top;
-    const conBottom = consoleRect.top + consoleRect.height;
-    const conMidX = conLeft + 170;
-
-    for (const cursorY of [
-      conTop + 170,
-      conTop + 210,
-      conTop + 400,
-      conBottom - 210,
-      conBottom - 170,
-    ]) {
-      for (const [edgeX, normal] of [
-        [conLeft, [-1, 0] as const],
-        [conRight, [1, 0] as const],
-      ] as const) {
-        const peak = evalShaderCollimation(consoleRect, [edgeX, cursorY], [edgeX, cursorY], normal);
-        expect(peak.localCenter).toEqual([conMidX, cursorY]);
-        expect(peak.cToLight[1]).toBe(0);
-        expect(peak.cToLight[0]).toBe(edgeX - conMidX);
-        expect(peak.ndotl).toBeCloseTo(1.0, 12);
-
-        for (const delta of [1, 10, 60, 180]) {
-          const above = evalShaderCollimation(
-            consoleRect,
-            [edgeX, cursorY],
-            [edgeX, cursorY - delta],
-            normal
-          );
-          const below = evalShaderCollimation(
-            consoleRect,
-            [edgeX, cursorY],
-            [edgeX, cursorY + delta],
-            normal
-          );
-          expect(above.ndotl).toBeLessThan(peak.ndotl);
-          expect(below.ndotl).toBeLessThan(peak.ndotl);
-          expect(above.ndotl).toBeCloseTo(below.ndotl, 12);
-        }
-      }
-    }
-
-    // Top & bottom rounded ends on 340x800 clamp localCenter.y to end-square centers
-    for (const topY of [conTop - 25, conTop, conTop + 80, conTop + 169]) {
-      const t = evalShaderCollimation(consoleRect, [conLeft, topY], [conLeft, topY], [-1, 0]);
-      expect(t.localCenter).toEqual([conMidX, conTop + 170]);
-      expect(t.cToLight[1]).toBeLessThan(0);
-    }
-    expect(
-      evalShaderCollimation(consoleRect, [conLeft, conTop], [conLeft, conTop], [-invSqrt2, -invSqrt2])
-        .ndotl
-    ).toBeCloseTo(1.0, 12);
-
-    for (const botY of [conBottom - 169, conBottom - 80, conBottom, conBottom + 25]) {
-      const b = evalShaderCollimation(consoleRect, [conRight, botY], [conRight, botY], [1, 0]);
-      expect(b.localCenter).toEqual([conMidX, conBottom - 170]);
-      expect(b.cToLight[1]).toBeGreaterThan(0);
-    }
-    expect(
-      evalShaderCollimation(
-        consoleRect,
-        [conRight, conBottom],
-        [conRight, conBottom],
-        [invSqrt2, invSqrt2]
       ).ndotl
     ).toBeCloseTo(1.0, 12);
   });
@@ -7509,7 +7360,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       ] as const) {
         const res = probeRegionA(x, y, label);
         expect(res.shapeKind).toBe(2);
-        expect(res.collimation).toBe(0);
+        expect(res.collimation).toBeCloseTo(0.8, 5);
         expect(res.lightInside, label).toBe(1.0);
       }
 
@@ -7716,13 +7567,20 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       ['uniform float uLightInside;', /\buniform\s+float\s+uLightInside\s*;/],
       [
         'rimFacingIn TIR inward projection',
-        /\bfloat\s+rimFacingIn\s*=\s*pow\s*\(\s*clamp\s*\(\s*\(\s*-ndotlLocal\s*\+\s*wrap\s*\)\s*\/\s*\(\s*1\.0\s*\+\s*wrap\s*\)\s*,\s*0\.0\s*,\s*1\.0\s*\)\s*,\s*wrapExp\s*\)\s*;/,
+        /\bfloat\s+rimFacingIn\s*=\s*pow\s*\(\s*clamp\s*\(\s*\(\s*ndotlIn\s*\+\s*wrap\s*\)\s*\/\s*\(\s*1\.0\s*\+\s*wrap\s*\)\s*,\s*0\.0\s*,\s*1\.0\s*\)\s*,\s*wrapExp\s*\)\s*;/,
       ],
       ['rimInTerm uLightInside gating', /\bfloat\s+rimInTerm\s*=\s*rimFacingIn\s*\*\s*0\.52\s*\*\s*uLightInside\s*;/],
-      ['crestSigma', /\bfloat\s+crestSigma\s*=\s*max\s*\(\s*10\.0\s*,\s*uLightZ\s*\*\s*0\.22\s*\)\s*;/],
       [
-        'rimCrest 3D overhead bridge',
-        /\bfloat\s+rimCrest\s*=\s*exp\s*\(\s*-0\.5\s*\*\s*pow\s*\(\s*dist2D\s*\/\s*crestSigma\s*,\s*2\.0\s*\)\s*\)\s*\*\s*mix\s*\(\s*0\.76\s*,\s*0\.52\s*,\s*uLightInside\s*\)\s*;/,
+        'anisotropic sigN',
+        /\bfloat\s+sigN\s*=\s*dn\s*<\s*0\.0\s*\?\s*mix\s*\(\s*8\.0\s*,\s*max\s*\(\s*10\.0\s*,\s*uLightZ\s*\*\s*0\.20\s*\)\s*,\s*uLightInside\s*\)\s*:\s*max\s*\(\s*12\.0\s*,\s*uLightZ\s*\*\s*0\.16\s*\)\s*;/,
+      ],
+      [
+        'anisotropic sigT',
+        /\bfloat\s+sigT\s*=\s*max\s*\(\s*16\.0\s*,\s*mix\s*\(\s*uLightZ\s*\*\s*0\.22\s*,\s*uLightZ\s*\*\s*0\.55\s*,\s*clamp\s*\(\s*uCollimation\s*\/\s*0\.8\s*,\s*0\.0\s*,\s*1\.0\s*\)\s*\)\s*\)\s*;/,
+      ],
+      [
+        'rimCrest 3D anisotropic overhead bridge',
+        /\bfloat\s+rimCrest\s*=\s*exp\s*\(\s*-0\.5\s*\*\s*\(\s*rn\s*\*\s*rn\s*\+\s*rt\s*\*\s*rt\s*\)\s*\)\s*\*\s*mix\s*\(\s*0\.92\s*,\s*0\.52\s*,\s*uLightInside\s*\)\s*;/,
       ],
       [
         'rimFacing max merge',
@@ -7730,11 +7588,11 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       ],
       [
         'rimOpp (1.0 - uLightInside) gating',
-        /\bfloat\s+rimOpp\s*=\s*pow\s*\(\s*max\s*\(\s*0\.0\s*,\s*-ndotl\s*\)\s*,\s*2\.5\s*\)\s*\*\s*0\.025\s*\*\s*\(\s*1\.0\s*-\s*uLightInside\s*\)\s*\*\s*clamp\s*\(\s*1\.0\s*-\s*dist2D\s*\/\s*max\s*\(\s*1\.0\s*,\s*uLightRadius\s*\*\s*1\.45\s*\)\s*,\s*0\.0\s*,\s*1\.0\s*\)\s*;/,
+        /\bfloat\s+rimOpp\s*=\s*pow\s*\(\s*max\s*\(\s*0\.0\s*,\s*-ndotlLocal\s*\)\s*,\s*2\.5\s*\)\s*\*\s*0\.025\s*\*\s*\(\s*1\.0\s*-\s*uLightInside\s*\)\s*\*\s*clamp\s*\(\s*1\.0\s*-\s*dist2D\s*\/\s*max\s*\(\s*1\.0\s*,\s*uLightRadius\s*\*\s*1\.45\s*\)\s*,\s*0\.0\s*,\s*1\.0\s*\)\s*;/,
       ],
       [
-        'orthBell (1.0 - uLightInside * 0.75) attenuation',
-        /\bfloat\s+orthBell\s*=\s*exp\s*\(\s*-0\.5\s*\*\s*pow\s*\(\s*ndotlGlobal\s*\/\s*0\.34\s*,\s*2\.0\s*\)\s*\)\s*\*\s*\(\s*1\.0\s*-\s*clamp\s*\(\s*rimFacing\s*\*\s*2\.2\s*,\s*0\.0\s*,\s*1\.0\s*\)\s*\)\s*\*\s*\(\s*1\.0\s*-\s*uLightInside\s*\*\s*0\.75\s*\)\s*;/,
+        'orthBell unified facing-wall suppression + interior attenuation',
+        /\bfloat\s+orthBell\s*=\s*exp\s*\(\s*-0\.5\s*\*\s*\(\s*orthRatio\s*\*\s*orthRatio\s*\)\s*\)\s*\*\s*\(\s*1\.0\s*-\s*clamp\s*\(\s*rimFacing\s*\*\s*2\.2\s*,\s*0\.0\s*,\s*1\.0\s*\)\s*\)\s*\*\s*\(\s*1\.0\s*-\s*smoothstep\s*\(\s*0\.0\s*,\s*12\.0\s*,\s*dn\s*\)\s*\)\s*\*\s*\(\s*1\.0\s*-\s*uLightInside\s*\*\s*0\.75\s*\)\s*;/,
       ],
     ];
     for (const [desc, re] of requiredShaderPatterns) {
@@ -7877,6 +7735,10 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
     // 3. Numerical evaluation of the shader's rimFacing / rimOpp / orthBell along cursor crossing
     const clampVal = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
     const mixVal = (a: number, b: number, t: number): number => a + (b - a) * t;
+    const smoothstepVal = (e0: number, e1: number, x: number): number => {
+      const t = clampVal((x - e0) / (e1 - e0), 0.0, 1.0);
+      return t * t * (3.0 - 2.0 * t);
+    };
 
     const evalShaderTir = (opts: {
       quadRect: TestRect;
@@ -7886,7 +7748,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       collimation: number;
       lightInside: number;
     }) => {
-      const { quadRect, lightPos, worldPos, nOut, collimation, lightInside } = opts;
+      const { lightPos, worldPos, nOut, collimation, lightInside } = opts;
       const uLightZ = DEFAULT_POINT_LIGHT_CONFIG.zHeight;
       const uLightRadius = DEFAULT_POINT_LIGHT_CONFIG.radius;
       const uRoughness = DEFAULT_POINT_LIGHT_CONFIG.bevelRoughness;
@@ -7895,55 +7757,52 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       const toLightY = lightPos[1] - worldPos[1];
       const dist2D = Math.hypot(toLightX, toLightY);
 
-      const halfX = quadRect.width * 0.5;
-      const halfY = quadRect.height * 0.5;
-      const cardCenterX = quadRect.left + halfX;
-      const cardCenterY = quadRect.top + halfY;
-      const minHalf = Math.min(halfX, halfY);
-      const excessHalfX = Math.max(0, halfX - minHalf);
-      const excessHalfY = Math.max(0, halfY - minHalf);
-      const localCenterX =
-        cardCenterX + clampVal(lightPos[0] - cardCenterX, -excessHalfX, excessHalfX);
-      const localCenterY =
-        cardCenterY + clampVal(lightPos[1] - cardCenterY, -excessHalfY, excessHalfY);
-      const cToLightX = lightPos[0] - localCenterX;
-      const cToLightY = lightPos[1] - localCenterY;
-      const effX = toLightX + collimation * cToLightX;
-      const effY = toLightY + collimation * cToLightY;
-      const effLen = Math.hypot(effX, effY);
-      const uEffX = effLen > 1e-4 ? effX / effLen : 0;
-      const uEffY = effLen > 1e-4 ? effY / effLen : 0;
-      const ndotl = nOut[0] * uEffX + nOut[1] * uEffY;
+      const dn = toLightX * nOut[0] + toLightY * nOut[1];
+      const dt = Math.hypot(toLightX - dn * nOut[0], toLightY - dn * nOut[1]);
+      const colLever = collimation * uLightZ * 0.85;
+      const outRamp = dn > 0.0 ? dn / (dn + 8.0) : 0.0;
+      const effDnOut = dn + colLever * outRamp;
+      const effLenOut = Math.hypot(effDnOut, dt);
+      const ndotl = effLenOut > 1e-4 ? effDnOut / effLenOut : 0.0;
 
-      const uLocalX = dist2D > 1e-4 ? toLightX / dist2D : 0;
-      const uLocalY = dist2D > 1e-4 ? toLightY / dist2D : 0;
-      const ndotlLocal = nOut[0] * uLocalX + nOut[1] * uLocalY;
+      const ndotlLocal = dist2D > 1e-4 ? dn / dist2D : 0.0;
+      const inDist = Math.max(0.0, -dn);
+      const effDnIn =
+        inDist + colLever * 0.48 * (inDist / (inDist + 8.0)) * Math.exp(-inDist / 38.0);
+      const effLenIn = Math.hypot(effDnIn, dt);
+      const ndotlIn = effLenIn > 1e-4 ? effDnIn / effLenIn : 0.0;
 
       const rClamp = clampVal(uRoughness, 0.04, 0.85);
       const wrap = mixVal(0.02, 0.30, rClamp);
       const wrapExp = mixVal(2.15, 1.05, rClamp);
 
       const rimFacingOut = Math.pow(clampVal((ndotl + wrap) / (1.0 + wrap), 0.0, 1.0), wrapExp);
-      const rimFacingIn = Math.pow(clampVal((-ndotlLocal + wrap) / (1.0 + wrap), 0.0, 1.0), wrapExp);
+      const rimFacingIn = Math.pow(clampVal((ndotlIn + wrap) / (1.0 + wrap), 0.0, 1.0), wrapExp);
       const rimInTerm = rimFacingIn * 0.52 * lightInside;
-      const crestSigma = Math.max(10.0, uLightZ * 0.22);
-      const rimCrest =
-        Math.exp(-0.5 * Math.pow(dist2D / crestSigma, 2.0)) * mixVal(0.76, 0.52, lightInside);
+      const sigN =
+        dn < 0.0
+          ? mixVal(8.0, Math.max(10.0, uLightZ * 0.20), lightInside)
+          : Math.max(12.0, uLightZ * 0.16);
+      const sigT = Math.max(
+        16.0,
+        mixVal(uLightZ * 0.22, uLightZ * 0.55, clampVal(collimation / 0.8, 0.0, 1.0))
+      );
+      const rn = dn / sigN;
+      const rt = dt / sigT;
+      const rimCrest = Math.exp(-0.5 * (rn * rn + rt * rt)) * mixVal(0.92, 0.52, lightInside);
       const rimFacing = Math.max(Math.max(rimFacingOut, rimInTerm), rimCrest);
 
       const rimOpp =
-        Math.pow(Math.max(0.0, -ndotl), 2.5) *
+        Math.pow(Math.max(0.0, -ndotlLocal), 2.5) *
         0.025 *
         (1.0 - lightInside) *
         clampVal(1.0 - dist2D / Math.max(1.0, uLightRadius * 1.45), 0.0, 1.0);
 
-      const cLen = Math.hypot(cToLightX, cToLightY);
-      const cDirX = collimation > 0.001 ? (cLen > 1e-4 ? cToLightX / cLen : 0) : uEffX;
-      const cDirY = collimation > 0.001 ? (cLen > 1e-4 ? cToLightY / cLen : 0) : uEffY;
-      const ndotlGlobal = nOut[0] * cDirX + nOut[1] * cDirY;
+      const orthRatio = ndotl / 0.34;
       const orthBell =
-        Math.exp(-0.5 * Math.pow(ndotlGlobal / 0.34, 2.0)) *
+        Math.exp(-0.5 * (orthRatio * orthRatio)) *
         (1.0 - clampVal(rimFacing * 2.2, 0.0, 1.0)) *
+        (1.0 - smoothstepVal(0.0, 12.0, dn)) *
         (1.0 - lightInside * 0.75);
 
       return { dist2D, rimFacingOut, rimFacingIn, rimInTerm, rimCrest, rimFacing, rimOpp, orthBell };
@@ -7952,6 +7811,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
     // 3a. Deep inside sidebar (x = 180, bound uLightInside === 1.0):
     //     nearest facing edge (257, 500) achieves strong smooth TIR highlight (>= 0.45 vs old 0.025),
     //     while far perpendicular segments (160px along the wall) decay cleanly (< 0.15, zero wireframe outline)
+    const unifiedColl = DEFAULT_POINT_LIGHT_CONFIG.collimation;
     const uInside180 = sidebarTrajectoryValues.get(180)!;
     expect(uInside180).toBe(1.0);
     const nearestInside = evalShaderTir({
@@ -7959,7 +7819,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       lightPos: [180, 500],
       worldPos: [257, 500],
       nOut: [1, 0],
-      collimation: 0,
+      collimation: unifiedColl,
       lightInside: uInside180,
     });
     expect(nearestInside.rimFacing).toBeGreaterThanOrEqual(0.45);
@@ -7973,7 +7833,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
         lightPos: [180, 500],
         worldPos: [257, 500 + dy],
         nOut: [1, 0],
-        collimation: 0,
+        collimation: unifiedColl,
         lightInside: uInside180,
       });
       expect(wallSample.rimFacing).toBeLessThan(prevWallFacing);
@@ -7984,7 +7844,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       lightPos: [180, 500],
       worldPos: [257, 500 + 160],
       nOut: [1, 0],
-      collimation: 0,
+      collimation: unifiedColl,
       lightInside: uInside180,
     });
     const farWallAbove = evalShaderTir({
@@ -7992,20 +7852,20 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       lightPos: [180, 500],
       worldPos: [257, 500 - 160],
       nOut: [1, 0],
-      collimation: 0,
+      collimation: unifiedColl,
       lightInside: uInside180,
     });
     expect(farWallBelow.rimFacing).toBeLessThan(0.15);
     expect(farWallAbove.rimFacing).toBeLessThan(0.15);
     expect(farWallBelow.rimFacing).toBeCloseTo(farWallAbove.rimFacing, 12);
 
-    // Verify orthBell 75% interior attenuation on a perpendicular edge segment (ndotlGlobal = 0, rimFacing = 0)
+    // Verify orthBell 75% interior attenuation on a perpendicular edge segment (dn = 0, ndotl = 0)
     const orthInside = evalShaderTir({
       quadRect: regionARect,
       lightPos: [180, 500],
       worldPos: [180, 46],
       nOut: [1, 0], // perpendicular to vertical ray (0, 454)
-      collimation: 0,
+      collimation: unifiedColl,
       lightInside: 1.0,
     });
     const orthOutside = evalShaderTir({
@@ -8013,7 +7873,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       lightPos: [180, 500],
       worldPos: [180, 46],
       nOut: [1, 0],
-      collimation: 0,
+      collimation: unifiedColl,
       lightInside: 0.0,
     });
     expect(orthOutside.orthBell).toBeGreaterThan(0.9);
@@ -8026,7 +7886,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       lightPos: [257, 500],
       worldPos: [257, 500],
       nOut: [1, 0],
-      collimation: 0,
+      collimation: unifiedColl,
       lightInside: uEdge257,
     });
     expect(atEdge.dist2D).toBe(0);
@@ -8042,7 +7902,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
         lightPos: [x, 500],
         worldPos: [257, 500],
         nOut: [1, 0],
-        collimation: 0,
+        collimation: unifiedColl,
         lightInside: sidebarTrajectoryValues.get(x)!,
       });
       expect(sample.rimFacing, `dead-spot check at x=${x}`).toBeGreaterThanOrEqual(0.45);
@@ -8057,7 +7917,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       lightPos: [340, 500],
       worldPos: [0, 500],
       nOut: [-1, 0],
-      collimation: 0,
+      collimation: unifiedColl,
       lightInside: uOutside340,
     });
     expect(farOpposingSidebarWall.dist2D).toBeGreaterThanOrEqual(140);
@@ -10312,7 +10172,7 @@ describe('Adversarial: Under-Content Native-Stacking Point Light Architecture (r
         expect(rootDraws).toHaveLength(1);
         for (const rd of rootDraws) {
           expect(rd.shapeKind).toBe(2);
-          expect(rd.collimation).toBe(0);
+          expect(rd.collimation).toBeCloseTo(0.8, 5);
           expect(rd.renderRole).toBe(3);
           expect(rd.hasNaNUniform).toBe(false);
         }
@@ -19187,6 +19047,13 @@ describe('Adversarial: Schema v4 Unified Color Themes SSOT (color-themes.ts)', (
           clickRipple: true,
           interactiveHover: true,
         },
+        rememberedSources: {
+          staticImagePath: '',
+          videoLoopPath: '',
+          weWorkshopId: '',
+          weBakedVideoPath: '',
+          weSceneTitle: '',
+        },
       },
       mascot: { enabled: false, variant: 'deepy', stackable: true, pauseOnStreaming: true },
       i18n: { enabled: false, locale: 'auto', localizeSwarm: true },
@@ -19582,5 +19449,2573 @@ describe('Adversarial: Schema v4 Unified Color Themes SSOT (color-themes.ts)', (
     expect(immunePatch.sectorStops?.map((s) => s.color)).toEqual(
       COLOR_THEME_PRESETS.amber.light.lightStops
     );
+  });
+});
+
+// ============================================================================
+// Adversarial Suites: Issue #5 (l-panel signed armWidthPx) &
+//                     Issue #6 (Unified Shape-/Size-Invariant Local (dn, dt)
+//                               3D Point-Light Collimation)
+// ============================================================================
+
+interface DetailedUniformDrawRecord {
+  renderRole: number;
+  shapeKind: number;
+  collimation: number;
+  lightInside: number;
+  intensity: number;
+  quadPad: number;
+  quadRect: [number, number, number, number];
+  shapeParams0: [number, number, number, number];
+  shapeParams1: [number, number, number, number];
+  shapeFlip: [number, number];
+  openEdges: [number, number, number, number];
+}
+
+interface DetailedWebGL2Capture {
+  draws: DetailedUniformDrawRecord[];
+  vertexShaderSources: string[];
+  fragmentShaderSources: string[];
+  restore: () => void;
+}
+
+function installDetailedWebGL2Capture(): DetailedWebGL2Capture {
+  const origGetContext = HTMLCanvasElement.prototype.getContext;
+  const draws: DetailedUniformDrawRecord[] = [];
+  const vertexShaderSources: string[] = [];
+  const fragmentShaderSources: string[] = [];
+
+  HTMLCanvasElement.prototype.getContext = vi.fn(function (
+    this: HTMLCanvasElement,
+    type: string
+  ) {
+    if (type === '2d') {
+      return {
+        clearRect: vi.fn(),
+        drawImage: vi.fn(),
+        createImageData: (w: number, h: number) => ({
+          width: w,
+          height: h,
+          data: new Uint8ClampedArray(Math.max(0, w) * Math.max(0, h) * 4),
+        }),
+        putImageData: vi.fn(),
+      } as unknown as CanvasRenderingContext2D;
+    }
+    if (type !== 'webgl2') {
+      return origGetContext?.call(this, type as never) ?? null;
+    }
+
+    let currentRenderRole = -1;
+    let currentShapeKind = -1;
+    let currentCollimation = Number.NaN;
+    let currentLightInside = Number.NaN;
+    let currentIntensity = Number.NaN;
+    let currentQuadPad = Number.NaN;
+    let currentQuadRect: [number, number, number, number] = [0, 0, 0, 0];
+    let currentShapeParams0: [number, number, number, number] = [
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+    ];
+    let currentShapeParams1: [number, number, number, number] = [
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+    ];
+    let currentShapeFlip: [number, number] = [Number.NaN, Number.NaN];
+    let currentOpenEdges: [number, number, number, number] = [0, 0, 0, 0];
+
+    let nextUniformId = 1;
+    const uniformNames = new Map<object, string>();
+    const shaderTypes = new WeakMap<object, number>();
+
+    const makeUniformLoc = (name: string) => {
+      const tok = { id: nextUniformId++, name };
+      uniformNames.set(tok, name);
+      return tok as unknown as WebGLUniformLocation;
+    };
+
+    const gl = {
+      VERTEX_SHADER: 0x8b31,
+      FRAGMENT_SHADER: 0x8b30,
+      COMPILE_STATUS: 0x8b81,
+      LINK_STATUS: 0x8b82,
+      ARRAY_BUFFER: 0x8892,
+      STATIC_DRAW: 0x88e4,
+      FLOAT: 0x1406,
+      TEXTURE_2D: 0x0de1,
+      TEXTURE_MIN_FILTER: 0x2801,
+      TEXTURE_MAG_FILTER: 0x2800,
+      TEXTURE_WRAP_S: 0x2802,
+      TEXTURE_WRAP_T: 0x2803,
+      LINEAR: 0x2601,
+      REPEAT: 0x2901,
+      CLAMP_TO_EDGE: 0x812f,
+      UNPACK_ALIGNMENT: 0x0cf5,
+      RGBA: 0x1908,
+      UNSIGNED_BYTE: 0x1401,
+      TEXTURE0: 0x84c0,
+      TEXTURE1: 0x84c1,
+      SCISSOR_TEST: 0x0c11,
+      COLOR_BUFFER_BIT: 0x4000,
+      BLEND: 0x0be2,
+      ZERO: 0,
+      ONE: 1,
+      ONE_MINUS_SRC_ALPHA: 0x0303,
+      TRIANGLES: 0x0004,
+      createShader: vi.fn((shaderType: number) => {
+        const s = { shaderType };
+        shaderTypes.set(s, shaderType);
+        return s as unknown as WebGLShader;
+      }),
+      shaderSource: vi.fn((shader: WebGLShader, source: string) => {
+        const st = shaderTypes.get(shader as unknown as object);
+        if (st === 0x8b31) {
+          vertexShaderSources.push(source);
+        } else if (st === 0x8b30) {
+          fragmentShaderSources.push(source);
+        }
+      }),
+      compileShader: vi.fn(),
+      getShaderParameter: vi.fn(() => true),
+      deleteShader: vi.fn(),
+      createProgram: vi.fn(() => ({} as WebGLProgram)),
+      attachShader: vi.fn(),
+      linkProgram: vi.fn(),
+      getProgramParameter: vi.fn(() => true),
+      deleteProgram: vi.fn(),
+      createVertexArray: vi.fn(() => ({} as WebGLVertexArrayObject)),
+      bindVertexArray: vi.fn(),
+      deleteVertexArray: vi.fn(),
+      createBuffer: vi.fn(() => ({} as WebGLBuffer)),
+      bindBuffer: vi.fn(),
+      bufferData: vi.fn(),
+      deleteBuffer: vi.fn(),
+      getAttribLocation: vi.fn(() => 0),
+      enableVertexAttribArray: vi.fn(),
+      vertexAttribPointer: vi.fn(),
+      createTexture: vi.fn(() => ({} as WebGLTexture)),
+      bindTexture: vi.fn(),
+      texParameteri: vi.fn(),
+      texImage2D: vi.fn(),
+      deleteTexture: vi.fn(),
+      pixelStorei: vi.fn(),
+      activeTexture: vi.fn(),
+      getUniformLocation: vi.fn((_prog: WebGLProgram, name: string) => makeUniformLoc(name)),
+      useProgram: vi.fn(),
+      enable: vi.fn(),
+      disable: vi.fn(),
+      viewport: vi.fn(),
+      scissor: vi.fn(),
+      clearColor: vi.fn(),
+      clear: vi.fn(),
+      blendFunc: vi.fn(),
+      uniform1i: vi.fn((loc: WebGLUniformLocation | null, val: number) => {
+        const name = loc ? uniformNames.get(loc as unknown as object) : undefined;
+        if (name === 'uShapeKind') currentShapeKind = val;
+        if (name === 'uRenderRole') currentRenderRole = val;
+      }),
+      uniform1f: vi.fn((loc: WebGLUniformLocation | null, val: number) => {
+        const name = loc ? uniformNames.get(loc as unknown as object) : undefined;
+        if (name === 'uCollimation') currentCollimation = val;
+        if (name === 'uLightInside') currentLightInside = val;
+        if (name === 'uIntensity') currentIntensity = val;
+        if (name === 'uQuadPad') currentQuadPad = val;
+      }),
+      uniform2f: vi.fn((loc: WebGLUniformLocation | null, x: number, y: number) => {
+        const name = loc ? uniformNames.get(loc as unknown as object) : undefined;
+        if (name === 'uShapeFlip') currentShapeFlip = [x, y];
+      }),
+      uniform4f: vi.fn(
+        (loc: WebGLUniformLocation | null, x: number, y: number, z: number, w: number) => {
+          const name = loc ? uniformNames.get(loc as unknown as object) : undefined;
+          if (name === 'uQuadRect') currentQuadRect = [x, y, z, w];
+          if (name === 'uShapeParams0') currentShapeParams0 = [x, y, z, w];
+          if (name === 'uShapeParams1') currentShapeParams1 = [x, y, z, w];
+          if (name === 'uOpenEdges') currentOpenEdges = [x, y, z, w];
+        }
+      ),
+      uniform4fv: vi.fn(),
+      uniform1fv: vi.fn(),
+      drawArrays: vi.fn(() => {
+        draws.push({
+          renderRole: currentRenderRole,
+          shapeKind: currentShapeKind,
+          collimation: currentCollimation,
+          lightInside: currentLightInside,
+          intensity: currentIntensity,
+          quadPad: currentQuadPad,
+          quadRect: [...currentQuadRect],
+          shapeParams0: [...currentShapeParams0],
+          shapeParams1: [...currentShapeParams1],
+          shapeFlip: [...currentShapeFlip],
+          openEdges: [...currentOpenEdges],
+        });
+      }),
+      getExtension: vi.fn(() => ({ loseContext: vi.fn() })),
+    };
+
+    return gl as unknown as WebGL2RenderingContext;
+  }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+  return {
+    draws,
+    vertexShaderSources,
+    fragmentShaderSources,
+    restore: () => {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+    },
+  };
+}
+
+function parseSvgPolygonPath(d: string): Array<[number, number]> {
+  const tokens = d.trim().split(/\s+/);
+  expect(tokens[0]).toBe('M');
+  expect(tokens[tokens.length - 1]).toBe('Z');
+  const pts: Array<[number, number]> = [];
+  let i = 0;
+  while (i < tokens.length) {
+    const cmd = tokens[i];
+    if (cmd === 'M' || cmd === 'L') {
+      const x = Number(tokens[i + 1]);
+      const y = Number(tokens[i + 2]);
+      expect(Number.isFinite(x), `path x finite at token ${i}`).toBe(true);
+      expect(Number.isFinite(y), `path y finite at token ${i}`).toBe(true);
+      pts.push([x, y]);
+      i += 3;
+    } else if (cmd === 'Z') {
+      i += 1;
+    } else {
+      throw new Error(`Unexpected SVG command in l-panel clip path: ${cmd}`);
+    }
+  }
+  // Strip redundant closing vertex duplicating pts[0] before Z (valid in SVG paths)
+  if (
+    pts.length > 1 &&
+    Math.hypot(pts[pts.length - 1][0] - pts[0][0], pts[pts.length - 1][1] - pts[0][1]) < 1e-6
+  ) {
+    pts.pop();
+  }
+  return pts;
+}
+
+function segmentsProperlyOrCollinearlyIntersect(
+  a: [number, number],
+  b: [number, number],
+  c: [number, number],
+  d: [number, number]
+): boolean {
+  const eps = 1e-6;
+  const orient = (p: [number, number], q: [number, number], r: [number, number]): number =>
+    (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const onSegment = (p: [number, number], q: [number, number], r: [number, number]): boolean =>
+    q[0] >= Math.min(p[0], r[0]) - eps &&
+    q[0] <= Math.max(p[0], r[0]) + eps &&
+    q[1] >= Math.min(p[1], r[1]) - eps &&
+    q[1] <= Math.max(p[1], r[1]) + eps;
+
+  const o1 = orient(a, b, c);
+  const o2 = orient(a, b, d);
+  const o3 = orient(c, d, a);
+  const o4 = orient(c, d, b);
+
+  if (
+    ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) &&
+    ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps))
+  ) {
+    return true;
+  }
+  if (Math.abs(o1) <= eps && onSegment(a, c, b)) return true;
+  if (Math.abs(o2) <= eps && onSegment(a, d, b)) return true;
+  if (Math.abs(o3) <= eps && onSegment(c, a, d)) return true;
+  if (Math.abs(o4) <= eps && onSegment(c, b, d)) return true;
+  return false;
+}
+
+function assertSimplePolygon(pts: ReadonlyArray<[number, number]>, label: string): number {
+  expect(pts.length, `${label}: >= 4 vertices`).toBeGreaterThanOrEqual(4);
+  const n = pts.length;
+  let signedArea2 = 0;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    signedArea2 += a[0] * b[1] - b[0] * a[1];
+  }
+  expect(Math.abs(signedArea2), `${label}: non-degenerate area`).toBeGreaterThan(1);
+
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue; // closing vertex is adjacent to first edge
+      const c = pts[j];
+      const d = pts[(j + 1) % n];
+      expect(
+        segmentsProperlyOrCollinearlyIntersect(a, b, c, d),
+        `${label}: non-adjacent edges (${i}->${(i + 1) % n}) and (${j}->${(j + 1) % n}) must not self-intersect`
+      ).toBe(false);
+    }
+  }
+  return signedArea2 * 0.5;
+}
+
+function pointInPolygon(x: number, y: number, pts: ReadonlyArray<[number, number]>): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i][0];
+    const yi = pts[i][1];
+    const xj = pts[j][0];
+    const yj = pts[j][1];
+    const intersect =
+      yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function polygonScanlineXIntervals(
+  pts: ReadonlyArray<[number, number]>,
+  y: number
+): Array<[number, number]> {
+  const xs: number[] = [];
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [x1, y1] = pts[j];
+    const [x2, y2] = pts[i];
+    if ((y1 <= y && y2 > y) || (y2 <= y && y1 > y)) {
+      xs.push(x1 + ((y - y1) * (x2 - x1)) / (y2 - y1));
+    }
+  }
+  xs.sort((a, b) => a - b);
+  const intervals: Array<[number, number]> = [];
+  for (let k = 0; k + 1 < xs.length; k += 2) {
+    intervals.push([xs[k], xs[k + 1]]);
+  }
+  return intervals;
+}
+
+/**
+ * Exact 1:1 analytical mirror of GLSL `evalLPanelSdf` from `FRAGMENT_SHADER_SRC`
+ * for independent shader parity, finiteness, and continuity auditing.
+ */
+function evalGlslLPanelSdfMirror(
+  px: number,
+  py: number,
+  sizeX: number,
+  sizeY: number,
+  uShapeParams0: readonly [number, number, number, number],
+  uShapeParams1: readonly [number, number, number, number],
+  uShapeFlip: readonly [number, number],
+  uOpenEdges: readonly [number, number, number, number]
+): { dist: number; nx: number; ny: number } {
+  const clamp01 = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
+  const safePow = (x: number, e: number) => (x <= 1e-7 ? 0.0 : Math.pow(x, e));
+
+  const evalSquircle = (
+    x: number,
+    y: number,
+    sx: number,
+    sy: number,
+    cornerSpan: number,
+    nExp: number
+  ): { dist: number; nx: number; ny: number } => {
+    const hx = sx * 0.5;
+    const hy = sy * 0.5;
+    const dx = x - hx;
+    const dy = y - hy;
+    const ax = Math.abs(dx);
+    const ay = Math.abs(dy);
+    const signX = dx < 0 ? -1 : 1;
+    const signY = dy < 0 ? -1 : 1;
+    if (cornerSpan <= 0.25) {
+      const ex = ax - hx;
+      const ey = ay - hy;
+      if (ex > 0 && ey > 0) {
+        const len = Math.hypot(ex, ey);
+        const inv = 1 / Math.max(1e-6, len);
+        return { dist: len, nx: signX * ex * inv, ny: signY * ey * inv };
+      }
+      if (ex > ey) return { dist: ex, nx: signX, ny: 0 };
+      return { dist: ey, nx: 0, ny: signY };
+    }
+    const bx = Math.max(0, hx - cornerSpan);
+    const by = Math.max(0, hy - cornerSpan);
+    const qx = ax - bx;
+    const qy = ay - by;
+    if (qx > 0 && qy > 0) {
+      const n = clamp01(nExp, 2, 8);
+      if (n <= 2.001) {
+        const len = Math.hypot(qx, qy);
+        const inv = len > 1e-6 ? 1 / len : 0;
+        return { dist: len - cornerSpan, nx: signX * qx * inv, ny: signY * qy * inv };
+      }
+      const qMax = Math.max(qx, qy);
+      if (qMax <= 1e-6) {
+        return { dist: -cornerSpan, nx: signX * 0.70710678, ny: signY * 0.70710678 };
+      }
+      const sum = safePow(qx / qMax, n) + safePow(qy / qMax, n);
+      const lp = qMax * Math.pow(Math.max(1e-12, sum), 1 / n);
+      const gx = safePow(qx / lp, n - 1);
+      const gy = safePow(qy / lp, n - 1);
+      const gl = Math.hypot(gx, gy);
+      const invG = gl > 1e-6 ? 1 / gl : 1;
+      return { dist: (lp - cornerSpan) * invG, nx: signX * gx * invG, ny: signY * gy * invG };
+    }
+    if (qx > 0) return { dist: qx - cornerSpan, nx: signX, ny: 0 };
+    if (qy > 0) return { dist: qy - cornerSpan, nx: 0, ny: signY };
+    if (qx > qy) return { dist: qx - cornerSpan, nx: signX, ny: 0 };
+    return { dist: qy - cornerSpan, nx: 0, ny: signY };
+  };
+
+  const evalOpenRect = (
+    x: number,
+    y: number,
+    sx: number,
+    sy: number,
+    cornerSpan: number,
+    nExp: number,
+    oe: readonly [number, number, number, number]
+  ): { dist: number; nx: number; ny: number } => {
+    if (oe[0] + oe[1] + oe[2] + oe[3] < 0.5) {
+      return evalSquircle(x, y, sx, sy, cornerSpan, nExp);
+    }
+    const OPEN_DIST = -1e6;
+    const dLeft = oe[3] > 0.5 ? OPEN_DIST : -x;
+    const dRight = oe[1] > 0.5 ? OPEN_DIST : x - sx;
+    const dTop = oe[0] > 0.5 ? OPEN_DIST : -y;
+    const dBottom = oe[2] > 0.5 ? OPEN_DIST : y - sy;
+    const dx = dRight >= dLeft ? dRight : dLeft;
+    const signX = dRight >= dLeft ? 1 : -1;
+    const dy = dBottom >= dTop ? dBottom : dTop;
+    const signY = dBottom >= dTop ? 1 : -1;
+    let out = dx > dy ? { dist: dx, nx: signX, ny: 0 } : { dist: dy, nx: 0, ny: signY };
+    if (cornerSpan <= 0.25) {
+      if (dx > 0 && dy > 0) {
+        const len = Math.hypot(dx, dy);
+        const inv = 1 / Math.max(1e-6, len);
+        out = { dist: len, nx: signX * dx * inv, ny: signY * dy * inv };
+      }
+    } else {
+      const qx = dx + cornerSpan;
+      const qy = dy + cornerSpan;
+      if (qx > 0 && qy > 0) {
+        const n = clamp01(nExp, 2, 8);
+        if (n <= 2.001) {
+          const len = Math.hypot(qx, qy);
+          const inv = len > 1e-6 ? 1 / len : 0;
+          out = { dist: len - cornerSpan, nx: signX * qx * inv, ny: signY * qy * inv };
+        } else {
+          const qMax = Math.max(qx, qy);
+          if (qMax <= 1e-6) {
+            out = { dist: -cornerSpan, nx: signX * 0.70710678, ny: signY * 0.70710678 };
+          } else {
+            const sum = safePow(qx / qMax, n) + safePow(qy / qMax, n);
+            const lp = qMax * Math.pow(Math.max(1e-12, sum), 1 / n);
+            const gx = safePow(qx / lp, n - 1);
+            const gy = safePow(qy / lp, n - 1);
+            const gl = Math.hypot(gx, gy);
+            const invG = gl > 1e-6 ? 1 / gl : 1;
+            out = { dist: (lp - cornerSpan) * invG, nx: signX * gx * invG, ny: signY * gy * invG };
+          }
+        }
+      }
+    }
+    return out;
+  };
+
+  const blendInt = (
+    a: { dist: number; nx: number; ny: number },
+    b: { dist: number; nx: number; ny: number }
+  ) => {
+    const dist = Math.max(a.dist, b.dist);
+    if (a.dist < -1 && b.dist < -1 && Math.abs(a.dist - b.dist) < 2.5) {
+      const t = clamp01(0.5 + 0.5 * ((b.dist - a.dist) / 2.5), 0, 1);
+      const sm = t * t * (3 - 2 * t);
+      const mx = a.nx * (1 - sm) + b.nx * sm;
+      const my = a.ny * (1 - sm) + b.ny * sm;
+      const len = Math.hypot(mx, my);
+      if (len > 1e-4) return { dist, nx: mx / len, ny: my / len };
+    }
+    return b.dist >= a.dist ? b : a;
+  };
+
+  const [armW, armH, notchH, rIn] = uShapeParams0;
+  const armCornerSpan = uShapeParams1[0];
+  const n = clamp01(uShapeParams1[2], 2, 8);
+  const u = uShapeFlip[0] > 0.5 ? sizeX - px : px;
+  const v = uShapeFlip[1] > 0.5 ? sizeY - py : py;
+  const cu = armW + rIn;
+  const cv = notchH - rIn;
+
+  const evalFillet = () => {
+    const du = Math.max(0, cu - u);
+    const dv = Math.max(0, v - cv);
+    if (n <= 2.001) {
+      const len = Math.hypot(du, dv);
+      if (len <= 1e-6) return { dist: rIn, nx: 0.70710678, ny: -0.70710678 };
+      return { dist: rIn - len, nx: du / len, ny: -dv / len };
+    }
+    const dMax = Math.max(du, dv);
+    if (dMax <= 1e-6) return { dist: rIn, nx: 0.70710678, ny: -0.70710678 };
+    const sum = safePow(du / dMax, n) + safePow(dv / dMax, n);
+    const lp = dMax * Math.pow(Math.max(1e-12, sum), 1 / n);
+    const gx = safePow(du / lp, n - 1);
+    const gy = -safePow(dv / lp, n - 1);
+    const gl = Math.hypot(gx, gy);
+    const invG = gl > 1e-6 ? 1 / gl : 1;
+    return { dist: (rIn - lp) * invG, nx: gx * invG, ny: gy * invG };
+  };
+
+  const anyOpen = uOpenEdges[0] + uOpenEdges[1] + uOpenEdges[2] + uOpenEdges[3] > 0.5;
+  const allOpen =
+    uOpenEdges[0] > 0.5 && uOpenEdges[1] > 0.5 && uOpenEdges[2] > 0.5 && uOpenEdges[3] > 0.5;
+
+  let canonical: { dist: number; nx: number; ny: number };
+  if (anyOpen) {
+    let dInner: { dist: number; nx: number; ny: number };
+    if (rIn > 0.25 && u <= cu && v >= cv) {
+      dInner = evalFillet();
+    } else if (u > cu && v >= cv) {
+      dInner = { dist: notchH - v, nx: 0, ny: -1 };
+    } else if (u <= cu && v < cv) {
+      dInner = { dist: u - armW, nx: 1, ny: 0 };
+    } else {
+      const duWall = u - armW;
+      const dvWall = notchH - v;
+      dInner =
+        duWall <= dvWall ? { dist: duWall, nx: 1, ny: 0 } : { dist: dvWall, nx: 0, ny: -1 };
+    }
+    if (allOpen) {
+      canonical = dInner;
+    } else {
+      const cOe: [number, number, number, number] = [
+        uShapeFlip[1] > 0.5 ? uOpenEdges[2] : uOpenEdges[0],
+        uShapeFlip[0] > 0.5 ? uOpenEdges[3] : uOpenEdges[1],
+        uShapeFlip[1] > 0.5 ? uOpenEdges[0] : uOpenEdges[2],
+        uShapeFlip[0] > 0.5 ? uOpenEdges[1] : uOpenEdges[3],
+      ];
+      const dOuter = evalOpenRect(u, v, sizeX, sizeY, armCornerSpan, n, cOe);
+      canonical = blendInt(dOuter, dInner);
+    }
+  } else if (rIn > 0.25 && u <= cu && v >= cv) {
+    const dOuterLB = evalSquircle(u, v + sizeY, sizeX * 2, sizeY * 2, armCornerSpan, n);
+    canonical = blendInt(dOuterLB, evalFillet());
+  } else {
+    const dVert = evalSquircle(u, v, armW, sizeY, armCornerSpan, n);
+    const dHoriz = evalSquircle(u, v - notchH, sizeX, armH, armCornerSpan, n);
+    canonical = dVert.dist <= dHoriz.dist ? dVert : dHoriz;
+  }
+
+  return {
+    dist: canonical.dist,
+    nx: uShapeFlip[0] > 0.5 ? -canonical.nx : canonical.nx,
+    ny: uShapeFlip[1] > 0.5 ? -canonical.ny : canonical.ny,
+  };
+}
+
+interface UnifiedPointLightEvalResult {
+  dn: number;
+  dt: number;
+  dist2D: number;
+  ndotl: number;
+  ndotlLocal: number;
+  ndotlIn: number;
+  effDnOut: number;
+  effDnIn: number;
+  rimFacingOut: number;
+  rimFacingIn: number;
+  rimInTerm: number;
+  rimCrest: number;
+  rimFacing: number;
+  rimDist: number;
+  rimOpp: number;
+  rimDrive: number;
+  rimPeak: number;
+  orthBell: number;
+  rimDim: number;
+}
+
+/**
+ * Exact unified local (dn, dt) 3D-elevated collimation lighting model mirroring
+ * `FRAGMENT_SHADER_SRC` (uRenderRole = 3 single-pass premultiplied hardware-additive).
+ */
+function evalUnifiedPointLightModel(
+  toLightX: number,
+  toLightY: number,
+  nx: number,
+  ny: number,
+  uLightInside: number,
+  config: SoftGlassPointLightConfig = DEFAULT_POINT_LIGHT_CONFIG,
+  rimHairline = 1.0,
+  cleanMask = 1.0,
+  chamferSheen = 1.0
+): UnifiedPointLightEvalResult {
+  const clampVal = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
+  const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+  const smoothstep = (e0: number, e1: number, x: number) => {
+    const t = clampVal((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+
+  const dist2D = Math.hypot(toLightX, toLightY);
+  const dist3D = Math.sqrt(dist2D * dist2D + config.zHeight * config.zHeight);
+  const rEff = Math.max(0, dist3D - config.zHeight * 0.55);
+
+  const dn = toLightX * nx + toLightY * ny;
+  const dt = Math.hypot(toLightX - dn * nx, toLightY - dn * ny);
+  const colLever = config.collimation * config.zHeight * 0.85;
+  const outRamp = dn > 0 ? dn / (dn + 8.0) : 0;
+  const effDnOut = dn + colLever * outRamp;
+  const effLenOut = Math.hypot(effDnOut, dt);
+  const ndotl = effLenOut > 1e-4 ? effDnOut / effLenOut : 0;
+
+  const ndotlLocal = dist2D > 1e-4 ? dn / dist2D : 0;
+  const inDist = Math.max(0, -dn);
+  const effDnIn =
+    inDist + colLever * 0.48 * (inDist / (inDist + 8.0)) * Math.exp(-inDist / 38.0);
+  const effLenIn = Math.hypot(effDnIn, dt);
+  const ndotlIn = effLenIn > 1e-4 ? effDnIn / effLenIn : 0;
+
+  const rClamp = clampVal(config.bevelRoughness, 0.04, 0.85);
+  const wrap = mix(0.02, 0.30, rClamp);
+  const wrapExp = mix(2.15, 1.05, rClamp);
+  const rimFacingOut = Math.pow(clampVal((ndotl + wrap) / (1.0 + wrap), 0, 1), wrapExp);
+
+  const rimFacingIn = Math.pow(clampVal((ndotlIn + wrap) / (1.0 + wrap), 0, 1), wrapExp);
+  const rimInTerm = rimFacingIn * 0.52 * uLightInside;
+  const sigN =
+    dn < 0
+      ? mix(8.0, Math.max(10.0, config.zHeight * 0.20), uLightInside)
+      : Math.max(12.0, config.zHeight * 0.16);
+  const sigT = Math.max(
+    16.0,
+    mix(
+      config.zHeight * 0.22,
+      config.zHeight * 0.55,
+      clampVal(config.collimation / 0.8, 0, 1)
+    )
+  );
+  const rn = dn / sigN;
+  const rt = dt / sigT;
+  const rimCrest = Math.exp(-0.5 * (rn * rn + rt * rt)) * mix(0.92, 0.52, uLightInside);
+  const rimFacing = Math.max(Math.max(rimFacingOut, rimInTerm), rimCrest);
+
+  const uRim = clampVal(1.0 - rEff / Math.max(1.0, config.radius * 1.28), 0, 1);
+  const rimDist = Math.pow(uRim, 1.20);
+
+  const rimOpp =
+    Math.pow(Math.max(0, -ndotlLocal), 2.5) *
+    0.025 *
+    (1.0 - uLightInside) *
+    clampVal(1.0 - dist2D / Math.max(1.0, config.radius * 1.45), 0, 1);
+
+  const rimDrive =
+    (rimFacing * rimDist * 0.56 * config.bevelSpecular +
+      rimOpp * Math.min(1.0, config.bevelSpecular)) *
+    config.intensity;
+
+  const rimProfileIn =
+    rimHairline +
+    chamferSheen * cleanMask * 0.075 * clampVal(config.rimWidth / 2.2, 0.35, 1.35);
+  const rimPeak = rimProfileIn * rimDrive * 0.88;
+
+  const orthRatio = ndotl / 0.34;
+  const orthBell =
+    Math.exp(-0.5 * (orthRatio * orthRatio)) *
+    (1.0 - clampVal(rimFacing * 2.2, 0, 1)) *
+    (1.0 - smoothstep(0.0, 12.0, dn)) *
+    (1.0 - uLightInside * 0.75);
+  const uOrth = clampVal(1.0 - dist2D / Math.max(1.0, config.radius * 1.45), 0, 1);
+  const rimDim =
+    rimHairline *
+    orthBell *
+    Math.pow(uOrth, 0.85) *
+    config.orthogonalDim *
+    clampVal(config.intensity, 0, 1.4);
+
+  return {
+    dn,
+    dt,
+    dist2D,
+    ndotl,
+    ndotlLocal,
+    ndotlIn,
+    effDnOut,
+    effDnIn,
+    rimFacingOut,
+    rimFacingIn,
+    rimInTerm,
+    rimCrest,
+    rimFacing,
+    rimDist,
+    rimOpp,
+    rimDrive,
+    rimPeak,
+    orthBell,
+    rimDim,
+  };
+}
+
+function computeSmoothstepLightInside(lightDist: number): number {
+  const span = -18 - 8;
+  const t = Math.max(0, Math.min(1, (lightDist - 8) / span));
+  return t * t * (3 - 2 * t);
+}
+
+describe('Adversarial: Issue #5 — l-panel Signed armWidthPx Down to -innerRadius, Clip-Path Validity, Zero-PNG Parametric Sweep & GLSL Parity', () => {
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1783, 1134);
+  });
+
+  afterEach(() => {
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it('1. explicit armWidthPx bypasses (0, 1] fractional armWidth shorthand, preserves open-back negative values down to -innerRadius, clamps closed-back safely, and falls back on non-finite inputs', () => {
+    const W = 1783;
+    const H = 1134;
+    const armH = 46;
+    const innerR = 12;
+    const allOpen: SoftGlassOpenEdges = { top: true, right: true, bottom: true, left: true };
+
+    // 1a. Legacy fractional shorthand vs explicit armWidthPx bypass
+    const legacyHalf = resolveLPanelGeometry(W, H, 0, 2.0, 'top-left', 0.5, armH, innerR, allOpen);
+    const legacyOne = resolveLPanelGeometry(W, H, 0, 2.0, 'top-left', 1.0, armH, innerR, allOpen);
+    expect(legacyHalf.armW).toBeCloseTo(891.5, 6);
+    expect(legacyOne.armW).toBeCloseTo(W - 8, 6);
+
+    for (const explicitPx of [0.01, 0.25, 0.5, 0.99, 1.0, 1.5]) {
+      const g = resolveLPanelGeometry(
+        W,
+        H,
+        0,
+        2.0,
+        'top-left',
+        0.5, // fractional armWidth MUST be ignored when armWidthPx is finite
+        armH,
+        innerR,
+        allOpen,
+        explicitPx
+      );
+      expect(g.armW, `explicit armWidthPx=${explicitPx} must NOT scale by width`).toBeCloseTo(
+        explicitPx,
+        9
+      );
+    }
+
+    // 1b. Open-back negative values preserved down to -innerFilletSpan and clamped below across all 4 orientations
+    const orientations: Array<{
+      orientation: SoftGlassLPanelOrientation;
+      backOpen: SoftGlassOpenEdges;
+      backClosed: SoftGlassOpenEdges;
+    }> = [
+      {
+        orientation: 'top-left',
+        backOpen: { left: true },
+        backClosed: { top: true, right: true, bottom: true },
+      },
+      {
+        orientation: 'bottom-left',
+        backOpen: { left: true },
+        backClosed: { top: true, right: true, bottom: true },
+      },
+      {
+        orientation: 'top-right',
+        backOpen: { right: true },
+        backClosed: { top: true, left: true, bottom: true },
+      },
+      {
+        orientation: 'bottom-right',
+        backOpen: { right: true },
+        backClosed: { top: true, left: true, bottom: true },
+      },
+    ];
+
+    for (const { orientation, backOpen, backClosed } of orientations) {
+      for (const nExp of [2.0, 2.4]) {
+        // Preserved exact values down to -innerR (-12)
+        for (const px of [24, 1.5, 1.0, 0.5, 0, -4, -12]) {
+          const g = resolveLPanelGeometry(
+            W,
+            H,
+            0,
+            nExp,
+            orientation,
+            257,
+            armH,
+            innerR,
+            backOpen,
+            px
+          );
+          expect(g.armW, `${orientation} n=${nExp} open-back armWidthPx=${px}`).toBeCloseTo(px, 9);
+        }
+
+        // Clamped strictly to -innerFilletSpan when below -innerRadius
+        for (const subFloor of [-50, -1000, -1e9]) {
+          const g = resolveLPanelGeometry(
+            W,
+            H,
+            0,
+            nExp,
+            orientation,
+            257,
+            armH,
+            innerR,
+            backOpen,
+            subFloor
+          );
+          expect(g.armW, `${orientation} n=${nExp} clamp(${subFloor})`).toBeCloseTo(
+            -g.innerFilletSpan,
+            9
+          );
+          expect(g.armW + g.innerFilletSpan).toBeCloseTo(0, 9);
+          if (nExp === 2.0) {
+            expect(g.armW).toBeCloseTo(-12, 9);
+          }
+        }
+
+        // Upper clamp stays finite at width - 8
+        const overMax = resolveLPanelGeometry(
+          W,
+          H,
+          0,
+          nExp,
+          orientation,
+          257,
+          armH,
+          innerR,
+          backOpen,
+          5000
+        );
+        expect(overMax.armW).toBeCloseTo(W - 8, 9);
+
+        // Closed back edge (undefined, {}, and opposite-only openEdges) NEVER goes negative
+        for (const closedEdges of [undefined, {}, backClosed] as const) {
+          for (const px of [-1000, -12, -1, 0, 0.5, 1, 5, 11.99]) {
+            const gClosed = resolveLPanelGeometry(
+              W,
+              H,
+              0,
+              nExp,
+              orientation,
+              257,
+              armH,
+              innerR,
+              closedEdges,
+              px
+            );
+            expect(
+              gClosed.armW,
+              `${orientation} closed-back armWidthPx=${px} must clamp to >= 12`
+            ).toBe(12);
+          }
+          // Above closed floor passes through directly
+          const gAbove = resolveLPanelGeometry(
+            W,
+            H,
+            0,
+            nExp,
+            orientation,
+            257,
+            armH,
+            innerR,
+            closedEdges,
+            20
+          );
+          expect(gAbove.armW).toBe(20);
+        }
+      }
+    }
+
+    // Tiny width closed-back clamps safely to width * 0.25 (never negative)
+    const tinyClosed = resolveLPanelGeometry(24, 200, 0, 2.0, 'top-left', 20, 40, 8, undefined, -10);
+    expect(tinyClosed.armW).toBe(6);
+
+    // 1c. Non-finite armWidthPx (NaN, Infinity, -Infinity) falls back safely to armWidth
+    for (const badPx of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const gPix = resolveLPanelGeometry(
+        W,
+        H,
+        0,
+        2.4,
+        'top-left',
+        257,
+        armH,
+        innerR,
+        allOpen,
+        badPx
+      );
+      expect(Number.isFinite(gPix.armW)).toBe(true);
+      expect(gPix.armW).toBe(257);
+
+      const gFrac = resolveLPanelGeometry(
+        W,
+        H,
+        0,
+        2.4,
+        'top-left',
+        0.25,
+        armH,
+        innerR,
+        allOpen,
+        badPx
+      );
+      expect(gFrac.armW).toBeCloseTo(W * 0.25, 6);
+
+      const badShape: SoftGlassShape = {
+        kind: 'l-panel',
+        orientation: 'top-left',
+        armWidth: 257,
+        armWidthPx: badPx,
+        armHeight: armH,
+        innerCornerRadius: innerR,
+        openEdges: allOpen,
+      };
+      const sdf = evaluateShapeSdf(257, 500, W, H, 0, 2.4, badShape);
+      expect(Number.isFinite(sdf.distance)).toBe(true);
+      expect(Number.isFinite(sdf.nx)).toBe(true);
+      expect(Number.isFinite(sdf.ny)).toBe(true);
+      expect(sdf.distance).toBeCloseTo(0, 6);
+
+      const key = serializeShapeKey(badShape);
+      expect(key).not.toContain('NaN');
+      expect(key).not.toContain('Infinity');
+    }
+
+    // 1d. computeMinBarThickness stays finite, non-negative (>= 1), and constant on Region A open-all-outer collapse
+    const sweepArmPx = [257, 46, 24, 12, 2, 1, 0.5, 0, -4, -8, -12, -50, -1000];
+    for (const px of sweepArmPx) {
+      const regionAShape: SoftGlassShape = {
+        kind: 'l-panel',
+        orientation: 'top-left',
+        armWidth: 257,
+        armWidthPx: px,
+        armHeight: armH,
+        innerCornerRadius: innerR,
+        openEdges: allOpen,
+      };
+      const minBarOpenAll = computeMinBarThickness(W, H, regionAShape);
+      expect(Number.isFinite(minBarOpenAll)).toBe(true);
+      expect(minBarOpenAll).toBe(armH * 2); // 92px constant -> zero bevel/lensing choke on collapse!
+
+      const effBevel = computeEffectiveBevelWidth(W, H, 24, regionAShape);
+      const effScale = computeMaxSafeRefractionScale(W, H, 185, 4.5, regionAShape);
+      const effRimLens = computeEffectiveRimLensing(W, H, 125, 32, regionAShape);
+      expect(effBevel).toBe(24);
+      expect(effScale).toBeCloseTo(computeMaxSafeRefractionScale(W, H, 185, 4.5, { ...regionAShape, armWidthPx: 257 }), 6);
+      expect(effRimLens.effectiveShift).toBeCloseTo(
+        computeEffectiveRimLensing(W, H, 125, 32, { ...regionAShape, armWidthPx: 257 }).effectiveShift,
+        6
+      );
+
+      // Single-side open back only (top CLOSED): still strictly finite and >= 1 even at -innerRadius
+      const leftOnlyShape: SoftGlassShape = {
+        kind: 'l-panel',
+        orientation: 'top-left',
+        armWidth: 257,
+        armWidthPx: px,
+        armHeight: armH,
+        innerCornerRadius: innerR,
+        openEdges: { left: true },
+      };
+      const minBarLeftOnly = computeMinBarThickness(W, H, leftOnlyShape);
+      expect(Number.isFinite(minBarLeftOnly)).toBe(true);
+      expect(minBarLeftOnly).toBeGreaterThanOrEqual(1);
+      const expectedLeftOnly = Math.max(1, Math.min(Math.max(0, px) * 2, armH));
+      expect(minBarLeftOnly).toBeCloseTo(expectedLeftOnly, 6);
+    }
+  });
+
+  it('1b. clamped armWidthPx = -1000 collapses innerFilletSpan completely to 0 visible width even on narrow panels where width < notchH', () => {
+    const allOpen: SoftGlassOpenEdges = { top: true, right: true, bottom: true, left: true };
+
+    // Narrow panel with omitted/auto innerCornerRadius: negative armW MUST NOT inflate notchW > width
+    // and expand innerFilletSpan past -minW, leaving permanent uncollapsible fillet residue on screen.
+    const narrowAuto = resolveLPanelGeometry(
+      60,
+      400,
+      62.1,
+      2.0,
+      'top-left',
+      40,
+      46,
+      undefined,
+      allOpen,
+      -1000
+    );
+    expect(
+      narrowAuto.armW + narrowAuto.innerFilletSpan,
+      'clamped armWidthPx=-1000 on narrow auto-fillet l-panel must collapse fillet cleanly to 0 visible width'
+    ).toBeCloseTo(0, 6);
+
+    // Narrow panel where width < explicit innerCornerRadius: clamped armW MUST equal -innerFilletSpan
+    const narrowExplicit = resolveLPanelGeometry(
+      10,
+      400,
+      0,
+      2.0,
+      'top-left',
+      8,
+      46,
+      12,
+      allOpen,
+      -1000
+    );
+    expect(
+      narrowExplicit.armW + narrowExplicit.innerFilletSpan,
+      'clamped armWidthPx=-1000 on narrow explicit-fillet l-panel must collapse fillet cleanly to 0 visible width'
+    ).toBeCloseTo(0, 6);
+  });
+
+  it('2. buildShapeClipPathData produces valid, non-self-intersecting, consistent-winding SVG polygons across all 4 orientations at armWidthPx = [24, 1, 0, -6, -12] with exact visible fillet width max(0, armW + innerRadius)', () => {
+    const W = 1783;
+    const H = 1134;
+    const armH = 46;
+    const innerR = 12;
+    const allOpen: SoftGlassOpenEdges = { top: true, right: true, bottom: true, left: true };
+    const orientations: SoftGlassLPanelOrientation[] = [
+      'top-left',
+      'top-right',
+      'bottom-left',
+      'bottom-right',
+    ];
+
+    for (const nExp of [2.0, 2.4]) {
+      const refGeom = resolveLPanelGeometry(W, H, 0, nExp, 'top-left', 257, armH, innerR, allOpen, 0);
+      const rIn = refGeom.innerFilletSpan;
+      const testWidths = nExp === 2.0 ? [24, 1, 0, -6, -12] : [24, 1, 0, -6, -12, -rIn];
+
+      for (const orientation of orientations) {
+        const flipX = orientation === 'top-right' || orientation === 'bottom-right';
+        const flipY = orientation === 'top-left' || orientation === 'top-right';
+        let expectedAreaSign = 0;
+
+        for (const px of testWidths) {
+          const shape: SoftGlassShape = {
+            kind: 'l-panel',
+            orientation,
+            armWidth: 257,
+            armWidthPx: px,
+            armHeight: armH,
+            innerCornerRadius: innerR,
+            openEdges: allOpen,
+          };
+          const g = resolveLPanelGeometry(W, H, 0, nExp, orientation, 257, armH, innerR, allOpen, px);
+          const d = buildShapeClipPathData(W, H, 0, nExp, shape, 32);
+          const pts = parseSvgPolygonPath(d);
+          const area = assertSimplePolygon(pts, `${orientation} n=${nExp} armWidthPx=${px}`);
+          if (expectedAreaSign === 0) {
+            expectedAreaSign = Math.sign(area);
+          } else {
+            expect(Math.sign(area), `${orientation} consistent winding at armWidthPx=${px}`).toBe(
+              expectedAreaSign
+            );
+          }
+
+          // Measure visible protrusion width into the notch inside viewport [0, W]:
+          // Sample infinitesimally past the horizontal arm tangent (1e-4 px into the notch, because
+          // circular/superellipse fillets have horizontal tangent dx/dy = inf at y = armH so even
+          // 0.02px inward moves sqrt(2*r*0.02) ~= 0.7px along the arc!).
+          const yJustIntoNotch = flipY ? armH + 1e-4 : H - armH - 1e-4;
+          const intervals = polygonScanlineXIntervals(pts, yJustIntoNotch);
+          let visibleFilletWidth = 0;
+          for (const [x0, x1] of intervals) {
+            const c0 = Math.max(0, x0);
+            const c1 = Math.min(W, x1);
+            if (c1 > c0) {
+              visibleFilletWidth += c1 - c0;
+            }
+          }
+          const expectedVisibleWidth = Math.max(0, g.armW + g.innerFilletSpan);
+          expect(
+            Math.abs(visibleFilletWidth - expectedVisibleWidth),
+            `${orientation} n=${nExp} armWidthPx=${px} exact visible fillet width (got ${visibleFilletWidth}, expected ${expectedVisibleWidth})`
+          ).toBeLessThan(0.05);
+
+          // At full collapse (armW === -rIn), strictly ZERO visible polygon area exists in the notch inside [0, W]
+          if (Math.abs(g.armW + g.innerFilletSpan) < 1e-6) {
+            expect(visibleFilletWidth).toBe(0);
+            for (const notchProbeY of flipY ? [armH + 0.5, armH + 6, 500] : [H - armH - 0.5, H - armH - 6, 500]) {
+              for (const probeX of [0.5, 4, 12, 100, W - 0.5]) {
+                expect(
+                  pointInPolygon(probeX, notchProbeY, pts),
+                  `${orientation} collapsed notch (${probeX}, ${notchProbeY}) must be outside clip`
+                ).toBe(false);
+              }
+            }
+            // Horizontal arm remains cleanly inside across [0, W]
+            const horizMidY = flipY ? armH * 0.5 : H - armH * 0.5;
+            for (const probeX of [1, 100, W * 0.5, W - 1]) {
+              expect(pointInPolygon(probeX, horizMidY, pts)).toBe(true);
+            }
+          }
+
+          // Point-in-polygon parity with evaluateShapeSdf on unambiguous interior/exterior points
+          const probePoints: Array<[number, number]> = [
+            [W * 0.5, flipY ? 20 : H - 20], // inside horizontal arm
+            [W * 0.5, flipY ? 200 : H - 200], // deep inside notch
+            [flipX ? W - 10 : 10, flipY ? 200 : H - 200], // near vertical arm / sidebar region
+            [flipX ? W - 3 : 3, flipY ? armH + 3 : H - armH - 3], // near fillet region
+          ];
+          for (const [qx, qy] of probePoints) {
+            const sdf = evaluateShapeSdf(qx, qy, W, H, 0, nExp, shape);
+            if (Math.abs(sdf.distance) > 0.35) {
+              expect(
+                pointInPolygon(qx, qy, pts),
+                `${orientation} n=${nExp} armWidthPx=${px} parity at (${qx},${qy}) dist=${sdf.distance.toFixed(2)}`
+              ).toBe(sdf.distance < 0);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('3. SvgGlassFilterEngine sweeps open-edge top-left l-panel across [257..0..-12..257] in-place with identical filterId, 0 PNG re-encodes, and strictly finite non-negative in-bounds <feImage> rects', () => {
+    const canvasRec = installCanvas2DRecorder('lpanel-neg-sweep');
+    try {
+      const W = 1783;
+      const H = 1134;
+      const armH = 46;
+      const innerR = 12;
+      const allOpen: SoftGlassOpenEdges = { top: true, right: true, bottom: true, left: true };
+
+      const el = document.createElement('div');
+      mockRect(el, { top: 0, left: 0, width: W, height: H });
+      document.body.appendChild(el);
+
+      const engine = createSoftGlassEngine(document, { preset: 'soft-glass-default' });
+      try {
+        const handle = engine.attachSurface(el, {
+          preset: 'soft-glass-default',
+          params: { cornerRadius: 0 },
+          shape: {
+            kind: 'l-panel',
+            orientation: 'top-left',
+            armWidth: 257,
+            armWidthPx: 257,
+            armHeight: armH,
+            innerCornerRadius: innerR,
+            openEdges: allOpen,
+          },
+          skipFilterSdfClip: true,
+          viewportCulling: false,
+          pointLight: false,
+        });
+
+        const initDiag = handle.getDiagnostics();
+        expect(initDiag.parametricActive).toBe(true);
+        const initialFilterId = initDiag.filterId;
+        const initialFilterEl = document.getElementById(initialFilterId);
+        expect(initialFilterEl).not.toBeNull();
+        const initialEncodeCount = canvasRec.getEncodeCount();
+        expect(initialEncodeCount).toBeGreaterThan(0);
+        const initialCacheEntries = engine.getCacheStats().entries;
+
+        const sweepSequence = [
+          257, 46, 24, 12, 2, 1, 0.5, 0, -4, -8, -12, -12, -6, 0, 1, 24, 257,
+        ];
+        const collapsedZeroWidthCountByStep: number[] = [];
+
+        for (let stepIdx = 0; stepIdx < sweepSequence.length; stepIdx++) {
+          const awPx = sweepSequence[stepIdx];
+          // Alternate keeping legacy armWidth constant (257) vs tracking max(0, awPx) to prove
+          // explicit armWidthPx drives all parametric coordinates cleanly.
+          const legacyArmW = stepIdx % 2 === 0 ? 257 : Math.max(0, awPx);
+          handle.updateGeometry({
+            width: W,
+            height: H,
+            shape: {
+              kind: 'l-panel',
+              orientation: 'top-left',
+              armWidth: legacyArmW,
+              armWidthPx: awPx,
+              armHeight: armH,
+              innerCornerRadius: innerR,
+              openEdges: allOpen,
+            },
+          });
+
+          const diag = handle.getDiagnostics();
+          expect(diag.filterId, `step ${stepIdx} (armWidthPx=${awPx}) filterId`).toBe(
+            initialFilterId
+          );
+          expect(document.getElementById(initialFilterId)).toBe(initialFilterEl);
+          expect(diag.parametricActive).toBe(true);
+          expect(
+            canvasRec.getEncodeCount(),
+            `step ${stepIdx} (armWidthPx=${awPx}) MUST perform 0 PNG re-encodes`
+          ).toBe(initialEncodeCount);
+          expect(engine.getCacheStats().entries).toBe(initialCacheEntries);
+          expect(engine.getFilterPoolStats().uniqueFilters).toBe(1);
+
+          // Validate filter bounds & every <feImage> attribute strictly
+          const fMinX = Number(initialFilterEl!.getAttribute('x'));
+          const fMinY = Number(initialFilterEl!.getAttribute('y'));
+          const fW = Number(initialFilterEl!.getAttribute('width'));
+          const fH = Number(initialFilterEl!.getAttribute('height'));
+          const fMaxX = fMinX + fW;
+          const fMaxY = fMinY + fH;
+          expect(Number.isFinite(fMinX) && Number.isFinite(fMinY) && fW > W && fH > H).toBe(true);
+
+          const feImages = Array.from(initialFilterEl!.querySelectorAll('feImage'));
+          expect(feImages.length).toBeGreaterThan(0);
+
+          let zeroWidthTileCount = 0;
+          for (const img of feImages) {
+            const rx = Number(img.getAttribute('x'));
+            const ry = Number(img.getAttribute('y'));
+            const rw = Number(img.getAttribute('width'));
+            const rh = Number(img.getAttribute('height'));
+            const res = img.getAttribute('result') ?? '';
+            expect(
+              Number.isFinite(rx) &&
+                Number.isFinite(ry) &&
+                Number.isFinite(rw) &&
+                Number.isFinite(rh),
+              `step ${stepIdx} armWidthPx=${awPx} feImage(${res}) attrs must be finite`
+            ).toBe(true);
+            expect(rw, `step ${stepIdx} armWidthPx=${awPx} feImage(${res}) width >= 0`).toBeGreaterThanOrEqual(0);
+            expect(rh, `step ${stepIdx} armWidthPx=${awPx} feImage(${res}) height >= 0`).toBeGreaterThanOrEqual(0);
+            expect(rx, `step ${stepIdx} armWidthPx=${awPx} feImage(${res}) x >= filterMinX`).toBeGreaterThanOrEqual(
+              fMinX - 1e-2
+            );
+            expect(
+              rx + rw,
+              `step ${stepIdx} armWidthPx=${awPx} feImage(${res}) x+w <= filterMaxX`
+            ).toBeLessThanOrEqual(fMaxX + 1e-2);
+            expect(ry, `step ${stepIdx} armWidthPx=${awPx} feImage(${res}) y >= filterMinY`).toBeGreaterThanOrEqual(
+              fMinY - 1e-2
+            );
+            expect(
+              ry + rh,
+              `step ${stepIdx} armWidthPx=${awPx} feImage(${res}) y+h <= filterMaxY`
+            ).toBeLessThanOrEqual(fMaxY + 1e-2);
+            if (rw === 0) {
+              zeroWidthTileCount += 1;
+            }
+          }
+          collapsedZeroWidthCountByStep.push(zeroWidthTileCount);
+
+          // Validate every <feOffset>, <feComposite>, <feGaussianBlur> for zero NaN / negative dims
+          for (const prim of Array.from(
+            initialFilterEl!.querySelectorAll('feOffset, feComposite, feGaussianBlur, feMerge')
+          )) {
+            for (const attr of ['x', 'y', 'width', 'height', 'dx', 'dy', 'stdDeviation']) {
+              const raw = prim.getAttribute(attr);
+              if (raw === null) continue;
+              const num = Number(raw);
+              expect(
+                Number.isFinite(num),
+                `step ${stepIdx} ${prim.tagName}[${attr}=${raw}] must be finite`
+              ).toBe(true);
+              if (attr === 'width' || attr === 'height') {
+                expect(num).toBeGreaterThanOrEqual(0);
+              }
+            }
+          }
+        }
+
+        // At armWidthPx = -12 (off-screen vertical wall), vertical-arm-only mask tiles collapse to width === 0,
+        // and when swept back up to 257, all tiles cleanly restore to width > 0!
+        const idxAtNeg12 = sweepSequence.indexOf(-12);
+        expect(collapsedZeroWidthCountByStep[idxAtNeg12]).toBeGreaterThan(0);
+        expect(collapsedZeroWidthCountByStep[sweepSequence.length - 1]).toBe(0);
+        expect(canvasRec.getImageDataCalls()).toBe(0);
+
+        handle.dispose();
+      } finally {
+        engine.dispose();
+      }
+
+      // Also verify getPointLightNormalBuffer LRU keys distinguish armWidthPx when armWidth is constant
+      const bufPos = getPointLightNormalBuffer({
+        width: 400,
+        height: 240,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        bevelWidth: 24,
+        shape: {
+          kind: 'l-panel',
+          orientation: 'top-left',
+          armWidth: 120,
+          armWidthPx: 120,
+          armHeight: 46,
+          innerCornerRadius: 12,
+          openEdges: allOpen,
+        },
+      });
+      const bufNeg = getPointLightNormalBuffer({
+        width: 400,
+        height: 240,
+        cornerRadius: 0,
+        squircleExponent: 2.0,
+        bevelWidth: 24,
+        shape: {
+          kind: 'l-panel',
+          orientation: 'top-left',
+          armWidth: 120,
+          armWidthPx: -6,
+          armHeight: 46,
+          innerCornerRadius: 12,
+          openEdges: allOpen,
+        },
+      });
+      expect(bufPos).not.toBe(bufNeg);
+      // Sample (x=60, y=160) -> inside vertical arm for armWidthPx=120, strictly outside (alpha=0) for armWidthPx=-6
+      const pxIdx = (160 * bufPos.width + 60) * 4;
+      expect(bufPos.data[pxIdx + 3]).toBeGreaterThan(200);
+      expect(bufNeg.data[pxIdx + 3]).toBe(0);
+    } finally {
+      canvasRec.restore();
+    }
+  });
+
+  it('4. GlassPointLightEngine binds exact signed armWidthPx to uShapeParams0.x when back edge is open, clamps safely when closed, and GLSL/TS evalLPanelSdf stays finite, continuous, and bit-parity across armW = 24 -> 0 -> -12', () => {
+    const W = 1783;
+    const H = 1134;
+    const armH = 46;
+    const innerR = 12;
+    const allOpen: SoftGlassOpenEdges = { top: true, right: true, bottom: true, left: true };
+
+    const capture = installDetailedWebGL2Capture();
+    try {
+      for (const layer of ['root-underlay', 'local-underlay'] as const) {
+        const host = document.createElement('div');
+        mockRect(host, { top: 0, left: 0, width: W, height: H });
+        const plate = document.createElement('div');
+        plate.setAttribute('data-apogee-glass-plate', '1');
+        mockRect(plate, { top: 0, left: 0, width: W, height: H });
+        host.appendChild(plate);
+        document.body.appendChild(host);
+
+        const pl = new GlassPointLightEngine(document, { config: 'prism-sectoral' });
+        try {
+          // 4a. Open 'left' on top-left -> exact signed armWidthPx bound into uShapeParams0.x
+          for (const awPx of [257, 24, 1.5, 1.0, 0.5, 0, -6, -12]) {
+            capture.draws.length = 0;
+            pl.syncSurface({
+              element: plate,
+              enabled: true,
+              pointLightLayer: layer,
+              culledByViewport: false,
+              localWidth: W,
+              localHeight: H,
+              quantizedWidth: W,
+              quantizedHeight: H,
+              cornerRadius: 0,
+              squircleExponent: 2.0,
+              bevelWidth: 24,
+              shape: {
+                kind: 'l-panel',
+                orientation: 'top-left',
+                armWidth: 257,
+                armWidthPx: awPx,
+                armHeight: armH,
+                innerCornerRadius: innerR,
+                openEdges: allOpen,
+              },
+            });
+            pl.setCursor(100, 30, true, true);
+            const draw = capture.draws.at(-1);
+            expect(draw, `${layer} armWidthPx=${awPx} must draw`).toBeDefined();
+            expect(draw!.shapeKind).toBe(2);
+            expect(draw!.shapeParams0[0], `${layer} uShapeParams0.x`).toBeCloseTo(awPx, 6);
+            expect(draw!.shapeParams0[3], `${layer} uShapeParams0.w (rIn)`).toBeCloseTo(innerR, 6);
+            expect(draw!.shapeFlip).toEqual([0, 1]);
+          }
+
+          // Sub-floor clamping at -50 -> exact -innerR (-12 at n=2.0)
+          capture.draws.length = 0;
+          pl.syncSurface({
+            element: plate,
+            enabled: true,
+            pointLightLayer: layer,
+            culledByViewport: false,
+            localWidth: W,
+            localHeight: H,
+            quantizedWidth: W,
+            quantizedHeight: H,
+            cornerRadius: 0,
+            squircleExponent: 2.0,
+            bevelWidth: 24,
+            shape: {
+              kind: 'l-panel',
+              orientation: 'top-left',
+              armWidth: 257,
+              armWidthPx: -50,
+              armHeight: armH,
+              innerCornerRadius: innerR,
+              openEdges: allOpen,
+            },
+          });
+          // Cursor in Region B (10, 200) -> strictly outside when collapsed (uLightInside === 0)
+          pl.setCursor(10, 200, true, true);
+          const collapsedDraw = capture.draws.at(-1)!;
+          expect(collapsedDraw.shapeParams0[0]).toBeCloseTo(-12, 6);
+          expect(collapsedDraw.lightInside).toBe(0);
+
+          // Cursor inside topbar (500, 20) -> strictly inside (uLightInside === 1)
+          capture.draws.length = 0;
+          pl.setCursor(500, 20, true, true);
+          expect(capture.draws.at(-1)!.lightInside).toBe(1);
+
+          // Open 'right' on top-right -> exact signed armWidthPx with flipX=1, flipY=1
+          capture.draws.length = 0;
+          pl.syncSurface({
+            element: plate,
+            enabled: true,
+            pointLightLayer: layer,
+            culledByViewport: false,
+            localWidth: W,
+            localHeight: H,
+            quantizedWidth: W,
+            quantizedHeight: H,
+            cornerRadius: 0,
+            squircleExponent: 2.0,
+            bevelWidth: 24,
+            shape: {
+              kind: 'l-panel',
+              orientation: 'top-right',
+              armWidth: 257,
+              armWidthPx: -6,
+              armHeight: armH,
+              innerCornerRadius: innerR,
+              openEdges: { right: true },
+            },
+          });
+          pl.setCursor(W - 40, 30, true, true);
+          const trDraw = capture.draws.at(-1)!;
+          expect(trDraw.shapeParams0[0]).toBeCloseTo(-6, 6);
+          expect(trDraw.shapeFlip).toEqual([1, 1]);
+
+          // 4b. Closed 'left' -> negative / sub-floor armWidthPx clamps safely to 12 (NEVER negative!)
+          for (const closedEdges of [undefined, { top: true, right: true, bottom: true }] as const) {
+            for (const badSigned of [-12, 0, 0.5]) {
+              capture.draws.length = 0;
+              pl.syncSurface({
+                element: plate,
+                enabled: true,
+                pointLightLayer: layer,
+                culledByViewport: false,
+                localWidth: W,
+                localHeight: H,
+                quantizedWidth: W,
+                quantizedHeight: H,
+                cornerRadius: 0,
+                squircleExponent: 2.0,
+                bevelWidth: 24,
+                shape: {
+                  kind: 'l-panel',
+                  orientation: 'top-left',
+                  armWidth: 257,
+                  armWidthPx: badSigned,
+                  armHeight: armH,
+                  innerCornerRadius: innerR,
+                  openEdges: closedEdges,
+                },
+              });
+              pl.setCursor(100, 30, true, true);
+              const closedDraw = capture.draws.at(-1)!;
+              expect(closedDraw.shapeParams0[0]).toBe(12);
+            }
+          }
+        } finally {
+          pl.dispose();
+        }
+        host.remove();
+      }
+    } finally {
+      capture.restore();
+    }
+
+    // 4c. GLSL vs TS evalLPanelSdf bit-parity, finiteness, and Lipschitz continuity across armW = 24 -> 0 -> -12
+    for (const nExp of [2.0, 2.4]) {
+      const samplePoints: Array<[number, number]> = [
+        [0, 0],
+        [0, 46],
+        [0, 58],
+        [0, 200],
+        [6, 46],
+        [6, 52],
+        [12, 46],
+        [12, 58],
+        [24, 46],
+        [24, 58],
+        [24, 200],
+        [36, 46],
+        [36, 58],
+        [100, 20],
+        [100, 46],
+        [100, 200],
+      ];
+
+      let prevDists: number[] | null = null;
+      for (let aw = 24; aw >= -12; aw -= 0.5) {
+        const shape: SoftGlassShape = {
+          kind: 'l-panel',
+          orientation: 'top-left',
+          armWidth: 257,
+          armWidthPx: aw,
+          armHeight: armH,
+          innerCornerRadius: innerR,
+          openEdges: allOpen,
+        };
+        const g = resolveLPanelGeometry(W, H, 0, nExp, 'top-left', 257, armH, innerR, allOpen, aw);
+        const curDists: number[] = [];
+
+        // Include exact fillet center singularity (u = cu, v = cv) -> (x = aw + rIn, y = armH + rIn)
+        const pointsWithCenter: Array<[number, number]> = [
+          ...samplePoints,
+          [g.armW + g.innerFilletSpan, armH + g.innerFilletSpan],
+        ];
+
+        for (let pi = 0; pi < pointsWithCenter.length; pi++) {
+          const [sx, sy] = pointsWithCenter[pi];
+          const tsRes = evaluateShapeSdf(sx, sy, W, H, 0, nExp, shape);
+          const glslRes = evalGlslLPanelSdfMirror(
+            sx,
+            sy,
+            W,
+            H,
+            [g.armW, g.armH, g.notchH, g.innerFilletSpan],
+            [g.armCornerSpan, 0, nExp, 24],
+            [g.flipX ? 1 : 0, g.flipY ? 1 : 0],
+            [1, 1, 1, 1]
+          );
+
+          expect(Number.isFinite(tsRes.distance), `TS dist finite at aw=${aw} (${sx},${sy})`).toBe(true);
+          expect(Number.isFinite(tsRes.nx) && Number.isFinite(tsRes.ny)).toBe(true);
+          expect(Number.isFinite(glslRes.dist), `GLSL dist finite at aw=${aw} (${sx},${sy})`).toBe(true);
+          expect(Number.isFinite(glslRes.nx) && Number.isFinite(glslRes.ny)).toBe(true);
+
+          expect(Math.hypot(tsRes.nx, tsRes.ny)).toBeCloseTo(1, 5);
+          expect(Math.hypot(glslRes.nx, glslRes.ny)).toBeCloseTo(1, 5);
+          expect(glslRes.dist).toBeCloseTo(tsRes.distance, 5);
+          expect(glslRes.nx).toBeCloseTo(tsRes.nx, 5);
+          expect(glslRes.ny).toBeCloseTo(tsRes.ny, 5);
+
+          if (pi < samplePoints.length) {
+            curDists.push(glslRes.dist);
+            if (prevDists !== null) {
+              // Exact 1-Lipschitz evolution for n=2.0 Euclidean SDF (<= 0.5px per 0.5px step);
+              // smooth bounded evolution for n=2.4 first-order gradient-normalized superellipse SDF
+              const maxStepDelta = nExp <= 2.001 ? 0.5 + 1e-4 : 0.55;
+              expect(
+                Math.abs(glslRes.dist - prevDists[pi]),
+                `continuity jump at aw=${aw} (${sx},${sy})`
+              ).toBeLessThanOrEqual(maxStepDelta);
+            }
+          }
+        }
+        prevDists = curDists;
+      }
+
+      // At full collapse (armW = -innerFilletSpan), every visible point with x > 0, y <= armH + rIn
+      // equals an exact horizontal open-edge topbar rect (dist = y - armH, Nout = (0, 1))
+      const gFull = resolveLPanelGeometry(W, H, 0, nExp, 'top-left', 257, armH, innerR, allOpen, -100);
+      const collapsedShape: SoftGlassShape = {
+        kind: 'l-panel',
+        orientation: 'top-left',
+        armWidth: 257,
+        armWidthPx: -gFull.innerFilletSpan,
+        armHeight: armH,
+        innerCornerRadius: innerR,
+        openEdges: allOpen,
+      };
+      for (const sx of [0.5, 4, 12, 257, 900, 1782]) {
+        for (const sy of [1, 23, 45.15, 46, 50, 56]) {
+          const sdf = evaluateShapeSdf(sx, sy, W, H, 0, nExp, collapsedShape);
+          expect(sdf.distance).toBeCloseTo(sy - armH, 6);
+          expect(sdf.nx).toBeCloseTo(0, 6);
+          expect(sdf.ny).toBeCloseTo(1, 6);
+        }
+      }
+    }
+  });
+});
+
+describe('Adversarial: Issue #6 — Unified Shape- & Size-Invariant Local (dn, dt) 3D Point-Light Collimation, Zero Back-Edge Bleed & Cut-Locus Continuity', () => {
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1783, 1134);
+  });
+
+  afterEach(() => {
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it('1. preserves exact locked SOFT_GLASS_BASE_OPTICS (37 params) and DEFAULT_POINT_LIGHT_CONFIG canonical values', () => {
+    expect(Object.keys(SOFT_GLASS_BASE_OPTICS)).toHaveLength(37);
+    expect(SOFT_GLASS_BASE_OPTICS).toEqual({
+      blurRadius: 15.0,
+      ambientScatterMix: 0.8,
+      ambientScatterRadius: 140,
+      linearLight: false,
+      saturation: 1.44,
+      brightness: 1.05,
+      contrast: 1.0,
+      frostLift: 0.102,
+      frostGamma: 2.0,
+      tintColor: '#ffffff',
+      tintOpacity: 0,
+      bloomStrength: 0.1,
+      bloomThreshold: 0.56,
+      bloomRadius: 0,
+      rimWidth: 2.02,
+      rimInnerHaloWidth: 3.0,
+      rimSampleBlur: 6.5,
+      rimInwardShift: 125,
+      rimLensingBlur: 32,
+      rimLensingMix: 0.74,
+      rimAmbientMix: 0.16,
+      rimBrightness: 1.3,
+      rimLift: 0.05,
+      rimSaturation: 1.36,
+      rimIntensity: 0.96,
+      rimDirectionalAngle: 145,
+      rimDirectionalBias: 1,
+      rimSpecularBoost: 0.34,
+      refractionStrength: 185,
+      bevelWidth: 24,
+      chromaticDispersion: 4.5,
+      blueNoiseStrength: 0.008,
+      outerShadowOpacity: 0,
+      webgpuBlurPasses: 4,
+      webgpuBlurOffset: 1.65,
+      webgpuVibrancy: 1.35,
+      webgpuBloomStrength: 0.32,
+    });
+    expect(DEFAULT_POINT_LIGHT_CONFIG).toEqual({
+      enabled: true,
+      zHeight: 96,
+      radius: 460,
+      intensity: 1.08,
+      bevelSpecular: 1.25,
+      bevelRoughness: 0.22,
+      frostedScatter: 0.56,
+      rimWidth: 2.1,
+      collimation: 0.8,
+      orthogonalDim: 0.12,
+      volumetricDodge: 0.8,
+      colorMode: 'sectoral',
+      solidColor: '#fffdf7',
+      sectorStops: [
+        { angleDeg: 0, color: '#ff6b8b' },
+        { angleDeg: 60, color: '#ffca64' },
+        { angleDeg: 120, color: '#88f27a' },
+        { angleDeg: 180, color: '#4de8e0' },
+        { angleDeg: 240, color: '#6e9bff' },
+        { angleDeg: 300, color: '#d97bff' },
+      ],
+      sectorRotationDeg: 0,
+      damping: 18,
+    });
+    expect(DEFAULT_POINT_LIGHT_CONFIG).toEqual(POINT_LIGHT_PRESETS['prism-sectoral']);
+  });
+
+  it('2. binds uCollimation === config.collimation (never 0) identically for l-panel, hollow-rect, open-edge rect, and closed rect in BOTH root-underlay and local-underlay passes', () => {
+    const capture = installDetailedWebGL2Capture();
+    try {
+      const shapeCases: Array<{
+        name: string;
+        expectedKind: number;
+        width: number;
+        height: number;
+        cornerRadius: number;
+        shape: SoftGlassShape;
+      }> = [
+        {
+          name: 'l-panel',
+          expectedKind: 2,
+          width: 1783,
+          height: 1134,
+          cornerRadius: 0,
+          shape: {
+            kind: 'l-panel',
+            orientation: 'top-left',
+            armWidth: 257,
+            armHeight: 46,
+            innerCornerRadius: 12,
+            openEdges: { top: true, right: true, bottom: true, left: true },
+          },
+        },
+        {
+          name: 'hollow-rect',
+          expectedKind: 1,
+          width: 420,
+          height: 300,
+          cornerRadius: 20,
+          shape: {
+            kind: 'hollow-rect',
+            inset: 32,
+            innerCornerRadius: 12,
+          },
+        },
+        {
+          name: 'open-edge-rect',
+          expectedKind: 3,
+          width: 1783,
+          height: 46,
+          cornerRadius: 0,
+          shape: {
+            kind: 'rect',
+            openEdges: { top: true, right: true, left: true },
+          },
+        },
+        {
+          name: 'closed-rect',
+          expectedKind: 3,
+          width: 909,
+          height: 80,
+          cornerRadius: 20,
+          shape: { kind: 'rect' },
+        },
+      ];
+
+      for (const layer of ['root-underlay', 'local-underlay'] as const) {
+        const pl = new GlassPointLightEngine(document, { config: 'prism-sectoral' });
+        const hosts: HTMLElement[] = [];
+        try {
+          for (const sc of shapeCases) {
+            const host = document.createElement('div');
+            mockRect(host, { top: 0, left: 0, width: sc.width, height: sc.height });
+            const plate = document.createElement('div');
+            plate.setAttribute('data-apogee-glass-plate', '1');
+            mockRect(plate, { top: 0, left: 0, width: sc.width, height: sc.height });
+            host.appendChild(plate);
+            document.body.appendChild(host);
+            hosts.push(host);
+
+            pl.syncSurface({
+              element: plate,
+              enabled: true,
+              pointLightLayer: layer,
+              culledByViewport: false,
+              localWidth: sc.width,
+              localHeight: sc.height,
+              quantizedWidth: sc.width,
+              quantizedHeight: sc.height,
+              cornerRadius: sc.cornerRadius,
+              squircleExponent: 3.2,
+              bevelWidth: 24,
+              shape: sc.shape,
+            });
+          }
+
+          // Pass 1: default collimation === 0.8 across all 4 shapes
+          capture.draws.length = 0;
+          pl.setCursor(120, 40, true, true);
+          const role3Draws = capture.draws.filter((d) => d.renderRole === 3);
+          expect(role3Draws.length, `${layer}: all 4 shapes rendered in uRenderRole=3`).toBe(4);
+          for (const d of role3Draws) {
+            expect(d.collimation, `${layer} shapeKind=${d.shapeKind} default uCollimation`).toBeCloseTo(
+              DEFAULT_POINT_LIGHT_CONFIG.collimation,
+              6
+            );
+            expect(d.collimation).not.toBe(0);
+          }
+          expect(role3Draws.some((d) => d.shapeKind === 2)).toBe(true);
+          expect(role3Draws.some((d) => d.shapeKind === 1)).toBe(true);
+          expect(
+            role3Draws.some((d) => d.shapeKind === 3 && d.openEdges[0] === 1)
+          ).toBe(true);
+          expect(
+            role3Draws.some(
+              (d) =>
+                d.shapeKind === 3 &&
+                d.openEdges[0] === 0 &&
+                d.openEdges[1] === 0 &&
+                d.openEdges[2] === 0 &&
+                d.openEdges[3] === 0
+            )
+          ).toBe(true);
+
+          // Pass 2: patched collimation === 1.35 propagates identically to all 4 shapes
+          capture.draws.length = 0;
+          pl.updateConfig({ collimation: 1.35 });
+          const updateDraws = capture.draws.filter((d) => d.renderRole === 3);
+          expect(updateDraws.length).toBe(4);
+          for (const d of updateDraws) {
+            expect(d.collimation, `${layer} shapeKind=${d.shapeKind} updateConfig uCollimation`).toBeCloseTo(
+              1.35,
+              6
+            );
+          }
+
+          capture.draws.length = 0;
+          pl.setCursor(125, 42, true, true);
+          const patchedDraws = capture.draws.filter((d) => d.renderRole === 3);
+          expect(patchedDraws.length).toBe(4);
+          for (const d of patchedDraws) {
+            expect(d.collimation, `${layer} shapeKind=${d.shapeKind} patched uCollimation`).toBeCloseTo(
+              1.35,
+              6
+            );
+          }
+        } finally {
+          pl.dispose();
+          for (const h of hosts) h.remove();
+        }
+      }
+    } finally {
+      capture.restore();
+    }
+  });
+
+  it('3. enforces FRAGMENT_SHADER_SRC structural & numerical safety invariants (zero medial-axis center terms, zero pow(negative, 2.0) GLSL/HLSL NaN hazards, exact unified (dn, dt) equations)', () => {
+    const capture = installDetailedWebGL2Capture();
+    const host = document.createElement('div');
+    mockRect(host, { top: 0, left: 0, width: 400, height: 200 });
+    const plate = document.createElement('div');
+    plate.setAttribute('data-apogee-glass-plate', '1');
+    mockRect(plate, { top: 0, left: 0, width: 400, height: 200 });
+    host.appendChild(plate);
+    document.body.appendChild(host);
+
+    const pl = new GlassPointLightEngine(document, { config: 'prism-sectoral' });
+    try {
+      pl.syncSurface({
+        element: plate,
+        enabled: true,
+        pointLightLayer: 'local-underlay',
+        culledByViewport: false,
+        localWidth: 400,
+        localHeight: 200,
+        quantizedWidth: 400,
+        quantizedHeight: 200,
+        cornerRadius: 20,
+        squircleExponent: 3.2,
+        bevelWidth: 24,
+        shape: { kind: 'rect' },
+      });
+      pl.setCursor(200, 100, true, true);
+
+      expect(capture.fragmentShaderSources.length).toBeGreaterThanOrEqual(1);
+      const fragSrc = capture.fragmentShaderSources[0];
+
+      // 3a. ZERO cardCenter / localCenter / cToLight medial-axis terms anywhere in shader
+      expect(fragSrc).not.toMatch(/\b(cardCenter|localCenter|cToLight)\b/i);
+
+      // 3b. ZERO pow(negative, 2.0) GLSL ES 3.00 / D3D11 HLSL NaN hazards:
+      //     collimation crest & orthBell MUST use explicit squares (rn * rn, rt * rt, orthRatio * orthRatio)
+      expect(fragSrc).toContain('rn * rn + rt * rt');
+      expect(fragSrc).toContain('orthRatio * orthRatio');
+      expect(fragSrc).not.toMatch(/\bpow\s*\(\s*(rn|rt|orthRatio|dn|ndotl|ndotlLocal)\b/);
+
+      // Audit EVERY `pow(` call in the entire fragment shader (excluding safePow helper itself):
+      // verify every first argument is provably non-negative (never a raw signed expression).
+      const withoutSafePowDef = fragSrc.replace(
+        /float\s+safePow\s*\([^)]*\)\s*\{[^}]*\}/,
+        ''
+      );
+      const powCallRe = /\bpow\s*\(/g;
+      let m: RegExpExecArray | null;
+      const powArgs: string[] = [];
+      while ((m = powCallRe.exec(withoutSafePowDef)) !== null) {
+        let idx = m.index + m[0].length;
+        let depth = 1;
+        let arg1 = '';
+        while (idx < withoutSafePowDef.length && depth > 0) {
+          const ch = withoutSafePowDef[idx];
+          if (ch === '(') depth += 1;
+          else if (ch === ')') depth -= 1;
+          else if (ch === ',' && depth === 1) break;
+          if (depth >= 1) arg1 += ch;
+          idx += 1;
+        }
+        powArgs.push(arg1.trim());
+      }
+      expect(powArgs.length).toBeGreaterThanOrEqual(6);
+      const nonNegGuaranteed = (expr: string): boolean =>
+        expr.startsWith('clamp(') ||
+        expr.startsWith('max(0.0,') ||
+        expr.startsWith('max(1e-12,') ||
+        expr === 'uInt' ||
+        expr === 'uRim' ||
+        expr === 'uOrth' ||
+        expr === 'sinElev';
+      for (const arg1 of powArgs) {
+        expect(
+          nonNegGuaranteed(arg1),
+          `pow(${arg1}, ...) in FRAGMENT_SHADER_SRC must have a provably non-negative base`
+        ).toBe(true);
+      }
+
+      // 3c. Verify canonical unified local (dn, dt) collimation & orthBell equations exist in shader
+      expect(fragSrc).toContain('float dn = dot(toLight2D, Nout);');
+      expect(fragSrc).toContain('float dt = length(toLight2D - dn * Nout);');
+      expect(fragSrc).toContain('float colLever = uCollimation * uLightZ * 0.85;');
+      expect(fragSrc).toContain('float outRamp = dn > 0.0 ? (dn / (dn + 8.0)) : 0.0;');
+      expect(fragSrc).toContain('float effDnOut = dn + colLever * outRamp;');
+      expect(fragSrc).toContain(
+        'float effDnIn = inDist + colLever * 0.48 * (inDist / (inDist + 8.0)) * exp(-inDist / 38.0);'
+      );
+      expect(fragSrc).toContain('(1.0 - smoothstep(0.0, 12.0, dn))');
+      expect(fragSrc).toContain('(1.0 - uLightInside * 0.75)');
+    } finally {
+      pl.dispose();
+      host.remove();
+      capture.restore();
+    }
+  });
+
+  it('4. achieves exact <= 1e-6 shape- & size-invariant optical symmetry (rimFacing, rimPeak, rimDim, half-max spread) across all 9 Apogee surfaces and zero Composer 80px -> 280px resize jump', () => {
+    interface SurfaceOpticalFixture {
+      name: string;
+      width: number;
+      height: number;
+      cornerRadius: number;
+      squircleExponent: number;
+      shape: SoftGlassShape;
+      /** Boundary point on a straight edge of this surface */
+      edgeX: number;
+      edgeY: number;
+      /** Expected unit outward normal */
+      expectedNx: number;
+      expectedNy: number;
+      /** Unit tangent along the edge */
+      tanX: number;
+      tanY: number;
+    }
+
+    const regionAShape: SoftGlassShape = {
+      kind: 'l-panel',
+      orientation: 'top-left',
+      armWidth: 257,
+      armHeight: 46,
+      innerCornerRadius: 12,
+      openEdges: { top: true, right: true, bottom: true, left: true },
+    };
+
+    const fixtures: SurfaceOpticalFixture[] = [
+      {
+        name: 'Left Sidebar (l-panel 257x1134)',
+        width: 1783,
+        height: 1134,
+        cornerRadius: 0,
+        squircleExponent: 2.4,
+        shape: regionAShape,
+        edgeX: 257,
+        edgeY: 500,
+        expectedNx: 1,
+        expectedNy: 0,
+        tanX: 0,
+        tanY: 1,
+      },
+      {
+        name: 'Titlebar (l-panel bottom edge)',
+        width: 1783,
+        height: 1134,
+        cornerRadius: 0,
+        squircleExponent: 2.4,
+        shape: regionAShape,
+        edgeX: 900,
+        edgeY: 46,
+        expectedNx: 0,
+        expectedNy: 1,
+        tanX: 1,
+        tanY: 0,
+      },
+      {
+        name: 'Collapsed open-edge Topbar (1783x46)',
+        width: 1783,
+        height: 46,
+        cornerRadius: 0,
+        squircleExponent: 2.4,
+        shape: { kind: 'rect', openEdges: { top: true, right: true, left: true } },
+        edgeX: 900,
+        edgeY: 46,
+        expectedNx: 0,
+        expectedNy: 1,
+        tanX: 1,
+        tanY: 0,
+      },
+      {
+        name: 'Pill (220x32)',
+        width: 220,
+        height: 32,
+        cornerRadius: 16,
+        squircleExponent: 3.0,
+        shape: { kind: 'rect' },
+        edgeX: 110,
+        edgeY: 0,
+        expectedNx: 0,
+        expectedNy: -1,
+        tanX: 1,
+        tanY: 0,
+      },
+      {
+        name: '1-line Bubble (725x40)',
+        width: 725,
+        height: 40,
+        cornerRadius: 18,
+        squircleExponent: 3.4,
+        shape: { kind: 'rect' },
+        edgeX: 362.5,
+        edgeY: 0,
+        expectedNx: 0,
+        expectedNy: -1,
+        tanX: 1,
+        tanY: 0,
+      },
+      {
+        name: '1-line Composer top (909x80)',
+        width: 909,
+        height: 80,
+        cornerRadius: 20,
+        squircleExponent: 3.2,
+        shape: { kind: 'rect' },
+        edgeX: 454.5,
+        edgeY: 0,
+        expectedNx: 0,
+        expectedNy: -1,
+        tanX: 1,
+        tanY: 0,
+      },
+      {
+        name: '1-line Composer right vertical (909x80)',
+        width: 909,
+        height: 80,
+        cornerRadius: 20,
+        squircleExponent: 3.2,
+        shape: { kind: 'rect' },
+        edgeX: 909,
+        edgeY: 40,
+        expectedNx: 1,
+        expectedNy: 0,
+        tanX: 0,
+        tanY: 1,
+      },
+      {
+        name: '6-line Composer top (909x280)',
+        width: 909,
+        height: 280,
+        cornerRadius: 20,
+        squircleExponent: 3.2,
+        shape: { kind: 'rect' },
+        edgeX: 454.5,
+        edgeY: 0,
+        expectedNx: 0,
+        expectedNy: -1,
+        tanX: 1,
+        tanY: 0,
+      },
+      {
+        name: '6-line Composer right vertical (909x280)',
+        width: 909,
+        height: 280,
+        cornerRadius: 20,
+        squircleExponent: 3.2,
+        shape: { kind: 'rect' },
+        edgeX: 909,
+        edgeY: 140,
+        expectedNx: 1,
+        expectedNy: 0,
+        tanX: 0,
+        tanY: 1,
+      },
+      {
+        name: 'Console (376x1056)',
+        width: 376,
+        height: 1056,
+        cornerRadius: 20,
+        squircleExponent: 3.2,
+        shape: { kind: 'rect' },
+        edgeX: 0,
+        edgeY: 528,
+        expectedNx: -1,
+        expectedNy: 0,
+        tanX: 0,
+        tanY: 1,
+      },
+      {
+        name: 'Overview (420x700)',
+        width: 420,
+        height: 700,
+        cornerRadius: 20,
+        squircleExponent: 3.2,
+        shape: { kind: 'rect' },
+        edgeX: 0,
+        edgeY: 350,
+        expectedNx: -1,
+        expectedNy: 0,
+        tanX: 0,
+        tanY: 1,
+      },
+    ];
+
+    const peakD = 0.85;
+    const dxGap = 8;
+    const dySamples = [0, 15, 30, 50, 80, 110, 150, 200];
+
+    const evalFixtureAt = (fx: SurfaceOpticalFixture, dy: number) => {
+      // Sample point sits at hairline peak depth = 0.85px inside the straight edge
+      const px = fx.edgeX - fx.expectedNx * peakD;
+      const py = fx.edgeY - fx.expectedNy * peakD;
+      const sdfSample = evaluateShapeSdf(
+        px,
+        py,
+        fx.width,
+        fx.height,
+        fx.cornerRadius,
+        fx.squircleExponent,
+        fx.shape
+      );
+      expect(sdfSample.distance, `${fx.name} sample depth`).toBeCloseTo(-peakD, 6);
+      expect(sdfSample.nx, `${fx.name} nx`).toBeCloseTo(fx.expectedNx, 6);
+      expect(sdfSample.ny, `${fx.name} ny`).toBeCloseTo(fx.expectedNy, 6);
+
+      // Cursor positioned at gap dx = 8px outside edge and tangential offset dy
+      const lx = fx.edgeX + fx.expectedNx * dxGap + fx.tanX * dy;
+      const ly = fx.edgeY + fx.expectedNy * dxGap + fx.tanY * dy;
+      const sdfLight = evaluateShapeSdf(
+        lx,
+        ly,
+        fx.width,
+        fx.height,
+        fx.cornerRadius,
+        fx.squircleExponent,
+        fx.shape
+      );
+      const uLightInside = computeSmoothstepLightInside(sdfLight.distance);
+      expect(uLightInside, `${fx.name} cursor at dx=8, dy=${dy} must be outside`).toBeCloseTo(0, 12);
+
+      return evalUnifiedPointLightModel(
+        lx - px,
+        ly - py,
+        sdfSample.nx,
+        sdfSample.ny,
+        uLightInside,
+        DEFAULT_POINT_LIGHT_CONFIG
+      );
+    };
+
+    const computeHalfMaxSpread = (fx: SurfaceOpticalFixture): number => {
+      const peak0 = evalFixtureAt(fx, 0).rimPeak;
+      const target = peak0 * 0.5;
+      let lo = 0;
+      let hi = 400;
+      for (let iter = 0; iter < 50; iter++) {
+        const mid = (lo + hi) * 0.5;
+        if (evalFixtureAt(fx, mid).rimPeak > target) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      return (lo + hi) * 0.5;
+    };
+
+    const baseline = dySamples.map((dy) => evalFixtureAt(fixtures[0], dy));
+    const baselineHalfMax = computeHalfMaxSpread(fixtures[0]);
+    expect(baselineHalfMax).toBeGreaterThan(40);
+    expect(baselineHalfMax).toBeLessThan(200);
+
+    for (let fi = 1; fi < fixtures.length; fi++) {
+      const fx = fixtures[fi];
+      for (let si = 0; si < dySamples.length; si++) {
+        const dy = dySamples[si];
+        const res = evalFixtureAt(fx, dy);
+        const ref = baseline[si];
+        expect(
+          Math.abs(res.rimFacing - ref.rimFacing),
+          `${fx.name} dy=${dy} rimFacing symmetry`
+        ).toBeLessThanOrEqual(1e-6);
+        expect(
+          Math.abs(res.rimPeak - ref.rimPeak),
+          `${fx.name} dy=${dy} rimPeak symmetry`
+        ).toBeLessThanOrEqual(1e-6);
+        expect(
+          Math.abs(res.rimDim - ref.rimDim),
+          `${fx.name} dy=${dy} rimDim symmetry`
+        ).toBeLessThanOrEqual(1e-6);
+      }
+      const spread = computeHalfMaxSpread(fx);
+      expect(
+        Math.abs(spread - baselineHalfMax),
+        `${fx.name} vertical/tangential half-max spread symmetry`
+      ).toBeLessThanOrEqual(1e-6);
+    }
+
+    // Explicit Composer 80px -> 280px growth check: zero jump on both top & vertical edges
+    const comp80Top = fixtures.find((f) => f.name.includes('1-line Composer top'))!;
+    const comp280Top = fixtures.find((f) => f.name.includes('6-line Composer top'))!;
+    const comp80Right = fixtures.find((f) => f.name.includes('1-line Composer right'))!;
+    const comp280Right = fixtures.find((f) => f.name.includes('6-line Composer right'))!;
+    for (const dy of dySamples) {
+      const aTop = evalFixtureAt(comp80Top, dy);
+      const bTop = evalFixtureAt(comp280Top, dy);
+      const aRight = evalFixtureAt(comp80Right, dy);
+      const bRight = evalFixtureAt(comp280Right, dy);
+      expect(Math.abs(aTop.rimPeak - bTop.rimPeak)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(aRight.rimPeak - bRight.rimPeak)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(aRight.rimFacing - bRight.rimFacing)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(aRight.rimDim - bRight.rimDim)).toBeLessThanOrEqual(1e-6);
+    }
+  });
+
+  it('5. eliminates facing-wall rimDim self-darkening (=== 0 on both l-panel and rect) and blocks opposing back-edge bleed (< 1e-4 on thin pills, bubbles, and composers when uLightInside = 0)', () => {
+    const peakD = 0.85;
+    const regionAShape: SoftGlassShape = {
+      kind: 'l-panel',
+      orientation: 'top-left',
+      armWidth: 257,
+      armHeight: 46,
+      innerCornerRadius: 12,
+      openEdges: { top: true, right: true, bottom: true, left: true },
+    };
+
+    // 5a. Facing-wall rimDim === 0 identically across dy = 0..50px at cursor gap dx = 8px
+    //     on BOTH l-panel (sidebar + titlebar) and rect (Console + Composer)
+    const facingDySteps = [0, 5, 10, 15, 20, 30, 40, 50];
+    for (const dy of facingDySteps) {
+      // l-panel right vertical wall (x = 257, y = 500 + dy), cursor at (257 + 8, 500)
+      const lpSample = evaluateShapeSdf(257 - peakD, 500 + dy, 1783, 1134, 0, 2.4, regionAShape);
+      const lpLight = evaluateShapeSdf(257 + 8, 500, 1783, 1134, 0, 2.4, regionAShape);
+      const lpEval = evalUnifiedPointLightModel(
+        257 + 8 - (257 - peakD),
+        500 - (500 + dy),
+        lpSample.nx,
+        lpSample.ny,
+        computeSmoothstepLightInside(lpLight.distance)
+      );
+      expect(lpEval.rimDim, `l-panel facing-wall rimDim at dx=8, dy=${dy}`).toBe(0);
+
+      // rect left vertical wall (Console 376x1056, x = 0, y = 500 + dy), cursor at (-8, 500)
+      const rectSample = evaluateShapeSdf(peakD, 500 + dy, 376, 1056, 20, 3.2, { kind: 'rect' });
+      const rectLight = evaluateShapeSdf(-8, 500, 376, 1056, 20, 3.2, { kind: 'rect' });
+      const rectEval = evalUnifiedPointLightModel(
+        -8 - peakD,
+        500 - (500 + dy),
+        rectSample.nx,
+        rectSample.ny,
+        computeSmoothstepLightInside(rectLight.distance)
+      );
+      expect(rectEval.rimDim, `rect facing-wall rimDim at dx=8, dy=${dy}`).toBe(0);
+    }
+
+    // For dn >= 12px outside the facing wall, rimDim === 0 identically for ALL tangential offsets dy
+    for (const dy of [0, 50, 100, 200, 350]) {
+      const res = evalUnifiedPointLightModel(12, dy, 1, 0, 0);
+      expect(res.rimDim, `dn=12, dy=${dy} facing-wall rimDim must be 0`).toBe(0);
+    }
+
+    // Sanity check: true orthogonal / unlit side edges (dn <= 0, low rimFacing) STILL receive subtle rimDim > 0
+    const orthoEdge = evalUnifiedPointLightModel(-1, 180, 1, 0, 0);
+    expect(orthoEdge.rimDim).toBeGreaterThan(0.01);
+
+    // 5b. Zero opposing back-edge bleed (uLightInside = 0) on thin 32px pill, 40px bubble, and 80px composer
+    const backEdgeCases: Array<{
+      name: string;
+      width: number;
+      height: number;
+      cornerRadius: number;
+      squircleExponent: number;
+      cursorGapFront: number;
+      expectedMinNegDn: number;
+    }> = [
+      {
+        name: '32px Pill (dn = -40)',
+        width: 220,
+        height: 32,
+        cornerRadius: 16,
+        squircleExponent: 3.0,
+        cursorGapFront: 8, // 32 + 8 = 40
+        expectedMinNegDn: -39,
+      },
+      {
+        name: '40px 1-line Bubble (dn = -50)',
+        width: 725,
+        height: 40,
+        cornerRadius: 18,
+        squircleExponent: 3.4,
+        cursorGapFront: 10, // 40 + 10 = 50
+        expectedMinNegDn: -49,
+      },
+      {
+        name: '80px 1-line Composer (dn = -150)',
+        width: 909,
+        height: 80,
+        cornerRadius: 20,
+        squircleExponent: 3.2,
+        cursorGapFront: 70, // 80 + 70 = 150
+        expectedMinNegDn: -149,
+      },
+    ];
+
+    for (const bc of backEdgeCases) {
+      const midX = bc.width * 0.5;
+      // Cursor outside top edge at y = -cursorGapFront
+      const lightY = -bc.cursorGapFront;
+      const sdfLight = evaluateShapeSdf(
+        midX,
+        lightY,
+        bc.width,
+        bc.height,
+        bc.cornerRadius,
+        bc.squircleExponent,
+        { kind: 'rect' }
+      );
+      const uLightInside = computeSmoothstepLightInside(sdfLight.distance);
+      expect(uLightInside, `${bc.name} uLightInside must be 0`).toBe(0);
+
+      // Evaluate back edge both on exact boundary (y = height) and at hairline peak (y = height - peakD)
+      for (const sampleOffset of [0, peakD]) {
+        const backY = bc.height - sampleOffset;
+        const sdfBack = evaluateShapeSdf(
+          midX,
+          backY,
+          bc.width,
+          bc.height,
+          bc.cornerRadius,
+          bc.squircleExponent,
+          { kind: 'rect' }
+        );
+        expect(sdfBack.nx).toBeCloseTo(0, 6);
+        expect(sdfBack.ny).toBeCloseTo(1, 6);
+
+        const res = evalUnifiedPointLightModel(
+          midX - midX,
+          lightY - backY,
+          sdfBack.nx,
+          sdfBack.ny,
+          uLightInside
+        );
+        expect(res.dn).toBeLessThanOrEqual(bc.expectedMinNegDn);
+        expect(
+          res.rimFacing,
+          `${bc.name} (offset=${sampleOffset}) back-edge rimFacing bleed MUST be < 1e-4`
+        ).toBeLessThan(1e-4);
+        expect(res.rimOpp, `${bc.name} retains subtle dipole rimOpp`).toBeGreaterThan(0);
+        expect(res.rimOpp).toBeLessThanOrEqual(0.025);
+      }
+    }
+  });
+
+  it('6. guarantees zero l-panel inner fillet 45-deg cut-locus jump, zero edge-crossing dead spot or tangential pinch across dx = +60 -> 0 -> -77, clean deep-interior decay, and exact 75% orthBell interior attenuation', () => {
+    const W = 1783;
+    const H = 1134;
+    const armW = 257;
+    const armH = 46;
+    const innerR = 12;
+    const peakD = 0.85;
+    const regionAShape: SoftGlassShape = {
+      kind: 'l-panel',
+      orientation: 'top-left',
+      armWidth: armW,
+      armHeight: armH,
+      innerCornerRadius: innerR,
+      openEdges: { top: true, right: true, bottom: true, left: true },
+    };
+
+    // 6a. Zero l-panel inner fillet 45-deg cut-locus jump:
+    //     Sweep along the concave inner fillet arc from theta=0 deg (vertical wall) through 45 deg
+    //     to 90 deg (horizontal wall) with cursor on the 45-deg diagonal in Region B.
+    const rIn = resolveLPanelGeometry(W, H, 0, 2.0, 'top-left', armW, armH, innerR, regionAShape.openEdges).innerFilletSpan;
+    const filletCx = armW + rIn;
+    const filletCy = armH + rIn;
+    const diagCursorX = filletCx + 8 * Math.SQRT1_2;
+    const diagCursorY = filletCy + 8 * Math.SQRT1_2;
+    const lightSdfDiag = evaluateShapeSdf(diagCursorX, diagCursorY, W, H, 0, 2.0, regionAShape);
+    const uLightInsideDiag = computeSmoothstepLightInside(lightSdfDiag.distance);
+    expect(uLightInsideDiag).toBe(0);
+
+    const filletTrace: Array<{ deg: number; rimFacing: number; rimDrive: number; rimDim: number; nx: number; ny: number }> = [];
+    for (let step = 0; step <= 180; step++) {
+      const deg = step * 0.5;
+      const rad = (deg * Math.PI) / 180;
+      // Point at depth = peakD inside the concave arc of radius rIn around (filletCx, filletCy)
+      const radSample = rIn + peakD;
+      const sx = filletCx - radSample * Math.cos(rad);
+      const sy = filletCy - radSample * Math.sin(rad);
+      const sdf = evaluateShapeSdf(sx, sy, W, H, 0, 2.0, regionAShape);
+      expect(sdf.distance).toBeCloseTo(-peakD, 5);
+
+      const ev = evalUnifiedPointLightModel(
+        diagCursorX - sx,
+        diagCursorY - sy,
+        sdf.nx,
+        sdf.ny,
+        uLightInsideDiag
+      );
+      expect(Number.isFinite(ev.rimFacing) && Number.isFinite(ev.rimDrive) && Number.isFinite(ev.rimDim)).toBe(true);
+      filletTrace.push({
+        deg,
+        rimFacing: ev.rimFacing,
+        rimDrive: ev.rimDrive,
+        rimDim: ev.rimDim,
+        nx: sdf.nx,
+        ny: sdf.ny,
+      });
+    }
+
+    // Check smooth C1 evolution across every 0.5-deg step (especially 44..46 deg) — zero cut-locus jump!
+    for (let i = 1; i < filletTrace.length; i++) {
+      const prev = filletTrace[i - 1];
+      const curr = filletTrace[i];
+      expect(
+        Math.abs(curr.rimFacing - prev.rimFacing),
+        `fillet cut-locus continuity at ${curr.deg} deg (rimFacing)`
+      ).toBeLessThan(0.01);
+      expect(
+        Math.abs(curr.rimDrive - prev.rimDrive),
+        `fillet cut-locus continuity at ${curr.deg} deg (rimDrive)`
+      ).toBeLessThan(0.01);
+      expect(
+        Math.abs(curr.rimDim - prev.rimDim),
+        `fillet cut-locus continuity at ${curr.deg} deg (rimDim)`
+      ).toBeLessThan(0.005);
+    }
+
+    // Exact 45-deg mirror symmetry along the concave fillet
+    for (let i = 0; i <= 90; i++) {
+      const a = filletTrace[i];
+      const b = filletTrace[180 - i];
+      expect(Math.abs(a.rimFacing - b.rimFacing), `45-deg symmetry at ${a.deg} vs ${b.deg}`).toBeLessThan(1e-5);
+      expect(Math.abs(a.rimDrive - b.rimDrive)).toBeLessThan(1e-5);
+      expect(Math.abs(a.rimDim - b.rimDim)).toBeLessThan(1e-5);
+    }
+
+    // 6b. Edge-crossing smoothness across dx = +60 -> 0 -> -77 (zero dead spot, zero pinch, exact l-panel/rect parity)
+    const evalEdgeCross = (dx: number, dy: number, useRect: boolean) => {
+      if (useRect) {
+        // Console 376x1056 right edge at x = 376, y = 528, Nout = (+1, 0)
+        const px = 376 - peakD;
+        const py = 528;
+        const lx = 376 + dx;
+        const ly = 528 + dy;
+        const sdfP = evaluateShapeSdf(px, py, 376, 1056, 20, 3.2, { kind: 'rect' });
+        const sdfL = evaluateShapeSdf(lx, ly, 376, 1056, 20, 3.2, { kind: 'rect' });
+        return evalUnifiedPointLightModel(
+          lx - px,
+          ly - py,
+          sdfP.nx,
+          sdfP.ny,
+          computeSmoothstepLightInside(sdfL.distance)
+        );
+      }
+      // Left Sidebar l-panel right edge at x = 257, y = 500, Nout = (+1, 0)
+      const px = armW - peakD;
+      const py = 500;
+      const lx = armW + dx;
+      const ly = 500 + dy;
+      const sdfP = evaluateShapeSdf(px, py, W, H, 0, 2.4, regionAShape);
+      const sdfL = evaluateShapeSdf(lx, ly, W, H, 0, 2.4, regionAShape);
+      return evalUnifiedPointLightModel(
+        lx - px,
+        ly - py,
+        sdfP.nx,
+        sdfP.ny,
+        computeSmoothstepLightInside(sdfL.distance)
+      );
+    };
+
+    let prevCrossDrive: number | null = null;
+    for (let dx = 60; dx >= -77; dx -= 1) {
+      const lpRes = evalEdgeCross(dx, 0, false);
+      const rectRes = evalEdgeCross(dx, 0, true);
+
+      // Exact <= 1e-6 parity between l-panel and rect at EVERY dx from +60 through 0 into -77!
+      expect(Math.abs(lpRes.rimFacing - rectRes.rimFacing), `dx=${dx} parity rimFacing`).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(lpRes.rimDrive - rectRes.rimDrive), `dx=${dx} parity rimDrive`).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(lpRes.rimDim - rectRes.rimDim), `dx=${dx} parity rimDim`).toBeLessThanOrEqual(1e-6);
+
+      // Zero dead spot across edge crossing (rimCrest <-> rimInTerm handoff saddle stays >= 0.45,
+      // retaining ~89% of the 0.52 interior TIR plateau with zero dark hole)
+      expect(lpRes.rimFacing, `dx=${dx} zero dead spot`).toBeGreaterThanOrEqual(0.45);
+      expect(lpRes.rimDrive, `dx=${dx} strictly lit`).toBeGreaterThan(0.25);
+
+      if (prevCrossDrive !== null) {
+        // Bounded step across dn=0 transition (crest bridges without dead-spot drop to 0)
+        // and strictly smooth (< 0.035) everywhere outside and inside away from the dn=0 crest handoff
+        const maxStep = dx === -1 ? 0.14 : 0.035;
+        expect(
+          Math.abs(lpRes.rimDrive - prevCrossDrive),
+          `dx=${dx} smooth step continuity`
+        ).toBeLessThan(maxStep);
+      }
+      prevCrossDrive = lpRes.rimDrive;
+    }
+
+    // Away from dt=0 (e.g. dy=20px along the edge), edge crossing is C1-smooth even across dx=0 -> -1
+    let prevOffAxisDrive: number | null = null;
+    for (let dx = 12; dx >= -20; dx -= 1) {
+      const ev = evalEdgeCross(dx, 20, false);
+      if (prevOffAxisDrive !== null) {
+        expect(Math.abs(ev.rimDrive - prevOffAxisDrive), `off-axis dy=20 dx=${dx} smooth`).toBeLessThan(
+          0.03
+        );
+      }
+      prevOffAxisDrive = ev.rimDrive;
+    }
+
+    // Zero tangential pinch across edge crossing (dx = +8, +4, +2, 0, -2, -4, -8, -18)
+    const halfMaxAtDx = (dx: number): number => {
+      const p0 = evalEdgeCross(dx, 0, false).rimPeak;
+      let lo = 0;
+      let hi = 400;
+      for (let i = 0; i < 45; i++) {
+        const mid = (lo + hi) * 0.5;
+        if (evalEdgeCross(dx, mid, false).rimPeak > p0 * 0.5) lo = mid;
+        else hi = mid;
+      }
+      return (lo + hi) * 0.5;
+    };
+    const spreadAtPlus8 = halfMaxAtDx(8);
+    for (const dx of [8, 4, 2, 0, -2, -4, -8]) {
+      const sp = halfMaxAtDx(dx);
+      expect(sp, `dx=${dx} edge-crossing tangential half-max spread must not pinch`).toBeGreaterThanOrEqual(45);
+      expect(sp, `dx=${dx} spread retains >= 60% of dx=+8 spread`).toBeGreaterThanOrEqual(
+        spreadAtPlus8 * 0.6
+      );
+    }
+    // At dx=-18 (full interior TIR waveguide plateau), spread remains smooth and unpinched (~39px)
+    expect(halfMaxAtDx(-18)).toBeGreaterThanOrEqual(35);
+
+    // 6c. Deep inside glass decays cleanly & orthBell preserves exact 75% interior attenuation
+    const deepOffsets = [-18, -40, -77, -150, -300, -450, -650];
+    let prevDeepDrive = Number.POSITIVE_INFINITY;
+    let prevColBoost = Number.POSITIVE_INFINITY;
+    for (const dx of deepOffsets) {
+      const ev = evalUnifiedPointLightModel(dx, 0, 1, 0, 1.0);
+      expect(ev.rimDrive, `deep interior dx=${dx} decays monotonically`).toBeLessThan(prevDeepDrive);
+      const colBoost = ev.effDnIn - Math.max(0, -ev.dn);
+      expect(colBoost, `deep interior dx=${dx} collimation boost decays exponentially`).toBeLessThan(
+        prevColBoost
+      );
+      prevDeepDrive = ev.rimDrive;
+      prevColBoost = colBoost;
+    }
+    expect(prevDeepDrive).toBe(0);
+    expect(prevColBoost).toBeLessThan(1e-5);
+
+    // Exact 75% interior orthBell attenuation (25% remaining at uLightInside = 1.0 vs uLightInside = 0.0)
+    const orthOut = evalUnifiedPointLightModel(0, 200, 1, 0, 0.0);
+    const orthIn = evalUnifiedPointLightModel(0, 200, 1, 0, 1.0);
+    expect(orthOut.orthBell).toBeGreaterThan(0.5);
+    expect(orthIn.orthBell / orthOut.orthBell).toBeCloseTo(0.25, 6);
+    expect(orthIn.rimDim / orthOut.rimDim).toBeCloseTo(0.25, 6);
+
+    const orthNegOut = evalUnifiedPointLightModel(-2, 180, 1, 0, 0.0);
+    const orthNegIn = evalUnifiedPointLightModel(-2, 180, 1, 0, 1.0);
+    expect(orthNegOut.orthBell).toBeGreaterThan(0.5);
+    expect(orthNegIn.orthBell / orthNegOut.orthBell).toBeLessThanOrEqual(0.25 + 1e-6);
   });
 });

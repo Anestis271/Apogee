@@ -168,6 +168,14 @@ export type SoftGlassShape =
       kind: 'l-panel';
       orientation: SoftGlassLPanelOrientation;
       armWidth: number;
+      /**
+       * Optional explicit signed pixel width for the vertical arm, bypassing the `(0, 1]`
+       * fractional shorthand of `armWidth`. Legal down to `-innerRadius` (the resolved inner
+       * fillet radius) when the corresponding outer back edge (`'left'` for `top-left` /
+       * `bottom-left`, `'right'` for `top-right` / `bottom-right`) is marked open in
+       * `openEdges`, enabling continuous off-screen sidebar + concave fillet collapse.
+       */
+      readonly armWidthPx?: number;
       armHeight: number;
       innerCornerRadius?: number;
       openEdges?: SoftGlassOpenEdges;
