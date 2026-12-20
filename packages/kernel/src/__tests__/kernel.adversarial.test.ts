@@ -3341,7 +3341,7 @@ describe('HostAdapter Issues #2, #3, #4, #5 (adversarial)', () => {
     setViewport(1911, 1002, 1);
   });
 
-  it('Issue #2: collectSwarmStickyClipTargets() returns exact header/toolbar targets, measures main paddingTop (or default 12), and excludes #tab-feed, main, #jump-latest, orphans, and owned nodes', () => {
+  it('Issue #2: collectSwarmStickyClipTargets() returns exact header/toolbar targets, headerEl, main paddingTop/paddingBottom (or defaults 12/32), and excludes #tab-feed, main, #jump-latest, orphans, and owned nodes', () => {
     const adapter = new HostAdapter(document);
 
     // Empty DOM fallback
@@ -3349,11 +3349,14 @@ describe('HostAdapter Issues #2, #3, #4, #5 (adversarial)', () => {
       headerClipTargets: [],
       toolbarClipTargets: [],
       headerGapPx: 12,
+      headerEl: null,
+      mainPaddingBottomPx: 32,
     });
 
     const board = el('div', { id: 'board' });
     const main = el('main', { class: 'main' });
     main.style.paddingTop = '18px';
+    main.style.paddingBottom = '44px';
 
     const tabOverview = el('section', { id: 'tab-overview' });
     const tabMembers = el('section', { id: 'tab-members' });
@@ -3382,6 +3385,8 @@ describe('HostAdapter Issues #2, #3, #4, #5 (adversarial)', () => {
     expect(targets.headerClipTargets).toEqual([tabOverview, tabMembers, tabGraph, tabRaw]);
     expect(targets.toolbarClipTargets).toEqual([feed]);
     expect(targets.headerGapPx).toBe(18);
+    expect(targets.headerEl).toBeNull();
+    expect(targets.mainPaddingBottomPx).toBe(44);
 
     // Explicitly verify forbidden nodes are NEVER present
     const allTargets = [...targets.headerClipTargets, ...targets.toolbarClipTargets];
@@ -3393,16 +3398,106 @@ describe('HostAdapter Issues #2, #3, #4, #5 (adversarial)', () => {
     expect(allTargets).not.toContain(orphanOverview);
     expect(allTargets).not.toContain(orphanFeed);
 
-    // Explicit 0px paddingTop on main is honored (not overridden to 12)
+    // Explicit 0px paddingTop and paddingBottom on main are honored (not overridden to 12/32)
     main.style.paddingTop = '0px';
-    expect(adapter.collectSwarmStickyClipTargets().headerGapPx).toBe(0);
+    main.style.paddingBottom = '0px';
+    const zeroPadTargets = adapter.collectSwarmStickyClipTargets();
+    expect(zeroPadTargets.headerGapPx).toBe(0);
+    expect(zeroPadTargets.mainPaddingBottomPx).toBe(0);
 
-    // Missing main ancestor falls back to default 12px gap
+    // Missing main ancestor falls back to default 12px gap and 32px paddingBottom
     board.replaceChildren(tabOverview, feed);
     const noMainTargets = adapter.collectSwarmStickyClipTargets();
     expect(noMainTargets.headerClipTargets).toEqual([tabOverview]);
     expect(noMainTargets.toolbarClipTargets).toEqual([feed]);
     expect(noMainTargets.headerGapPx).toBe(12);
+    expect(noMainTargets.headerEl).toBeNull();
+    expect(noMainTargets.mainPaddingBottomPx).toBe(32);
+  });
+
+  it('Issue #2: collectSwarmStickyClipTargets() resolves #board > header / .header while rejecting header.msg-head decoys, owned headers, orphan headers, invalid padding, and keeps non-owned wrapped targets visible', () => {
+    const adapter = new HostAdapter(document);
+
+    const board = el('div', { id: 'board' });
+    // Plain <main> without .main class MUST still match `main.main,main`
+    const main = el('main');
+    main.style.paddingTop = '16px';
+    main.style.paddingBottom = '28px';
+
+    const tabOverview = el('section', { id: 'tab-overview' });
+    const nestedClassHeader = el('div', { class: 'header' }, 'Nested decoy header');
+    tabOverview.appendChild(nestedClassHeader);
+
+    const tabFeed = el('section', { id: 'tab-feed' });
+    const feed = el('div', { id: 'feed' });
+    const msgCard = el('article', { class: 'msg' });
+    const msgHead = el('header', { class: 'msg-head' }, 'Worker message header decoy');
+    msgCard.appendChild(msgHead);
+    feed.appendChild(msgCard);
+    tabFeed.appendChild(feed);
+
+    main.append(tabOverview, tabFeed);
+    board.appendChild(main);
+
+    // Orphan headers outside #board MUST NEVER be selected
+    const orphanHeader = el('header', {}, 'Orphan header');
+    const orphanClassHeader = el('div', { class: 'header' }, 'Orphan .header');
+    document.body.append(orphanHeader, orphanClassHeader, board);
+
+    // 1. Only nested <header class="msg-head"> / nested .header / orphan headers exist -> headerEl MUST be null
+    let targets = adapter.collectSwarmStickyClipTargets();
+    expect(targets.headerEl).toBeNull();
+    expect(targets.headerGapPx).toBe(16);
+    expect(targets.mainPaddingBottomPx).toBe(28);
+
+    // 2. Owned direct #board > header MUST be rejected (not returned and must not shadow a real .header)
+    const ownedBoardHeader = el('header', { 'data-apogee-owned': '1' }, 'Owned header');
+    board.insertBefore(ownedBoardHeader, main);
+    expect(adapter.collectSwarmStickyClipTargets().headerEl).toBeNull();
+
+    // 3. Direct #board > .header after an owned <header> IS returned
+    const boardClassHeader = el('div', { class: 'header' }, 'Board .header');
+    board.insertBefore(boardClassHeader, main);
+    expect(adapter.collectSwarmStickyClipTargets().headerEl).toBe(boardClassHeader);
+
+    // 4. Owned #board > .header MUST be rejected
+    boardClassHeader.setAttribute('data-apogee-owned', '1');
+    expect(adapter.collectSwarmStickyClipTargets().headerEl).toBeNull();
+    boardClassHeader.removeAttribute('data-apogee-owned');
+
+    // 5. Direct #board > header takes its rightful role alongside nested header.msg-head decoys
+    const boardTagHeader = el('header', {}, 'Board sticky header');
+    board.replaceChild(boardTagHeader, boardClassHeader);
+    expect(adapter.collectSwarmStickyClipTargets().headerEl).toBe(boardTagHeader);
+    expect(adapter.collectSwarmStickyClipTargets().headerEl).not.toBe(msgHead);
+
+    // 6. Invalid / non-finite / negative computed paddingTop & paddingBottom fall back to defaults 12 & 32
+    const origGetComputedStyle = window.getComputedStyle;
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((node: Element, pseudo?: string | null) => {
+      if (node === main) {
+        return {
+          paddingTop: 'auto',
+          paddingBottom: '-10px',
+        } as unknown as CSSStyleDeclaration;
+      }
+      return origGetComputedStyle.call(window, node, pseudo);
+    });
+    targets = adapter.collectSwarmStickyClipTargets();
+    expect(targets.headerGapPx).toBe(12);
+    expect(targets.mainPaddingBottomPx).toBe(32);
+    vi.restoreAllMocks();
+
+    // 7. Wrapping targets in non-owned Track/Viewport wrappers keeps them collected on subsequent scans
+    const track = el('div', { 'data-apogee-swarm-clip-track': '1' });
+    const viewport = el('div', { 'data-apogee-swarm-clip-viewport': '1' });
+    main.insertBefore(track, tabOverview);
+    track.appendChild(viewport);
+    viewport.appendChild(tabOverview);
+    expect(adapter.collectSwarmStickyClipTargets().headerClipTargets).toEqual([tabOverview]);
+
+    // Contrast: marking the wrapper with data-apogee-owned="1" WOULD exclude it (proving non-owned invariant!)
+    track.setAttribute('data-apogee-owned', '1');
+    expect(adapter.collectSwarmStickyClipTargets().headerClipTargets).toEqual([]);
   });
 
   it('Issue #2: collectSidebarStickyHeaders() identifies sticky .bg-sidebar headers, excludes accents/owned/outside-sidebar, and avoids oscillation once stamped static', () => {
@@ -3800,5 +3895,199 @@ describe('HostAdapter Issues #2, #3, #4, #5 (adversarial)', () => {
     expect(fExpandOne.sidebarEdge).toBe(1);
     expect(fExpandOne.sidebarWidth).toBe(0);
     expect(fExpandOne.sidebarSettledClosed).toBe(false);
+  });
+});
+
+describe('HostAdapter: Swarm sticky toolbars & conversation top-edge fade (adversarial)', () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+    document.documentElement.className = '';
+    delete document.documentElement.dataset.theme;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('collectSwarmToolbars() reports exact stuck state for .toolbar inside #board and strictly excludes orphans, owned decoys, detached nodes, and .raw-toolbar', () => {
+    const adapter = new HostAdapter(document);
+
+    // 1. Empty DOM -> empty list
+    expect(adapter.collectSwarmToolbars()).toEqual([]);
+
+    // 2. Unattached #board (detached subtree) -> empty list
+    const detachedBoard = el('div', { id: 'board' });
+    const detachedToolbar = el('div', { class: 'toolbar stuck' });
+    detachedBoard.appendChild(detachedToolbar);
+    expect(adapter.collectSwarmToolbars()).toEqual([]);
+
+    // 3. Orphan toolbars outside #board MUST be excluded (both stuck and unstuck)
+    const orphanToolbar = el('div', { class: 'toolbar' });
+    const orphanStuckToolbar = el('div', { class: 'toolbar stuck' });
+    const otherContainer = el('section', { id: 'not-board' });
+    const otherToolbar = el('div', { class: 'toolbar stuck' });
+    otherContainer.appendChild(otherToolbar);
+
+    // 4. Connected #board with valid toolbars + adversarial decoys
+    const board = el('div', { id: 'board' });
+    const main = el('main', { class: 'main' });
+    const tabFeed = el('section', { id: 'tab-feed' });
+    const feedToolbar = el('div', { class: 'toolbar' });
+    const feed = el('div', { id: 'feed' });
+    tabFeed.append(feedToolbar, feed);
+
+    const tabOther = el('section', { id: 'tab-overview' });
+    const stuckToolbar = el('div', { class: 'toolbar stuck' });
+    // Class-token spoofing: substring 'stuck' in class name MUST NOT count as stuck!
+    const spoofedStuckToolbar = el('div', { class: 'toolbar not-stuck stuck-ish unstuck' });
+    tabOther.append(stuckToolbar, spoofedStuckToolbar);
+
+    // .raw-toolbar and similar lookalike classes MUST be strictly excluded
+    const rawToolbar = el('div', { class: 'raw-toolbar' });
+    const rawStuckToolbar = el('div', { class: 'raw-toolbar stuck' });
+    const wrapperToolbar = el('div', { class: 'toolbar-wrapper stuck' });
+
+    // Apogee-owned decoys inside #board (direct & ancestor) MUST be strictly excluded
+    const ownedDirectToolbar = el('div', { class: 'toolbar stuck', 'data-apogee-owned': '1' });
+    const ownedShell = el('div', { 'data-apogee-owned': '1' });
+    const ownedNestedToolbar = el('div', { class: 'toolbar stuck' });
+    ownedShell.appendChild(ownedNestedToolbar);
+
+    main.append(
+      tabFeed,
+      tabOther,
+      rawToolbar,
+      rawStuckToolbar,
+      wrapperToolbar,
+      ownedDirectToolbar,
+      ownedShell
+    );
+    board.appendChild(main);
+    document.body.append(orphanToolbar, orphanStuckToolbar, otherContainer, board);
+
+    expect(adapter.collectSwarmToolbars()).toEqual([
+      { element: feedToolbar, stuck: false },
+      { element: stuckToolbar, stuck: true },
+      { element: spoofedStuckToolbar, stuck: false },
+    ]);
+
+    // 5. Dynamic classList toggle reflects immediately (no stale cache)
+    feedToolbar.classList.add('stuck');
+    stuckToolbar.classList.remove('stuck');
+    expect(adapter.collectSwarmToolbars()).toEqual([
+      { element: feedToolbar, stuck: true },
+      { element: stuckToolbar, stuck: false },
+      { element: spoofedStuckToolbar, stuck: false },
+    ]);
+
+    // 6. Detaching a previously collected toolbar drops it immediately
+    spoofedStuckToolbar.remove();
+    expect(adapter.collectSwarmToolbars()).toEqual([
+      { element: feedToolbar, stuck: true },
+      { element: stuckToolbar, stuck: false },
+    ]);
+
+    // 7. Entire #board marked Apogee-owned -> returns []
+    board.setAttribute('data-apogee-owned', '1');
+    expect(adapter.collectSwarmToolbars()).toEqual([]);
+  });
+
+  it('collectConversationTopFadeViewports() returns multiple connected viewports and strictly excludes owned nodes, detached nodes, and active [data-browser-hole] subtrees while allowing [data-browser-hole="false"]', () => {
+    const adapter = new HostAdapter(document);
+
+    // 1. Empty DOM -> []
+    expect(adapter.collectConversationTopFadeViewports()).toEqual([]);
+
+    // 2. Detached viewport -> excluded
+    const detachedVp = el('div', { 'data-testid': 'autoscroll-viewport' });
+    expect(adapter.collectConversationTopFadeViewports()).toEqual([]);
+    expect(detachedVp.isConnected).toBe(false);
+
+    // 3. Main + subagent viewports
+    const mainVp = el('div', { 'data-testid': 'autoscroll-viewport' });
+    const subagentPane = el('section', { 'data-testid': 'subagent-pane' });
+    const subagentVp = el('div', { 'data-testid': 'autoscroll-viewport' });
+    subagentPane.appendChild(subagentVp);
+
+    // Non-matching testid lookalikes -> excluded
+    const lookalikeVp = el('div', { 'data-testid': 'autoscroll-viewport-clone' });
+
+    // 4. Apogee-owned exclusions (direct & ancestor)
+    const ownedDirectVp = el('div', {
+      'data-testid': 'autoscroll-viewport',
+      'data-apogee-owned': '1',
+    });
+    const ownedAncestor = el('div', { 'data-apogee-owned': '1' });
+    const ownedNestedVp = el('div', { 'data-testid': 'autoscroll-viewport' });
+    ownedAncestor.appendChild(ownedNestedVp);
+
+    // 5. Active [data-browser-hole] subtrees MUST be excluded:
+    //    - ancestor data-browser-hole="true"
+    //    - ancestor data-browser-hole="" (boolean empty attr)
+    //    - direct data-browser-hole="true"
+    //    - direct data-browser-hole=""
+    const holeTrueAncestor = el('div', { 'data-browser-hole': 'true' });
+    const holeTrueVp = el('div', { 'data-testid': 'autoscroll-viewport' });
+    holeTrueAncestor.appendChild(holeTrueVp);
+
+    const holeEmptyAncestor = el('div', { 'data-browser-hole': '' });
+    const holeEmptyVp = el('div', { 'data-testid': 'autoscroll-viewport' });
+    holeEmptyAncestor.appendChild(holeEmptyVp);
+
+    const holeDirectTrueVp = el('div', {
+      'data-testid': 'autoscroll-viewport',
+      'data-browser-hole': 'true',
+    });
+    const holeDirectEmptyVp = el('div', {
+      'data-testid': 'autoscroll-viewport',
+      'data-browser-hole': '',
+    });
+
+    // Nested active hole overriding inner "false" -> still inside an active [data-browser-hole] subtree!
+    const holeOuterActive = el('div', { 'data-browser-hole': 'true' });
+    const holeInnerFalse = el('div', { 'data-browser-hole': 'false' });
+    const holeNestedInActiveVp = el('div', { 'data-testid': 'autoscroll-viewport' });
+    holeInnerFalse.appendChild(holeNestedInActiveVp);
+    holeOuterActive.appendChild(holeInnerFalse);
+
+    // 6. Inactive [data-browser-hole="false"] MUST BE ALLOWED (both ancestor and direct)
+    const holeFalseAncestor = el('div', { 'data-browser-hole': 'false' });
+    const holeFalseVp = el('div', { 'data-testid': 'autoscroll-viewport' });
+    holeFalseAncestor.appendChild(holeFalseVp);
+
+    const holeDirectFalseVp = el('div', {
+      'data-testid': 'autoscroll-viewport',
+      'data-browser-hole': 'false',
+    });
+
+    document.body.append(
+      mainVp,
+      subagentPane,
+      lookalikeVp,
+      ownedDirectVp,
+      ownedAncestor,
+      holeTrueAncestor,
+      holeEmptyAncestor,
+      holeDirectTrueVp,
+      holeDirectEmptyVp,
+      holeOuterActive,
+      holeFalseAncestor,
+      holeDirectFalseVp
+    );
+
+    const initial = adapter.collectConversationTopFadeViewports();
+    expect(initial).toEqual([mainVp, subagentVp, holeFalseVp, holeDirectFalseVp]);
+
+    // 7. Live toggling data-browser-hole and DOM detachment updates immediately
+    holeFalseAncestor.setAttribute('data-browser-hole', 'true');
+    holeTrueAncestor.setAttribute('data-browser-hole', 'false');
+    subagentVp.remove();
+
+    expect(adapter.collectConversationTopFadeViewports()).toEqual([
+      mainVp,
+      holeTrueVp,
+      holeDirectFalseVp,
+    ]);
   });
 });

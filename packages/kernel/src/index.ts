@@ -39,6 +39,7 @@ import {
   type SoftGlassTargetDescriptor,
   type SoftGlassTargetRole,
   type SwarmStickyClipTargets,
+  type SwarmToolbarDescriptor,
 } from './host-adapter';
 import {
   DEFAULT_SUPPORTED_HOST_LOCALES,
@@ -123,6 +124,7 @@ export type {
   SoftGlassTargetDescriptor,
   SoftGlassTargetRole,
   SwarmStickyClipTargets,
+  SwarmToolbarDescriptor,
 };
 export {
   DEFAULT_SUPPORTED_HOST_LOCALES,

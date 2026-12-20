@@ -91,6 +91,12 @@ export interface SidebarModifierScope {
   readonly held: boolean;
 }
 
+/** Swarm board sticky toolbar element and its current `.stuck` scroll state (sub-panel only). */
+export interface SwarmToolbarDescriptor {
+  readonly element: HTMLElement;
+  readonly stuck: boolean;
+}
+
 /** Swarm board sticky header / toolbar bleed-through clip targets (sub-panel only). */
 export interface SwarmStickyClipTargets {
   /** Tab panes scrolling beneath the sticky board header. */
@@ -99,6 +105,10 @@ export interface SwarmStickyClipTargets {
   readonly toolbarClipTargets: HTMLElement[];
   /** Gap between the sticky header bottom and the tab panes (main padding-top, default `12`). */
   readonly headerGapPx: number;
+  /** Sticky `#board` top header element (`#board > header`), used for live clip-top measurement. */
+  readonly headerEl?: HTMLElement | null;
+  /** Bottom padding of Swarm `main` (default `32`), so sticky clip tracks reach the viewport floor. */
+  readonly mainPaddingBottomPx?: number;
 }
 
 export interface ComposerParts {
@@ -222,6 +232,7 @@ const TITLEBAR_TOOLBAR_SEL = tid('pane-titlebar-toolbar');
 const TOP_RIGHT_ACTION_BTN_SEL = `${tid('toggle-aux-sidebar')},${tid('toggle-maximize-pane')}`;
 const WINDOW_CONTROLS_CHROME_SEL = `${tid('window-controls-reserve')},${tid('custom-window-controls')}`;
 const BACKDROP_UNLOCK_SCROLLER_SEL = `${tid('conversation-view')},${tid('autoscroll-viewport')}`;
+const CONVERSATION_TOP_FADE_VIEWPORT_SEL = tid('autoscroll-viewport');
 const COMPOSER_OUTER_SEL = '.surface-composer';
 const COMPOSER_CARD_SEL = '.surface-composer-card';
 const COMPOSER_FLOATING_PILL_SEL = '.agy-floating-composer-pill';
@@ -285,10 +296,13 @@ const SIDEBAR_MODIFIER_HELD_ATTR = 'data-sidebar-modifier-held';
 const SIDEBAR_MODIFIER_SCOPE_SEL = `[${SIDEBAR_MODIFIER_HELD_ATTR}]`;
 const SIDEBAR_STICKY_HEADER_SEL = '.bg-sidebar';
 const SWARM_BOARD_SEL = '#board';
+const SWARM_HEADER_SEL = '#board > header,#board > .header';
 const SWARM_HEADER_CLIP_PANE_SEL = '#tab-overview,#tab-members,#tab-graph,#tab-raw';
 const SWARM_TOOLBAR_CLIP_FEED_SEL = '#feed';
+const SWARM_TOOLBAR_SEL = '.toolbar';
 const SWARM_MAIN_SEL = 'main.main,main';
 const DEFAULT_SWARM_HEADER_GAP_PX = 12;
+const DEFAULT_SWARM_MAIN_PAD_BOTTOM_PX = 32;
 const DEFAULT_ROW_HOVER_FADE_END_PX = 24;
 const DEFAULT_ROW_SHORTCUT_FADE_END_PX = 12;
 const CANVAS_BACKDROP_STATIC_SEL = [
@@ -1723,6 +1737,25 @@ export class HostAdapter {
   }
 
   /**
+   * Collects scrolling conversation viewports (`[data-testid="autoscroll-viewport"]`) whose
+   * native top-edge `mask-image` was cleared by `[data-apogee-backdrop-unlock="1"]` so
+   * `theme-optics` can restore a Backdrop-Root-free 28px top fade strictly on straddling
+   * leaf content blocks without blinding User Message Bubble Soft Glass refraction.
+   */
+  collectConversationTopFadeViewports(): HTMLElement[] {
+    const out = new Set<HTMLElement>();
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(CONVERSATION_TOP_FADE_VIEWPORT_SEL)) {
+        if (!el.isConnected || el.closest(OWNED) || el.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
+        out.add(el);
+      }
+    } catch {
+      // Ignore query failures.
+    }
+    return Array.from(out);
+  }
+
+  /**
    * Collects cleared Tailwind `.bg-background` / `.bg-sidebar` utility strips (such as the
    * `Forked from` banner with `transition-colors`) whose `background-color` transition must be
    * excluded so React's synchronous `useLayoutEffect` style recalc cannot trigger a 150ms
@@ -2795,7 +2828,14 @@ export class HostAdapter {
     const headerClipTargets: HTMLElement[] = [];
     const toolbarClipTargets: HTMLElement[] = [];
     let headerGapPx = DEFAULT_SWARM_HEADER_GAP_PX;
+    let mainPaddingBottomPx = DEFAULT_SWARM_MAIN_PAD_BOTTOM_PX;
+    let headerEl: HTMLElement | null = null;
     try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(SWARM_HEADER_SEL)) {
+        if (!el.isConnected || el.closest(OWNED)) continue;
+        headerEl = el;
+        break;
+      }
       for (const el of this.doc.querySelectorAll<HTMLElement>(SWARM_HEADER_CLIP_PANE_SEL)) {
         if (el.closest(OWNED) || !el.closest(SWARM_BOARD_SEL)) continue;
         headerClipTargets.push(el);
@@ -2805,17 +2845,50 @@ export class HostAdapter {
         toolbarClipTargets.push(el);
       }
       const anchor = headerClipTargets[0] ?? toolbarClipTargets[0] ?? null;
-      const main = anchor?.closest<HTMLElement>(SWARM_MAIN_SEL) ?? null;
+      const main =
+        anchor?.closest<HTMLElement>(SWARM_MAIN_SEL) ??
+        this.doc.querySelector<HTMLElement>(`${SWARM_BOARD_SEL} > ${SWARM_MAIN_SEL}`) ??
+        null;
       if (main) {
-        const pad = Number.parseFloat(this.safeComputedStyle(main)?.paddingTop ?? '');
-        if (Number.isFinite(pad) && pad >= 0) {
-          headerGapPx = pad;
+        const st = this.safeComputedStyle(main);
+        const padTop = Number.parseFloat(st?.paddingTop ?? '');
+        if (Number.isFinite(padTop) && padTop >= 0) {
+          headerGapPx = padTop;
+        }
+        const padBottom = Number.parseFloat(st?.paddingBottom ?? '');
+        if (Number.isFinite(padBottom) && padBottom >= 0) {
+          mainPaddingBottomPx = padBottom;
         }
       }
     } catch {
       // Ignore query failures.
     }
-    return { headerClipTargets, toolbarClipTargets, headerGapPx };
+    return {
+      headerClipTargets,
+      toolbarClipTargets,
+      headerGapPx,
+      headerEl,
+      mainPaddingBottomPx,
+    };
+  }
+
+  /**
+   * Collects sticky Swarm board toolbars (`.toolbar` inside `#board`) and their `.stuck` state
+   * so `theme-optics` can neutralize the opaque-background `100vmax` spread `box-shadow` trick
+   * (which otherwise exposes gray side margins beside the Search bar over transparent Stage) and
+   * render only the intended `1px` full-width bottom hairline when stuck.
+   */
+  collectSwarmToolbars(): SwarmToolbarDescriptor[] {
+    const out: SwarmToolbarDescriptor[] = [];
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(SWARM_TOOLBAR_SEL)) {
+        if (!el.isConnected || el.closest(OWNED) || !el.closest(SWARM_BOARD_SEL)) continue;
+        out.push({ element: el, stuck: el.classList.contains('stuck') });
+      }
+    } catch {
+      // Ignore query failures.
+    }
+    return out;
   }
 
   /**

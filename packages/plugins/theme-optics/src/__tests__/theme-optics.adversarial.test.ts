@@ -11712,12 +11712,39 @@ describe('Issues #2, #3, #4, #5: Swarm/Sidebar Sticky Clip, Row Fades, Dividers 
     };
   }
 
-  function mountSwarmBoardDom(mainPaddingTop = '14px') {
+  function setBoxMetrics(el: HTMLElement, height: number, width = 800): void {
+    Object.defineProperty(el, 'offsetHeight', { configurable: true, get: () => height });
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => height });
+    mockRect(el, { top: 0, left: 0, width, height });
+  }
+
+  function mountSwarmBoardDom(opts?: {
+    mainPaddingTop?: string;
+    mainPaddingBottom?: string;
+    headerHeight?: number;
+    toolbarHeight?: number;
+    includeHeader?: boolean;
+    includeToolbar?: boolean;
+    headerTag?: 'header' | 'div';
+    paneHeights?: Partial<Record<'overview' | 'members' | 'graph' | 'raw' | 'feed', number>>;
+  }) {
     const board = document.createElement('div');
     board.id = 'board';
+
+    let headerEl: HTMLElement | null = null;
+    if (opts?.includeHeader !== false) {
+      headerEl = document.createElement(opts?.headerTag ?? 'header');
+      if (opts?.headerTag === 'div') headerEl.className = 'header';
+      setBoxMetrics(headerEl, opts?.headerHeight ?? 56, 1200);
+      board.appendChild(headerEl);
+    }
+
     const main = document.createElement('main');
     main.className = 'main';
-    main.style.paddingTop = mainPaddingTop;
+    main.style.paddingTop = opts?.mainPaddingTop ?? '14px';
+    if (opts?.mainPaddingBottom !== undefined) {
+      main.style.paddingBottom = opts.mainPaddingBottom;
+    }
 
     const tabOverview = document.createElement('section');
     tabOverview.id = 'tab-overview';
@@ -11729,18 +11756,180 @@ describe('Issues #2, #3, #4, #5: Swarm/Sidebar Sticky Clip, Row Fades, Dividers 
     tabRaw.id = 'tab-raw';
     const tabFeed = document.createElement('section');
     tabFeed.id = 'tab-feed';
+
+    let toolbar: HTMLDivElement | null = null;
+    if (opts?.includeToolbar !== false) {
+      toolbar = document.createElement('div');
+      toolbar.className = 'toolbar';
+      setBoxMetrics(toolbar, opts?.toolbarHeight ?? 44, 800);
+      tabFeed.appendChild(toolbar);
+    }
+
     const feed = document.createElement('div');
     feed.id = 'feed';
     const jumpLatest = document.createElement('button');
     jumpLatest.id = 'jump-latest';
     jumpLatest.textContent = 'Jump';
 
+    setBoxMetrics(tabOverview, opts?.paneHeights?.overview ?? 1500);
+    setBoxMetrics(tabMembers, opts?.paneHeights?.members ?? 1500);
+    setBoxMetrics(tabGraph, opts?.paneHeights?.graph ?? 1500);
+    setBoxMetrics(tabRaw, opts?.paneHeights?.raw ?? 200);
+    setBoxMetrics(feed, opts?.paneHeights?.feed ?? 1400);
+
     tabFeed.append(feed, jumpLatest);
     main.append(tabOverview, tabMembers, tabGraph, tabRaw, tabFeed);
     board.appendChild(main);
     document.body.appendChild(board);
 
-    return { board, main, tabOverview, tabMembers, tabGraph, tabRaw, tabFeed, feed, jumpLatest };
+    return {
+      board,
+      headerEl,
+      main,
+      toolbar,
+      tabOverview,
+      tabMembers,
+      tabGraph,
+      tabRaw,
+      tabFeed,
+      feed,
+      jumpLatest,
+    };
+  }
+
+  interface MockWaapiAnimRecord {
+    el: HTMLElement;
+    keyframes: Keyframe[];
+    options: unknown;
+    setKeyframes: ReturnType<typeof vi.fn>;
+    cancel: ReturnType<typeof vi.fn>;
+    cancelled: boolean;
+  }
+
+  function installScrollTimelineMock() {
+    const origAnimate = HTMLElement.prototype.animate;
+    const origWinScrollTimeline = (window as unknown as Record<string, unknown>).ScrollTimeline;
+    const timelineCtorCalls: Array<{ source: Element; axis?: string }> = [];
+
+    class MockScrollTimeline {
+      readonly source: Element;
+      readonly axis?: string;
+      constructor(opts: { source: Element; axis?: string }) {
+        this.source = opts.source;
+        this.axis = opts.axis;
+        timelineCtorCalls.push(opts);
+      }
+    }
+
+    vi.stubGlobal('ScrollTimeline', MockScrollTimeline);
+    (window as unknown as Record<string, unknown>).ScrollTimeline = MockScrollTimeline;
+
+    const createdAnims: MockWaapiAnimRecord[] = [];
+    HTMLElement.prototype.animate = vi.fn(function (
+      this: HTMLElement,
+      keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
+      options?: number | KeyframeAnimationOptions
+    ) {
+      const rec: MockWaapiAnimRecord = {
+        el: this,
+        keyframes: Array.isArray(keyframes) ? [...keyframes] : [],
+        options,
+        setKeyframes: vi.fn((next: Keyframe[]) => {
+          rec.keyframes = [...next];
+        }),
+        cancel: vi.fn(() => {
+          rec.cancelled = true;
+        }),
+        cancelled: false,
+      };
+      createdAnims.push(rec);
+      return {
+        effect: { setKeyframes: rec.setKeyframes },
+        cancel: rec.cancel,
+      } as unknown as Animation;
+    }) as unknown as typeof HTMLElement.prototype.animate;
+
+    return {
+      MockScrollTimeline,
+      timelineCtorCalls,
+      createdAnims,
+      latestAnimFor(el: HTMLElement): MockWaapiAnimRecord | undefined {
+        for (let i = createdAnims.length - 1; i >= 0; i -= 1) {
+          if (createdAnims[i]!.el === el) return createdAnims[i];
+        }
+        return undefined;
+      },
+      activeAnimsFor(el: HTMLElement): MockWaapiAnimRecord[] {
+        return createdAnims.filter((a) => a.el === el && !a.cancelled);
+      },
+      restore(): void {
+        HTMLElement.prototype.animate = origAnimate;
+        if (origWinScrollTimeline === undefined) {
+          delete (window as unknown as Record<string, unknown>).ScrollTimeline;
+        } else {
+          (window as unknown as Record<string, unknown>).ScrollTimeline = origWinScrollTimeline;
+        }
+      },
+    };
+  }
+
+  function installScrollerMetrics(getScrollHeight: () => number, getClientHeight?: () => number) {
+    const origScrollingElDesc = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
+    const origScrollHeightDesc = Object.getOwnPropertyDescriptor(
+      document.documentElement,
+      'scrollHeight'
+    );
+    const origClientHeightDesc = Object.getOwnPropertyDescriptor(
+      document.documentElement,
+      'clientHeight'
+    );
+
+    Object.defineProperty(document, 'scrollingElement', {
+      configurable: true,
+      get: () => document.documentElement,
+    });
+    Object.defineProperty(document.documentElement, 'scrollHeight', {
+      configurable: true,
+      get: getScrollHeight,
+    });
+    if (getClientHeight) {
+      Object.defineProperty(document.documentElement, 'clientHeight', {
+        configurable: true,
+        get: getClientHeight,
+      });
+    }
+
+    return {
+      restore(): void {
+        if (origScrollingElDesc) Object.defineProperty(document, 'scrollingElement', origScrollingElDesc);
+        else delete (document as unknown as Record<string, unknown>).scrollingElement;
+        if (origScrollHeightDesc) {
+          Object.defineProperty(document.documentElement, 'scrollHeight', origScrollHeightDesc);
+        } else {
+          delete (document.documentElement as unknown as Record<string, unknown>).scrollHeight;
+        }
+        if (origClientHeightDesc) {
+          Object.defineProperty(document.documentElement, 'clientHeight', origClientHeightDesc);
+        } else {
+          delete (document.documentElement as unknown as Record<string, unknown>).clientHeight;
+        }
+      },
+    };
+  }
+
+  function getClipWrappers(el: HTMLElement): {
+    viewport: HTMLElement | null;
+    track: HTMLElement | null;
+  } {
+    const p = el.parentElement;
+    if (!p || p.getAttribute('data-apogee-swarm-clip-viewport') !== '1') {
+      return { viewport: null, track: null };
+    }
+    const gp = p.parentElement;
+    if (!gp || gp.getAttribute('data-apogee-swarm-clip-track') !== '1') {
+      return { viewport: p, track: null };
+    }
+    return { viewport: p, track: gp };
   }
 
   function trackAc(): AbortController {
@@ -11953,73 +12142,134 @@ describe('Issues #2, #3, #4, #5: Swarm/Sidebar Sticky Clip, Row Fades, Dividers 
     }
   });
 
-  it('Issue #2 (sub-panel WAAPI ScrollTimeline path): attaches exact compositor clip animations, updates keyframes in-place on maxScroll resize, skips when maxScroll<=0, ignores #jump-latest, avoids MO loops, and cleans up on stage none/abort', async () => {
-    const ro = installLocalResizeObserver();
-    const origAnimate = HTMLElement.prototype.animate;
-    const origScrollingElDesc = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
-    const origScrollHeightDesc = Object.getOwnPropertyDescriptor(
-      document.documentElement,
-      'scrollHeight'
+  it('Issue #2 Swarm sub-panel CSS invariants (raw & LightningCSS-minified): overflow-x: clip !important on :root/body/swarm-board, sticky-viewport track & viewport rules, strict scoping, and zero forbidden selectors/at-rules', () => {
+    const rawNoComments = stripCssComments(REAL_THEME_CSS);
+    const minified = new TextDecoder().decode(
+      lightningTransform({
+        filename: 'theme.css',
+        code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+        minify: true,
+      }).code
     );
 
+    const swarmBoard = document.createElement('div');
+    swarmBoard.setAttribute('data-apogee-surface', 'swarm-board');
+    const track = document.createElement('div');
+    track.setAttribute('data-apogee-swarm-clip-track', '1');
+    const viewport = document.createElement('div');
+    viewport.setAttribute('data-apogee-swarm-clip-viewport', '1');
+    track.appendChild(viewport);
+    swarmBoard.appendChild(track);
+    document.body.appendChild(swarmBoard);
+
     try {
-      const dom = mountSwarmBoardDom('14px');
-      let currentScrollHeight = 1600;
-      setViewportSize(1200, 600);
-      Object.defineProperty(document, 'scrollingElement', {
-        configurable: true,
-        get: () => document.documentElement,
-      });
-      Object.defineProperty(document.documentElement, 'scrollHeight', {
-        configurable: true,
-        get: () => currentScrollHeight,
-      });
+      for (const [label, css] of [
+        ['raw', rawNoComments],
+        ['minified', minified],
+      ] as const) {
+        // Global hard boundaries
+        expect(css, `${label}: zero @keyframes`).not.toMatch(/@keyframes\b/i);
+        expect(css, `${label}: zero @property`).not.toMatch(/@property\b/i);
+        expect(css, `${label}: zero data-testid=`).not.toMatch(/data-testid\s*=/i);
+        expect(css, `${label}: zero .agy-`).not.toMatch(/(?:^|[^\w-])\.agy-/);
+        expect(css, `${label}: zero raw #board selector`).not.toMatch(/#board\b/i);
+        expect(css, `${label}: zero raw .toolbar selector`).not.toMatch(/(?:^|[^\w-])\.toolbar\b/i);
 
-      const timelineCtorCalls: Array<{ source: Element; axis?: string }> = [];
-      class MockScrollTimeline {
-        readonly source: Element;
-        readonly axis?: string;
-        constructor(opts: { source: Element; axis?: string }) {
-          this.source = opts.source;
-          this.axis = opts.axis;
-          timelineCtorCalls.push(opts);
+        const rules = extractRuleBlocks(css);
+        const overflowClipRules = rules.filter((r) =>
+          /(?:^|;)\s*overflow-x\s*:\s*clip\s*!important\b/i.test(r.body)
+        );
+        const trackRules = rules.filter(
+          (r) =>
+            /(?:^|;)\s*position\s*:\s*relative\s*!important\b/i.test(r.body) &&
+            /(?:^|;)\s*box-sizing\s*:\s*content-box\s*!important\b/i.test(r.body)
+        );
+        const viewportRules = rules.filter(
+          (r) =>
+            /(?:^|;)\s*position\s*:\s*sticky\s*!important\b/i.test(r.body) &&
+            /(?:^|;)\s*overflow\s*:\s*clip\s*!important\b/i.test(r.body) &&
+            /(?:^|;)\s*margin-inline\s*:\s*-16px\s*!important\b/i.test(r.body) &&
+            /(?:^|;)\s*padding-inline\s*:\s*16px\s*!important\b/i.test(r.body) &&
+            /(?:^|;)\s*box-sizing\s*:\s*border-box\s*!important\b/i.test(r.body)
+        );
+
+        const ruleMatchesEl = (rule: { selector: string }, target: Element): boolean =>
+          Array.from(document.querySelectorAll(rule.selector)).includes(target);
+
+        // Positive live DOM matching ONLY when active + sub-panel + stage-passthrough
+        document.documentElement.setAttribute('data-apogee-active', '1');
+        document.documentElement.setAttribute('data-apogee-surface-role', 'sub-panel');
+        document.documentElement.setAttribute('data-apogee-stage-passthrough', '1');
+
+        for (const [elLabel, el] of [
+          [':root', document.documentElement],
+          ['body', document.body],
+          ['[data-apogee-surface="swarm-board"]', swarmBoard],
+        ] as const) {
+          expect(
+            overflowClipRules.some((r) => ruleMatchesEl(r, el)),
+            `${label}: ${elLabel} must match overflow-x: clip !important`
+          ).toBe(true);
+          // Must NEVER use overflow-x: hidden (breaks position: sticky!)
+          const hiddenRules = rules.filter(
+            (r) =>
+              ruleMatchesEl(r, el) &&
+              /(?:^|;)\s*overflow(?:-x)?\s*:\s*hidden\b/i.test(r.body)
+          );
+          expect(hiddenRules, `${label}: ${elLabel} must NOT set overflow/overflow-x: hidden`).toHaveLength(0);
         }
-      }
-      vi.stubGlobal('ScrollTimeline', MockScrollTimeline);
-      (window as unknown as Record<string, unknown>).ScrollTimeline = MockScrollTimeline;
 
-      interface MockAnimRecord {
-        el: HTMLElement;
-        keyframes: Keyframe[];
-        options: unknown;
-        setKeyframes: ReturnType<typeof vi.fn>;
-        cancel: ReturnType<typeof vi.fn>;
-        cancelled: boolean;
+        expect(
+          trackRules.some((r) => ruleMatchesEl(r, track)),
+          `${label}: [data-apogee-swarm-clip-track="1"] must match position: relative !important + box-sizing: content-box !important`
+        ).toBe(true);
+        expect(
+          viewportRules.some((r) => ruleMatchesEl(r, viewport)),
+          `${label}: [data-apogee-swarm-clip-viewport="1"] must match sticky/clip/margin-inline/padding-inline/border-box !important`
+        ).toBe(true);
+
+        // Negative scoping checks: missing stage-passthrough OR primary surface-role MUST NOT match!
+        document.documentElement.removeAttribute('data-apogee-stage-passthrough');
+        expect(overflowClipRules.some((r) => ruleMatchesEl(r, document.documentElement)), `${label}: no :root overflow-x clip without passthrough`).toBe(false);
+        expect(overflowClipRules.some((r) => ruleMatchesEl(r, document.body)), `${label}: no body overflow-x clip without passthrough`).toBe(false);
+        expect(overflowClipRules.some((r) => ruleMatchesEl(r, swarmBoard)), `${label}: no swarm-board overflow-x clip without passthrough`).toBe(false);
+        expect(trackRules.some((r) => ruleMatchesEl(r, track)), `${label}: no track rule without passthrough`).toBe(false);
+        expect(viewportRules.some((r) => ruleMatchesEl(r, viewport)), `${label}: no viewport rule without passthrough`).toBe(false);
+
+        document.documentElement.setAttribute('data-apogee-stage-passthrough', '1');
+        document.documentElement.setAttribute('data-apogee-surface-role', 'primary');
+        expect(overflowClipRules.some((r) => ruleMatchesEl(r, swarmBoard)), `${label}: no overflow-x clip on primary`).toBe(false);
+        expect(trackRules.some((r) => ruleMatchesEl(r, track)), `${label}: no track rule on primary`).toBe(false);
+        expect(viewportRules.some((r) => ruleMatchesEl(r, viewport)), `${label}: no viewport rule on primary`).toBe(false);
       }
-      const createdAnims: MockAnimRecord[] = [];
-      HTMLElement.prototype.animate = vi.fn(function (
-        this: HTMLElement,
-        keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
-        options?: number | KeyframeAnimationOptions
-      ) {
-        const rec: MockAnimRecord = {
-          el: this,
-          keyframes: Array.isArray(keyframes) ? [...keyframes] : [],
-          options,
-          setKeyframes: vi.fn((next: Keyframe[]) => {
-            rec.keyframes = [...next];
-          }),
-          cancel: vi.fn(() => {
-            rec.cancelled = true;
-          }),
-          cancelled: false,
-        };
-        createdAnims.push(rec);
-        return {
-          effect: { setKeyframes: rec.setKeyframes },
-          cancel: rec.cancel,
-        } as unknown as Animation;
-      }) as unknown as typeof HTMLElement.prototype.animate;
+    } finally {
+      document.documentElement.removeAttribute('data-apogee-active');
+      document.documentElement.removeAttribute('data-apogee-surface-role');
+      document.documentElement.removeAttribute('data-apogee-stage-passthrough');
+    }
+  });
+
+  it('Issue #2 (sub-panel GPU sticky-viewport scissor + WAAPI ScrollTimeline transform path): wraps non-owned track/viewport, sizes accurately, attaches piecewise-linear transform keyframes, updates in-place on resize, handles maxScroll<=gap and maxScroll<=0, ignores #jump-latest, avoids MO loops, and tears down losslessly on stage none/abort', async () => {
+    const ro = installLocalResizeObserver();
+    const waapi = installScrollTimelineMock();
+    let currentScrollHeight = 1600;
+    const scroller = installScrollerMetrics(() => currentScrollHeight);
+
+    try {
+      const dom = mountSwarmBoardDom({
+        mainPaddingTop: '14px',
+        mainPaddingBottom: '32px',
+        headerHeight: 56,
+        toolbarHeight: 44,
+        paneHeights: {
+          overview: 1500,
+          members: 1500,
+          graph: 1500,
+          raw: 200, // short pane: contentH + padBottom (232) < clientH - clipTop (544)
+          feed: 1400,
+        },
+      });
+      setViewportSize(1200, 600);
 
       const cfg = makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } });
       const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
@@ -12030,32 +12280,80 @@ describe('Issues #2, #3, #4, #5: Swarm/Sidebar Sticky Clip, Row Fades, Dividers 
       await flushMicrotasks(10);
 
       expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBe('1');
-      expect(timelineCtorCalls).toHaveLength(1);
-      expect(timelineCtorCalls[0]).toEqual({ source: document.documentElement, axis: 'block' });
+      expect(waapi.timelineCtorCalls).toHaveLength(1);
+      expect(waapi.timelineCtorCalls[0]).toEqual({ source: document.documentElement, axis: 'block' });
 
-      // 4 header panes + 1 #feed = 5 animations (maxScroll = 1600 - 600 = 1000, gap = 14)
-      expect(createdAnims).toHaveLength(5);
-      const byEl = new Map(createdAnims.map((a) => [a.el, a]));
+      // All 5 visible targets wrapped once in non-owned Track > Viewport
+      const allClipTargets = [dom.tabOverview, dom.tabMembers, dom.tabGraph, dom.tabRaw, dom.feed];
+      for (const target of allClipTargets) {
+        const { track, viewport } = getClipWrappers(target);
+        expect(track, `${target.id} track wrapper`).not.toBeNull();
+        expect(viewport, `${target.id} viewport wrapper`).not.toBeNull();
+        expect(track!.getAttribute('data-apogee-owned')).toBeNull();
+        expect(viewport!.getAttribute('data-apogee-owned')).toBeNull();
+      }
+      // Wrapped targets MUST remain visible to HostAdapter on subsequent scans
+      const rescanned = h.host.collectSwarmStickyClipTargets();
+      expect(rescanned.headerClipTargets).toEqual([dom.tabOverview, dom.tabMembers, dom.tabGraph, dom.tabRaw]);
+      expect(rescanned.toolbarClipTargets).toEqual([dom.feed]);
+      expect(rescanned.headerEl).toBe(dom.headerEl);
+
+      // Exact Track / Viewport geometry sizing (clientH=600, headerH=56, toolbarH=44, padBottom=32)
+      for (const tallPane of [dom.tabOverview, dom.tabMembers, dom.tabGraph]) {
+        const { track, viewport } = getClipWrappers(tallPane);
+        expect(viewport!.style.top).toBe('56px');
+        expect(track!.style.height).toBe('1532px');
+        expect(track!.style.marginBottom).toBe('-32px');
+        expect(viewport!.style.height).toBe('544px'); // min(1532, 600 - 56)
+      }
+      {
+        const { track, viewport } = getClipWrappers(dom.tabRaw);
+        expect(viewport!.style.top).toBe('56px');
+        expect(track!.style.height).toBe('232px');
+        expect(track!.style.marginBottom).toBe('-32px');
+        expect(viewport!.style.height).toBe('232px'); // min(232, 544) = 232
+      }
+      {
+        const { track, viewport } = getClipWrappers(dom.feed);
+        expect(viewport!.style.top).toBe('100px'); // 56 + 44
+        expect(track!.style.height).toBe('1432px');
+        expect(track!.style.marginBottom).toBe('-32px');
+        expect(viewport!.style.height).toBe('500px'); // min(1432, 600 - 100)
+      }
+
+      // 4 header panes + 1 #feed = 5 WAAPI ScrollTimeline transform animations (maxScroll = 1600 - 600 = 1000, gap = 14)
+      expect(waapi.createdAnims).toHaveLength(5);
+      const byEl = new Map(waapi.createdAnims.map((a) => [a.el, a]));
       for (const pane of [dom.tabOverview, dom.tabMembers, dom.tabGraph, dom.tabRaw]) {
         expect(pane.getAttribute('data-apogee-swarm-clip')).toBe('header');
+        expect(pane.style.willChange).toBe('transform');
+        expect(pane.style.transform).toBe('');
+        expect(pane.style.clipPath).toBe('');
         const anim = byEl.get(pane)!;
         expect(anim).toBeDefined();
         expect(anim.keyframes).toEqual([
-          { clipPath: 'inset(-14px -100vw 0px -100vw)' },
-          { clipPath: 'inset(986px -100vw 0px -100vw)' },
+          { offset: 0, transform: 'translate3d(0, 0px, 0)' },
+          { offset: 0.014, transform: 'translate3d(0, 0px, 0)' },
+          { offset: 1, transform: 'translate3d(0, -986px, 0)' },
         ]);
-        expect(anim.options).toEqual({ timeline: expect.any(MockScrollTimeline), fill: 'both' });
+        expect(anim.options).toEqual({ timeline: expect.any(waapi.MockScrollTimeline), fill: 'both' });
       }
       expect(dom.feed.getAttribute('data-apogee-swarm-clip')).toBe('toolbar');
+      expect(dom.feed.style.willChange).toBe('transform');
+      expect(dom.feed.style.transform).toBe('');
+      expect(dom.feed.style.clipPath).toBe('');
       expect(byEl.get(dom.feed)!.keyframes).toEqual([
-        { clipPath: 'inset(0px -100vw 0px -100vw)' },
-        { clipPath: 'inset(1000px -100vw 0px -100vw)' },
+        { offset: 0, transform: 'translate3d(0, 0px, 0)' },
+        { offset: 1, transform: 'translate3d(0, -1000px, 0)' },
       ]);
 
-      // #tab-feed, main.main, and #jump-latest MUST remain completely untouched
+      // #tab-feed, main.main, and #jump-latest MUST NEVER be wrapped or animated
       for (const untouched of [dom.tabFeed, dom.main, dom.jumpLatest]) {
+        expect(getClipWrappers(untouched).viewport).toBeNull();
         expect(byEl.has(untouched)).toBe(false);
         expect(untouched.getAttribute('data-apogee-swarm-clip')).toBeNull();
+        expect(untouched.style.willChange).toBe('');
+        expect(untouched.style.transform).toBe('');
         expect(untouched.style.clipPath).toBe('');
       }
 
@@ -12064,81 +12362,117 @@ describe('Issues #2, #3, #4, #5: Swarm/Sidebar Sticky Clip, Row Fades, Dividers 
       await flushMicrotasks(10);
       expect(collectSpy.mock.calls.length).toBe(callsAfterMount);
 
-      // Resize / maxScroll growth (1600 -> 2000 => maxScroll = 1400) updates keyframes in-place via setKeyframes!
+      // Resize / maxScroll growth (1600 -> 2000 => maxScroll = 1400) updates Track/Viewport + keyframes in-place!
       currentScrollHeight = 2000;
-      ro.trigger(dom.feed, 800, 1400);
+      setBoxMetrics(dom.feed, 1800);
+      ro.trigger(dom.feed, 800, 1800);
       raf!.flushAll();
       await flushMicrotasks(6);
 
-      expect(createdAnims).toHaveLength(5); // No redundant animate() re-creation
+      expect(waapi.createdAnims).toHaveLength(5); // No redundant animate() re-creation
+      expect(getClipWrappers(dom.feed).track!.style.height).toBe('1832px');
       expect(byEl.get(dom.tabOverview)!.setKeyframes).toHaveBeenCalledWith([
-        { clipPath: 'inset(-14px -100vw 0px -100vw)' },
-        { clipPath: 'inset(1386px -100vw 0px -100vw)' },
+        { offset: 0, transform: 'translate3d(0, 0px, 0)' },
+        { offset: 0.01, transform: 'translate3d(0, 0px, 0)' },
+        { offset: 1, transform: 'translate3d(0, -1386px, 0)' },
       ]);
       expect(byEl.get(dom.feed)!.setKeyframes).toHaveBeenCalledWith([
-        { clipPath: 'inset(0px -100vw 0px -100vw)' },
-        { clipPath: 'inset(1400px -100vw 0px -100vw)' },
+        { offset: 0, transform: 'translate3d(0, 0px, 0)' },
+        { offset: 1, transform: 'translate3d(0, -1400px, 0)' },
       ]);
 
-      // maxScroll <= 0 -> cancels all animations and skips clipping
+      // Boundary 0 < maxScroll <= gap (scrollHeight = 614 => maxScroll = 14 === gap):
+      // Header panes MUST cancel & clear willChange/transform while #feed (gap=0) STAYS animated!
+      currentScrollHeight = 614;
+      ro.trigger(document.body, 1200, 614);
+      raf!.flushAll();
+      await flushMicrotasks(6);
+      for (const pane of [dom.tabOverview, dom.tabMembers, dom.tabGraph, dom.tabRaw]) {
+        expect(byEl.get(pane)!.cancelled).toBe(true);
+        expect(pane.style.willChange).toBe('');
+        expect(pane.style.transform).toBe('');
+      }
+      expect(byEl.get(dom.feed)!.cancelled).toBe(false);
+      expect(dom.feed.style.willChange).toBe('transform');
+      expect(byEl.get(dom.feed)!.keyframes).toEqual([
+        { offset: 0, transform: 'translate3d(0, 0px, 0)' },
+        { offset: 1, transform: 'translate3d(0, -14px, 0)' },
+      ]);
+
+      // maxScroll <= 0 -> cancels remaining animations (#feed too) and clears will-change/transform
       currentScrollHeight = 500;
       ro.trigger(document.body, 1200, 500);
       raf!.flushAll();
       await flushMicrotasks(6);
-      for (const rec of createdAnims) {
+      for (const rec of waapi.createdAnims) {
         expect(rec.cancel).toHaveBeenCalled();
+        expect(rec.el.style.willChange).toBe('');
+        expect(rec.el.style.transform).toBe('');
         expect(rec.el.style.clipPath).toBe('');
       }
 
-      // Restore scrollable height -> re-creates animations cleanly
+      // Restore scrollable height -> re-creates animations cleanly WITHOUT double-wrapping
       currentScrollHeight = 1600;
       ro.trigger(document.body, 1200, 1600);
       raf!.flushAll();
       await flushMicrotasks(6);
-      expect(createdAnims).toHaveLength(10);
-      const activeBatch = createdAnims.slice(5);
+      expect(waapi.createdAnims).toHaveLength(10);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-track]')).toHaveLength(5);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-viewport]')).toHaveLength(5);
+      const activeBatch = waapi.createdAnims.slice(5);
       expect(activeBatch.every((r) => !r.cancelled)).toBe(true);
 
-      // Stage -> none cancels all animations & strips all data-apogee-swarm-clip attributes
+      // Stage -> none cancels all animations, unwraps all targets, removes all wrappers, & strips attrs/styles
       const noneCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
       h.setConfig(noneCfg);
       themeOpticsPlugin.onConfig?.(noneCfg);
       await flushMicrotasks(6);
       expect(activeBatch.every((r) => r.cancelled)).toBe(true);
-      for (const el of [dom.tabOverview, dom.tabMembers, dom.tabGraph, dom.tabRaw, dom.feed]) {
-        expect(el.getAttribute('data-apogee-swarm-clip')).toBeNull();
-        expect(el.style.clipPath).toBe('');
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-track]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-viewport]')).toHaveLength(0);
+      for (const pane of [dom.tabOverview, dom.tabMembers, dom.tabGraph, dom.tabRaw]) {
+        expect(pane.parentElement).toBe(dom.main);
+        expect(pane.getAttribute('data-apogee-swarm-clip')).toBeNull();
+        expect(pane.style.willChange).toBe('');
+        expect(pane.style.transform).toBe('');
+        expect(pane.style.clipPath).toBe('');
       }
+      expect(dom.feed.parentElement).toBe(dom.tabFeed);
+      expect(dom.feed.getAttribute('data-apogee-swarm-clip')).toBeNull();
+      expect(dom.feed.style.willChange).toBe('');
+      expect(dom.feed.style.transform).toBe('');
+      expect(dom.feed.style.clipPath).toBe('');
 
-      // Re-enable stage, then abort() -> cancels animations and leaves 0 residue
+      // Re-enable stage, then abort() -> cancels animations, unwraps cleanly, and leaves 0 residue
       h.setConfig(cfg);
       themeOpticsPlugin.onConfig?.(cfg);
       await flushMicrotasks(6);
-      const finalBatch = createdAnims.slice(10);
+      const finalBatch = waapi.createdAnims.slice(10);
       expect(finalBatch).toHaveLength(5);
       expect(finalBatch.every((r) => !r.cancelled)).toBe(true);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-track]')).toHaveLength(5);
 
       ac.abort();
       await flushMicrotasks(6);
       expect(finalBatch.every((r) => r.cancelled)).toBe(true);
-      for (const el of [dom.tabOverview, dom.tabMembers, dom.tabGraph, dom.tabRaw, dom.feed]) {
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-track]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-viewport]')).toHaveLength(0);
+      for (const el of allClipTargets) {
         expect(el.getAttribute('data-apogee-swarm-clip')).toBeNull();
+        expect(el.style.willChange).toBe('');
+        expect(el.style.transform).toBe('');
         expect(el.style.clipPath).toBe('');
       }
+      expect(dom.tabOverview.parentElement).toBe(dom.main);
+      expect(dom.feed.parentElement).toBe(dom.tabFeed);
     } finally {
       ro.restore();
-      HTMLElement.prototype.animate = origAnimate;
-      if (origScrollingElDesc) Object.defineProperty(document, 'scrollingElement', origScrollingElDesc);
-      else delete (document as unknown as Record<string, unknown>).scrollingElement;
-      if (origScrollHeightDesc) {
-        Object.defineProperty(document.documentElement, 'scrollHeight', origScrollHeightDesc);
-      } else {
-        delete (document.documentElement as unknown as Record<string, unknown>).scrollHeight;
-      }
+      waapi.restore();
+      scroller.restore();
     }
   });
 
-  it('Issue #2 (sub-panel fallback path without ScrollTimeline): updates style.clipPath on passive window scroll without MO loops and removes listener + inline clip-path on stage none/abort', async () => {
+  it('Issue #2 (sub-panel fallback path without ScrollTimeline): wraps Track/Viewport, updates style.transform on passive window scroll without MO loops, and unwraps + removes listener & inline transform on stage none/abort', async () => {
     const origScrollTimeline = (window as unknown as Record<string, unknown>).ScrollTimeline;
     const origScrollYDesc = Object.getOwnPropertyDescriptor(window, 'scrollY');
     let currentScrollY = 0;
@@ -12150,7 +12484,15 @@ describe('Issues #2, #3, #4, #5: Swarm/Sidebar Sticky Clip, Row Fades, Dividers 
         get: () => currentScrollY,
       });
 
-      const dom = mountSwarmBoardDom('12px');
+      const dom = mountSwarmBoardDom({
+        mainPaddingTop: '12px',
+        mainPaddingBottom: '32px',
+        headerHeight: 56,
+        toolbarHeight: 44,
+      });
+      setViewportSize(1200, 600);
+
+      const addEventSpy = vi.spyOn(window, 'addEventListener');
       const cfg = makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } });
       const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
       const collectSpy = vi.spyOn(h.host, 'collectSwarmStickyClipTargets');
@@ -12159,69 +12501,713 @@ describe('Issues #2, #3, #4, #5: Swarm/Sidebar Sticky Clip, Row Fades, Dividers 
       themeOpticsPlugin.mount(h.ctx, ac.signal);
       await flushMicrotasks(6);
 
-      // scrollY = 0 -> no inline clip-path yet
+      // Passive window 'scroll' listener MUST be registered
+      const scrollListenerCall = addEventSpy.mock.calls.find(
+        ([type, , opts]) =>
+          type === 'scroll' &&
+          typeof opts === 'object' &&
+          opts !== null &&
+          (opts as AddEventListenerOptions).passive === true
+      );
+      expect(scrollListenerCall, 'fallback must register passive window scroll listener').toBeDefined();
+
+      // Track & Viewport wrappers ARE mounted with proper geometry
+      expect(getClipWrappers(dom.feed).viewport!.style.top).toBe('100px');
+      expect(getClipWrappers(dom.tabOverview).viewport!.style.top).toBe('56px');
+
+      // scrollY = 0 -> no inline transform (and no legacy clipPath)
+      expect(dom.feed.style.transform).toBe('');
+      expect(dom.tabOverview.style.transform).toBe('');
       expect(dom.feed.style.clipPath).toBe('');
       expect(dom.tabOverview.style.clipPath).toBe('');
-      expect(dom.jumpLatest.style.clipPath).toBe('');
+      expect(dom.jumpLatest.style.transform).toBe('');
 
-      // scrollY = 8 (<= gap 12) -> #feed clips 8px, header panes unclipped
+      // scrollY = 8 (<= gap 12) -> #feed translates -8px, header panes stay ''
       const callsBeforeScroll = collectSpy.mock.calls.length;
       currentScrollY = 8;
       window.dispatchEvent(new Event('scroll'));
       await flushMicrotasks(8);
-      expect(dom.feed.style.clipPath).toBe('inset(8px -100vw 0px -100vw)');
-      expect(dom.tabOverview.style.clipPath).toBe('');
+      expect(dom.feed.style.transform).toBe('translate3d(0, -8px, 0)');
+      expect(dom.tabOverview.style.transform).toBe('');
       // Style mutation on managed swarm clip target MUST NOT trigger sub-panel MutationObserver rescan loop!
       expect(collectSpy.mock.calls.length).toBe(callsBeforeScroll);
 
-      // scrollY = 120 (> gap 12) -> #feed clips 120px, header panes clip 108px
+      // scrollY = 12 (=== gap 12) -> #feed translates -12px, header panes STILL ''
+      currentScrollY = 12;
+      window.dispatchEvent(new Event('scroll'));
+      await flushMicrotasks(8);
+      expect(dom.feed.style.transform).toBe('translate3d(0, -12px, 0)');
+      expect(dom.tabOverview.style.transform).toBe('');
+
+      // scrollY = 120 (> gap 12) -> #feed translates -120px, header panes translate -108px
       currentScrollY = 120;
       window.dispatchEvent(new Event('scroll'));
       await flushMicrotasks(8);
-      expect(dom.feed.style.clipPath).toBe('inset(120px -100vw 0px -100vw)');
-      expect(dom.tabOverview.style.clipPath).toBe('inset(108px -100vw 0px -100vw)');
-      expect(dom.tabMembers.style.clipPath).toBe('inset(108px -100vw 0px -100vw)');
-      expect(dom.tabGraph.style.clipPath).toBe('inset(108px -100vw 0px -100vw)');
-      expect(dom.tabRaw.style.clipPath).toBe('inset(108px -100vw 0px -100vw)');
-      expect(dom.jumpLatest.style.clipPath).toBe('');
+      expect(dom.feed.style.transform).toBe('translate3d(0, -120px, 0)');
+      expect(dom.tabOverview.style.transform).toBe('translate3d(0, -108px, 0)');
+      expect(dom.tabMembers.style.transform).toBe('translate3d(0, -108px, 0)');
+      expect(dom.tabGraph.style.transform).toBe('translate3d(0, -108px, 0)');
+      expect(dom.tabRaw.style.transform).toBe('translate3d(0, -108px, 0)');
+      expect(dom.jumpLatest.style.transform).toBe('');
       expect(collectSpy.mock.calls.length).toBe(callsBeforeScroll);
 
-      // Stage -> none removes inline clipPath + listener (subsequent scroll MUST NOT re-apply)
+      // Stage -> none unwraps, clears transform + removes listener (subsequent scroll MUST NOT re-apply)
       const noneCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
       h.setConfig(noneCfg);
       themeOpticsPlugin.onConfig?.(noneCfg);
       await flushMicrotasks(6);
 
-      expect(dom.feed.style.clipPath).toBe('');
-      expect(dom.tabOverview.style.clipPath).toBe('');
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-track]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-viewport]')).toHaveLength(0);
+      expect(dom.feed.parentElement).toBe(dom.tabFeed);
+      expect(dom.tabOverview.parentElement).toBe(dom.main);
+      expect(dom.feed.style.transform).toBe('');
+      expect(dom.tabOverview.style.transform).toBe('');
       expect(dom.feed.getAttribute('data-apogee-swarm-clip')).toBeNull();
 
       currentScrollY = 300;
       window.dispatchEvent(new Event('scroll'));
-      expect(dom.feed.style.clipPath).toBe('');
-      expect(dom.tabOverview.style.clipPath).toBe('');
+      expect(dom.feed.style.transform).toBe('');
+      expect(dom.tabOverview.style.transform).toBe('');
 
-      // Re-enable stage, verify scroll clipping resumes, then abort() -> zero residue & detached listener
+      // Re-enable stage, verify scroll transform resumes for scrollY=300, then abort() -> zero residue & detached listener
       h.setConfig(cfg);
       themeOpticsPlugin.onConfig?.(cfg);
       await flushMicrotasks(6);
-      expect(dom.feed.style.clipPath).toBe('inset(300px -100vw 0px -100vw)');
-      expect(dom.tabOverview.style.clipPath).toBe('inset(288px -100vw 0px -100vw)');
+      expect(dom.feed.style.transform).toBe('translate3d(0, -300px, 0)');
+      expect(dom.tabOverview.style.transform).toBe('translate3d(0, -288px, 0)');
 
       ac.abort();
       await flushMicrotasks(6);
-      expect(dom.feed.style.clipPath).toBe('');
-      expect(dom.tabOverview.style.clipPath).toBe('');
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-track]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-viewport]')).toHaveLength(0);
+      expect(dom.feed.parentElement).toBe(dom.tabFeed);
+      expect(dom.tabOverview.parentElement).toBe(dom.main);
+      expect(dom.feed.style.transform).toBe('');
+      expect(dom.tabOverview.style.transform).toBe('');
       expect(dom.feed.getAttribute('data-apogee-swarm-clip')).toBeNull();
 
       currentScrollY = 500;
       window.dispatchEvent(new Event('scroll'));
-      expect(dom.feed.style.clipPath).toBe('');
-      expect(dom.tabOverview.style.clipPath).toBe('');
+      expect(dom.feed.style.transform).toBe('');
+      expect(dom.tabOverview.style.transform).toBe('');
     } finally {
       (window as unknown as Record<string, unknown>).ScrollTimeline = origScrollTimeline;
       if (origScrollYDesc) Object.defineProperty(window, 'scrollY', origScrollYDesc);
       else delete (window as unknown as Record<string, unknown>).scrollY;
+    }
+  });
+
+  it('Issue #2 (sub-panel adversarial geometry & zero-drift): uses scroller.clientHeight over innerHeight, falls back when clientHeight===0, handles padBottom===0, contentH<=0, clientH<=clipTop, gap===0 header panes, and round6 precision', async () => {
+    const ro = installLocalResizeObserver();
+    const waapi = installScrollTimelineMock();
+    let currentScrollHeight = 1600;
+    let currentClientHeight = 580; // Deliberately != window.innerHeight (620) -> 40px mismatch!
+    const scroller = installScrollerMetrics(
+      () => currentScrollHeight,
+      () => currentClientHeight
+    );
+
+    try {
+      const dom = mountSwarmBoardDom({
+        mainPaddingTop: '14px',
+        mainPaddingBottom: '0px',
+        headerHeight: 50,
+        toolbarHeight: 40,
+        headerTag: 'div', // #board > .header variant
+        paneHeights: {
+          overview: 1200,
+          members: 0, // unmeasured contentH <= 0 MUST NOT collapse to 0px
+          graph: 1200,
+          raw: 300,
+          feed: 1400,
+        },
+      });
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1200 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 620 });
+
+      const cfg = makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } });
+      const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      await flushMicrotasks(10);
+
+      // 1. Zero-drift: maxScroll MUST use clientHeight (580) -> 1600 - 580 = 1020 (NOT 1600 - 620 = 980!)
+      const feedAnim = waapi.latestAnimFor(dom.feed)!;
+      const overviewAnim = waapi.latestAnimFor(dom.tabOverview)!;
+      expect(feedAnim.keyframes).toEqual([
+        { offset: 0, transform: 'translate3d(0, 0px, 0)' },
+        { offset: 1, transform: 'translate3d(0, -1020px, 0)' },
+      ]);
+      // round6(14 / 1020) = round6(0.013725490...) = 0.013725
+      expect(overviewAnim.keyframes).toEqual([
+        { offset: 0, transform: 'translate3d(0, 0px, 0)' },
+        { offset: 0.013725, transform: 'translate3d(0, 0px, 0)' },
+        { offset: 1, transform: 'translate3d(0, -1006px, 0)' },
+      ]);
+
+      // Viewport height ALSO uses clientHeight (580), NOT innerHeight (620)
+      const ovWrap = getClipWrappers(dom.tabOverview);
+      const feedWrap = getClipWrappers(dom.feed);
+      expect(ovWrap.viewport!.style.top).toBe('50px');
+      expect(ovWrap.viewport!.style.height).toBe('530px'); // 580 - 50
+      expect(feedWrap.viewport!.style.top).toBe('90px'); // 50 + 40
+      expect(feedWrap.viewport!.style.height).toBe('490px'); // 580 - 90
+
+      // 2. padBottom === 0 -> track height = contentH, marginBottom === '' (NOT '-0px')
+      expect(ovWrap.track!.style.height).toBe('1200px');
+      expect(ovWrap.track!.style.marginBottom).toBe('');
+      expect(feedWrap.track!.style.height).toBe('1400px');
+      expect(feedWrap.track!.style.marginBottom).toBe('');
+
+      // 3. contentH <= 0 -> leave track height/marginBottom and viewport height cleared (never '0px')
+      const membersWrap = getClipWrappers(dom.tabMembers);
+      expect(membersWrap.track).not.toBeNull();
+      expect(membersWrap.track!.style.height).toBe('');
+      expect(membersWrap.track!.style.marginBottom).toBe('');
+      expect(membersWrap.viewport!.style.height).toBe('');
+
+      // 4. clientH <= clipTop (70 <= 90 for #feed) -> viewport height falls back to contentH + padBottom
+      currentClientHeight = 70;
+      ro.trigger(document.documentElement, 1200, 70);
+      raf!.flushAll();
+      await flushMicrotasks(6);
+      expect(feedWrap.viewport!.style.height).toBe('1400px'); // contentH + padBottom
+      expect(ovWrap.viewport!.style.height).toBe('20px'); // 70 - 50 > 0
+
+      // 5. clientHeight === 0 -> falls back to window.innerHeight (620); repeating decimal round6 check!
+      currentClientHeight = 0;
+      currentScrollHeight = 920; // maxScroll = 920 - 620 = 300; round6(14 / 300) = 0.046667
+      ro.trigger(document.documentElement, 1200, 0);
+      raf!.flushAll();
+      await flushMicrotasks(6);
+      expect(overviewAnim.keyframes).toEqual([
+        { offset: 0, transform: 'translate3d(0, 0px, 0)' },
+        { offset: 0.046667, transform: 'translate3d(0, 0px, 0)' },
+        { offset: 1, transform: 'translate3d(0, -286px, 0)' },
+      ]);
+      expect(feedAnim.keyframes).toEqual([
+        { offset: 0, transform: 'translate3d(0, 0px, 0)' },
+        { offset: 1, transform: 'translate3d(0, -300px, 0)' },
+      ]);
+
+      // 6. gap === 0 on header panes (main paddingTop = 0px) -> 2 keyframes identical to toolbar shape
+      dom.main.style.paddingTop = '0px';
+      currentClientHeight = 580;
+      currentScrollHeight = 1580; // maxScroll = 1000
+      ro.trigger(document.body, 1200, 1580);
+      raf!.flushAll();
+      await flushMicrotasks(6);
+      expect(overviewAnim.keyframes).toEqual([
+        { offset: 0, transform: 'translate3d(0, 0px, 0)' },
+        { offset: 1, transform: 'translate3d(0, -1000px, 0)' },
+      ]);
+
+      ac.abort();
+      await flushMicrotasks(6);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-track]')).toHaveLength(0);
+    } finally {
+      ro.restore();
+      waapi.restore();
+      scroller.restore();
+    }
+  });
+
+  it('Issue #2 (sub-panel live iframe safety): never reparents and never applies counter-scroll transform (ScrollTimeline OR fallback scroll) to a clip target already containing an <iframe>', async () => {
+    // Part 1: WAAPI ScrollTimeline path
+    {
+      const ro = installLocalResizeObserver();
+      const waapi = installScrollTimelineMock();
+      const scroller = installScrollerMetrics(() => 1600, () => 600);
+      try {
+        const dom = mountSwarmBoardDom({
+          mainPaddingTop: '14px',
+          mainPaddingBottom: '32px',
+          headerHeight: 56,
+          toolbarHeight: 44,
+        });
+        setViewportSize(1200, 600);
+
+        // Pre-populate #tab-graph with a nested live <iframe> BEFORE mounting
+        const iframeHolder = document.createElement('div');
+        const iframe = document.createElement('iframe');
+        iframeHolder.appendChild(iframe);
+        dom.tabGraph.appendChild(iframeHolder);
+
+        const cfg = makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } });
+        const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+        const ac = trackAc();
+
+        themeOpticsPlugin.mount(h.ctx, ac.signal);
+        await flushMicrotasks(10);
+
+        // #tab-graph MUST NOT be wrapped or animated (no iframe reload, no 2x counter-scroll!)
+        expect(dom.tabGraph.parentElement).toBe(dom.main);
+        expect(getClipWrappers(dom.tabGraph).viewport).toBeNull();
+        expect(waapi.latestAnimFor(dom.tabGraph)).toBeUndefined();
+        expect(dom.tabGraph.style.willChange).toBe('');
+        expect(dom.tabGraph.style.transform).toBe('');
+        expect(dom.tabGraph.contains(iframe)).toBe(true);
+
+        // Sibling targets WITHOUT iframe ARE wrapped & animated normally
+        for (const safeEl of [dom.tabOverview, dom.tabMembers, dom.tabRaw, dom.feed]) {
+          expect(getClipWrappers(safeEl).track).not.toBeNull();
+          expect(waapi.activeAnimsFor(safeEl)).toHaveLength(1);
+        }
+
+        // Resize must keep #tab-graph untouched
+        ro.trigger(dom.tabGraph, 800, 1600);
+        raf!.flushAll();
+        await flushMicrotasks(6);
+        expect(dom.tabGraph.parentElement).toBe(dom.main);
+        expect(waapi.latestAnimFor(dom.tabGraph)).toBeUndefined();
+        expect(dom.tabGraph.style.transform).toBe('');
+
+        ac.abort();
+        await flushMicrotasks(6);
+        expect(dom.tabGraph.parentElement).toBe(dom.main);
+        expect(document.querySelectorAll('[data-apogee-swarm-clip-track]')).toHaveLength(0);
+      } finally {
+        ro.restore();
+        waapi.restore();
+        scroller.restore();
+      }
+    }
+
+    // Part 2: Fallback (no ScrollTimeline) scroll path — MUST NOT apply inline transform to iframe target
+    {
+      document.body.replaceChildren();
+      const origScrollTimeline = (window as unknown as Record<string, unknown>).ScrollTimeline;
+      const origScrollYDesc = Object.getOwnPropertyDescriptor(window, 'scrollY');
+      let currentScrollY = 250;
+      try {
+        delete (window as unknown as Record<string, unknown>).ScrollTimeline;
+        vi.stubGlobal('ScrollTimeline', undefined);
+        Object.defineProperty(window, 'scrollY', {
+          configurable: true,
+          get: () => currentScrollY,
+        });
+
+        const dom = mountSwarmBoardDom({
+          mainPaddingTop: '12px',
+          mainPaddingBottom: '32px',
+          headerHeight: 56,
+          toolbarHeight: 44,
+        });
+        setViewportSize(1200, 600);
+
+        const iframe = document.createElement('iframe');
+        dom.tabGraph.appendChild(iframe);
+
+        const cfg = makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } });
+        const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+        const ac = trackAc();
+
+        themeOpticsPlugin.mount(h.ctx, ac.signal);
+        await flushMicrotasks(8);
+
+        window.dispatchEvent(new Event('scroll'));
+        await flushMicrotasks(6);
+
+        expect(dom.tabGraph.parentElement).toBe(dom.main);
+        expect(getClipWrappers(dom.tabGraph).viewport).toBeNull();
+        expect(dom.tabGraph.style.transform).toBe('');
+        expect(dom.tabGraph.style.willChange).toBe('');
+
+        // Safe siblings DO counter-scroll
+        expect(dom.tabOverview.style.transform).toBe('translate3d(0, -238px, 0)');
+        expect(dom.feed.style.transform).toBe('translate3d(0, -250px, 0)');
+
+        ac.abort();
+        await flushMicrotasks(6);
+      } finally {
+        (window as unknown as Record<string, unknown>).ScrollTimeline = origScrollTimeline;
+        if (origScrollYDesc) Object.defineProperty(window, 'scrollY', origScrollYDesc);
+        else delete (window as unknown as Record<string, unknown>).scrollY;
+      }
+    }
+  });
+
+  it('Issue #2 (sub-panel Filter drawer & header/viewport resize): updates Track/Viewport & keyframes in-place with zero duplicate animate() calls and zero RO/MO loops', async () => {
+    const ro = installLocalResizeObserver();
+    const waapi = installScrollTimelineMock();
+    let currentScrollHeight = 1600;
+    let currentClientHeight = 600;
+    const scroller = installScrollerMetrics(
+      () => currentScrollHeight,
+      () => currentClientHeight
+    );
+
+    try {
+      const dom = mountSwarmBoardDom({
+        mainPaddingTop: '12px',
+        mainPaddingBottom: '32px',
+        headerHeight: 52,
+        toolbarHeight: 40,
+        paneHeights: {
+          overview: 1200,
+          members: 1200,
+          graph: 1200,
+          raw: 1200,
+          feed: 1400,
+        },
+      });
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1200 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 600 });
+
+      const cfg = makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } });
+      const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+      const collectSpy = vi.spyOn(h.host, 'collectSwarmStickyClipTargets');
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      await flushMicrotasks(10);
+
+      expect(waapi.createdAnims).toHaveLength(5);
+      const ovWrap = getClipWrappers(dom.tabOverview);
+      const feedWrap = getClipWrappers(dom.feed);
+      expect(ovWrap.viewport!.style.top).toBe('52px');
+      expect(ovWrap.viewport!.style.height).toBe('548px'); // 600 - 52
+      expect(feedWrap.viewport!.style.top).toBe('92px'); // 52 + 40
+      expect(feedWrap.viewport!.style.height).toBe('508px'); // 600 - 92
+
+      // 1. Filter drawer expands .toolbar from 40px -> 148px (scrollHeight 1600 -> 1708)
+      setBoxMetrics(dom.toolbar!, 148, 800);
+      currentScrollHeight = 1708;
+      ro.trigger(dom.toolbar!, 800, 148);
+      raf!.flushAll();
+      await flushMicrotasks(8);
+
+      expect(waapi.createdAnims).toHaveLength(5); // Zero duplicate animate() calls!
+      expect(feedWrap.viewport!.style.top).toBe('200px'); // 52 + 148
+      expect(feedWrap.viewport!.style.height).toBe('400px'); // 600 - 200
+      expect(ovWrap.viewport!.style.top).toBe('52px');
+      expect(ovWrap.viewport!.style.height).toBe('548px');
+      expect(waapi.latestAnimFor(dom.feed)!.keyframes).toEqual([
+        { offset: 0, transform: 'translate3d(0, 0px, 0)' },
+        { offset: 1, transform: 'translate3d(0, -1108px, 0)' },
+      ]);
+
+      // 2. Board header grows from 52px -> 76px (scrollHeight 1708 -> 1732)
+      setBoxMetrics(dom.headerEl!, 76, 1200);
+      currentScrollHeight = 1732;
+      ro.trigger(dom.headerEl!, 1200, 76);
+      raf!.flushAll();
+      await flushMicrotasks(8);
+
+      expect(waapi.createdAnims).toHaveLength(5);
+      expect(ovWrap.viewport!.style.top).toBe('76px');
+      expect(ovWrap.viewport!.style.height).toBe('524px'); // 600 - 76
+      expect(feedWrap.viewport!.style.top).toBe('224px'); // 76 + 148
+      expect(feedWrap.viewport!.style.height).toBe('376px'); // 600 - 224
+
+      // 3. Viewport documentElement resizes from 600 -> 720 (maxScroll = 1732 - 720 = 1012)
+      currentClientHeight = 720;
+      ro.trigger(document.documentElement, 1200, 720);
+      raf!.flushAll();
+      await flushMicrotasks(8);
+
+      expect(waapi.createdAnims).toHaveLength(5);
+      expect(ovWrap.viewport!.style.height).toBe('644px'); // 720 - 76
+      expect(feedWrap.viewport!.style.height).toBe('496px'); // 720 - 224
+      expect(waapi.latestAnimFor(dom.feed)!.keyframes).toEqual([
+        { offset: 0, transform: 'translate3d(0, 0px, 0)' },
+        { offset: 1, transform: 'translate3d(0, -1012px, 0)' },
+      ]);
+
+      // Zero MO/RO feedback loops after all resizes settle
+      const callsAfterResizes = collectSpy.mock.calls.length;
+      raf!.flushAll(6);
+      await flushMicrotasks(12);
+      expect(collectSpy.mock.calls.length).toBe(callsAfterResizes);
+      expect(waapi.createdAnims).toHaveLength(5);
+
+      ac.abort();
+      await flushMicrotasks(6);
+    } finally {
+      ro.restore();
+      waapi.restore();
+      scroller.restore();
+    }
+  });
+
+  it('Issue #2 (sub-panel hidden/inactive tab switching): cancels animation and clears track/viewport sizing without unwrapping/reparenting DOM, handles hidden #tab-feed ancestor, and activates hidden tabs microtask-fast with zero MO loops', async () => {
+    const ro = installLocalResizeObserver();
+    const waapi = installScrollTimelineMock();
+    const scroller = installScrollerMetrics(() => 1600, () => 600);
+
+    try {
+      const dom = mountSwarmBoardDom({
+        mainPaddingTop: '14px',
+        mainPaddingBottom: '32px',
+        headerHeight: 56,
+        toolbarHeight: 44,
+        paneHeights: {
+          overview: 1200,
+          members: 0, // starts hidden
+          graph: 0, // starts display: none
+          raw: 900,
+          feed: 1500,
+        },
+      });
+      dom.tabMembers.hidden = true;
+      dom.tabGraph.style.display = 'none';
+      setViewportSize(1200, 600);
+
+      const cfg = makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } });
+      const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+      const collectSpy = vi.spyOn(h.host, 'collectSwarmStickyClipTargets');
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      await flushMicrotasks(10);
+
+      // Initially visible tabs are wrapped, sized, and animated
+      const ovInitial = getClipWrappers(dom.tabOverview);
+      const rawInitial = getClipWrappers(dom.tabRaw);
+      const feedInitial = getClipWrappers(dom.feed);
+      expect(ovInitial.track).not.toBeNull();
+      expect(rawInitial.track).not.toBeNull();
+      expect(feedInitial.track).not.toBeNull();
+      expect(waapi.activeAnimsFor(dom.tabOverview)).toHaveLength(1);
+      expect(waapi.activeAnimsFor(dom.tabRaw)).toHaveLength(1);
+      expect(waapi.activeAnimsFor(dom.feed)).toHaveLength(1);
+
+      // Initially hidden tabs MUST NOT be animated or have stale sizing/willChange
+      for (const hiddenPane of [dom.tabMembers, dom.tabGraph]) {
+        expect(waapi.activeAnimsFor(hiddenPane)).toHaveLength(0);
+        expect(hiddenPane.style.willChange).toBe('');
+        expect(hiddenPane.style.transform).toBe('');
+        const wrap = getClipWrappers(hiddenPane);
+        if (wrap.track) {
+          expect(wrap.track.style.height).toBe('');
+          expect(wrap.track.style.marginBottom).toBe('');
+          expect(wrap.viewport!.style.top).toBe('');
+          expect(wrap.viewport!.style.height).toBe('');
+        }
+      }
+
+      // Switch tabs: hide Overview (display: none), Raw (hidden=true), and #tab-feed ancestor (hidden=true),
+      // while revealing Members (hidden=false) and Graph (display='') — microtask-fast (NO raf.flushAll needed!)
+      dom.tabOverview.style.display = 'none';
+      dom.tabRaw.hidden = true;
+      dom.tabFeed.hidden = true;
+      dom.tabMembers.hidden = false;
+      setBoxMetrics(dom.tabMembers, 1100);
+      dom.tabGraph.style.display = '';
+      setBoxMetrics(dom.tabGraph, 1300);
+
+      await flushMicrotasks(10);
+
+      // Previously-visible tabs MUST keep their exact same wrapper DOM nodes (ZERO unwrapping/reparenting!)
+      expect(dom.tabOverview.parentElement).toBe(ovInitial.viewport);
+      expect(ovInitial.viewport!.parentElement).toBe(ovInitial.track);
+      expect(dom.tabRaw.parentElement).toBe(rawInitial.viewport);
+      expect(rawInitial.viewport!.parentElement).toBe(rawInitial.track);
+      expect(dom.feed.parentElement).toBe(feedInitial.viewport);
+      expect(feedInitial.viewport!.parentElement).toBe(feedInitial.track);
+
+      // Hidden tabs have cancelled animations + cleared willChange/transform + cleared track/viewport styles
+      for (const [pane, wrap] of [
+        [dom.tabOverview, ovInitial],
+        [dom.tabRaw, rawInitial],
+        [dom.feed, feedInitial],
+      ] as const) {
+        expect(waapi.activeAnimsFor(pane)).toHaveLength(0);
+        expect(pane.style.willChange).toBe('');
+        expect(pane.style.transform).toBe('');
+        expect(wrap.track!.style.height).toBe('');
+        expect(wrap.track!.style.marginBottom).toBe('');
+        expect(wrap.viewport!.style.top).toBe('');
+        expect(wrap.viewport!.style.height).toBe('');
+      }
+
+      // Newly-activated tabs are wrapped, sized, and animated microtask-fast!
+      const membersWrap = getClipWrappers(dom.tabMembers);
+      const graphWrap = getClipWrappers(dom.tabGraph);
+      expect(membersWrap.track).not.toBeNull();
+      expect(membersWrap.viewport!.style.top).toBe('56px');
+      expect(membersWrap.track!.style.height).toBe('1132px');
+      expect(membersWrap.track!.style.marginBottom).toBe('-32px');
+      expect(membersWrap.viewport!.style.height).toBe('544px');
+      expect(dom.tabMembers.style.willChange).toBe('transform');
+      expect(waapi.activeAnimsFor(dom.tabMembers)).toHaveLength(1);
+
+      expect(graphWrap.track).not.toBeNull();
+      expect(graphWrap.viewport!.style.top).toBe('56px');
+      expect(graphWrap.track!.style.height).toBe('1332px');
+      expect(graphWrap.viewport!.style.height).toBe('544px');
+      expect(dom.tabGraph.style.willChange).toBe('transform');
+      expect(waapi.activeAnimsFor(dom.tabGraph)).toHaveLength(1);
+
+      // Zero MO loops after tab switch
+      const callsAfterSwitch = collectSpy.mock.calls.length;
+      await flushMicrotasks(12);
+      expect(collectSpy.mock.calls.length).toBe(callsAfterSwitch);
+
+      // Switch back to Overview & Feed -> reuses exact same wrapper nodes & re-animates microtask-fast!
+      dom.tabOverview.style.display = '';
+      dom.tabFeed.hidden = false;
+      dom.tabMembers.hidden = true;
+      await flushMicrotasks(10);
+
+      expect(dom.tabOverview.parentElement).toBe(ovInitial.viewport);
+      expect(dom.feed.parentElement).toBe(feedInitial.viewport);
+      expect(ovInitial.viewport!.style.top).toBe('56px');
+      expect(ovInitial.track!.style.height).toBe('1232px');
+      expect(feedInitial.viewport!.style.top).toBe('100px');
+      expect(feedInitial.track!.style.height).toBe('1532px');
+      expect(waapi.activeAnimsFor(dom.tabOverview)).toHaveLength(1);
+      expect(waapi.activeAnimsFor(dom.feed)).toHaveLength(1);
+
+      // Members keeps its exact same wrapper node while hidden & cleared
+      expect(dom.tabMembers.parentElement).toBe(membersWrap.viewport);
+      expect(waapi.activeAnimsFor(dom.tabMembers)).toHaveLength(0);
+      expect(membersWrap.track!.style.height).toBe('');
+      expect(membersWrap.viewport!.style.top).toBe('');
+
+      const callsAfterSecondSwitch = collectSpy.mock.calls.length;
+      await flushMicrotasks(12);
+      expect(collectSpy.mock.calls.length).toBe(callsAfterSecondSwitch);
+
+      ac.abort();
+      await flushMicrotasks(6);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-track]')).toHaveLength(0);
+    } finally {
+      ro.restore();
+      waapi.restore();
+      scroller.restore();
+    }
+  });
+
+  it('Issue #2 (sub-panel 100% lossless teardown): restores exact original parent and interleaved sibling order on both Stage -> none and abort(), with zero detached wrapper residue or zombie listeners', async () => {
+    const ro = installLocalResizeObserver();
+    const waapi = installScrollTimelineMock();
+    const scroller = installScrollerMetrics(() => 1600, () => 600);
+
+    try {
+      const dom = mountSwarmBoardDom({
+        mainPaddingTop: '14px',
+        mainPaddingBottom: '32px',
+        headerHeight: 56,
+        toolbarHeight: 44,
+      });
+      setViewportSize(1200, 600);
+
+      // Interleave non-clip siblings BEFORE, BETWEEN, and AFTER clip targets
+      const bannerBefore = document.createElement('div');
+      bannerBefore.id = 'banner-before';
+      const sep1 = document.createElement('hr');
+      const sep2 = document.createElement('hr');
+      const footerAfter = document.createElement('footer');
+      dom.main.replaceChildren(
+        bannerBefore,
+        dom.tabOverview,
+        sep1,
+        dom.tabMembers,
+        dom.tabGraph,
+        sep2,
+        dom.tabRaw,
+        dom.tabFeed,
+        footerAfter
+      );
+
+      const alertBeforeFeed = document.createElement('div');
+      alertBeforeFeed.id = 'alert-before-feed';
+      const noteAfterJump = document.createElement('span');
+      dom.tabFeed.replaceChildren(
+        dom.toolbar!,
+        alertBeforeFeed,
+        dom.feed,
+        dom.jumpLatest,
+        noteAfterJump
+      );
+
+      const expectedMainOrder = Array.from(dom.main.children);
+      const expectedTabFeedOrder = Array.from(dom.tabFeed.children);
+
+      const cfg = makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } });
+      const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      await flushMicrotasks(10);
+
+      // While mounted, tracks occupy the exact original slots of their wrapped targets
+      expect(Array.from(dom.main.children)).toEqual([
+        bannerBefore,
+        getClipWrappers(dom.tabOverview).track,
+        sep1,
+        getClipWrappers(dom.tabMembers).track,
+        getClipWrappers(dom.tabGraph).track,
+        sep2,
+        getClipWrappers(dom.tabRaw).track,
+        dom.tabFeed,
+        footerAfter,
+      ]);
+      expect(Array.from(dom.tabFeed.children)).toEqual([
+        dom.toolbar,
+        alertBeforeFeed,
+        getClipWrappers(dom.feed).track,
+        dom.jumpLatest,
+        noteAfterJump,
+      ]);
+
+      // 1. Stage -> none restores exact original sibling order & detaches listeners
+      const noneCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
+      h.setConfig(noneCfg);
+      themeOpticsPlugin.onConfig?.(noneCfg);
+      await flushMicrotasks(8);
+
+      expect(Array.from(dom.main.children)).toEqual(expectedMainOrder);
+      expect(Array.from(dom.tabFeed.children)).toEqual(expectedTabFeedOrder);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-track]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-viewport]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip]')).toHaveLength(0);
+      expect(waapi.createdAnims.every((a) => a.cancelled)).toBe(true);
+
+      // Post-teardown resize MUST NOT recreate wrappers or animations
+      const animsAfterNone = waapi.createdAnims.length;
+      ro.trigger(dom.feed, 800, 1800);
+      window.dispatchEvent(new Event('resize'));
+      raf!.flushAll();
+      await flushMicrotasks(6);
+      expect(waapi.createdAnims.length).toBe(animsAfterNone);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-track]')).toHaveLength(0);
+
+      // 2. Re-enable stage, then abort() restores exact sibling order & zero residue
+      h.setConfig(cfg);
+      themeOpticsPlugin.onConfig?.(cfg);
+      await flushMicrotasks(8);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-track]')).toHaveLength(5);
+
+      ac.abort();
+      await flushMicrotasks(8);
+
+      expect(Array.from(dom.main.children)).toEqual(expectedMainOrder);
+      expect(Array.from(dom.tabFeed.children)).toEqual(expectedTabFeedOrder);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-track]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-viewport]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip]')).toHaveLength(0);
+      expect(waapi.createdAnims.every((a) => a.cancelled)).toBe(true);
+      for (const el of [dom.tabOverview, dom.tabMembers, dom.tabGraph, dom.tabRaw, dom.feed]) {
+        expect(el.style.willChange).toBe('');
+        expect(el.style.transform).toBe('');
+        expect(el.style.clipPath).toBe('');
+      }
+
+      const animsAfterAbort = waapi.createdAnims.length;
+      ro.trigger(document.body, 1200, 2000);
+      window.dispatchEvent(new Event('resize'));
+      raf!.flushAll();
+      await flushMicrotasks(6);
+      expect(waapi.createdAnims.length).toBe(animsAfterAbort);
+      expect(document.querySelectorAll('[data-apogee-swarm-clip-track]')).toHaveLength(0);
+    } finally {
+      ro.restore();
+      waapi.restore();
+      scroller.restore();
     }
   });
 
@@ -12753,5 +13739,1025 @@ describe('Issues #2, #3, #4, #5: Swarm/Sidebar Sticky Clip, Row Fades, Dividers 
       ro.restore();
       gfx.restore();
     }
+  });
+});
+
+describe('Swarm sticky toolbar hairline & Backdrop-Root-free conversation top-edge fade (adversarial)', () => {
+  const activeControllers: AbortController[] = [];
+  const activeHarnesses: Array<ReturnType<typeof createHarness>> = [];
+  let raf: RafController | null = null;
+
+  async function flushMicrotasks(rounds = 6): Promise<void> {
+    for (let i = 0; i < rounds; i += 1) {
+      await Promise.resolve();
+    }
+  }
+
+  function trackAc(): AbortController {
+    const ac = new AbortController();
+    activeControllers.push(ac);
+    return ac;
+  }
+
+  function trackHarness(opts?: Parameters<typeof createHarness>[0]) {
+    const h = createHarness(opts);
+    activeHarnesses.push(h);
+    return h;
+  }
+
+  function installWebgl2And2DMock() {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+    let dataUrlSeq = 0;
+    const glByCanvas = new WeakMap<HTMLCanvasElement, WebGL2RenderingContext>();
+    const ctx2dByCanvas = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+    const makeGrad = () => ({ addColorStop: vi.fn() });
+
+    HTMLCanvasElement.prototype.getContext = vi.fn(function (
+      this: HTMLCanvasElement,
+      type: string
+    ) {
+      if (type === 'webgl2') {
+        const existing = glByCanvas.get(this);
+        if (existing) return existing;
+        const gl = {
+          canvas: this,
+          VERTEX_SHADER: 0x8b31,
+          FRAGMENT_SHADER: 0x8b30,
+          COMPILE_STATUS: 0x8b81,
+          LINK_STATUS: 0x8b82,
+          ARRAY_BUFFER: 0x8892,
+          STATIC_DRAW: 0x88e4,
+          FLOAT: 0x1406,
+          TRIANGLE_STRIP: 0x0005,
+          TRIANGLES: 0x0004,
+          BLEND: 0x0be2,
+          SCISSOR_TEST: 0x0c11,
+          ONE: 1,
+          ONE_MINUS_SRC_ALPHA: 0x0303,
+          SRC_ALPHA: 0x0302,
+          COLOR_BUFFER_BIT: 0x4000,
+          TEXTURE_2D: 0x0de1,
+          TEXTURE0: 0x84c0,
+          TEXTURE1: 0x84c1,
+          RGBA: 0x1908,
+          UNSIGNED_BYTE: 0x1401,
+          UNPACK_ALIGNMENT: 0x0cf5,
+          ZERO: 0,
+          MAX_TEXTURE_SIZE: 0x0d33,
+          TEXTURE_MIN_FILTER: 0x2801,
+          TEXTURE_MAG_FILTER: 0x2800,
+          TEXTURE_WRAP_S: 0x2802,
+          TEXTURE_WRAP_T: 0x2803,
+          LINEAR: 0x2601,
+          REPEAT: 0x2901,
+          CLAMP_TO_EDGE: 0x812f,
+          createShader: vi.fn(() => ({})),
+          shaderSource: vi.fn(),
+          compileShader: vi.fn(),
+          getShaderParameter: vi.fn(() => true),
+          getShaderInfoLog: vi.fn(() => ''),
+          deleteShader: vi.fn(),
+          createProgram: vi.fn(() => ({})),
+          attachShader: vi.fn(),
+          linkProgram: vi.fn(),
+          getProgramParameter: vi.fn(() => true),
+          getProgramInfoLog: vi.fn(() => ''),
+          deleteProgram: vi.fn(),
+          createBuffer: vi.fn(() => ({})),
+          bindBuffer: vi.fn(),
+          bufferData: vi.fn(),
+          deleteBuffer: vi.fn(),
+          createVertexArray: vi.fn(() => ({})),
+          bindVertexArray: vi.fn(),
+          deleteVertexArray: vi.fn(),
+          getAttribLocation: vi.fn(() => 0),
+          enableVertexAttribArray: vi.fn(),
+          vertexAttribPointer: vi.fn(),
+          createTexture: vi.fn(() => ({})),
+          activeTexture: vi.fn(),
+          bindTexture: vi.fn(),
+          texParameteri: vi.fn(),
+          texImage2D: vi.fn(),
+          deleteTexture: vi.fn(),
+          pixelStorei: vi.fn(),
+          getUniformLocation: vi.fn((_p: unknown, name: string) => ({ name }) as unknown as WebGLUniformLocation),
+          useProgram: vi.fn(),
+          enable: vi.fn(),
+          disable: vi.fn(),
+          viewport: vi.fn(),
+          scissor: vi.fn(),
+          clearColor: vi.fn(),
+          clear: vi.fn(),
+          blendFunc: vi.fn(),
+          blendFuncSeparate: vi.fn(),
+          getParameter: vi.fn((p: number) => (p === 0x0d33 ? 4096 : 16)),
+          uniform1i: vi.fn(),
+          uniform1f: vi.fn(),
+          uniform2f: vi.fn(),
+          uniform4f: vi.fn(),
+          uniform4fv: vi.fn(),
+          uniform1fv: vi.fn(),
+          drawArrays: vi.fn(),
+          getExtension: vi.fn(() => ({ loseContext: vi.fn() })),
+        } as unknown as WebGL2RenderingContext;
+        glByCanvas.set(this, gl);
+        return gl;
+      }
+      if (type === '2d') {
+        if (glByCanvas.has(this)) return null;
+        const existing = ctx2dByCanvas.get(this);
+        if (existing) return existing;
+        const ctx2d = {
+          canvas: this,
+          globalAlpha: 1,
+          globalCompositeOperation: 'source-over',
+          fillStyle: '',
+          strokeStyle: '',
+          lineWidth: 1,
+          save: vi.fn(),
+          restore: vi.fn(),
+          setTransform: vi.fn(),
+          translate: vi.fn(),
+          scale: vi.fn(),
+          beginPath: vi.fn(),
+          closePath: vi.fn(),
+          moveTo: vi.fn(),
+          lineTo: vi.fn(),
+          arc: vi.fn(),
+          rect: vi.fn(),
+          clip: vi.fn(),
+          fill: vi.fn(),
+          stroke: vi.fn(),
+          clearRect: vi.fn(),
+          fillRect: vi.fn(),
+          fillText: vi.fn(),
+          drawImage: vi.fn(),
+          createLinearGradient: vi.fn(makeGrad),
+          createRadialGradient: vi.fn(makeGrad),
+          createImageData: vi.fn((w: number, h: number) => ({
+            width: w,
+            height: h,
+            data: new Uint8ClampedArray(Math.max(0, w) * Math.max(0, h) * 4),
+          })),
+          putImageData: vi.fn(),
+          getImageData: vi.fn(() => {
+            throw new Error('getImageData is strictly forbidden on renderer main thread');
+          }),
+        } as unknown as CanvasRenderingContext2D;
+        ctx2dByCanvas.set(this, ctx2d);
+        return ctx2d;
+      }
+      return null;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    HTMLCanvasElement.prototype.toDataURL = vi.fn(() => {
+      dataUrlSeq += 1;
+      return `data:image/png;base64,${btoa(`top-fade-mock-${dataUrlSeq}`)}`;
+    }) as unknown as typeof HTMLCanvasElement.prototype.toDataURL;
+
+    return {
+      restore(): void {
+        HTMLCanvasElement.prototype.getContext = origGetContext;
+        HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+      },
+    };
+  }
+
+  function extractCssRuleBlocks(css: string): Array<{ selector: string; body: string }> {
+    const out: Array<{ selector: string; body: string }> = [];
+    let i = 0;
+    const len = css.length;
+    while (i < len) {
+      const open = css.indexOf('{', i);
+      if (open === -1) break;
+      const selector = css.slice(i, open).trim();
+      let depth = 1;
+      let j = open + 1;
+      while (j < len && depth > 0) {
+        if (css[j] === '{') depth += 1;
+        else if (css[j] === '}') depth -= 1;
+        j += 1;
+      }
+      const body = css.slice(open + 1, j - 1).trim();
+      if (selector.startsWith('@')) {
+        out.push(...extractCssRuleBlocks(body));
+      } else {
+        out.push({ selector, body });
+      }
+      i = j;
+    }
+    return out;
+  }
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    document.documentElement.removeAttribute('style');
+    document.documentElement.className = '';
+    delete document.documentElement.dataset.theme;
+    for (const attr of Array.from(document.documentElement.attributes)) {
+      if (attr.name.startsWith('data-apogee-')) {
+        document.documentElement.removeAttribute(attr.name);
+      }
+    }
+    setViewportSize(1911, 1002);
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 });
+    raf = installManualRaf();
+  });
+
+  afterEach(() => {
+    for (const ac of activeControllers.splice(0)) {
+      ac.abort();
+    }
+    for (const h of activeHarnesses.splice(0)) {
+      h.dispose();
+    }
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    raf?.restore();
+    raf = null;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 });
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it('CSS invariants (raw & LightningCSS-minified): zero forbidden selectors/at-rules, Swarm toolbar box-shadow suppression + 1px stuck bottom hairline, backdrop-unlock mask-image: none, and top-only fade mask', () => {
+    const rawNoComments = stripCssComments(REAL_THEME_CSS);
+    const minified = new TextDecoder().decode(
+      lightningTransform({
+        filename: 'theme.css',
+        code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+        minify: true,
+      }).code
+    );
+
+    for (const [label, css] of [
+      ['raw', rawNoComments],
+      ['minified', minified],
+    ] as const) {
+      // 1. Global hard boundaries: zero @keyframes, @property, data-testid=, .agy-, or raw host selectors
+      expect(css, `${label}: zero @keyframes`).not.toMatch(/@keyframes\b/i);
+      expect(css, `${label}: zero @property`).not.toMatch(/@property\b/i);
+      expect(css, `${label}: zero data-testid=`).not.toMatch(/data-testid\s*=/i);
+      expect(css, `${label}: zero .agy-`).not.toMatch(/(?:^|[^\w-])\.agy-/);
+      expect(css, `${label}: zero raw .toolbar selector`).not.toMatch(/(?:^|[^\w-])\.toolbar\b/);
+      expect(css, `${label}: zero raw .raw-toolbar selector`).not.toMatch(/(?:^|[^\w-])\.raw-toolbar\b/);
+      expect(css, `${label}: zero raw #board selector`).not.toMatch(/#board\b/);
+      expect(css, `${label}: zero raw data-browser-hole`).not.toContain('data-browser-hole');
+
+      const rules = extractCssRuleBlocks(css);
+
+      // 2. Swarm sticky toolbar box-shadow suppression rule
+      const toolbarShadowRule = rules.find(
+        (r) =>
+          /data-apogee-active\s*=\s*['"]?1['"]?/i.test(r.selector) &&
+          /data-apogee-surface-role\s*=\s*['"]?sub-panel['"]?/i.test(r.selector) &&
+          /data-apogee-stage-passthrough\s*=\s*['"]?1['"]?/i.test(r.selector) &&
+          /\[data-apogee-swarm-toolbar\s*=\s*['"]?1['"]?\]/i.test(r.selector) &&
+          !/::?after/i.test(r.selector) &&
+          /(?:^|;)\s*box-shadow\s*:\s*none\s*!important\b/i.test(r.body)
+      );
+      expect(toolbarShadowRule, `${label}: Swarm toolbar box-shadow: none !important rule`).toBeDefined();
+
+      // Verify live DOM scoping of the exact extracted :root[...] selector via querySelector
+      // (avoids happy-dom's Element.matches() stale ancestor-attribute cache).
+      expect(toolbarShadowRule!.selector, `${label}: single :root-scoped selector`).not.toContain(',');
+      expect(toolbarShadowRule!.selector, `${label}: starts with :root`).toMatch(/^:root\[/);
+      const tb = document.createElement('div');
+      tb.setAttribute('data-apogee-swarm-toolbar', '1');
+      document.body.appendChild(tb);
+
+      document.documentElement.setAttribute('data-apogee-active', '1');
+      document.documentElement.setAttribute('data-apogee-surface-role', 'sub-panel');
+      document.documentElement.setAttribute('data-apogee-stage-passthrough', '1');
+      expect(
+        document.querySelector(toolbarShadowRule!.selector),
+        `${label}: matches active sub-panel passthrough`
+      ).toBe(tb);
+
+      document.documentElement.setAttribute('data-apogee-surface-role', 'primary');
+      expect(
+        document.querySelector(toolbarShadowRule!.selector),
+        `${label}: MUST NOT match primary role`
+      ).toBeNull();
+
+      document.documentElement.setAttribute('data-apogee-surface-role', 'sub-panel');
+      document.documentElement.removeAttribute('data-apogee-stage-passthrough');
+      expect(
+        document.querySelector(toolbarShadowRule!.selector),
+        `${label}: MUST NOT match without passthrough`
+      ).toBeNull();
+
+      // 3. Swarm sticky toolbar stuck-state 1px bottom hairline ::after rule
+      const toolbarStuckAfterRule = rules.find(
+        (r) =>
+          /data-apogee-active\s*=\s*['"]?1['"]?/i.test(r.selector) &&
+          /data-apogee-surface-role\s*=\s*['"]?sub-panel['"]?/i.test(r.selector) &&
+          /data-apogee-stage-passthrough\s*=\s*['"]?1['"]?/i.test(r.selector) &&
+          /\[data-apogee-swarm-toolbar\s*=\s*['"]?1['"]?\]/i.test(r.selector) &&
+          /\[data-apogee-swarm-toolbar-stuck\s*=\s*['"]?1['"]?\]/i.test(r.selector) &&
+          /::?after\s*$/i.test(r.selector)
+      );
+      expect(toolbarStuckAfterRule, `${label}: Swarm toolbar stuck ::after rule`).toBeDefined();
+      expect(toolbarStuckAfterRule!.selector, `${label}: single :root-scoped stuck selector`).not.toContain(',');
+      expect(toolbarStuckAfterRule!.selector, `${label}: starts with :root`).toMatch(/^:root\[/);
+      expect(toolbarStuckAfterRule!.body, `${label}: bottom: -1px !important`).toMatch(
+        /(?:^|;)\s*bottom\s*:\s*-1px\s*!important/i
+      );
+      expect(toolbarStuckAfterRule!.body, `${label}: height: 1px !important`).toMatch(
+        /(?:^|;)\s*height\s*:\s*1px\s*!important/i
+      );
+      expect(toolbarStuckAfterRule!.body, `${label}: left: -100vmax !important`).toMatch(
+        /(?:^|;)\s*left\s*:\s*-100vmax\s*!important/i
+      );
+      expect(toolbarStuckAfterRule!.body, `${label}: right: -100vmax !important`).toMatch(
+        /(?:^|;)\s*right\s*:\s*-100vmax\s*!important/i
+      );
+      expect(toolbarStuckAfterRule!.body, `${label}: background: var(--sw-line) !important`).toMatch(
+        /(?:^|;)\s*background\s*:\s*var\(\s*--sw-line\s*\)\s*!important/i
+      );
+      expect(toolbarStuckAfterRule!.body, `${label}: pointer-events: none !important`).toMatch(
+        /(?:^|;)\s*pointer-events\s*:\s*none\s*!important/i
+      );
+
+      // Verify unstuck toolbar does NOT match ::after base selector while stuck toolbar DOES
+      const stuckBaseSel = toolbarStuckAfterRule!.selector.replace(/::?after\s*$/i, '').trim();
+      document.documentElement.setAttribute('data-apogee-stage-passthrough', '1');
+      expect(
+        document.querySelector(stuckBaseSel),
+        `${label}: unstuck toolbar MUST NOT match stuck rule`
+      ).toBeNull();
+      tb.setAttribute('data-apogee-swarm-toolbar-stuck', '1');
+      expect(
+        document.querySelector(stuckBaseSel),
+        `${label}: stuck toolbar MUST match stuck rule`
+      ).toBe(tb);
+      document.documentElement.setAttribute('data-apogee-surface-role', 'primary');
+      expect(
+        document.querySelector(stuckBaseSel),
+        `${label}: stuck toolbar MUST NOT match primary role`
+      ).toBeNull();
+      document.body.replaceChildren();
+      document.documentElement.removeAttribute('data-apogee-active');
+      document.documentElement.removeAttribute('data-apogee-surface-role');
+      document.documentElement.removeAttribute('data-apogee-stage-passthrough');
+
+      // 4. [data-apogee-backdrop-unlock='1'] keeps isolation: auto !important and mask-image: none !important
+      const unlockRule = rules.find(
+        (r) =>
+          /\[data-apogee-backdrop-unlock\s*=\s*['"]?1['"]?\]/i.test(r.selector) &&
+          /(?:^|;)\s*isolation\s*:\s*auto\s*!important/i.test(r.body) &&
+          /(?:^|;)\s*mask-image\s*:\s*none\s*!important/i.test(r.body)
+      );
+      expect(unlockRule, `${label}: backdrop-unlock isolation: auto & mask-image: none`).toBeDefined();
+
+      for (const r of rules) {
+        if (/data-apogee-backdrop-unlock/i.test(r.selector)) {
+          expect(
+            r.body,
+            `${label}: backdrop-unlock MUST NEVER apply a gradient mask (${r.selector})`
+          ).not.toMatch(/linear-gradient/i);
+        }
+      }
+
+      // 5. [data-apogee-top-fade='1'] applies top-only linear-gradient mask (zero bottom fade!)
+      const topFadeRule = rules.find(
+        (r) =>
+          /\[data-apogee-top-fade\s*=\s*['"]?1['"]?\]/i.test(r.selector) &&
+          /(?:^|;)\s*(?:-webkit-)?mask-image\s*:\s*linear-gradient\(/i.test(r.body)
+      );
+      expect(topFadeRule, `${label}: [data-apogee-top-fade='1'] mask-image rule`).toBeDefined();
+
+      if (label === 'raw') {
+        expect(topFadeRule!.body).toMatch(
+          /(?:^|;)\s*mask-image\s*:\s*linear-gradient\(\s*to bottom\s*,\s*transparent\s+var\(\s*--apogee-top-fade-start\s*,\s*0px\s*\)\s*,\s*#000\s+var\(\s*--apogee-top-fade-end\s*,\s*28px\s*\)\s*\)\s*!important/i
+        );
+      } else {
+        // LightningCSS may omit default `to bottom`, shorten `0px` -> `0`, and `transparent` -> `#0000`
+        const maskMatch = topFadeRule!.body.match(/(?:^|;)\s*mask-image\s*:\s*([^;]+)\s*!important/i);
+        expect(maskMatch, `${label}: minified mask-image !important declaration`).not.toBeNull();
+        const maskVal = maskMatch![1];
+        expect(maskVal).toMatch(/^linear-gradient\(/i);
+        expect(maskVal).toContain('var(--apogee-top-fade-start');
+        expect(maskVal).toContain('var(--apogee-top-fade-end');
+        // Top fade ONLY: verify there is NO bottom transparent stop after the opaque #000 stop
+        expect(maskVal).not.toMatch(/to top/i);
+        const endIdx = maskVal.indexOf('--apogee-top-fade-end');
+        const trailing = maskVal.slice(endIdx);
+        expect(trailing, `${label}: zero bottom transparent stop after --apogee-top-fade-end`).not.toMatch(
+          /transparent|#0000|rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)/i
+        );
+      }
+    }
+  });
+
+  it('Swarm sticky toolbar (sub-panel): stamps toolbar attr, tracks live .stuck toggles microtask-fast without MO loops, ignores decoys, and leaves 0 residue on stage none & abort', async () => {
+    const board = document.createElement('div');
+    board.id = 'board';
+    const main = document.createElement('main');
+    main.className = 'main';
+    const tabFeed = document.createElement('section');
+    tabFeed.id = 'tab-feed';
+    const toolbar = document.createElement('div');
+    toolbar.className = 'toolbar';
+    const feed = document.createElement('div');
+    feed.id = 'feed';
+    tabFeed.append(toolbar, feed);
+
+    const rawToolbar = document.createElement('div');
+    rawToolbar.className = 'raw-toolbar stuck';
+    const ownedToolbar = document.createElement('div');
+    ownedToolbar.className = 'toolbar stuck';
+    ownedToolbar.setAttribute('data-apogee-owned', '1');
+    main.append(tabFeed, rawToolbar, ownedToolbar);
+    board.appendChild(main);
+
+    const orphanToolbar = document.createElement('div');
+    orphanToolbar.className = 'toolbar stuck';
+
+    document.body.append(board, orphanToolbar);
+
+    const cfg = makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } });
+    const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+    const collectToolbarsSpy = vi.spyOn(h.host, 'collectSwarmToolbars');
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    await flushMicrotasks(8);
+
+    // Initial unstuck state
+    expect(document.documentElement.getAttribute('data-apogee-surface-role')).toBe('sub-panel');
+    expect(document.documentElement.getAttribute('data-apogee-stage-passthrough')).toBe('1');
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar')).toBe('1');
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar-stuck')).toBeNull();
+
+    // Decoys MUST remain untouched
+    for (const decoy of [rawToolbar, ownedToolbar, orphanToolbar]) {
+      expect(decoy.getAttribute('data-apogee-swarm-toolbar')).toBeNull();
+      expect(decoy.getAttribute('data-apogee-swarm-toolbar-stuck')).toBeNull();
+    }
+
+    // Zero infinite MO loop after initial mount
+    const callsAfterMount = collectToolbarsSpy.mock.calls.length;
+    await flushMicrotasks(12);
+    expect(collectToolbarsSpy.mock.calls.length).toBe(callsAfterMount);
+
+    // Dynamically toggle .stuck ON -> stamped microtask-fast without needing rAF & without infinite MO loop!
+    toolbar.classList.add('stuck');
+    await flushMicrotasks(6);
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar')).toBe('1');
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar-stuck')).toBe('1');
+
+    const callsAfterStuckOn = collectToolbarsSpy.mock.calls.length;
+    await flushMicrotasks(12);
+    expect(collectToolbarsSpy.mock.calls.length).toBe(callsAfterStuckOn);
+
+    // Dynamically toggle .stuck OFF -> removes stuck attr while keeping data-apogee-swarm-toolbar="1"
+    toolbar.classList.remove('stuck');
+    await flushMicrotasks(6);
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar')).toBe('1');
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar-stuck')).toBeNull();
+
+    const callsAfterStuckOff = collectToolbarsSpy.mock.calls.length;
+    await flushMicrotasks(12);
+    expect(collectToolbarsSpy.mock.calls.length).toBe(callsAfterStuckOff);
+
+    // Re-add .stuck -> verify stage -> none strips BOTH attrs and ignores further toggles
+    toolbar.classList.add('stuck');
+    await flushMicrotasks(6);
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar-stuck')).toBe('1');
+
+    const noneCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
+    h.setConfig(noneCfg);
+    themeOpticsPlugin.onConfig?.(noneCfg);
+    await flushMicrotasks(8);
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar')).toBeNull();
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar-stuck')).toBeNull();
+
+    toolbar.classList.remove('stuck');
+    toolbar.classList.add('stuck');
+    await flushMicrotasks(6);
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar')).toBeNull();
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar-stuck')).toBeNull();
+
+    // Re-enable stage -> restores both attrs, then ac.abort() leaves 0 residue & ignores post-abort toggles
+    h.setConfig(cfg);
+    themeOpticsPlugin.onConfig?.(cfg);
+    await flushMicrotasks(8);
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar')).toBe('1');
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar-stuck')).toBe('1');
+
+    ac.abort();
+    await flushMicrotasks(8);
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar')).toBeNull();
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar-stuck')).toBeNull();
+
+    toolbar.classList.remove('stuck');
+    toolbar.classList.add('stuck');
+    await flushMicrotasks(6);
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar')).toBeNull();
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar-stuck')).toBeNull();
+  });
+
+  it('Swarm sticky toolbar (sub-panel): STILL stamps data-apogee-swarm-toolbar and tracks .stuck even when zero clip panes exist yet', async () => {
+    // Minimal Swarm DOM with NO #feed and NO #tab-overview/#tab-members/#tab-graph/#tab-raw
+    const board = document.createElement('div');
+    board.id = 'board';
+    const main = document.createElement('main');
+    main.className = 'main';
+    const tabFeed = document.createElement('section');
+    tabFeed.id = 'tab-feed';
+    const toolbar = document.createElement('div');
+    toolbar.className = 'toolbar';
+    tabFeed.appendChild(toolbar);
+    main.appendChild(tabFeed);
+    board.appendChild(main);
+    document.body.appendChild(board);
+
+    const cfg = makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } });
+    const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+    expect(h.host.collectSwarmStickyClipTargets().headerClipTargets).toEqual([]);
+    expect(h.host.collectSwarmStickyClipTargets().toolbarClipTargets).toEqual([]);
+
+    const ac = trackAc();
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    await flushMicrotasks(8);
+
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar')).toBe('1');
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar-stuck')).toBeNull();
+
+    toolbar.classList.add('stuck');
+    await flushMicrotasks(6);
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar')).toBe('1');
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar-stuck')).toBe('1');
+
+    ac.abort();
+    await flushMicrotasks(6);
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar')).toBeNull();
+    expect(toolbar.getAttribute('data-apogee-swarm-toolbar-stuck')).toBeNull();
+  });
+
+  it('Conversation top-edge fade (primary): handles Cases A-E (scrollTop=0 crisp, <28px progressive ramp, scrolled top-only fade + [12,64] custom mask clamping, Backdrop-Root-free User Message Bubble child forwarding with negative startPx, zero MO/collector rescans, and 0-residue teardown)', async () => {
+    const gfx = installWebgl2And2DMock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+      const vp = dom.autoScroll;
+      vp.replaceChildren();
+      mockRect(vp, { top: 75, left: 316, width: 1595, height: 900 });
+
+      let currentScrollTop = 0;
+      Object.defineProperty(vp, 'scrollTop', {
+        configurable: true,
+        get: () => currentScrollTop,
+        set: (v: number) => {
+          currentScrollTop = v;
+        },
+      });
+
+      // Realistic nested wrapper inside autoscroll-viewport (MUST NEVER receive data-apogee-top-fade!)
+      const scrollContent = document.createElement('div');
+      scrollContent.className = 'flex flex-col';
+
+      // Turn 1: Tall non-glass agent response
+      const agentTurn1 = document.createElement('div');
+      agentTurn1.setAttribute('data-testid', 'agent-response');
+      agentTurn1.textContent = 'Long assistant turn';
+
+      // Turn 2: User message containing uploaded-media sibling + Soft Glass user-message-bubble
+      const userTurn = document.createElement('div');
+      userTurn.setAttribute('data-testid', 'user-message');
+      const mediaThumb = document.createElement('div');
+      mediaThumb.setAttribute('data-testid', 'uploaded-media-thumbnail');
+      const bubble = document.createElement('div');
+      bubble.setAttribute('data-testid', 'user-message-bubble');
+      bubble.style.borderRadius = '20px';
+      const bubbleContent = document.createElement('div');
+      bubbleContent.setAttribute('data-testid', 'user-message-content');
+      bubbleContent.textContent = 'User prompt inside glass bubble';
+      bubble.appendChild(bubbleContent);
+      userTurn.append(mediaThumb, bubble);
+
+      // Turn 3: Mid-viewport agent response (well below top 28px)
+      const agentTurn2 = document.createElement('div');
+      agentTurn2.setAttribute('data-testid', 'agent-response');
+      agentTurn2.textContent = 'Mid viewport reply';
+
+      // Turn 4: Bottom-edge agent response (near bottom of viewport y=860..970 — MUST NEVER fade!)
+      const agentTurnBottom = document.createElement('div');
+      agentTurnBottom.setAttribute('data-testid', 'agent-response');
+      agentTurnBottom.textContent = 'Bottom edge reply';
+
+      scrollContent.append(agentTurn1, userTurn, agentTurn2, agentTurnBottom);
+      vp.appendChild(scrollContent);
+
+      // Initial layout at scrollTop = 0
+      mockRect(scrollContent, { top: 75, left: 480, width: 800, height: 1100 });
+      mockRect(agentTurn1, { top: 75, left: 480, width: 800, height: 460 });
+      mockRect(userTurn, { top: 550, left: 480, width: 800, height: 150 });
+      mockRect(mediaThumb, { top: 550, left: 480, width: 120, height: 42 });
+      mockRect(bubble, { top: 600, left: 520, width: 720, height: 100 });
+      mockRect(bubbleContent, { top: 614, left: 536, width: 688, height: 72 });
+      mockRect(agentTurn2, { top: 720, left: 480, width: 800, height: 120 });
+      mockRect(agentTurnBottom, { top: 860, left: 480, width: 800, height: 110 });
+
+      const cfg = makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } });
+      const h = trackHarness({ config: cfg });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(12);
+      await flushMicrotasks(6);
+
+      // Ensure Soft Glass leaf-plate + local point-light canvas are mounted on bubble
+      expect(bubble.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      const bubblePlate = bubble.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+      expect(bubblePlate).not.toBeNull();
+
+      const engine = getSharedSoftGlassEngine(document);
+      try {
+        engine.setPointLightCursor(600, 640, true, true);
+        raf!.flushAll(6);
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+
+      const bubbleLight = bubble.querySelector<HTMLCanvasElement>(':scope > .sg-point-light-local')!;
+      expect(bubbleLight).not.toBeNull();
+
+      mockRect(bubblePlate, { top: 600, left: 520, width: 720, height: 100 });
+      mockRect(bubbleLight, { top: 594, left: 514, width: 732, height: 112 });
+
+      const dispatchScroll = async () => {
+        vp.dispatchEvent(new Event('scroll'));
+        raf!.flushAll(6);
+        await flushMicrotasks(6);
+      };
+
+      // =========================================================================
+      // Case A: scrollTop = 0 -> ZERO elements receive data-apogee-top-fade
+      // =========================================================================
+      expect(document.querySelectorAll('[data-apogee-top-fade]')).toHaveLength(0);
+      await dispatchScroll();
+      expect(document.querySelectorAll('[data-apogee-top-fade]')).toHaveLength(0);
+
+      // =========================================================================
+      // Case B: scrollTop = 10 (< 28px progressive ramp)
+      // =========================================================================
+      currentScrollTop = 10;
+      mockRect(scrollContent, { top: 65, left: 480, width: 800, height: 1100 });
+      mockRect(agentTurn1, { top: 65, left: 480, width: 800, height: 460 });
+      await dispatchScroll();
+
+      expect(vp.getAttribute('data-apogee-top-fade')).toBeNull();
+      expect(scrollContent.getAttribute('data-apogee-top-fade')).toBeNull();
+      expect(agentTurn1.getAttribute('data-apogee-top-fade')).toBe('1');
+      const bStart = Number.parseFloat(agentTurn1.style.getPropertyValue('--apogee-top-fade-start'));
+      const bEnd = Number.parseFloat(agentTurn1.style.getPropertyValue('--apogee-top-fade-end'));
+      expect(bStart).toBeCloseTo(10, 4);
+      expect(bEnd).toBeCloseTo(20, 4);
+      expect(bEnd - bStart).toBeCloseTo(10, 4);
+      expect(agentTurn2.getAttribute('data-apogee-top-fade')).toBeNull();
+      expect(agentTurnBottom.getAttribute('data-apogee-top-fade')).toBeNull();
+
+      // =========================================================================
+      // Case C: scrollTop = 275 (scrolled past top + custom inline mask clamping)
+      // =========================================================================
+      currentScrollTop = 275;
+      mockRect(scrollContent, { top: -200, left: 480, width: 800, height: 1170 });
+      mockRect(agentTurn1, { top: -200, left: 480, width: 800, height: 460 }); // bottom = 260
+      mockRect(userTurn, { top: 270, left: 480, width: 800, height: 140 });
+      mockRect(mediaThumb, { top: 270, left: 480, width: 120, height: 30 });
+      mockRect(bubble, { top: 305, left: 520, width: 720, height: 100 });
+      mockRect(bubblePlate, { top: 305, left: 520, width: 720, height: 100 });
+      mockRect(bubbleLight, { top: 299, left: 514, width: 732, height: 112 });
+      mockRect(bubbleContent, { top: 319, left: 536, width: 688, height: 72 });
+      mockRect(agentTurn2, { top: 430, left: 480, width: 800, height: 420 }); // well below 103
+      mockRect(agentTurnBottom, { top: 860, left: 480, width: 800, height: 110 }); // near bottom edge 860..970
+      await dispatchScroll();
+
+      expect(agentTurn1.getAttribute('data-apogee-top-fade')).toBe('1');
+      expect(agentTurn1.style.getPropertyValue('--apogee-top-fade-start')).toBe('275px');
+      expect(agentTurn1.style.getPropertyValue('--apogee-top-fade-end')).toBe('303px');
+
+      // Non-straddling elements below vpTop+28 AND bottom-edge element MUST NOT receive top-fade
+      for (const crispEl of [vp, scrollContent, userTurn, bubble, bubblePlate, bubbleLight, bubbleContent, agentTurn2, agentTurnBottom]) {
+        expect(crispEl.getAttribute('data-apogee-top-fade')).toBeNull();
+      }
+
+      // Custom inline host mask span: 36px -> honored
+      vp.style.maskImage = 'linear-gradient(transparent, black 36px)';
+      await dispatchScroll();
+      expect(agentTurn1.style.getPropertyValue('--apogee-top-fade-start')).toBe('275px');
+      expect(agentTurn1.style.getPropertyValue('--apogee-top-fade-end')).toBe('311px');
+
+      // Custom inline host mask span: 200px -> clamped to max 64px
+      vp.style.maskImage = 'linear-gradient(transparent, black 200px)';
+      await dispatchScroll();
+      expect(agentTurn1.style.getPropertyValue('--apogee-top-fade-start')).toBe('275px');
+      expect(agentTurn1.style.getPropertyValue('--apogee-top-fade-end')).toBe('339px');
+
+      // Custom inline host mask span: 4px -> clamped to min 12px
+      vp.style.maskImage = 'linear-gradient(transparent, black 4px)';
+      await dispatchScroll();
+      expect(agentTurn1.style.getPropertyValue('--apogee-top-fade-start')).toBe('275px');
+      expect(agentTurn1.style.getPropertyValue('--apogee-top-fade-end')).toBe('287px');
+
+      // Clear custom inline mask -> restores default 28px
+      vp.style.maskImage = '';
+      await dispatchScroll();
+      expect(agentTurn1.style.getPropertyValue('--apogee-top-fade-start')).toBe('275px');
+      expect(agentTurn1.style.getPropertyValue('--apogee-top-fade-end')).toBe('303px');
+
+      // =========================================================================
+      // Case D: User Message Bubble straddling [75, 103] — CRITICAL Backdrop-Root Anti-Regression!
+      // =========================================================================
+      currentScrollTop = 520;
+      mockRect(scrollContent, { top: -445, left: 480, width: 800, height: 1400 });
+      mockRect(agentTurn1, { top: -445, left: 480, width: 800, height: 460 }); // bottom = 15 (exited above 75)
+      mockRect(userTurn, { top: 24, left: 480, width: 800, height: 144 }); // 24..168
+      mockRect(mediaThumb, { top: 24, left: 480, width: 120, height: 38 }); // 24..62 (above 75)
+      mockRect(bubble, { top: 68, left: 520, width: 720, height: 100 }); // 68..168 (straddles 75..103)
+      mockRect(bubblePlate, { top: 68, left: 520, width: 720, height: 100 }); // start=7, end=35
+      mockRect(bubbleLight, { top: 62, left: 514, width: 732, height: 112 }); // start=13, end=41
+      mockRect(bubbleContent, { top: 82, left: 536, width: 688, height: 72 }); // starts inside [75,103]: start=-7, end=21!
+      mockRect(agentTurn2, { top: 200, left: 480, width: 800, height: 420 });
+      mockRect(agentTurnBottom, { top: 860, left: 480, width: 800, height: 110 });
+      await dispatchScroll();
+
+      // ZERO Backdrop Root above [data-apogee-glass-plate="1"]!
+      let ancestor: HTMLElement | null = bubblePlate.parentElement;
+      while (ancestor) {
+        expect(
+          ancestor.getAttribute('data-apogee-top-fade'),
+          `ancestor ${ancestor.tagName}#${ancestor.id}[data-testid=${ancestor.getAttribute('data-testid')}] MUST NOT receive data-apogee-top-fade`
+        ).toBeNull();
+        ancestor = ancestor.parentElement;
+      }
+      expect(vp.getAttribute('data-apogee-top-fade')).toBeNull();
+      expect(scrollContent.getAttribute('data-apogee-top-fade')).toBeNull();
+      expect(userTurn.getAttribute('data-apogee-top-fade')).toBeNull();
+      expect(bubble.getAttribute('data-apogee-top-fade')).toBeNull();
+
+      // Previous exited turn and exited media thumbnail MUST NOT keep stale fades
+      expect(agentTurn1.getAttribute('data-apogee-top-fade')).toBeNull();
+      expect(agentTurn1.style.getPropertyValue('--apogee-top-fade-start')).toBe('');
+      expect(mediaThumb.getAttribute('data-apogee-top-fade')).toBeNull();
+
+      // Fade IS forwarded strictly onto straddling direct children of bubble host (including negative startPx!)
+      expect(bubblePlate.getAttribute('data-apogee-top-fade')).toBe('1');
+      expect(bubblePlate.style.getPropertyValue('--apogee-top-fade-start')).toBe('7px');
+      expect(bubblePlate.style.getPropertyValue('--apogee-top-fade-end')).toBe('35px');
+
+      expect(bubbleLight.getAttribute('data-apogee-top-fade')).toBe('1');
+      expect(bubbleLight.style.getPropertyValue('--apogee-top-fade-start')).toBe('13px');
+      expect(bubbleLight.style.getPropertyValue('--apogee-top-fade-end')).toBe('41px');
+
+      expect(bubbleContent.getAttribute('data-apogee-top-fade')).toBe('1');
+      expect(bubbleContent.style.getPropertyValue('--apogee-top-fade-start')).toBe('-7px');
+      expect(bubbleContent.style.getPropertyValue('--apogee-top-fade-end')).toBe('21px');
+
+      // Case D2: Both uploaded-media sibling AND bubble straddle [75, 103], while bubbleContent sits below 103
+      currentScrollTop = 492;
+      mockRect(userTurn, { top: 50, left: 480, width: 800, height: 146 });
+      mockRect(mediaThumb, { top: 50, left: 480, width: 120, height: 42 }); // 50..92 -> start=25, end=53
+      mockRect(bubble, { top: 96, left: 520, width: 720, height: 100 }); // 96..196
+      mockRect(bubblePlate, { top: 96, left: 520, width: 720, height: 100 }); // start=-21, end=7
+      mockRect(bubbleLight, { top: 90, left: 514, width: 732, height: 112 }); // start=-15, end=13
+      mockRect(bubbleContent, { top: 110, left: 536, width: 688, height: 72 }); // 110..182 (below 103!)
+      await dispatchScroll();
+
+      expect(userTurn.getAttribute('data-apogee-top-fade')).toBeNull();
+      expect(bubble.getAttribute('data-apogee-top-fade')).toBeNull();
+      expect(mediaThumb.getAttribute('data-apogee-top-fade')).toBe('1');
+      expect(mediaThumb.style.getPropertyValue('--apogee-top-fade-start')).toBe('25px');
+      expect(mediaThumb.style.getPropertyValue('--apogee-top-fade-end')).toBe('53px');
+      expect(bubblePlate.getAttribute('data-apogee-top-fade')).toBe('1');
+      expect(bubblePlate.style.getPropertyValue('--apogee-top-fade-start')).toBe('-21px');
+      expect(bubblePlate.style.getPropertyValue('--apogee-top-fade-end')).toBe('7px');
+      expect(bubbleLight.getAttribute('data-apogee-top-fade')).toBe('1');
+      expect(bubbleLight.style.getPropertyValue('--apogee-top-fade-start')).toBe('-15px');
+      expect(bubbleLight.style.getPropertyValue('--apogee-top-fade-end')).toBe('13px');
+      expect(bubbleContent.getAttribute('data-apogee-top-fade')).toBeNull();
+      expect(bubbleContent.style.getPropertyValue('--apogee-top-fade-start')).toBe('');
+
+      // Case D3: Scroll further so bubble exits completely above vpTop -> stripped immediately from ALL children
+      currentScrollTop = 760;
+      mockRect(userTurn, { top: -180, left: 480, width: 800, height: 144 });
+      mockRect(mediaThumb, { top: -180, left: 480, width: 120, height: 42 });
+      mockRect(bubble, { top: -120, left: 520, width: 720, height: 100 });
+      mockRect(bubblePlate, { top: -120, left: 520, width: 720, height: 100 });
+      mockRect(bubbleLight, { top: -126, left: 514, width: 732, height: 112 });
+      mockRect(bubbleContent, { top: -106, left: 536, width: 688, height: 72 });
+      mockRect(agentTurn2, { top: 20, left: 480, width: 800, height: 420 });
+      await dispatchScroll();
+
+      for (const el of [mediaThumb, bubble, bubblePlate, bubbleLight, bubbleContent]) {
+        expect(el.getAttribute('data-apogee-top-fade')).toBeNull();
+        expect(el.style.getPropertyValue('--apogee-top-fade-start')).toBe('');
+        expect(el.style.getPropertyValue('--apogee-top-fade-end')).toBe('');
+      }
+      expect(agentTurn2.getAttribute('data-apogee-top-fade')).toBe('1');
+
+      // Case D4: Scroll bubble back into [75, 103] and then drop it below vpTop+28 -> stripped immediately
+      currentScrollTop = 520;
+      mockRect(userTurn, { top: 24, left: 480, width: 800, height: 144 });
+      mockRect(bubble, { top: 68, left: 520, width: 720, height: 100 });
+      mockRect(bubblePlate, { top: 68, left: 520, width: 720, height: 100 });
+      mockRect(bubbleLight, { top: 62, left: 514, width: 732, height: 112 });
+      mockRect(bubbleContent, { top: 82, left: 536, width: 688, height: 72 });
+      mockRect(agentTurn2, { top: 200, left: 480, width: 800, height: 420 });
+      await dispatchScroll();
+      expect(bubblePlate.getAttribute('data-apogee-top-fade')).toBe('1');
+      expect(bubbleContent.getAttribute('data-apogee-top-fade')).toBe('1');
+
+      currentScrollTop = 440;
+      mockRect(userTurn, { top: 120, left: 480, width: 800, height: 144 });
+      mockRect(bubble, { top: 120, left: 520, width: 720, height: 100 });
+      mockRect(bubblePlate, { top: 120, left: 520, width: 720, height: 100 });
+      mockRect(bubbleLight, { top: 114, left: 514, width: 732, height: 112 });
+      mockRect(bubbleContent, { top: 134, left: 536, width: 688, height: 72 });
+      await dispatchScroll();
+
+      for (const el of [bubble, bubblePlate, bubbleLight, bubbleContent]) {
+        expect(el.getAttribute('data-apogee-top-fade')).toBeNull();
+        expect(el.style.getPropertyValue('--apogee-top-fade-start')).toBe('');
+        expect(el.style.getPropertyValue('--apogee-top-fade-end')).toBe('');
+      }
+
+      // =========================================================================
+      // Case E: Repeated scroll events -> ZERO full-collector rescans / MO loops,
+      //         plus zero-residue teardown on stage -> none AND ac.abort()
+      // =========================================================================
+      currentScrollTop = 275;
+      mockRect(scrollContent, { top: -200, left: 480, width: 800, height: 1170 });
+      mockRect(agentTurn1, { top: -200, left: 480, width: 800, height: 460 });
+      await dispatchScroll();
+      expect(agentTurn1.getAttribute('data-apogee-top-fade')).toBe('1');
+
+      const glassCollectSpy = vi.spyOn(h.host, 'collectSoftGlassTargets');
+      const clearCollectSpy = vi.spyOn(h.host, 'collectCanvasBackdropClearTargets');
+      const fadeVpCollectSpy = vi.spyOn(h.host, 'collectConversationTopFadeViewports');
+
+      for (let step = 1; step <= 5; step += 1) {
+        currentScrollTop = 275 + step;
+        mockRect(agentTurn1, { top: -200 - step, left: 480, width: 800, height: 460 });
+        await dispatchScroll();
+      }
+      await flushMicrotasks(12);
+
+      expect(agentTurn1.style.getPropertyValue('--apogee-top-fade-start')).toBe('280px');
+      expect(agentTurn1.style.getPropertyValue('--apogee-top-fade-end')).toBe('308px');
+      expect(glassCollectSpy).not.toHaveBeenCalled();
+      expect(clearCollectSpy).not.toHaveBeenCalled();
+      expect(fadeVpCollectSpy).not.toHaveBeenCalled();
+
+      // Switch stage to { kind: 'none' } -> removes EVERY top-fade attribute and CSS var
+      const noneCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
+      h.setConfig(noneCfg);
+      themeOpticsPlugin.onConfig?.(noneCfg);
+      raf!.flushAll(6);
+      await flushMicrotasks(6);
+
+      expect(document.querySelectorAll('[data-apogee-top-fade]')).toHaveLength(0);
+      for (const el of [agentTurn1, mediaThumb, bubblePlate, bubbleLight, bubbleContent, agentTurn2]) {
+        expect(el.style.getPropertyValue('--apogee-top-fade-start')).toBe('');
+        expect(el.style.getPropertyValue('--apogee-top-fade-end')).toBe('');
+      }
+
+      // Scrolling while stage is 'none' MUST NOT re-apply fades
+      await dispatchScroll();
+      expect(document.querySelectorAll('[data-apogee-top-fade]')).toHaveLength(0);
+
+      // Re-enable stage -> top-fade resumes; then ac.abort() -> zero residue & post-abort scroll does nothing
+      h.setConfig(cfg);
+      themeOpticsPlugin.onConfig?.(cfg);
+      raf!.flushAll(8);
+      await flushMicrotasks(6);
+      await dispatchScroll();
+      expect(agentTurn1.getAttribute('data-apogee-top-fade')).toBe('1');
+
+      ac.abort();
+      raf!.flushAll(8);
+      await flushMicrotasks(6);
+
+      expect(document.querySelectorAll('[data-apogee-top-fade]')).toHaveLength(0);
+      for (const el of [agentTurn1, mediaThumb, bubblePlate, bubbleLight, bubbleContent, agentTurn2]) {
+        expect(el.style.getPropertyValue('--apogee-top-fade-start')).toBe('');
+        expect(el.style.getPropertyValue('--apogee-top-fade-end')).toBe('');
+      }
+
+      // Post-abort scroll events MUST do nothing
+      currentScrollTop = 290;
+      mockRect(agentTurn1, { top: -215, left: 480, width: 800, height: 460 });
+      await dispatchScroll();
+      expect(document.querySelectorAll('[data-apogee-top-fade]')).toHaveLength(0);
+      expect(agentTurn1.style.getPropertyValue('--apogee-top-fade-start')).toBe('');
+      expect(agentTurn1.style.getPropertyValue('--apogee-top-fade-end')).toBe('');
+    } finally {
+      gfx.restore();
+    }
+  });
+
+  it('Conversation top-edge fade (primary): handles independent multiple viewports (main + subagent), strips fade when scrolling back to scrollTop=0, and ignores [data-browser-hole="true"] viewports', async () => {
+    const dom = mountAntigravityWorkbenchDom();
+    const mainVp = dom.autoScroll;
+    mainVp.replaceChildren();
+    mockRect(mainVp, { top: 75, left: 316, width: 780, height: 900 });
+    let mainScrollTop = 180;
+    Object.defineProperty(mainVp, 'scrollTop', {
+      configurable: true,
+      get: () => mainScrollTop,
+      set: (v: number) => {
+        mainScrollTop = v;
+      },
+    });
+    const mainTurn = document.createElement('div');
+    mainTurn.setAttribute('data-testid', 'agent-response');
+    mockRect(mainTurn, { top: -105, left: 340, width: 700, height: 320 }); // straddles 75..103 -> 180..208
+    mainVp.appendChild(mainTurn);
+
+    // Subagent pane viewport (starts at scrollTop = 0)
+    const subVp = document.createElement('div');
+    subVp.setAttribute('data-testid', 'autoscroll-viewport');
+    mockRect(subVp, { top: 120, left: 1120, width: 760, height: 850 });
+    let subScrollTop = 0;
+    Object.defineProperty(subVp, 'scrollTop', {
+      configurable: true,
+      get: () => subScrollTop,
+      set: (v: number) => {
+        subScrollTop = v;
+      },
+    });
+    const subTurn = document.createElement('div');
+    subTurn.setAttribute('data-testid', 'agent-response');
+    mockRect(subTurn, { top: 120, left: 1140, width: 700, height: 320 });
+    subVp.appendChild(subTurn);
+    dom.mainBody.appendChild(subVp);
+
+    // Active browser-hole viewport (scrolled, yet MUST be ignored!)
+    const holeWrap = document.createElement('div');
+    holeWrap.setAttribute('data-browser-hole', 'true');
+    const holeVp = document.createElement('div');
+    holeVp.setAttribute('data-testid', 'autoscroll-viewport');
+    mockRect(holeVp, { top: 75, left: 1120, width: 760, height: 850 });
+    Object.defineProperty(holeVp, 'scrollTop', { configurable: true, get: () => 200 });
+    const holeTurn = document.createElement('div');
+    holeTurn.setAttribute('data-testid', 'agent-response');
+    mockRect(holeTurn, { top: -125, left: 1140, width: 700, height: 320 });
+    holeVp.appendChild(holeTurn);
+    holeWrap.appendChild(holeVp);
+    dom.mainBody.appendChild(holeWrap);
+
+    const cfg = makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } });
+    const h = trackHarness({ config: cfg });
+    const ac = trackAc();
+
+    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    raf!.flushAll(10);
+    await flushMicrotasks(6);
+
+    // Main viewport is scrolled -> mainTurn faded; subVp is at scrollTop=0 -> crisp; holeVp -> ignored
+    expect(mainTurn.getAttribute('data-apogee-top-fade')).toBe('1');
+    expect(mainTurn.style.getPropertyValue('--apogee-top-fade-start')).toBe('180px');
+    expect(mainTurn.style.getPropertyValue('--apogee-top-fade-end')).toBe('208px');
+    expect(subTurn.getAttribute('data-apogee-top-fade')).toBeNull();
+    expect(holeTurn.getAttribute('data-apogee-top-fade')).toBeNull();
+
+    // Scroll subagent viewport to 90 -> subTurn fades independently; scroll holeVp -> still ignored!
+    subScrollTop = 90;
+    mockRect(subTurn, { top: 30, left: 1140, width: 700, height: 320 }); // vpTop=120 -> start=90, end=118
+    subVp.dispatchEvent(new Event('scroll'));
+    holeVp.dispatchEvent(new Event('scroll'));
+    raf!.flushAll(6);
+    await flushMicrotasks(6);
+
+    expect(subTurn.getAttribute('data-apogee-top-fade')).toBe('1');
+    expect(subTurn.style.getPropertyValue('--apogee-top-fade-start')).toBe('90px');
+    expect(subTurn.style.getPropertyValue('--apogee-top-fade-end')).toBe('118px');
+    expect(holeTurn.getAttribute('data-apogee-top-fade')).toBeNull();
+
+    // Scroll main viewport back to scrollTop=0 -> mainTurn immediately clears while subTurn stays faded!
+    mainScrollTop = 0;
+    mockRect(mainTurn, { top: 75, left: 340, width: 700, height: 320 });
+    mainVp.dispatchEvent(new Event('scroll'));
+    raf!.flushAll(6);
+    await flushMicrotasks(6);
+
+    expect(mainTurn.getAttribute('data-apogee-top-fade')).toBeNull();
+    expect(mainTurn.style.getPropertyValue('--apogee-top-fade-start')).toBe('');
+    expect(mainTurn.style.getPropertyValue('--apogee-top-fade-end')).toBe('');
+    expect(subTurn.getAttribute('data-apogee-top-fade')).toBe('1');
+
+    ac.abort();
+    raf!.flushAll(6);
+    await flushMicrotasks(6);
+    expect(document.querySelectorAll('[data-apogee-top-fade]')).toHaveLength(0);
+    expect(subTurn.style.getPropertyValue('--apogee-top-fade-start')).toBe('');
+    expect(subTurn.style.getPropertyValue('--apogee-top-fade-end')).toBe('');
   });
 });

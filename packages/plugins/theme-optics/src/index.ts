@@ -272,13 +272,38 @@ type SwarmClipKind = 'header' | 'toolbar';
 interface ManagedSwarmClip {
   readonly el: HTMLElement;
   readonly kind: SwarmClipKind;
+  track: HTMLDivElement | null;
+  viewport: HTMLDivElement | null;
   animation: Animation | null;
   key: string;
 }
 
-function buildSwarmClipInset(topPx: number): string {
-  const top = Number.isFinite(topPx) ? Number(topPx.toFixed(2)) : 0;
-  return `inset(${top === 0 ? 0 : top}px -100vw 0px -100vw)`;
+function formatSwarmPx(px: number): string {
+  const v = Number.isFinite(px) ? Number(px.toFixed(2)) : 0;
+  return `${v === 0 ? 0 : v}px`;
+}
+
+function buildSwarmTranslateY(offsetPx: number): string {
+  const v = Number.isFinite(offsetPx) ? Number(offsetPx.toFixed(2)) : 0;
+  return `translate3d(0, ${v === 0 ? 0 : v}px, 0)`;
+}
+
+function buildSwarmTransformKeyframes(maxScroll: number, gap: number): Keyframe[] {
+  const safeMax = Number.isFinite(maxScroll) ? Math.max(0, maxScroll) : 0;
+  const safeGap = Number.isFinite(gap) ? Math.max(0, gap) : 0;
+  const travel = Math.max(0, safeMax - safeGap);
+  if (safeGap > 0 && safeMax > safeGap) {
+    const stickyOffset = Number(Math.min(1, Math.max(0, safeGap / safeMax)).toFixed(6));
+    return [
+      { offset: 0, transform: buildSwarmTranslateY(0) },
+      { offset: stickyOffset, transform: buildSwarmTranslateY(0) },
+      { offset: 1, transform: buildSwarmTranslateY(-travel) },
+    ];
+  }
+  return [
+    { offset: 0, transform: buildSwarmTranslateY(0) },
+    { offset: 1, transform: buildSwarmTranslateY(-travel) },
+  ];
 }
 
 /**
@@ -504,8 +529,15 @@ const themeOpticsPlugin: ApogeePlugin = {
     const stampedRowFadeRows = new Set<HTMLElement>();
     const stampedRowFadeTitles = new Set<HTMLElement>();
     const stampedModifierMirrors = new Set<HTMLElement>();
+    const stampedSwarmToolbars = new Set<HTMLElement>();
+    const stampedSwarmToolbarStuck = new Set<HTMLElement>();
+    const stampedTopFadeEls = new Set<HTMLElement>();
     const mirroredDocs = new Set<Document>();
     const sidebarModifierAttr = ctx.host.getSidebarModifierHeldAttribute();
+
+    let observedTopFadeViewports: HTMLElement[] = [];
+    let topFadeObserverAc: AbortController | null = null;
+    let cachedVpGlassHosts: HTMLElement[] = [];
 
     const managedSwarmClips = new Map<HTMLElement, ManagedSwarmClip>();
     let swarmTimeline: AnimationTimeline | null = null;
@@ -566,7 +598,6 @@ const themeOpticsPlugin: ApogeePlugin = {
     let browserHoleSyncQueued = false;
     let portalSyncQueued = false;
     let subPanelSyncQueued = false;
-    let subPanelResizeTimer: ReturnType<typeof setTimeout> | null = null;
     let isSyncingPopupsNow = false;
 
     const syncAttrSet = (
@@ -830,8 +861,74 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
-    // ---- Swarm board (sub-panel) sticky header / toolbar bleed-through clipping ----
-    const detachSwarmClip = (entry: ManagedSwarmClip) => {
+    // ---- Swarm board (sub-panel) GPU-composited sticky-viewport scissor clipping ----
+    const setInlinePropIfChanged = (el: HTMLElement, prop: string, value: string) => {
+      if (value) {
+        if (el.style.getPropertyValue(prop) !== value) {
+          el.style.setProperty(prop, value);
+        }
+      } else if (el.style.getPropertyValue(prop)) {
+        el.style.removeProperty(prop);
+      }
+    };
+
+    const measureSwarmBoxHeight = (el: HTMLElement | null | undefined): number => {
+      if (!el || !el.isConnected) return 0;
+      try {
+        const rectH = el.getBoundingClientRect().height;
+        if (Number.isFinite(rectH) && rectH > 0) return rectH;
+      } catch {
+        // Ignore restricted layout reads.
+      }
+      const offH = el.offsetHeight;
+      return Number.isFinite(offH) && offH > 0 ? offH : 0;
+    };
+
+    const isSwarmTargetHidden = (el: HTMLElement): boolean => {
+      let cur: HTMLElement | null = el;
+      while (cur && cur !== doc.body) {
+        if (cur.hidden) return true;
+        try {
+          if (getComputedStyle(cur).display === 'none') return true;
+        } catch {
+          // Ignore restricted style reads.
+        }
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+
+    const isSwarmClipInternalNode = (node: Node): boolean => {
+      if (!(node instanceof HTMLElement)) return false;
+      return (
+        node.getAttribute('data-apogee-swarm-clip-track') === '1' ||
+        node.getAttribute('data-apogee-swarm-clip-viewport') === '1' ||
+        managedSwarmClips.has(node)
+      );
+    };
+
+    const isSwarmClipOnlyMutation = (rec: MutationRecord): boolean => {
+      if (rec.type === 'attributes') {
+        return (
+          rec.attributeName === 'style' &&
+          rec.target instanceof HTMLElement &&
+          isSwarmClipInternalNode(rec.target)
+        );
+      }
+      if (rec.type === 'childList') {
+        if (rec.addedNodes.length === 0 && rec.removedNodes.length === 0) return true;
+        for (let i = 0; i < rec.addedNodes.length; i += 1) {
+          if (!isSwarmClipInternalNode(rec.addedNodes[i])) return false;
+        }
+        for (let i = 0; i < rec.removedNodes.length; i += 1) {
+          if (!isSwarmClipInternalNode(rec.removedNodes[i])) return false;
+        }
+        return true;
+      }
+      return false;
+    };
+
+    const cancelSwarmEntryAnimation = (entry: ManagedSwarmClip) => {
       if (entry.animation) {
         try {
           entry.animation.cancel();
@@ -840,8 +937,58 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
         entry.animation = null;
       }
+      setInlinePropIfChanged(entry.el, 'will-change', '');
+      setInlinePropIfChanged(entry.el, 'transform', '');
+    };
+
+    const ensureSwarmClipWrappers = (entry: ManagedSwarmClip) => {
+      if (
+        entry.track &&
+        entry.viewport &&
+        entry.track.isConnected &&
+        entry.viewport.parentNode === entry.track &&
+        entry.el.parentNode === entry.viewport
+      ) {
+        return;
+      }
+      if (entry.track) {
+        if (
+          entry.track.parentNode &&
+          entry.viewport &&
+          entry.el.parentNode === entry.viewport
+        ) {
+          entry.track.parentNode.insertBefore(entry.el, entry.track);
+        }
+        entry.track.remove();
+        entry.track = null;
+        entry.viewport = null;
+      }
+      const parent = entry.el.parentNode;
+      if (!parent || entry.el.querySelector('iframe') !== null) return;
+      const track = doc.createElement('div');
+      track.setAttribute('data-apogee-swarm-clip-track', '1');
+      const viewport = doc.createElement('div');
+      viewport.setAttribute('data-apogee-swarm-clip-viewport', '1');
+      parent.insertBefore(track, entry.el);
+      viewport.appendChild(entry.el);
+      track.appendChild(viewport);
+      entry.track = track;
+      entry.viewport = viewport;
+    };
+
+    const detachSwarmClip = (entry: ManagedSwarmClip) => {
+      cancelSwarmEntryAnimation(entry);
       entry.el.style.removeProperty('clip-path');
       entry.el.removeAttribute('data-apogee-swarm-clip');
+      if (entry.track) {
+        const trackParent = entry.track.parentNode;
+        if (trackParent && entry.viewport && entry.el.parentNode === entry.viewport) {
+          trackParent.insertBefore(entry.el, entry.track);
+        }
+        entry.track.remove();
+        entry.track = null;
+        entry.viewport = null;
+      }
     };
 
     const detachSwarmResizeObservers = () => {
@@ -858,24 +1005,25 @@ const themeOpticsPlugin: ApogeePlugin = {
       detachSwarmResizeObservers();
       swarmTimeline = null;
       swarmTimelineSource = null;
+      syncAttrSet(stampedSwarmToolbars, [], 'data-apogee-swarm-toolbar', false);
+      syncAttrSet(stampedSwarmToolbarStuck, [], 'data-apogee-swarm-toolbar-stuck', false);
     };
 
-    const computeSwarmFallbackClip = (kind: SwarmClipKind, scrollY: number): string => {
+    const computeSwarmFallbackTransform = (kind: SwarmClipKind, scrollY: number): string => {
       const gap = kind === 'header' ? swarmHeaderGapPx : 0;
       if (!Number.isFinite(scrollY) || scrollY <= gap) return '';
-      return buildSwarmClipInset(Math.max(0, scrollY - gap));
+      return buildSwarmTranslateY(-Math.max(0, scrollY - gap));
     };
 
     const applySwarmFallbackClip = (entry: ManagedSwarmClip) => {
       if (entry.animation) return;
-      const view = doc.defaultView ?? window;
-      const next = computeSwarmFallbackClip(entry.kind, view.scrollY || 0);
-      const cur = entry.el.style.getPropertyValue('clip-path');
-      if (next) {
-        if (cur !== next) entry.el.style.setProperty('clip-path', next);
-      } else if (cur) {
-        entry.el.style.removeProperty('clip-path');
+      if (!entry.track || !entry.viewport || isSwarmTargetHidden(entry.el)) {
+        setInlinePropIfChanged(entry.el, 'transform', '');
+        return;
       }
+      const view = doc.defaultView ?? window;
+      const next = computeSwarmFallbackTransform(entry.kind, view.scrollY || 0);
+      setInlinePropIfChanged(entry.el, 'transform', next);
     };
 
     const ensureSwarmFallbackScrollListener = () => {
@@ -897,9 +1045,34 @@ const themeOpticsPlugin: ApogeePlugin = {
         clearSwarmStickyClips();
         return;
       }
-      const { headerClipTargets, toolbarClipTargets, headerGapPx } =
-        ctx.host.collectSwarmStickyClipTargets();
+      const {
+        headerClipTargets,
+        toolbarClipTargets,
+        headerGapPx,
+        headerEl,
+        mainPaddingBottomPx,
+      } = ctx.host.collectSwarmStickyClipTargets();
+      const swarmToolbars = ctx.host.collectSwarmToolbars();
+      syncAttrSet(
+        stampedSwarmToolbars,
+        swarmToolbars.map((t) => t.element),
+        'data-apogee-swarm-toolbar',
+        true
+      );
+      syncAttrSet(
+        stampedSwarmToolbarStuck,
+        swarmToolbars.filter((t) => t.stuck).map((t) => t.element),
+        'data-apogee-swarm-toolbar-stuck',
+        true
+      );
       swarmHeaderGapPx = Number.isFinite(headerGapPx) && headerGapPx >= 0 ? headerGapPx : 12;
+      const padBottom =
+        typeof mainPaddingBottomPx === 'number' &&
+        Number.isFinite(mainPaddingBottomPx) &&
+        mainPaddingBottomPx >= 0
+          ? mainPaddingBottomPx
+          : 32;
+      const primaryToolbarEl = swarmToolbars[0]?.element ?? null;
 
       const next = new Map<HTMLElement, SwarmClipKind>();
       for (const el of headerClipTargets) if (el.isConnected) next.set(el, 'header');
@@ -913,26 +1086,98 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
 
       if (next.size === 0) {
-        clearSwarmStickyClips();
+        for (const entry of managedSwarmClips.values()) detachSwarmClip(entry);
+        managedSwarmClips.clear();
+        swarmScrollAc?.abort();
+        swarmScrollAc = null;
+        detachSwarmResizeObservers();
+        swarmTimeline = null;
+        swarmTimelineSource = null;
         return;
       }
 
       const view = doc.defaultView ?? window;
-      const scroller = doc.scrollingElement;
-      const TimelineCtor = (view as unknown as { ScrollTimeline?: unknown }).ScrollTimeline;
-      const canTimeline = typeof TimelineCtor === 'function' && scroller !== null;
-      const maxScroll = Math.max(
-        0,
-        (doc.documentElement?.scrollHeight ?? 0) - (view.innerHeight || 0)
-      );
+      const scroller = doc.scrollingElement ?? doc.documentElement;
+      const headerH = measureSwarmBoxHeight(headerEl);
+      const toolbarH = measureSwarmBoxHeight(primaryToolbarEl);
+      const initialClientH =
+        (scroller && scroller.clientHeight > 0 ? scroller.clientHeight : view.innerHeight) || 0;
 
-      if (canTimeline && (swarmTimeline === null || swarmTimelineSource !== scroller)) {
+      // Pass 1: mount/reuse GPU sticky-viewport wrappers and size outer tracks so native
+      // document scrollHeight stays pixel-identical before measuring settled `maxScroll`.
+      const visibleEntries: ManagedSwarmClip[] = [];
+      for (const [el, kind] of next) {
+        let entry = managedSwarmClips.get(el);
+        if (!entry) {
+          entry = { el, kind, track: null, viewport: null, animation: null, key: '' };
+          managedSwarmClips.set(el, entry);
+        }
+        if (el.getAttribute('data-apogee-swarm-clip') !== kind) {
+          el.setAttribute('data-apogee-swarm-clip', kind);
+        }
+
+        if (isSwarmTargetHidden(el)) {
+          cancelSwarmEntryAnimation(entry);
+          if (entry.track) {
+            setInlinePropIfChanged(entry.track, 'height', '');
+            setInlinePropIfChanged(entry.track, 'margin-bottom', '');
+          }
+          if (entry.viewport) {
+            setInlinePropIfChanged(entry.viewport, 'top', '');
+            setInlinePropIfChanged(entry.viewport, 'height', '');
+          }
+          entry.key = 'hidden';
+          continue;
+        }
+
+        ensureSwarmClipWrappers(entry);
+        if (!entry.track || !entry.viewport) {
+          // Target could not be wrapped safely (e.g. contains a pre-existing live iframe);
+          // never apply counter-scroll transform without a matching sticky clip viewport.
+          cancelSwarmEntryAnimation(entry);
+          entry.key = 'unwrapped';
+          continue;
+        }
+        const clipTop = kind === 'toolbar' ? headerH + toolbarH : headerH;
+        const contentH = measureSwarmBoxHeight(el);
+        setInlinePropIfChanged(entry.viewport, 'top', formatSwarmPx(clipTop));
+        if (contentH > 0) {
+          const trackH = contentH + padBottom;
+          const vpH =
+            initialClientH > clipTop ? Math.min(trackH, initialClientH - clipTop) : trackH;
+          setInlinePropIfChanged(entry.track, 'height', formatSwarmPx(trackH));
+          setInlinePropIfChanged(
+            entry.track,
+            'margin-bottom',
+            padBottom > 0 ? formatSwarmPx(-padBottom) : ''
+          );
+          setInlinePropIfChanged(entry.viewport, 'height', formatSwarmPx(vpH));
+        } else {
+          setInlinePropIfChanged(entry.track, 'height', '');
+          setInlinePropIfChanged(entry.track, 'margin-bottom', '');
+          setInlinePropIfChanged(entry.viewport, 'height', '');
+        }
+        visibleEntries.push(entry);
+      }
+
+      // Pass 2: measure settled scroller range (`scrollHeight - clientHeight`, never `innerHeight`)
+      // and bind GPU-composited `ScrollTimeline` `transform: translate3d(...)` counter-scroll.
+      const TimelineCtor = (view as unknown as { ScrollTimeline?: unknown }).ScrollTimeline;
+      const canTimeline = typeof TimelineCtor === 'function' && doc.scrollingElement !== null;
+      const settledClientH =
+        (scroller && scroller.clientHeight > 0 ? scroller.clientHeight : view.innerHeight) || 0;
+      const maxScroll = scroller ? Math.max(0, scroller.scrollHeight - settledClientH) : 0;
+
+      if (
+        canTimeline &&
+        (swarmTimeline === null || swarmTimelineSource !== doc.scrollingElement)
+      ) {
         try {
           swarmTimeline = new (TimelineCtor as ScrollTimelineCtor)({
-            source: scroller as Element,
+            source: doc.scrollingElement as Element,
             axis: 'block',
           });
-          swarmTimelineSource = scroller;
+          swarmTimelineSource = doc.scrollingElement;
         } catch {
           swarmTimeline = null;
           swarmTimelineSource = null;
@@ -940,39 +1185,20 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
 
       let needsFallback = false;
-      for (const [el, kind] of next) {
-        let entry = managedSwarmClips.get(el);
-        if (!entry) {
-          entry = { el, kind, animation: null, key: '' };
-          managedSwarmClips.set(el, entry);
-        }
-        if (el.getAttribute('data-apogee-swarm-clip') !== kind) {
-          el.setAttribute('data-apogee-swarm-clip', kind);
-        }
-
+      for (const entry of visibleEntries) {
+        const { el, kind } = entry;
         const gap = kind === 'header' ? swarmHeaderGapPx : 0;
         if (swarmTimeline && typeof el.animate === 'function') {
-          if (maxScroll <= 0) {
-            if (entry.animation) {
-              try {
-                entry.animation.cancel();
-              } catch {
-                // Ignore.
-              }
-              entry.animation = null;
-            }
-            el.style.removeProperty('clip-path');
+          if (maxScroll <= gap) {
+            cancelSwarmEntryAnimation(entry);
             entry.key = 'none';
             continue;
           }
-          const keyframes: Keyframe[] = [
-            { clipPath: buildSwarmClipInset(-gap) },
-            { clipPath: buildSwarmClipInset(maxScroll - gap) },
-          ];
+          const keyframes = buildSwarmTransformKeyframes(maxScroll, gap);
           const key = `${maxScroll}|${gap}`;
           if (entry.animation && entry.key === key) continue;
-          // Compositor-thread scroll-linked clip: drop any fallback inline clip first.
-          el.style.removeProperty('clip-path');
+          setInlinePropIfChanged(el, 'transform', '');
+          setInlinePropIfChanged(el, 'will-change', 'transform');
           const effect = entry.animation?.effect;
           if (
             entry.animation &&
@@ -998,6 +1224,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             }
             entry.animation = null;
           }
+          setInlinePropIfChanged(el, 'will-change', '');
           entry.key = 'fallback';
           needsFallback = true;
           applySwarmFallbackClip(entry);
@@ -1011,10 +1238,15 @@ const themeOpticsPlugin: ApogeePlugin = {
         swarmScrollAc = null;
       }
 
-      // Refresh maxScroll whenever board content / tabs resize.
-      const resizeEls: HTMLElement[] = [];
-      if (doc.body) resizeEls.push(doc.body);
-      for (const el of next.keys()) resizeEls.push(el);
+      // Refresh track heights, sticky offsets, and maxScroll whenever viewport, header,
+      // toolbar (e.g. Filter drawer toggle), or board content resizes.
+      const resizeSet = new Set<HTMLElement>();
+      if (doc.documentElement) resizeSet.add(doc.documentElement);
+      if (doc.body) resizeSet.add(doc.body);
+      if (headerEl?.isConnected) resizeSet.add(headerEl);
+      if (primaryToolbarEl?.isConnected) resizeSet.add(primaryToolbarEl);
+      for (const el of next.keys()) resizeSet.add(el);
+      const resizeEls = Array.from(resizeSet);
       if (!sameElementList(observedSwarmResizeEls, resizeEls)) {
         detachSwarmResizeObservers();
         const ac = new AbortController();
@@ -1037,6 +1269,218 @@ const themeOpticsPlugin: ApogeePlugin = {
       regionAResizeAc?.abort();
       regionAResizeAc = null;
       observedRegionAResizeEls = [];
+    };
+
+    const TOP_FADE_DEFAULT_PX = 28;
+    const TOP_FADE_MASK_PX_RE =
+      /transparent\s*,\s*(?:black|#000(?:000)?|rgb\(\s*0\s*,\s*0\s*,\s*0\s*\))\s+(\d+(?:\.\d+)?)px/i;
+
+    const parseTopFadeSpanPx = (vp: HTMLElement): number => {
+      const raw = vp.style.maskImage || vp.style.webkitMaskImage || '';
+      const m = TOP_FADE_MASK_PX_RE.exec(raw);
+      if (m) {
+        const parsed = Number.parseFloat(m[1]);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          return Math.max(12, Math.min(64, parsed));
+        }
+      }
+      return TOP_FADE_DEFAULT_PX;
+    };
+
+    const roundHalfPx = (v: number): number => Math.round(v * 2) / 2;
+
+    const clearTopFadeEl = (el: HTMLElement) => {
+      el.removeAttribute('data-apogee-top-fade');
+      el.style.removeProperty('--apogee-top-fade-start');
+      el.style.removeProperty('--apogee-top-fade-end');
+    };
+
+    const detachConversationTopFadeObservers = () => {
+      topFadeObserverAc?.abort();
+      topFadeObserverAc = null;
+      observedTopFadeViewports = [];
+      cachedVpGlassHosts = [];
+    };
+
+    const clearConversationTopFades = () => {
+      detachConversationTopFadeObservers();
+      for (const el of stampedTopFadeEls) {
+        clearTopFadeEl(el);
+      }
+      stampedTopFadeEls.clear();
+    };
+
+    const refreshCachedVpGlassHosts = (viewports: readonly HTMLElement[]) => {
+      const hosts = new Set<HTMLElement>();
+      for (const entry of managedPlane2.values()) {
+        if (entry.hostEl.isConnected) hosts.add(entry.hostEl);
+      }
+      for (const vp of viewports) {
+        if (!vp.isConnected) continue;
+        try {
+          for (const el of vp.querySelectorAll<HTMLElement>(
+            '[data-apogee-glass-host="leaf-plate"], [data-apogee-glass-attached="1"]'
+          )) {
+            if (el.isConnected) hosts.add(el);
+          }
+        } catch {
+          // Ignore query failures.
+        }
+      }
+      cachedVpGlassHosts = Array.from(hosts);
+    };
+
+    const buildGlassAncestorSet = (vp: HTMLElement): Set<HTMLElement> => {
+      const ancestors = new Set<HTMLElement>();
+      const addChain = (leaf: HTMLElement) => {
+        if (!leaf.isConnected) return;
+        let cur = leaf.parentElement;
+        while (cur && cur !== vp) {
+          if (ancestors.has(cur)) break;
+          ancestors.add(cur);
+          cur = cur.parentElement;
+        }
+      };
+      for (const entry of managedPlane2.values()) addChain(entry.hostEl);
+      for (const host of cachedVpGlassHosts) addChain(host);
+      return ancestors;
+    };
+
+    const collectStraddlingTopFadeTargets = (
+      parent: HTMLElement,
+      vpTop: number,
+      fadeEnd: number,
+      glassAncestors: ReadonlySet<HTMLElement>,
+      out: Array<{ el: HTMLElement; rectTop: number }>
+    ): void => {
+      const kids = parent.children;
+      for (let i = 0; i < kids.length; i += 1) {
+        const child = kids[i];
+        if (!(child instanceof HTMLElement)) continue;
+        if (child.getAttribute('data-apogee-owned') === '1') continue;
+        const r = child.getBoundingClientRect();
+        if (r.height <= 0 || r.width <= 0) continue;
+        if (r.bottom <= vpTop || r.top >= fadeEnd) continue;
+
+        if (child.getAttribute('data-apogee-glass-host') === 'leaf-plate') {
+          // NEVER mask a Soft Glass leaf-plate host (would create a Backdrop Root blinding
+          // its child glass plate). Forward the top fade strictly onto straddling direct children.
+          const hostKids = child.children;
+          for (let j = 0; j < hostKids.length; j += 1) {
+            const hk = hostKids[j];
+            if (!(hk instanceof HTMLElement)) continue;
+            const hr = hk.getBoundingClientRect();
+            if (hr.height <= 0 || hr.width <= 0 || hr.bottom <= vpTop || hr.top >= fadeEnd) continue;
+            out.push({ el: hk, rectTop: hr.top });
+          }
+          continue;
+        }
+
+        if (child.getAttribute('data-apogee-glass-attached') !== '1' && glassAncestors.has(child)) {
+          collectStraddlingTopFadeTargets(child, vpTop, fadeEnd, glassAncestors, out);
+        } else {
+          out.push({ el: child, rectTop: r.top });
+        }
+      }
+    };
+
+    const syncConversationTopFades = (
+      viewports: readonly HTMLElement[] = observedTopFadeViewports,
+      refreshGlassCache = false
+    ) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) {
+        for (const el of stampedTopFadeEls) clearTopFadeEl(el);
+        stampedTopFadeEls.clear();
+        return;
+      }
+
+      if (refreshGlassCache) {
+        refreshCachedVpGlassHosts(viewports);
+      }
+
+      const nextTargets = new Map<HTMLElement, { startVal: string; endVal: string }>();
+      for (const vp of viewports) {
+        if (!vp.isConnected) continue;
+        const scrollTop = vp.scrollTop || 0;
+        if (!Number.isFinite(scrollTop) || scrollTop <= 0.5) continue;
+        const vpRect = vp.getBoundingClientRect();
+        if (vpRect.height <= 0 || vpRect.width <= 0) continue;
+
+        const targetFadePx = parseTopFadeSpanPx(vp);
+        const effFadePx = Math.min(targetFadePx, scrollTop);
+        if (effFadePx <= 0.5) continue;
+
+        const glassAncestors = buildGlassAncestorSet(vp);
+        const straddling: Array<{ el: HTMLElement; rectTop: number }> = [];
+        collectStraddlingTopFadeTargets(
+          vp,
+          vpRect.top,
+          vpRect.top + effFadePx,
+          glassAncestors,
+          straddling
+        );
+        for (const item of straddling) {
+          const startPx = roundHalfPx(vpRect.top - item.rectTop);
+          const endPx = roundHalfPx(startPx + effFadePx);
+          nextTargets.set(item.el, {
+            startVal: `${startPx}px`,
+            endVal: `${endPx}px`,
+          });
+        }
+      }
+
+      for (const prev of Array.from(stampedTopFadeEls)) {
+        if (!nextTargets.has(prev) || !prev.isConnected) {
+          clearTopFadeEl(prev);
+          stampedTopFadeEls.delete(prev);
+        }
+      }
+
+      for (const [el, vals] of nextTargets) {
+        if (el.getAttribute('data-apogee-top-fade') !== '1') {
+          el.setAttribute('data-apogee-top-fade', '1');
+        }
+        if (el.style.getPropertyValue('--apogee-top-fade-start') !== vals.startVal) {
+          el.style.setProperty('--apogee-top-fade-start', vals.startVal);
+        }
+        if (el.style.getPropertyValue('--apogee-top-fade-end') !== vals.endVal) {
+          el.style.setProperty('--apogee-top-fade-end', vals.endVal);
+        }
+        stampedTopFadeEls.add(el);
+      }
+    };
+
+    const bindConversationTopFadeObservers = (viewports: readonly HTMLElement[]) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) {
+        clearConversationTopFades();
+        return;
+      }
+      const connected = viewports.filter((v) => v.isConnected);
+      if (sameElementList(observedTopFadeViewports, connected)) return;
+      detachConversationTopFadeObservers();
+      if (connected.length === 0) return;
+
+      const ac = new AbortController();
+      topFadeObserverAc = ac;
+      observedTopFadeViewports = [...connected];
+      for (const vp of connected) {
+        vp.addEventListener(
+          'scroll',
+          () => {
+            if (signal.aborted || !stageEnabled()) return;
+            syncConversationTopFades(observedTopFadeViewports);
+          },
+          { passive: true, signal: ac.signal }
+        );
+        ctx.domHub.observeResize(
+          vp,
+          () => {
+            if (signal.aborted || !stageEnabled()) return;
+            syncConversationTopFades(observedTopFadeViewports);
+          },
+          ac.signal
+        );
+      }
     };
 
     const detachAuxSplitResizeObservers = () => {
@@ -1977,6 +2421,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       syncAttrSet(stampedTerminalTopDividers, [], 'data-apogee-terminal-top-divider', false);
       syncAttrSet(stampedSidebarStickyClear, [], 'data-apogee-sidebar-sticky-clear', false);
       clearAllRowFades();
+      clearConversationTopFades();
       detachSidebarModifierObservers();
       clearSidebarModifierMirrors();
 
@@ -2322,6 +2767,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         const scrimTargets = ctx.host.collectStageScrimOverlays();
         const regionBTargets = ctx.host.collectRegionBBorderTargets();
         const unlockScrollers = ctx.host.collectBackdropUnlockScrollers();
+        const topFadeViewports = ctx.host.collectConversationTopFadeViewports();
         const composerPartsList = ctx.host.collectComposerParts();
         const sidebarTargets = ctx.host.collectSidebarAccentHighlights();
         const rowFades = ctx.host.collectSidebarRowFades();
@@ -2375,6 +2821,8 @@ const themeOpticsPlugin: ApogeePlugin = {
           applyComposerAdaptation(composerPartsList);
           syncRegionAGlass(regionAFrame);
           reconcilePlane2SoftGlass(softGlassTargets);
+          bindConversationTopFadeObservers(topFadeViewports);
+          syncConversationTopFades(topFadeViewports, true);
           syncPopupFadeHosts(popupFadeHosts);
           if (engine) {
             syncEnginePointLight(hostScheme);
@@ -2748,14 +3196,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         },
         (records) => {
           const relevant = records.filter(
-            (r) =>
-              !isOwnedOnlyChildListMutation(r) &&
-              !(
-                r.type === 'attributes' &&
-                r.attributeName === 'style' &&
-                r.target instanceof HTMLElement &&
-                managedSwarmClips.has(r.target)
-              )
+            (r) => !isOwnedOnlyChildListMutation(r) && !isSwarmClipOnlyMutation(r)
           );
           if (relevant.length === 0) return;
           if (stageEnabled()) {
@@ -2767,13 +3208,9 @@ const themeOpticsPlugin: ApogeePlugin = {
       window.addEventListener(
         'resize',
         () => {
-          if (subPanelResizeTimer !== null) clearTimeout(subPanelResizeTimer);
-          subPanelResizeTimer = setTimeout(() => {
-            subPanelResizeTimer = null;
-            if (!signal.aborted && stageEnabled()) {
-              scheduleSubPanelSync();
-            }
-          }, 120);
+          if (!signal.aborted && stageEnabled()) {
+            scheduleSubPanelSync();
+          }
         },
         { passive: true, signal }
       );
@@ -2831,10 +3268,6 @@ const themeOpticsPlugin: ApogeePlugin = {
 
         stopReducedMotionWatch();
         setGlobalSpringClockSuspended(false, doc.defaultView ?? undefined);
-        if (subPanelResizeTimer !== null) {
-          clearTimeout(subPanelResizeTimer);
-          subPanelResizeTimer = null;
-        }
         if (localeRemountTimer !== null) {
           clearTimeout(localeRemountTimer);
           localeRemountTimer = null;

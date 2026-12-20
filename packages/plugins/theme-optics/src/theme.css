@@ -172,6 +172,55 @@
   color: var(--apogee-ink);
 }
 
+/* Clip page-level horizontal overflow from full-bleed sticky toolbar hairlines (`overflow-x: clip`
+ * does NOT create a scroll container, so `position: sticky` on header, toolbar, and clip viewports
+ * keeps working with zero horizontal scrollbar and exact `clientHeight === innerHeight`). */
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1'],
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1'] body,
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  [data-apogee-surface='swarm-board'] {
+  overflow-x: clip !important;
+}
+
+/* Neutralize Swarm sticky toolbar's 100vmax opaque-backdrop box-shadow trick (whose second
+ * `var(--sw-line)` shadow turns into visible side bars when `--sw-bg` is transparent) and
+ * render only a crisp full-width 1px bottom hairline while stuck. */
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  [data-apogee-swarm-toolbar='1'] {
+  box-shadow: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  [data-apogee-swarm-toolbar='1'][data-apogee-swarm-toolbar-stuck='1']::after {
+  content: '' !important;
+  position: absolute !important;
+  left: -100vmax !important;
+  right: -100vmax !important;
+  bottom: -1px !important;
+  height: 1px !important;
+  background: var(--sw-line) !important;
+  pointer-events: none !important;
+}
+
+/* Compositor-locked sticky viewport scissor for Swarm scrolling panes: the outer track preserves
+ * native document scrollHeight while the sticky `overflow: clip` viewport holds a GPU-composited
+ * scissor edge flush beneath the sticky header/toolbar; inner content counter-scrolls strictly via
+ * GPU-composited `ScrollTimeline` `transform: translate3d(...)` (0px bleed at any scroll velocity). */
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  [data-apogee-swarm-clip-track='1'] {
+  position: relative !important;
+  box-sizing: content-box !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  [data-apogee-swarm-clip-viewport='1'] {
+  position: sticky !important;
+  overflow: clip !important;
+  margin-inline: -16px !important;
+  padding-inline: 16px !important;
+  box-sizing: border-box !important;
+}
+
 /*
  * Plane 0: Full-bleed background stage — completely isolated compositor layer.
  */
@@ -346,6 +395,20 @@
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-backdrop-unlock='1'] {
   isolation: auto !important;
   mask-image: none !important;
+}
+
+/*
+ * Backdrop-Root-free conversation top-edge fade:
+ * Restores vanilla AGY's smooth 28px top-edge fade strictly onto straddling leaf content blocks
+ * (never on the scroll container or Soft Glass leaf-plate hosts) so User Message Bubbles preserve
+ * full Plane 0 refraction while text fades cleanly at the top edge (bottom stays crisp with 0 fade).
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-top-fade='1'] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent var(--apogee-top-fade-start, 0px),
+    #000 var(--apogee-top-fade-end, 28px)
+  ) !important;
 }
 
 /*
