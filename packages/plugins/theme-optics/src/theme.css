@@ -174,12 +174,27 @@
 
 /* Clip page-level horizontal overflow from full-bleed sticky toolbar hairlines (`overflow-x: clip`
  * does NOT create a scroll container, so `position: sticky` on header, toolbar, and clip viewports
- * keeps working with zero horizontal scrollbar and exact `clientHeight === innerHeight`). */
+ * keeps working with zero horizontal scrollbar and exact `clientHeight === innerHeight`).
+ * Also suppress native Chromium composited scrollbars (`cc::PaintedScrollbarLayer`) on the Swarm
+ * OOPIF root so Chromium Viz keeps inlining the OOPIF into Primary's RenderPass — preserving full
+ * Soft Glass backdrop-filter blur behind `#jump-latest` and floating modals over both Plane 0 and
+ * `#feed` text while wheel, trackpad, touch, and keyboard scrolling remain 100% functional. */
 :root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1'],
 :root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1'] body,
 :root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
   [data-apogee-surface='swarm-board'] {
   overflow-x: clip !important;
+  scrollbar-width: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']::-webkit-scrollbar,
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  body::-webkit-scrollbar,
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  [data-apogee-surface='swarm-board']::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
 }
 
 /* Neutralize Swarm sticky toolbar's 100vmax opaque-backdrop box-shadow trick (whose second
@@ -475,6 +490,21 @@
   [data-apogee-glass-role]:not([data-apogee-glass-host='leaf-plate']) {
   background-color: rgba(255, 255, 255, 0.002) !important;
   background-image: none !important;
+  border-color: transparent !important;
+}
+
+/*
+ * Tier-1 Unified WebGL2 GPU Glass Host Surfaces (Primary Context Pill & delegated Swarm cards):
+ * Clears host background/border/shadow cleanly so Primary's `#apogee-gpu-glass-canvas` (z-index: -1)
+ * renders Soft Glass + 3D Point-Light strictly beneath host content with zero SVG filters.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-gpu-glass-host='1'],
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1'] [data-apogee-gpu-glass-host='1'] {
+  background: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+  backdrop-filter: none !important;
+  box-shadow: none !important;
   border-color: transparent !important;
 }
 

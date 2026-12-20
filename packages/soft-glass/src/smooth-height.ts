@@ -65,6 +65,8 @@ export interface SmoothHeightOptions {
   initialWidthPx?: number;
   /** Optional lifecycle hook invoked when a height animation begins (`true`) or settles (`false`). */
   onAnimationStateChange?: (animating: boolean) => void;
+  /** Optional per-frame hook invoked strictly while animating (`0 FPS` at rest) for lockstep GPU syncing. */
+  onAnimationFrame?: (currentHeightPx: number) => void;
 }
 
 export interface SmoothHeightHandle {
@@ -407,6 +409,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
   private readonly maxWidthDeltaPx: number;
   private readonly clipMode: SmoothHeightClipMode;
   private readonly onAnimationStateChange?: (animating: boolean) => void;
+  private readonly onAnimationFrame?: (currentHeightPx: number) => void;
   private readonly unobserveResize: () => void;
 
   private disabled: boolean;
@@ -429,6 +432,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
   private activeChainDepth = 0;
   private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private retargetRafId: number | null = null;
+  private frameHookRafId: number | null = null;
   private hasSavedOverflow = false;
   private savedOverflow = '';
   private savedOverflowPriority = '';
@@ -502,6 +506,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
     this.motionTier = options.motionTier ?? 'precision';
     this.disabled = Boolean(options.disabled);
     this.onAnimationStateChange = options.onAnimationStateChange;
+    this.onAnimationFrame = options.onAnimationFrame;
 
     const initial = measureLayoutSize(this.element);
     const seedH =
@@ -682,6 +687,40 @@ export class SmoothHeightController implements SmoothHeightHandle {
     }
   }
 
+  private stopFrameHookPump(): void {
+    if (this.frameHookRafId !== null) {
+      const win = this.doc.defaultView ?? globalThis;
+      const caf = win.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
+      if (typeof caf === 'function') {
+        caf.call(win, this.frameHookRafId);
+      }
+      this.frameHookRafId = null;
+    }
+  }
+
+  private startFrameHookPump(): void {
+    if (!this.onAnimationFrame || this.frameHookRafId !== null || !this.animating || this.disposed) {
+      return;
+    }
+    const win = this.doc.defaultView ?? globalThis;
+    const raf = win.requestAnimationFrame ?? globalThis.requestAnimationFrame;
+    if (typeof raf !== 'function') {
+      return;
+    }
+    const step = () => {
+      this.frameHookRafId = null;
+      if (this.disposed || !this.animating || !this.onAnimationFrame) {
+        return;
+      }
+      const box = measureLayoutSize(this.element);
+      this.onAnimationFrame(box.height > 0 ? box.height : this.currentVisualH);
+      if (!this.disposed && this.animating) {
+        this.frameHookRafId = raf.call(win, step);
+      }
+    };
+    this.frameHookRafId = raf.call(win, step);
+  }
+
   private clearFallbackTimer(): void {
     if (this.fallbackTimer !== null) {
       clearTimeout(this.fallbackTimer);
@@ -721,6 +760,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
     const wasAnimating = this.animating;
     frame0OverrideByHost.delete(this.element);
     this.clearFallbackTimer();
+    this.stopFrameHookPump();
     const anim = this.activeAnim;
     this.activeAnim = null;
     if (anim) {
@@ -733,6 +773,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
       }
     }
     this.clearAnimatingAttributes();
+    this.stopFrameHookPump();
     this.animating = false;
     this.activeChainDepth = 0;
     if (notifyIfWasAnimating && wasAnimating) {
@@ -855,6 +896,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
     if (!wasAnimating) {
       this.onAnimationStateChange?.(true);
     }
+    this.startFrameHookPump();
   }
 
   private finishAnimation(anim: Animation): void {
@@ -862,6 +904,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
       return;
     }
     this.clearFallbackTimer();
+    this.stopFrameHookPump();
     frame0OverrideByHost.delete(this.element);
     this.activeAnim = null;
     anim.onfinish = null;
@@ -901,6 +944,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
       return;
     }
 
+    this.stopFrameHookPump();
     this.animating = false;
     this.activeChainDepth = 0;
     if (settled.width >= 8 && settled.height >= 8) {
@@ -968,6 +1012,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
       natural.height < 8 ||
       isSuppressedByPopupPhase(this.element)
     ) {
+      this.stopFrameHookPump();
       this.animating = false;
       this.activeChainDepth = 0;
       if (natural.width >= 8 && natural.height >= 8) {
@@ -1002,6 +1047,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
       return;
     }
 
+    this.stopFrameHookPump();
     this.animating = false;
     this.activeChainDepth = 0;
     this.lastW = natural.width;

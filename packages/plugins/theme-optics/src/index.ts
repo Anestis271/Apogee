@@ -12,6 +12,7 @@ import type {
   SoftGlassTargetDescriptor,
   SoftGlassTargetRole,
   SubPanelIframeTarget,
+  SwarmHiveCellDescriptor,
   SwarmHiveStageDescriptor,
 } from '@apogee/kernel';
 import type {
@@ -36,6 +37,8 @@ import {
   isStageActive,
   releaseSharedSoftGlassEngine,
   resolveColorTheme,
+  type GpuGlassClipRect,
+  type GpuGlassSurfaceDescriptor,
   type ResolvedColorTheme,
   type SmoothHeightHandle,
   type SoftGlassEngine,
@@ -128,12 +131,40 @@ interface ManagedPlane2Surface {
   readonly smoothHeightKey?: string;
   radiusPx: number;
   hiddenByOpacity: boolean;
+  suspendTimerId: ReturnType<typeof setTimeout> | null;
   lastLayoutW: number;
   lastLayoutH: number;
   lastViewportInnerW: number;
   lastDocClientW: number;
   readonly handle: SurfaceHandle;
   readonly smoothHeight: SmoothHeightHandle | null;
+}
+
+interface ManagedGpuCard {
+  readonly id: string;
+  readonly hostEl: HTMLElement;
+  readonly role: SoftGlassTargetRole;
+  readonly smoothHeightAllowed: boolean;
+  readonly smoothHeightKey?: string;
+  radiusPx: number;
+  lastLayoutW: number;
+  lastLayoutH: number;
+  lastViewportInnerW: number;
+  lastDocClientW: number;
+  readonly smoothHeight: SmoothHeightHandle | null;
+}
+
+interface SubPanelPublishedSurface {
+  id: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  cornerRadius: number;
+  squircleExponent: number;
+  shape?: SoftGlassShape;
+  clipRect?: GpuGlassClipRect | null;
+  zOrder?: number;
 }
 
 interface ManagedHiveCell {
@@ -160,11 +191,18 @@ interface ManagedHiveStage {
   stampedSelRing: SVGElement | null;
   scrollAc: AbortController | null;
   overlayKey: string;
+  gpuDelegated: boolean;
+  lastCells: readonly SwarmHiveCellDescriptor[];
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const SUBPANEL_BRIDGE_FALLBACK_TYPE = 'apogee:subpanel-pointer';
+const SUBPANEL_GLASS_READY_TYPE = 'apogee:subpanel-glass-ready';
+const SUBPANEL_GPU_MODE_TYPE = 'apogee:subpanel-gpu-glass-mode';
+const SUBPANEL_GLASS_SURFACES_TYPE = 'apogee:subpanel-glass-surfaces';
 const SUBPANEL_BRIDGE_PROXIMITY_PX = 520;
+const FLOATING_BTN_SUSPEND_DELAY_MS = 130;
+const REGION_A_GPU_SURFACE_ID = 'primary:region-a';
 const INV_SQRT3_HALF = 2 / Math.sqrt(3);
 const SQRT3 = Math.sqrt(3);
 
@@ -354,7 +392,8 @@ function buildSwarmTransformKeyframes(maxScroll: number, gap: number): Keyframe[
  * (strictly permitting DOM-child submenus inside `'menu'` / `'popover'` leaf-plate hosts,
  * whose glass lives on a non-enclosing sibling plate).
  */
-function hasSoftGlassAncestor(el: HTMLElement): boolean {
+function hasSoftGlassAncestor(el: HTMLElement, candidateRole?: SoftGlassTargetRole): boolean {
+  const isSubmenuCandidate = candidateRole === 'menu' || candidateRole === 'popover';
   let cur: Node | null = el.parentNode;
   while (cur) {
     if (cur instanceof HTMLElement) {
@@ -363,9 +402,12 @@ function hasSoftGlassAncestor(el: HTMLElement): boolean {
       }
       if (cur.getAttribute('data-apogee-glass-host') === 'leaf-plate') {
         const hostRole = cur.getAttribute('data-apogee-glass-role');
-        if (hostRole !== 'menu' && hostRole !== 'popover') {
+        if (!isSubmenuCandidate || (hostRole !== 'menu' && hostRole !== 'popover')) {
           return true;
         }
+      }
+      if (cur.getAttribute('data-apogee-gpu-glass-host') === '1') {
+        return true;
       }
     }
     if (cur.parentNode) {
@@ -380,7 +422,9 @@ function hasSoftGlassAncestor(el: HTMLElement): boolean {
 }
 
 function hasSoftGlassDescendant(el: HTMLElement): boolean {
-  return el.querySelector('[data-apogee-glass-attached="1"]') !== null;
+  return (
+    el.querySelector('[data-apogee-glass-attached="1"], [data-apogee-gpu-glass-host="1"]') !== null
+  );
 }
 
 function isOwnedOnlyChildListMutation(rec: MutationRecord): boolean {
@@ -595,11 +639,24 @@ const themeOpticsPlugin: ApogeePlugin = {
     let modifierObserverAc: AbortController | null = null;
 
     const managedPlane2 = new Map<HTMLElement, ManagedPlane2Surface>();
+    const managedGpuCards = new Map<HTMLElement, ManagedGpuCard>();
     const managedHiveStages = new Map<HTMLElement, ManagedHiveStage>();
     const managedPopupFadeHosts = new Map<HTMLElement, ManagedPopupFadeHost>();
 
     let cachedSubPanelIframes: SubPanelIframeTarget[] = [];
     const bridgedIframeActive = new WeakMap<HTMLIFrameElement, boolean>();
+    const bridgedIframeGpuMode = new WeakMap<HTMLIFrameElement, boolean>();
+    const iframeOwnerIds = new WeakMap<HTMLIFrameElement, string>();
+    const cachedSubPanelPayloads = new WeakMap<
+      HTMLIFrameElement,
+      { clipTopPx: number; surfaces: SubPanelPublishedSurface[] }
+    >();
+    let iframeOwnerSeq = 0;
+    let gpuCardSeq = 0;
+    let subPanelGpuDelegated = false;
+    let subPanelPublishRafId: number | null = null;
+    let lastPublishedSubPanelSig = '';
+    let swarmLastHeaderEl: HTMLElement | null = null;
     let observedFloatingBtnEls: HTMLElement[] = [];
     let floatingBtnObserverAc: AbortController | null = null;
     let subPanelScrollAc: AbortController | null = null;
@@ -679,6 +736,97 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const getIframeOwnerId = (iframe: HTMLIFrameElement): string => {
+      let id = iframeOwnerIds.get(iframe);
+      if (!id) {
+        iframeOwnerSeq += 1;
+        id = `subpanel-${iframeOwnerSeq}`;
+        iframeOwnerIds.set(iframe, id);
+      }
+      return id;
+    };
+
+    const postGpuModeToSubPanel = (target: SubPanelIframeTarget, enabled: boolean) => {
+      if (!target.iframe.isConnected) return;
+      const win = target.iframe.contentWindow;
+      if (!win) return;
+      try {
+        win.postMessage(
+          { type: SUBPANEL_GPU_MODE_TYPE, enabled: Boolean(enabled) },
+          target.targetOrigin
+        );
+        bridgedIframeGpuMode.set(target.iframe, Boolean(enabled));
+      } catch {
+        // Ignore cross-origin / torn-down frame postMessage errors.
+      }
+    };
+
+    const projectSubPanelSurfacesToGpu = (
+      target: SubPanelIframeTarget,
+      payload: { clipTopPx: number; surfaces: SubPanelPublishedSurface[] }
+    ) => {
+      if (!softGlassEngine || softGlassEngine.isDisposed() || !softGlassEngine.isGpuGlassActive()) {
+        return;
+      }
+      const ownerId = getIframeOwnerId(target.iframe);
+      const ir = target.rect;
+      if (ir.width <= 0 || ir.height <= 0 || payload.surfaces.length === 0) {
+        softGlassEngine.clearGpuOwnerSurfaces(ownerId);
+        return;
+      }
+      const clipTop = Number.isFinite(payload.clipTopPx) ? Math.max(0, payload.clipTopPx) : 0;
+      const iframeBounds: GpuGlassClipRect = {
+        left: ir.left,
+        top: ir.top + clipTop,
+        right: ir.left + ir.width,
+        bottom: ir.top + ir.height,
+      };
+      const projected: GpuGlassSurfaceDescriptor[] = [];
+      for (let i = 0; i < payload.surfaces.length; i += 1) {
+        const s = payload.surfaces[i];
+        let clipRect: GpuGlassClipRect | null = iframeBounds;
+        if (s.clipRect) {
+          clipRect = {
+            left: Math.max(iframeBounds.left, ir.left + s.clipRect.left),
+            top: Math.max(iframeBounds.top, ir.top + s.clipRect.top),
+            right: Math.min(iframeBounds.right, ir.left + s.clipRect.right),
+            bottom: Math.min(iframeBounds.bottom, ir.top + s.clipRect.bottom),
+          };
+        }
+        projected.push({
+          id: `${ownerId}:${s.id}`,
+          owner: ownerId,
+          left: ir.left + s.left,
+          top: ir.top + s.top,
+          width: s.width,
+          height: s.height,
+          shape: s.shape,
+          cornerRadius: s.cornerRadius,
+          squircleExponent: s.squircleExponent,
+          clipRect,
+          pointLight: true,
+          zOrder: s.zOrder ?? 5,
+        });
+      }
+      softGlassEngine.replaceGpuOwnerSurfaces(ownerId, projected, iframeBounds);
+    };
+
+    const syncAllSubPanelGpuModes = (enabled: boolean) => {
+      if (ctx.surfaceRole !== 'primary') return;
+      for (let i = 0; i < cachedSubPanelIframes.length; i += 1) {
+        const target = cachedSubPanelIframes[i];
+        postGpuModeToSubPanel(target, enabled);
+        if (enabled) {
+          const cached = cachedSubPanelPayloads.get(target.iframe);
+          if (cached) {
+            projectSubPanelSurfacesToGpu(target, cached);
+          }
+        } else {
+          softGlassEngine?.clearGpuOwnerSurfaces(getIframeOwnerId(target.iframe));
+        }
+      }
+    };
+
     const postPointerToSubPanelIframe = (
       target: SubPanelIframeTarget,
       x: number,
@@ -736,6 +884,10 @@ const themeOpticsPlugin: ApogeePlugin = {
           bridgedIframeActive.set(target.iframe, false);
           postPointerToSubPanelIframe(target, -9999, -9999, false);
         }
+        if (bridgedIframeGpuMode.get(target.iframe) === true) {
+          postGpuModeToSubPanel(target, false);
+        }
+        softGlassEngine?.clearGpuOwnerSurfaces(getIframeOwnerId(target.iframe));
       }
       cachedSubPanelIframes = [];
     };
@@ -752,12 +904,32 @@ const themeOpticsPlugin: ApogeePlugin = {
       const nextSet = new Set(next.map((t) => t.iframe));
       for (let i = 0; i < cachedSubPanelIframes.length; i += 1) {
         const prev = cachedSubPanelIframes[i];
-        if (!nextSet.has(prev.iframe) && bridgedIframeActive.get(prev.iframe) === true) {
-          bridgedIframeActive.set(prev.iframe, false);
-          postPointerToSubPanelIframe(prev, -9999, -9999, false);
+        if (!nextSet.has(prev.iframe)) {
+          if (bridgedIframeActive.get(prev.iframe) === true) {
+            bridgedIframeActive.set(prev.iframe, false);
+            postPointerToSubPanelIframe(prev, -9999, -9999, false);
+          }
+          softGlassEngine?.clearGpuOwnerSurfaces(getIframeOwnerId(prev.iframe));
+          cachedSubPanelPayloads.delete(prev.iframe);
         }
       }
       cachedSubPanelIframes = next;
+      const gpuActive = Boolean(softGlassEngine?.isGpuGlassActive());
+      for (let i = 0; i < next.length; i += 1) {
+        const target = next[i];
+        const prevMode = bridgedIframeGpuMode.get(target.iframe);
+        if (gpuActive) {
+          if (prevMode !== true) {
+            postGpuModeToSubPanel(target, true);
+          }
+          const cached = cachedSubPanelPayloads.get(target.iframe);
+          if (cached) {
+            projectSubPanelSurfacesToGpu(target, cached);
+          }
+        } else if (prevMode === true) {
+          postGpuModeToSubPanel(target, false);
+        }
+      }
       if (ctx.pointer && ctx.pointer.state.inside && next.length > 0) {
         forwardPointerToSubPanels(ctx.pointer.state);
       }
@@ -782,6 +954,17 @@ const themeOpticsPlugin: ApogeePlugin = {
       if (!softGlassEngine) {
         softGlassEngine = getSharedSoftGlassEngine(doc);
         ownsEngineRef = true;
+        if (ctx.surfaceRole === 'primary') {
+          softGlassEngine.enableGpuGlass((active) => {
+            if (signal.aborted || !stageEnabled()) return;
+            syncAllSubPanelGpuModes(active);
+            schedulePrimarySync();
+          });
+          const zoneB = doc.documentElement?.style.getPropertyValue('--apogee-zone-b');
+          if (zoneB) {
+            softGlassEngine.setGpuStageBackdropColor(zoneB);
+          }
+        }
         if (ctx.pointer) {
           softGlassEngine.setExternalPointerControlled(true);
           const pAc = new AbortController();
@@ -1199,6 +1382,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         mainPaddingBottomPx,
         tabPanes,
       } = ctx.host.collectSwarmStickyClipTargets();
+      swarmLastHeaderEl = headerEl ?? null;
       syncAttrSet(stampedSwarmTabPanes, tabPanes ?? [], 'data-apogee-swarm-tab-pane', true);
       const swarmToolbars = ctx.host.collectSwarmToolbars();
       syncAttrSet(
@@ -1674,6 +1858,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           stageEl.style.removeProperty('clip-path');
         }
       }
+      softGlassEngine?.setGpuBrowserHoleRects([], '');
       lastBrowserHoleStageEl = null;
       lastBrowserHoleClipPath = null;
     };
@@ -1699,11 +1884,12 @@ const themeOpticsPlugin: ApogeePlugin = {
         html.removeAttribute('data-apogee-browser-hole-active');
       }
 
+      const vw = Math.max(doc.defaultView?.innerWidth || 0, html.clientWidth || 0);
+      const vh = Math.max(doc.defaultView?.innerHeight || 0, html.clientHeight || 0);
+      const nextClip = active ? buildBrowserHoleCutoutClipPath(vw, vh, holeRects) : '';
+
       const stageEl = doc.getElementById(STAGE_ID);
       if (stageEl) {
-        const vw = Math.max(doc.defaultView?.innerWidth || 0, html.clientWidth || 0);
-        const vh = Math.max(doc.defaultView?.innerHeight || 0, html.clientHeight || 0);
-        const nextClip = active ? buildBrowserHoleCutoutClipPath(vw, vh, holeRects) : '';
         if (stageEl !== lastBrowserHoleStageEl || nextClip !== lastBrowserHoleClipPath) {
           if (nextClip) {
             stageEl.style.clipPath = nextClip;
@@ -1717,6 +1903,8 @@ const themeOpticsPlugin: ApogeePlugin = {
         lastBrowserHoleStageEl = null;
         lastBrowserHoleClipPath = null;
       }
+
+      softGlassEngine?.setGpuBrowserHoleRects(active ? holeRects : [], nextClip);
 
       const connectedHoleEls = active
         ? holeEls.filter((el): el is HTMLElement => el.isConnected)
@@ -1917,15 +2105,21 @@ const themeOpticsPlugin: ApogeePlugin = {
                         outer.style.setProperty('--apogee-composer-card-offset-top', val);
                       }
                     }
+                    syncPrimaryGpuCardGeometry();
                   });
-                } else if (activeComposerPairs.size === 0) {
-                  const latestList = ctx.host.collectComposerParts();
-                  ctx.domHub.scheduleWrite(() => {
-                    if (signal.aborted || !stageEnabled()) return;
-                    for (const item of latestList) {
-                      updateComposerSnowOffset(item.outer, item.card);
-                    }
-                  });
+                } else {
+                  if (activeComposerPairs.size === 0) {
+                    const latestList = ctx.host.collectComposerParts();
+                    ctx.domHub.scheduleWrite(() => {
+                      if (signal.aborted || !stageEnabled()) return;
+                      for (const item of latestList) {
+                        updateComposerSnowOffset(item.outer, item.card);
+                      }
+                      syncPrimaryGpuCardGeometry();
+                    });
+                  } else {
+                    syncPrimaryGpuCardGeometry();
+                  }
                 }
               },
               ac.signal
@@ -1941,14 +2135,40 @@ const themeOpticsPlugin: ApogeePlugin = {
       observedFloatingBtnEls = [];
     };
 
+    const clearFloatingButtonSuspendTimer = (entry: ManagedPlane2Surface) => {
+      if (entry.suspendTimerId !== null) {
+        clearTimeout(entry.suspendTimerId);
+        entry.suspendTimerId = null;
+      }
+    };
+
     const syncFloatingButtonHiddenAttr = (entry: ManagedPlane2Surface, hidden: boolean) => {
       const next = Boolean(hidden);
       if (entry.hiddenByOpacity === next) {
         toggleAttr(entry.hostEl, 'data-apogee-floating-btn-hidden', next);
         return;
       }
+      clearFloatingButtonSuspendTimer(entry);
       entry.hiddenByOpacity = next;
-      toggleAttr(entry.hostEl, 'data-apogee-floating-btn-hidden', next);
+      if (!next) {
+        // Restore SVG backdrop-filter synchronously BEFORE removing hidden attr so Frame 0
+        // enters with full Soft Glass (zero black flash).
+        entry.handle.setFilterSuspended(false);
+        toggleAttr(entry.hostEl, 'data-apogee-floating-btn-hidden', false);
+      } else {
+        toggleAttr(entry.hostEl, 'data-apogee-floating-btn-hidden', true);
+        const effectiveTier = resolveEffectiveMotionTier(latestCfg.theme.motion, doc.defaultView);
+        if (effectiveTier === 'off') {
+          entry.handle.setFilterSuspended(true);
+        } else {
+          entry.suspendTimerId = setTimeout(() => {
+            entry.suspendTimerId = null;
+            if (!signal.aborted && entry.hiddenByOpacity && managedPlane2.get(entry.hostEl) === entry) {
+              entry.handle.setFilterSuspended(true);
+            }
+          }, FLOATING_BTN_SUSPEND_DELAY_MS);
+        }
+      }
       if (!signal.aborted && stageEnabled()) {
         softGlassEngine?.notifySurfacePositionChanged();
       }
@@ -2023,8 +2243,15 @@ const themeOpticsPlugin: ApogeePlugin = {
     const snapshotSwarmCardHeights = () => {
       if (signal.aborted || ctx.surfaceRole !== 'sub-panel') return;
       const vpW = currentViewportWidths();
-      for (const entry of managedPlane2.values()) {
-        if (!entry.smoothHeightKey || !entry.hostEl.isConnected) continue;
+      const captureEntry = (entry: {
+        hostEl: HTMLElement;
+        smoothHeightKey?: string;
+        lastLayoutW: number;
+        lastLayoutH: number;
+        lastViewportInnerW: number;
+        lastDocClientW: number;
+      }) => {
+        if (!entry.smoothHeightKey || !entry.hostEl.isConnected) return;
         // Prefer getBoundingClientRect() when animating so mid-flight clicks glide seamlessly
         // from the exact current visual height rather than snapping to a stale rest height.
         let w = 0;
@@ -2049,6 +2276,226 @@ const themeOpticsPlugin: ApogeePlugin = {
           entry.lastViewportInnerW = vpW.innerW;
           entry.lastDocClientW = vpW.clientW;
         }
+      };
+      for (const entry of managedPlane2.values()) captureEntry(entry);
+      for (const entry of managedGpuCards.values()) captureEntry(entry);
+    };
+
+    const cancelSubPanelPublishRaf = () => {
+      if (subPanelPublishRafId !== null) {
+        const view = doc.defaultView ?? window;
+        const caf = view.cancelAnimationFrame ?? cancelAnimationFrame;
+        if (typeof caf === 'function') {
+          caf.call(view, subPanelPublishRafId);
+        }
+        subPanelPublishRafId = null;
+      }
+    };
+
+    const postSubPanelSurfacesToParent = (
+      clipTopPx: number,
+      surfaces: SubPanelPublishedSurface[]
+    ) => {
+      if (ctx.surfaceRole !== 'sub-panel') return;
+      const view = doc.defaultView ?? window;
+      const parentWin = view.parent;
+      if (!parentWin || parentWin === view) return;
+      try {
+        parentWin.postMessage(
+          {
+            type: SUBPANEL_GLASS_SURFACES_TYPE,
+            clipTopPx,
+            surfaces,
+          },
+          '*'
+        );
+      } catch {
+        // Ignore cross-origin / torn-down parent postMessage errors.
+      }
+    };
+
+    const postSubPanelClearSurfaces = () => {
+      cancelSubPanelPublishRaf();
+      if (lastPublishedSubPanelSig !== 'empty') {
+        lastPublishedSubPanelSig = 'empty';
+        postSubPanelSurfacesToParent(0, []);
+      }
+    };
+
+    const publishSubPanelGlassSurfaces = (force = false) => {
+      if (signal.aborted || ctx.surfaceRole !== 'sub-panel') return;
+      if (!stageEnabled() || !subPanelGpuDelegated) {
+        postSubPanelClearSurfaces();
+        return;
+      }
+
+      const headerBottom =
+        swarmLastHeaderEl && swarmLastHeaderEl.isConnected
+          ? Math.max(0, swarmLastHeaderEl.getBoundingClientRect().bottom)
+          : 0;
+      const clipTopPx = Math.round(headerBottom * 2) / 2;
+      const surfaces: SubPanelPublishedSurface[] = [];
+      const sigParts: string[] = [`c:${clipTopPx}`];
+
+      // 1. Delegated Swarm Overview cards
+      for (const card of managedGpuCards.values()) {
+        if (!card.hostEl.isConnected) continue;
+        let r: DOMRect;
+        try {
+          r = card.hostEl.getBoundingClientRect();
+        } catch {
+          continue;
+        }
+        if (!Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width < 8 || r.height < 8) {
+          continue;
+        }
+        const left = Math.round(r.left * 2) / 2;
+        const top = Math.round(r.top * 2) / 2;
+        const width = Math.round(r.width * 2) / 2;
+        const height = Math.round(r.height * 2) / 2;
+        surfaces.push({
+          id: card.id,
+          left,
+          top,
+          width,
+          height,
+          cornerRadius: card.radiusPx,
+          squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
+          shape: { kind: 'rect' },
+          zOrder: 4,
+        });
+        sigParts.push(`${card.id}:${left},${top},${width},${height},${card.radiusPx}`);
+      }
+
+      // 2. Delegated Swarm Honeycomb Hive hexagonal cells
+      for (const managed of managedHiveStages.values()) {
+        if (!managed.gpuDelegated || !managed.stageEl.isConnected || managed.lastCells.length === 0) {
+          continue;
+        }
+        let stageRect: DOMRect;
+        try {
+          stageRect = managed.stageEl.getBoundingClientRect();
+        } catch {
+          continue;
+        }
+        let viewClip: GpuGlassClipRect | null = null;
+        if (managed.viewEl && managed.viewEl.isConnected) {
+          try {
+            const vr = managed.viewEl.getBoundingClientRect();
+            if (Number.isFinite(vr.width) && Number.isFinite(vr.height) && vr.width > 0 && vr.height > 0) {
+              viewClip = {
+                left: Math.round(vr.left * 2) / 2,
+                top: Math.round(vr.top * 2) / 2,
+                right: Math.round(vr.right * 2) / 2,
+                bottom: Math.round(vr.bottom * 2) / 2,
+              };
+            }
+          } catch {
+            viewClip = null;
+          }
+        }
+
+        for (const cell of managed.lastCells) {
+          const outerCornerR = Number(Math.max(4, Math.min(7, cell.circumradius * 0.065)).toFixed(2));
+          const left = Math.round((stageRect.left + cell.cx - cell.width * 0.5) * 2) / 2;
+          const top = Math.round((stageRect.top + cell.cy - cell.height * 0.5) * 2) / 2;
+          const width = Math.round(cell.width * 2) / 2;
+          const height = Math.round(cell.height * 2) / 2;
+          const id = `hive:${cell.cellKey}`;
+          surfaces.push({
+            id,
+            left,
+            top,
+            width,
+            height,
+            cornerRadius: outerCornerR,
+            squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
+            shape: { kind: 'hexagon', orientation: 'flat-top' },
+            clipRect: viewClip,
+            zOrder: 5,
+          });
+          sigParts.push(
+            `${id}:${left},${top},${width},${height},${outerCornerR},${viewClip ? `${viewClip.left},${viewClip.top},${viewClip.right},${viewClip.bottom}` : 'n'}`
+          );
+        }
+      }
+
+      const nextSig = surfaces.length === 0 ? 'empty' : sigParts.join(';');
+      if (!force && nextSig === lastPublishedSubPanelSig) return;
+      lastPublishedSubPanelSig = nextSig;
+      postSubPanelSurfacesToParent(clipTopPx, surfaces);
+    };
+
+    const scheduleSubPanelGlassPublish = () => {
+      if (signal.aborted || ctx.surfaceRole !== 'sub-panel' || !subPanelGpuDelegated) return;
+      if (subPanelPublishRafId !== null) return;
+      const view = doc.defaultView ?? window;
+      const raf = view.requestAnimationFrame ?? requestAnimationFrame;
+      if (typeof raf === 'function') {
+        subPanelPublishRafId = raf.call(view, () => {
+          subPanelPublishRafId = null;
+          publishSubPanelGlassSurfaces(false);
+        });
+      } else {
+        publishSubPanelGlassSurfaces(false);
+      }
+    };
+
+    const syncPrimaryGpuCardGeometry = () => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary') return;
+      if (!softGlassEngine || softGlassEngine.isDisposed() || !softGlassEngine.isGpuGlassActive()) {
+        return;
+      }
+      if (managedGpuCards.size === 0) {
+        softGlassEngine.clearGpuOwnerSurfaces('primary-cards');
+        return;
+      }
+      const next: GpuGlassSurfaceDescriptor[] = [];
+      for (const card of managedGpuCards.values()) {
+        if (!card.hostEl.isConnected) continue;
+        let r: DOMRect;
+        try {
+          r = card.hostEl.getBoundingClientRect();
+        } catch {
+          continue;
+        }
+        if (!Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width < 8 || r.height < 8) {
+          continue;
+        }
+        next.push({
+          id: card.id,
+          owner: 'primary-cards',
+          left: r.left,
+          top: r.top,
+          width: r.width,
+          height: r.height,
+          shape: { kind: 'rect' },
+          cornerRadius: card.radiusPx,
+          squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
+          pointLight: true,
+          zOrder: 10,
+        });
+      }
+      softGlassEngine.replaceGpuOwnerSurfaces('primary-cards', next);
+    };
+
+    const detachManagedGpuCard = (entry: ManagedGpuCard) => {
+      try {
+        entry.smoothHeight?.dispose();
+      } catch {
+        // Ignore already-disposed SmoothHeight handle.
+      }
+      entry.hostEl.removeAttribute('data-apogee-gpu-glass-host');
+      entry.hostEl.removeAttribute('data-apogee-glass-role');
+    };
+
+    const detachAllGpuCards = () => {
+      for (const entry of managedGpuCards.values()) {
+        detachManagedGpuCard(entry);
+      }
+      managedGpuCards.clear();
+      if (ctx.surfaceRole === 'primary') {
+        softGlassEngine?.clearGpuOwnerSurfaces('primary-cards');
       }
     };
 
@@ -2064,7 +2511,8 @@ const themeOpticsPlugin: ApogeePlugin = {
         detachSubPanelListeners();
         return;
       }
-      const hasGlass = managedPlane2.size > 0 || managedHiveStages.size > 0;
+      const hasGlass =
+        managedPlane2.size > 0 || managedGpuCards.size > 0 || managedHiveStages.size > 0;
       if (!hasGlass) {
         detachSubPanelListeners();
         return;
@@ -2077,6 +2525,9 @@ const themeOpticsPlugin: ApogeePlugin = {
           () => {
             if (signal.aborted || !stageEnabled()) return;
             softGlassEngine?.notifySurfacePositionChanged();
+            if (subPanelGpuDelegated) {
+              scheduleSubPanelGlassPublish();
+            }
           },
           { passive: true, signal: ac.signal }
         );
@@ -2098,6 +2549,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const detachManagedSurface = (entry: ManagedPlane2Surface) => {
+      clearFloatingButtonSuspendTimer(entry);
       try {
         entry.smoothHeight?.dispose();
       } catch {
@@ -2190,8 +2642,9 @@ const themeOpticsPlugin: ApogeePlugin = {
 
       if (nextEligible.size === 0) return;
 
-      const engine = ensureSoftGlassEngine();
-      if (!engine) {
+      const useGpuDelegation = subPanelGpuDelegated;
+      const engine = useGpuDelegation ? null : ensureSoftGlassEngine();
+      if (!useGpuDelegation && !engine) {
         clearSwarmHiveGlass();
         return;
       }
@@ -2224,9 +2677,14 @@ const themeOpticsPlugin: ApogeePlugin = {
             stampedSelRing: null,
             scrollAc: null,
             overlayKey: '',
+            gpuDelegated: useGpuDelegation,
+            lastCells: [],
           };
           managedHiveStages.set(stageEl, managed);
         }
+
+        managed.gpuDelegated = useGpuDelegation;
+        managed.lastCells = stage.cells;
 
         if (managed.svgEl !== stage.svgEl) {
           managed.svgEl.removeAttribute('data-apogee-hive-svg');
@@ -2238,11 +2696,15 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
 
         // Maintain exact sibling order strictly behind .hv-svg:
-        // [glassLayerEl (z=0)] -> [progOverlayEl (z=1)] -> [.hv-svg (z=2)] -> [.hv-bees (z=3)].
+        // [glassLayerEl (z=0, SVG fallback only)] -> [progOverlayEl (z=1)] -> [.hv-svg (z=2)] -> [.hv-bees (z=3)].
         if (managed.progOverlayEl.nextSibling !== stage.svgEl) {
           stageEl.insertBefore(managed.progOverlayEl, stage.svgEl);
         }
-        if (managed.glassLayerEl.nextSibling !== managed.progOverlayEl) {
+        if (useGpuDelegation) {
+          if (managed.glassLayerEl.parentNode) {
+            managed.glassLayerEl.remove();
+          }
+        } else if (managed.glassLayerEl.nextSibling !== managed.progOverlayEl) {
           stageEl.insertBefore(managed.glassLayerEl, managed.progOverlayEl);
         }
 
@@ -2254,7 +2716,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           toggleAttr(stage.beesEl, 'data-apogee-hive-bees', true);
         }
 
-        // Sync zoomed `.hv-view` scroll listener so panned/scrolled hex cells update point-light rects.
+        // Sync zoomed `.hv-view` scroll listener so panned/scrolled hex cells update point-light / GPU rects.
         if (managed.viewEl !== stage.viewEl) {
           managed.scrollAc?.abort();
           managed.scrollAc = null;
@@ -2267,6 +2729,9 @@ const themeOpticsPlugin: ApogeePlugin = {
               () => {
                 if (signal.aborted || !stageEnabled()) return;
                 softGlassEngine?.notifySurfacePositionChanged();
+                if (subPanelGpuDelegated) {
+                  scheduleSubPanelGlassPublish();
+                }
               },
               { passive: true, signal: ac.signal }
             );
@@ -2314,10 +2779,11 @@ const themeOpticsPlugin: ApogeePlugin = {
           stage.selRingEl.setAttribute('data-apogee-hive-sel-hidden', '1');
         }
 
-        // Reconcile per-cell hexagonal Soft Glass surfaces (equal-radius cells share 1 pooled <filter>).
-        const nextCellKeys = new Set(stage.cells.map((c) => c.cellKey));
-        for (const [key, cellEntry] of Array.from(managed.cells.entries())) {
-          if (!nextCellKeys.has(key) || !cellEntry.hostEl.isConnected) {
+        // Reconcile per-cell hexagonal Soft Glass surfaces:
+        // - Tier-1 GPU delegated: dispose any local SVG hex plates (Primary WebGL2 renders all cells in 1 pass!)
+        // - Tier-2 SVG fallback: share 1 pooled <filter> across equal-radius cells.
+        if (useGpuDelegation) {
+          for (const cellEntry of managed.cells.values()) {
             try {
               cellEntry.handle.dispose();
             } catch {
@@ -2325,8 +2791,22 @@ const themeOpticsPlugin: ApogeePlugin = {
             }
             cellEntry.plateEl.removeAttribute('data-apogee-glass-attached');
             cellEntry.hostEl.remove();
-            managed.cells.delete(key);
-            anyTopologyChanged = true;
+          }
+          managed.cells.clear();
+        } else {
+          const nextCellKeys = new Set(stage.cells.map((c) => c.cellKey));
+          for (const [key, cellEntry] of Array.from(managed.cells.entries())) {
+            if (!nextCellKeys.has(key) || !cellEntry.hostEl.isConnected) {
+              try {
+                cellEntry.handle.dispose();
+              } catch {
+                // Ignore already-disposed handle.
+              }
+              cellEntry.plateEl.removeAttribute('data-apogee-glass-attached');
+              cellEntry.hostEl.remove();
+              managed.cells.delete(key);
+              anyTopologyChanged = true;
+            }
           }
         }
 
@@ -2344,6 +2824,8 @@ const themeOpticsPlugin: ApogeePlugin = {
           overlayKeyParts.push(
             `${cell.cellKey}:${cell.cx.toFixed(1)},${cell.cy.toFixed(1)},${cell.circumradius.toFixed(1)},${cell.progress.toFixed(3)},${cell.status},${cell.selected ? 1 : 0}`
           );
+
+          if (useGpuDelegation || !engine) continue;
 
           const existing = managed.cells.get(cell.cellKey);
           if (existing) {
@@ -2504,9 +2986,12 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
       }
 
-      if (anyTopologyChanged) {
+      if (anyTopologyChanged && engine) {
         engine.notifySurfaceOrderChanged();
         engine.notifySurfacePositionChanged();
+      }
+      if (useGpuDelegation) {
+        publishSubPanelGlassSurfaces(false);
       }
     };
 
@@ -2543,6 +3028,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         regionAEl.remove();
         regionAEl = null;
       }
+      softGlassEngine?.removeGpuSurface(REGION_A_GPU_SURFACE_ID);
       lastRegionAFrame = null;
       lastRegionAShapeKind = null;
     };
@@ -2555,11 +3041,9 @@ const themeOpticsPlugin: ApogeePlugin = {
         return;
       }
 
-      const el = ensureRegionAElement();
-      if (!el) return;
-
+      const useGpu = engine.isGpuGlassActive();
       const frameChanged = !sameRegionAFrame(lastRegionAFrame, frame);
-      if (!frameChanged && regionAHandle) {
+      if (!frameChanged && (useGpu ? regionAHandle === null : regionAHandle !== null)) {
         return;
       }
       lastRegionAFrame = frame;
@@ -2580,15 +3064,9 @@ const themeOpticsPlugin: ApogeePlugin = {
         let armX = computeRegionASidebarArmX(sidebarEdge, innerRadius);
         // Expand pre-warm: first L-panel frame after the collapsed rect starts from the canonical
         // invisible arm (-r) so the rebuild lands on a frame with nothing visible, then updates in place.
-        if (lastRegionAShapeKind === 'rect' && regionAHandle && armX <= -innerRadius + 1.5) {
+        if (lastRegionAShapeKind === 'rect' && (regionAHandle || useGpu) && armX <= -innerRadius + 1.5) {
           armX = -innerRadius;
         }
-        el.style.top = '0px';
-        el.style.left = '0px';
-        el.style.right = '0px';
-        el.style.bottom = '0px';
-        el.style.width = `${frame.viewportWidth}px`;
-        el.style.height = `${frame.viewportHeight}px`;
         targetW = frame.viewportWidth;
         targetH = frame.viewportHeight;
         shapeKind = 'l-panel';
@@ -2602,13 +3080,6 @@ const themeOpticsPlugin: ApogeePlugin = {
           openEdges: { top: true, right: true, bottom: true, left: true },
         };
       } else if (frame.titlebarHeight > 0) {
-        // Sidebar settled closed: collapse cleanly to a top-bar rect with glass edge strictly on bottom.
-        el.style.top = '0px';
-        el.style.left = '0px';
-        el.style.right = '0px';
-        el.style.bottom = 'auto';
-        el.style.width = `${frame.viewportWidth}px`;
-        el.style.height = `${frame.titlebarHeight}px`;
         targetW = frame.viewportWidth;
         targetH = frame.titlebarHeight;
         shapeKind = 'rect';
@@ -2617,13 +3088,6 @@ const themeOpticsPlugin: ApogeePlugin = {
           openEdges: { top: true, right: true, left: true },
         };
       } else {
-        // Titlebar absent but sidebar present: left-bar rect fallback with glass edge strictly on right.
-        el.style.top = '0px';
-        el.style.left = '0px';
-        el.style.right = 'auto';
-        el.style.bottom = '0px';
-        el.style.width = `${sidebarEdge}px`;
-        el.style.height = `${frame.viewportHeight}px`;
         targetW = sidebarEdge;
         targetH = frame.viewportHeight;
         shapeKind = 'rect';
@@ -2633,6 +3097,47 @@ const themeOpticsPlugin: ApogeePlugin = {
         };
       }
       lastRegionAShapeKind = shapeKind;
+
+      // Tier-1 Unified WebGL2 GPU Glass fast path: eliminates full-viewport SVG blur & separate root-underlay canvas.
+      if (useGpu) {
+        if (regionAHandle) {
+          try {
+            regionAHandle.dispose();
+          } catch {
+            // Ignore already-disposed handle.
+          }
+          regionAHandle = null;
+        }
+        if (regionAEl) {
+          regionAEl.removeAttribute('data-apogee-glass-attached');
+          regionAEl.remove();
+          regionAEl = null;
+        }
+        engine.upsertGpuSurface({
+          id: REGION_A_GPU_SURFACE_ID,
+          owner: 'primary',
+          left: 0,
+          top: 0,
+          width: targetW,
+          height: targetH,
+          shape,
+          cornerRadius: 0,
+          squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
+          pointLight: true,
+          zOrder: 0,
+        });
+        return;
+      }
+
+      // Tier-2 SVG fallback when WebGL2 GPU Glass is unavailable or context-lost.
+      const el = ensureRegionAElement();
+      if (!el) return;
+      el.style.top = '0px';
+      el.style.left = '0px';
+      el.style.right = frame.titlebarHeight > 0 ? '0px' : 'auto';
+      el.style.bottom = frame.titlebarHeight > 0 && settledClosed ? 'auto' : '0px';
+      el.style.width = `${targetW}px`;
+      el.style.height = `${targetH}px`;
 
       if (!regionAHandle) {
         if (hasSoftGlassAncestor(el)) return;
@@ -2647,8 +3152,6 @@ const themeOpticsPlugin: ApogeePlugin = {
         });
         engine.notifySurfaceOrderChanged();
       } else {
-        // Parametric zero-PNG in-place update when open l-panel/single-edge structure is unchanged;
-        // atomic rebuild automatically when shape kind flips (e.g. l-panel <-> collapsed topbar).
         regionAHandle.updateGeometry({
           shape,
           width: targetW,
@@ -2659,7 +3162,14 @@ const themeOpticsPlugin: ApogeePlugin = {
 
     const releaseSubPanelEngineIfIdle = () => {
       if (ctx.surfaceRole !== 'sub-panel') return;
-      if (managedPlane2.size > 0 || managedHiveStages.size > 0) return;
+      let hasSvgHiveCells = false;
+      for (const managed of managedHiveStages.values()) {
+        if (!managed.gpuDelegated && managed.cells.size > 0) {
+          hasSvgHiveCells = true;
+          break;
+        }
+      }
+      if (managedPlane2.size > 0 || hasSvgHiveCells) return;
       detachPointerSub();
       if (ownsEngineRef) {
         ownsEngineRef = false;
@@ -2673,22 +3183,24 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const reconcilePlane2SoftGlass = (targets: readonly SoftGlassTargetDescriptor[]) => {
-      if (ctx.surfaceRole === 'sub-panel' && targets.length === 0) {
-        detachAllPlane2Surfaces();
-        return;
-      }
-      const engine = ensureSoftGlassEngine();
-      if (!engine) {
-        detachAllPlane2Surfaces();
-        return;
-      }
+      const canUseGpuForTarget = (target: SoftGlassTargetDescriptor): boolean => {
+        if (!target.gpuGlassEligible) return false;
+        if (ctx.surfaceRole === 'primary') {
+          return Boolean(softGlassEngine?.isGpuGlassActive());
+        }
+        if (ctx.surfaceRole === 'sub-panel') {
+          return subPanelGpuDelegated;
+        }
+        return false;
+      };
 
-      const nextByHost = new Map<HTMLElement, SoftGlassTargetDescriptor>();
-      const nextSmoothKeys = new Set<string>();
+      const gpuTargets: SoftGlassTargetDescriptor[] = [];
+      const svgTargets: SoftGlassTargetDescriptor[] = [];
       for (const target of targets) {
-        nextByHost.set(target.element, target);
-        if (target.smoothHeightKey) {
-          nextSmoothKeys.add(target.smoothHeightKey);
+        if (canUseGpuForTarget(target)) {
+          gpuTargets.push(target);
+        } else {
+          svgTargets.push(target);
         }
       }
 
@@ -2697,11 +3209,77 @@ const themeOpticsPlugin: ApogeePlugin = {
         string,
         { w: number; h: number; innerW: number; clientW: number }
       >();
+
+      const nextAllSmoothKeys = new Set<string>();
+      for (const target of targets) {
+        if (target.smoothHeightKey) {
+          nextAllSmoothKeys.add(target.smoothHeightKey);
+        }
+      }
+
+      const captureReplacedDims = (entry: {
+        hostEl: HTMLElement;
+        smoothHeightKey?: string;
+        lastLayoutW: number;
+        lastLayoutH: number;
+        lastViewportInnerW: number;
+        lastDocClientW: number;
+      }) => {
+        if (!entry.smoothHeightKey || !nextAllSmoothKeys.has(entry.smoothHeightKey)) return;
+        let prevW = entry.lastLayoutW;
+        let prevH = entry.lastLayoutH;
+        let prevInnerW = entry.lastViewportInnerW;
+        let prevClientW = entry.lastDocClientW;
+        if (entry.hostEl.isConnected) {
+          const live = measureHostLayoutBox(entry.hostEl);
+          if (live.w >= 8 && live.h >= 8) {
+            prevW = live.w;
+            prevH = live.h;
+            prevInnerW = vpW.innerW;
+            prevClientW = vpW.clientW;
+          }
+        }
+        if (prevW >= 8 && prevH >= 8) {
+          replacedCardDims.set(entry.smoothHeightKey, {
+            w: prevW,
+            h: prevH,
+            innerW: prevInnerW,
+            clientW: prevClientW,
+          });
+        }
+      };
+
+      // --- A. Reconcile Tier-1 GPU Glass cards (`composer-context-bar` & delegated Swarm Overview cards) ---
+      const nextGpuByHost = new Map<HTMLElement, SoftGlassTargetDescriptor>();
+      for (const target of gpuTargets) {
+        nextGpuByHost.set(target.element, target);
+      }
+      for (const [hostEl, entry] of Array.from(managedGpuCards.entries())) {
+        const next = nextGpuByHost.get(hostEl);
+        const nextSmoothAllowed = Boolean(next && !next.disableSmoothHeight);
+        if (
+          !next ||
+          !hostEl.isConnected ||
+          next.role !== entry.role ||
+          nextSmoothAllowed !== entry.smoothHeightAllowed
+        ) {
+          captureReplacedDims(entry);
+          detachManagedGpuCard(entry);
+          managedGpuCards.delete(hostEl);
+        }
+      }
+
+      // First detach any SVG surfaces that migrated to GPU (or disappeared) BEFORE attaching GPU hosts
+      const nextSvgByHost = new Map<HTMLElement, SoftGlassTargetDescriptor>();
+      for (const target of svgTargets) {
+        nextSvgByHost.set(target.element, target);
+      }
+
       let topologyChanged = false;
 
-      // 1. Detach removed, disconnected, or mode-changed surfaces
+      // 1. Detach removed, disconnected, migrated, or mode-changed Tier-2 SVG surfaces
       for (const [hostEl, entry] of Array.from(managedPlane2.entries())) {
-        const next = nextByHost.get(hostEl);
+        const next = nextSvgByHost.get(hostEl);
         const nextSmoothAllowed = Boolean(next && !next.disableSmoothHeight);
         if (
           !next ||
@@ -2711,37 +3289,141 @@ const themeOpticsPlugin: ApogeePlugin = {
           nextSmoothAllowed !== entry.smoothHeightAllowed ||
           (entry.plateEl && !entry.plateEl.isConnected)
         ) {
-          if (entry.smoothHeightKey && nextSmoothKeys.has(entry.smoothHeightKey)) {
-            let prevW = entry.lastLayoutW;
-            let prevH = entry.lastLayoutH;
-            let prevInnerW = entry.lastViewportInnerW;
-            let prevClientW = entry.lastDocClientW;
-            if (hostEl.isConnected) {
-              const live = measureHostLayoutBox(hostEl);
-              if (live.w >= 8 && live.h >= 8) {
-                prevW = live.w;
-                prevH = live.h;
-                prevInnerW = vpW.innerW;
-                prevClientW = vpW.clientW;
-              }
-            }
-            if (prevW >= 8 && prevH >= 8) {
-              replacedCardDims.set(entry.smoothHeightKey, {
-                w: prevW,
-                h: prevH,
-                innerW: prevInnerW,
-                clientW: prevClientW,
-              });
-            }
-          }
+          captureReplacedDims(entry);
           detachManagedSurface(entry);
           managedPlane2.delete(hostEl);
           topologyChanged = true;
         }
       }
 
-      // 2. Attach new surfaces (strictly enforcing runtime ancestor anti-nesting guard)
-      for (const target of targets) {
+      // Attach / update Tier-1 GPU cards
+      for (const target of gpuTargets) {
+        const existing = managedGpuCards.get(target.element);
+        if (existing) {
+          if (Math.abs(existing.radiusPx - target.radiusPx) >= 0.5) {
+            existing.radiusPx = target.radiusPx;
+          }
+          if (existing.smoothHeightKey && !existing.smoothHeight?.isAnimating()) {
+            const box = measureHostLayoutBox(existing.hostEl);
+            if (box.w >= 8 && box.h >= 8) {
+              existing.lastLayoutW = box.w;
+              existing.lastLayoutH = box.h;
+              existing.lastViewportInnerW = vpW.innerW;
+              existing.lastDocClientW = vpW.clientW;
+            }
+          }
+          continue;
+        }
+
+        if (
+          hasSoftGlassAncestor(target.element, target.role) ||
+          hasSoftGlassDescendant(target.element)
+        ) {
+          continue;
+        }
+
+        target.element.setAttribute('data-apogee-gpu-glass-host', '1');
+        target.element.setAttribute('data-apogee-glass-role', target.role);
+
+        const smoothHeightAllowed = !target.disableSmoothHeight;
+        const wantsSmoothHeight = smoothHeightAllowed && target.role === 'swarm-card';
+        let entryRef: ManagedGpuCard | null = null;
+        let smoothHeight: SmoothHeightHandle | null = null;
+
+        if (wantsSmoothHeight) {
+          const effectiveTier: MotionTier = resolveEffectiveMotionTier(
+            latestCfg.theme.motion,
+            doc.defaultView
+          );
+          const prevDims = target.smoothHeightKey
+            ? replacedCardDims.get(target.smoothHeightKey)
+            : undefined;
+          let seedWidthPx = prevDims?.w;
+          if (
+            prevDims &&
+            prevDims.innerW > 0 &&
+            vpW.innerW > 0 &&
+            Math.abs(vpW.innerW - prevDims.innerW) <= 1.5 &&
+            prevDims.clientW > 0 &&
+            vpW.clientW > 0
+          ) {
+            const scrollbarDelta = prevDims.clientW - vpW.clientW;
+            if (Math.abs(scrollbarDelta) > 0 && Math.abs(scrollbarDelta) <= 24) {
+              seedWidthPx = prevDims.w - scrollbarDelta;
+            }
+          }
+          smoothHeight = attachSmoothHeight(target.element, {
+            perceptualMs: SPRING_PRESETS.morph.perceptualMs,
+            clipMode: 'overflow-clip',
+            motionTier: effectiveTier,
+            disabled: effectiveTier !== 'precision',
+            initialHeightPx: prevDims?.h,
+            initialWidthPx: seedWidthPx,
+            onAnimationFrame: () => {
+              if (!signal.aborted && stageEnabled() && ctx.surfaceRole === 'sub-panel') {
+                scheduleSubPanelGlassPublish();
+              }
+            },
+            onAnimationStateChange: (animating) => {
+              if (signal.aborted || !stageEnabled()) return;
+              if (ctx.surfaceRole === 'sub-panel') {
+                scheduleSubPanelGlassPublish();
+                if (!animating) {
+                  const settled = measureHostLayoutBox(target.element);
+                  if (entryRef && settled.w >= 8 && settled.h >= 8) {
+                    const settledVp = currentViewportWidths();
+                    entryRef.lastLayoutW = settled.w;
+                    entryRef.lastLayoutH = settled.h;
+                    entryRef.lastViewportInnerW = settledVp.innerW;
+                    entryRef.lastDocClientW = settledVp.clientW;
+                  }
+                  scheduleSubPanelSync();
+                }
+              }
+            },
+          });
+        }
+
+        gpuCardSeq += 1;
+        const initBox = measureHostLayoutBox(target.element);
+        const gpuEntry: ManagedGpuCard = {
+          id: target.smoothHeightKey
+            ? `card:${target.smoothHeightKey}`
+            : `card:${target.role}-${gpuCardSeq}`,
+          hostEl: target.element,
+          role: target.role,
+          smoothHeightAllowed,
+          smoothHeightKey: target.smoothHeightKey,
+          radiusPx: target.radiusPx,
+          lastLayoutW: initBox.w,
+          lastLayoutH: initBox.h,
+          lastViewportInnerW: vpW.innerW,
+          lastDocClientW: vpW.clientW,
+          smoothHeight,
+        };
+        entryRef = gpuEntry;
+        managedGpuCards.set(target.element, gpuEntry);
+      }
+
+      if (ctx.surfaceRole === 'primary') {
+        syncPrimaryGpuCardGeometry();
+      } else if (ctx.surfaceRole === 'sub-panel' && subPanelGpuDelegated) {
+        publishSubPanelGlassSurfaces(false);
+      }
+
+      // --- B. Reconcile Tier-2 Lean SVG surfaces (DOM-overlapping overlays & fallback) ---
+      if (ctx.surfaceRole === 'sub-panel' && svgTargets.length === 0) {
+        detachAllPlane2Surfaces();
+        return;
+      }
+      const engine = svgTargets.length > 0 ? ensureSoftGlassEngine() : softGlassEngine;
+      if (!engine) {
+        detachAllPlane2Surfaces();
+        return;
+      }
+
+      // 2. Attach new Tier-2 SVG surfaces (strictly enforcing runtime ancestor anti-nesting guard)
+      for (const target of svgTargets) {
         const existing = managedPlane2.get(target.element);
         if (existing) {
           if (Math.abs(existing.radiusPx - target.radiusPx) >= 0.5) {
@@ -2766,7 +3448,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         if (target.mountMode === 'leaf-plate') {
           const allowsChildSubmenus = target.role === 'menu' || target.role === 'popover';
           if (
-            hasSoftGlassAncestor(target.element) ||
+            hasSoftGlassAncestor(target.element, target.role) ||
             (!allowsChildSubmenus && hasSoftGlassDescendant(target.element))
           ) {
             continue;
@@ -2873,6 +3555,7 @@ const themeOpticsPlugin: ApogeePlugin = {
 
           const useViewportCulling =
             target.role === 'user-bubble' || target.role === 'swarm-card';
+          const allowParametric = target.role !== 'floating-button';
           handle = engine.attachSurface(plate, {
             shape: { kind: 'rect' },
             params: {
@@ -2881,9 +3564,14 @@ const themeOpticsPlugin: ApogeePlugin = {
             },
             viewportCulling: useViewportCulling,
             sizeQuantization: 4,
+            allowParametric,
             pointLightLayer: 'local-underlay',
             label: target.role,
           });
+          if (target.role === 'floating-button' && initialHidden) {
+            // Hidden floating buttons start strictly suspended (0 SVG blurs / 0 GPU cost).
+            handle.setFilterSuspended(true);
+          }
 
           const initBox = measureHostLayoutBox(target.element);
           const entry: ManagedPlane2Surface = {
@@ -2896,6 +3584,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             smoothHeightKey: target.smoothHeightKey,
             radiusPx: target.radiusPx,
             hiddenByOpacity: initialHidden,
+            suspendTimerId: null,
             lastLayoutW: initBox.w,
             lastLayoutH: initBox.h,
             lastViewportInnerW: vpW.innerW,
@@ -2908,7 +3597,10 @@ const themeOpticsPlugin: ApogeePlugin = {
           topologyChanged = true;
         } else {
           // Runtime ancestor + descendant anti-nesting guard for direct surfaces
-          if (hasSoftGlassAncestor(target.element) || hasSoftGlassDescendant(target.element)) {
+          if (
+            hasSoftGlassAncestor(target.element, target.role) ||
+            hasSoftGlassDescendant(target.element)
+          ) {
             continue;
           }
           target.element.setAttribute('data-apogee-glass-role', target.role);
@@ -2937,6 +3629,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             smoothHeightKey: target.smoothHeightKey,
             radiusPx: target.radiusPx,
             hiddenByOpacity: false,
+            suspendTimerId: null,
             lastLayoutW: initBox.w,
             lastLayoutH: initBox.h,
             lastViewportInnerW: vpW.innerW,
@@ -3233,6 +3926,8 @@ const themeOpticsPlugin: ApogeePlugin = {
       clearComposerAdaptation();
       detachAllPopupFadeHosts();
       clearSwarmHiveGlass();
+      detachAllGpuCards();
+      postSubPanelClearSurfaces();
       detachAllPlane2Surfaces();
       disposeRegionAGlass();
 
@@ -3281,6 +3976,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         ctx.domHub.scheduleWrite(() => {
           if (signal.aborted || !stageEnabled()) return;
           syncRegionAGlass(regionAFrame);
+          syncPrimaryGpuCardGeometry();
           if (syncHole) {
             applyBrowserHoleCutout(hasHole, holeEls, holeRects);
           }
@@ -3348,6 +4044,7 @@ const themeOpticsPlugin: ApogeePlugin = {
               auxPosSyncQueued = false;
               if (signal.aborted || !stageEnabled()) return;
               refreshSubPanelIframes();
+              syncPrimaryGpuCardGeometry();
               softGlassEngine?.notifySurfacePositionChanged();
               if (browserHoleActive) {
                 scheduleBrowserHoleCutoutSync();
@@ -3583,6 +4280,9 @@ const themeOpticsPlugin: ApogeePlugin = {
             : [];
         reconcilePlane2SoftGlass(subTargets);
         syncSwarmHiveGlass(hiveStages);
+        if (subPanelGpuDelegated) {
+          publishSubPanelGlassSurfaces(false);
+        }
         syncSubPanelListeners();
         releaseSubPanelEngineIfIdle();
         if (softGlassEngine && !softGlassEngine.isDisposed()) {
@@ -3729,6 +4429,9 @@ const themeOpticsPlugin: ApogeePlugin = {
       // Apply discrete unified theme tokens (never animated via @property).
       setPropIfChanged('--apogee-zone-a', resolved.zoneA);
       setPropIfChanged('--apogee-zone-b', resolved.zoneB);
+      if (targetDoc === doc && surfaceRole === 'primary') {
+        softGlassEngine?.setGpuStageBackdropColor(resolved.zoneB);
+      }
       setPropIfChanged('--apogee-bg-elevated', resolved.elevated);
       setPropIfChanged('--apogee-ink', resolved.ink);
       setPropIfChanged('--apogee-ink-muted', resolved.inkMuted);
@@ -3801,6 +4504,10 @@ const themeOpticsPlugin: ApogeePlugin = {
             entry.smoothHeight?.setMotionTier(effectiveTier);
             entry.smoothHeight?.setDisabled(effectiveTier !== 'precision');
           }
+          for (const entry of managedGpuCards.values()) {
+            entry.smoothHeight?.setMotionTier(effectiveTier);
+            entry.smoothHeight?.setDisabled(effectiveTier !== 'precision');
+          }
           schedulePrimarySync();
         } else if (ctx.surfaceRole === 'sub-panel' && active) {
           syncAttrSet(
@@ -3816,11 +4523,18 @@ const themeOpticsPlugin: ApogeePlugin = {
               ? ctx.host.collectSwarmHiveStages()
               : []
           );
+          if (subPanelGpuDelegated) {
+            publishSubPanelGlassSurfaces(false);
+          }
           syncSubPanelListeners();
           releaseSubPanelEngineIfIdle();
+          const effectiveTier = resolveEffectiveMotionTier(cfg.theme.motion, doc.defaultView);
+          for (const entry of managedGpuCards.values()) {
+            entry.smoothHeight?.setMotionTier(effectiveTier);
+            entry.smoothHeight?.setDisabled(effectiveTier !== 'precision');
+          }
           if (softGlassEngine && !softGlassEngine.isDisposed()) {
             syncEnginePointLight(hostScheme);
-            const effectiveTier = resolveEffectiveMotionTier(cfg.theme.motion, doc.defaultView);
             for (const entry of managedPlane2.values()) {
               entry.smoothHeight?.setMotionTier(effectiveTier);
               entry.smoothHeight?.setDisabled(effectiveTier !== 'precision');
@@ -4043,7 +4757,163 @@ const themeOpticsPlugin: ApogeePlugin = {
         passive: true,
         signal,
       });
+
+      // Authenticated Primary receiver for Swarm sub-panel Tier-1 GPU Glass geometry bridge.
+      // Strictly validates ev.source against tracked local sub-panel iframe contentWindows.
+      window.addEventListener(
+        'message',
+        (ev: MessageEvent) => {
+          if (signal.aborted || !stageEnabled()) return;
+          if (!ev.source) return;
+          const data = ev.data as {
+            type?: unknown;
+            clipTopPx?: unknown;
+            surfaces?: unknown;
+          } | null;
+          if (!data || typeof data !== 'object') return;
+          if (
+            data.type !== SUBPANEL_GLASS_READY_TYPE &&
+            data.type !== SUBPANEL_GLASS_SURFACES_TYPE
+          ) {
+            return;
+          }
+          let matched = cachedSubPanelIframes.find(
+            (t) => t.iframe.contentWindow !== null && t.iframe.contentWindow === ev.source
+          );
+          if (!matched) {
+            refreshSubPanelIframes();
+            matched = cachedSubPanelIframes.find(
+              (t) => t.iframe.contentWindow !== null && t.iframe.contentWindow === ev.source
+            );
+          }
+          if (!matched || !matched.iframe.isConnected) return;
+
+          if (data.type === SUBPANEL_GLASS_READY_TYPE) {
+            const eng = ensureSoftGlassEngine();
+            postGpuModeToSubPanel(matched, Boolean(eng?.isGpuGlassActive()));
+            return;
+          }
+
+          if (!Array.isArray(data.surfaces)) return;
+          const clipTopPx =
+            typeof data.clipTopPx === 'number' && Number.isFinite(data.clipTopPx)
+              ? Math.max(0, data.clipTopPx)
+              : 0;
+          const cleanSurfaces: SubPanelPublishedSurface[] = [];
+          const maxCount = Math.min(64, data.surfaces.length);
+          for (let i = 0; i < maxCount; i += 1) {
+            const raw = data.surfaces[i] as Partial<SubPanelPublishedSurface> | null;
+            if (
+              !raw ||
+              typeof raw !== 'object' ||
+              typeof raw.id !== 'string' ||
+              raw.id.length === 0 ||
+              !Number.isFinite(raw.left) ||
+              !Number.isFinite(raw.top) ||
+              !Number.isFinite(raw.width) ||
+              !Number.isFinite(raw.height) ||
+              (raw.width as number) < 2 ||
+              (raw.height as number) < 2
+            ) {
+              continue;
+            }
+            let shape: SoftGlassShape | undefined;
+            if (raw.shape && typeof raw.shape === 'object') {
+              if (raw.shape.kind === 'hexagon') {
+                shape = {
+                  kind: 'hexagon',
+                  orientation: raw.shape.orientation === 'pointy-top' ? 'pointy-top' : 'flat-top',
+                };
+              } else if (raw.shape.kind === 'rect') {
+                shape = { kind: 'rect' };
+              }
+            }
+            let clipRect: GpuGlassClipRect | null = null;
+            if (
+              raw.clipRect &&
+              typeof raw.clipRect === 'object' &&
+              Number.isFinite(raw.clipRect.left) &&
+              Number.isFinite(raw.clipRect.top) &&
+              Number.isFinite(raw.clipRect.right) &&
+              Number.isFinite(raw.clipRect.bottom)
+            ) {
+              clipRect = {
+                left: raw.clipRect.left,
+                top: raw.clipRect.top,
+                right: raw.clipRect.right,
+                bottom: raw.clipRect.bottom,
+              };
+            }
+            cleanSurfaces.push({
+              id: raw.id,
+              left: raw.left as number,
+              top: raw.top as number,
+              width: raw.width as number,
+              height: raw.height as number,
+              cornerRadius:
+                typeof raw.cornerRadius === 'number' && Number.isFinite(raw.cornerRadius)
+                  ? Math.max(0, Math.min(64, raw.cornerRadius))
+                  : 10,
+              squircleExponent:
+                typeof raw.squircleExponent === 'number' && Number.isFinite(raw.squircleExponent)
+                  ? Math.max(2, Math.min(8, raw.squircleExponent))
+                  : AGY_NATIVE_CIRCULAR_SQUIRCLE,
+              shape,
+              clipRect,
+              zOrder:
+                typeof raw.zOrder === 'number' && Number.isFinite(raw.zOrder) ? raw.zOrder : 5,
+            });
+          }
+
+          const payload = { clipTopPx, surfaces: cleanSurfaces };
+          cachedSubPanelPayloads.set(matched.iframe, payload);
+          projectSubPanelSurfacesToGpu(matched, payload);
+        },
+        { signal }
+      );
     } else if (ctx.surfaceRole === 'sub-panel' && doc.body) {
+      // Authenticated Sub-Panel receiver for Primary's Tier-1 GPU Glass delegation toggle.
+      window.addEventListener(
+        'message',
+        (ev: MessageEvent) => {
+          if (signal.aborted) return;
+          if (!ev.source || window.parent === window || ev.source !== window.parent) return;
+          const data = ev.data as { type?: unknown; enabled?: unknown } | null;
+          if (!data || typeof data !== 'object' || data.type !== SUBPANEL_GPU_MODE_TYPE) {
+            return;
+          }
+          const next = Boolean(data.enabled);
+          if (next === subPanelGpuDelegated) {
+            if (next && stageEnabled()) {
+              publishSubPanelGlassSurfaces(true);
+            }
+            return;
+          }
+          subPanelGpuDelegated = next;
+          lastPublishedSubPanelSig = '';
+          if (!next) {
+            postSubPanelClearSurfaces();
+          }
+          if (stageEnabled()) {
+            scheduleSubPanelSync();
+          }
+        },
+        { signal }
+      );
+      window.addEventListener(
+        'pagehide',
+        () => {
+          postSubPanelClearSurfaces();
+        },
+        { passive: true, signal }
+      );
+      if (window.parent && window.parent !== window) {
+        try {
+          window.parent.postMessage({ type: SUBPANEL_GLASS_READY_TYPE }, '*');
+        } catch {
+          // Ignore cross-origin / detached parent errors.
+        }
+      }
       ctx.domHub.observeMutations(
         doc.body,
         {
@@ -4064,7 +4934,7 @@ const themeOpticsPlugin: ApogeePlugin = {
               r.type === 'attributes' &&
               r.attributeName === 'style' &&
               r.target instanceof HTMLElement &&
-              managedPlane2.has(r.target) &&
+              (managedPlane2.has(r.target) || managedGpuCards.has(r.target)) &&
               r.target.style.display !== 'none'
             ) {
               return false;

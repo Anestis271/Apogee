@@ -2884,4 +2884,620 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
       expect(canvasEnv.stats.drawCalls).toBe(drawsBeforeAbort);
     });
   });
+
+  describe('8. Plane-0 Zero-Copy Stage Signals & Media Frame Pump (Tier-1 GPU Glass Contract)', () => {
+    it('AuroraRipple requests WebGL2 with preserveDrawingBuffer: true and dispatches bubbling apogee:stage-frame strictly after draw() (silent & error-free when detached or disposed)', () => {
+      canvasEnv = installCanvasMocks({ webgl2Mode: 'full', canvas2dMode: 'full' });
+
+      const capturedWebgl2Attrs: Array<Record<string, unknown> | undefined> = [];
+      const timeline: string[] = [];
+      const stageFrameEvents: Array<{ target: EventTarget | null; bubbles: boolean }> = [];
+
+      const baseGetContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = vi.fn(function (
+        this: HTMLCanvasElement,
+        type: string,
+        attrs?: Record<string, unknown>
+      ) {
+        const ctx = baseGetContext.call(this, type as '2d', attrs);
+        if (type === 'webgl2') {
+          capturedWebgl2Attrs.push(attrs);
+          if (ctx) {
+            const gl = ctx as unknown as WebGL2RenderingContext;
+            const origDrawArrays = gl.drawArrays;
+            gl.drawArrays = vi.fn((...args: Parameters<WebGL2RenderingContext['drawArrays']>) => {
+              timeline.push('draw');
+              return origDrawArrays.apply(gl, args);
+            });
+          }
+        }
+        return ctx;
+      }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+      const onStageFrame = (ev: Event) => {
+        timeline.push('stage-frame');
+        stageFrameEvents.push({ target: ev.target, bubbles: ev.bubbles });
+      };
+      document.addEventListener('apogee:stage-frame', onStageFrame);
+
+      const engine = createAuroraRippleEngine(
+        document,
+        makeResolvedAuroraCfg({ colorPreset: 'prism', motionSpeed: 1.0 }),
+        makeSeededRandom(801)
+      );
+      try {
+        expect(engine.backend).toBe('webgl2');
+        expect(capturedWebgl2Attrs.length).toBeGreaterThanOrEqual(1);
+        expect(capturedWebgl2Attrs[0]?.preserveDrawingBuffer).toBe(true);
+
+        // 1. Detached canvas: resize & paintNow must draw without throwing and MUST NOT dispatch apogee:stage-frame
+        expect(engine.canvas.isConnected).toBe(false);
+        expect(() => {
+          engine.resize(800, 600, 1);
+          engine.paintNow();
+        }).not.toThrow();
+        expect(timeline.filter((x) => x === 'draw').length).toBeGreaterThan(0);
+        expect(stageFrameEvents).toHaveLength(0);
+
+        // 2. Connected canvas: paintNow dispatches bubbling apogee:stage-frame on canvas strictly AFTER draw()
+        document.body.appendChild(engine.canvas);
+        timeline.length = 0;
+        stageFrameEvents.length = 0;
+
+        engine.paintNow();
+        expect(stageFrameEvents).toHaveLength(1);
+        expect(stageFrameEvents[0].target).toBe(engine.canvas);
+        expect(stageFrameEvents[0].bubbles).toBe(true);
+        const firstFrameIdx = timeline.indexOf('stage-frame');
+        const lastDrawIdx = timeline.lastIndexOf('draw');
+        expect(lastDrawIdx).toBeGreaterThanOrEqual(0);
+        expect(firstFrameIdx).toBeGreaterThan(lastDrawIdx);
+
+        // 3. Subsequent rAF ticks each emit apogee:stage-frame strictly after that frame's draws
+        for (let step = 0; step < 2; step += 1) {
+          timeline.length = 0;
+          stageFrameEvents.length = 0;
+          raf!.flushNext(16);
+          expect(stageFrameEvents).toHaveLength(1);
+          expect(stageFrameEvents[0].target).toBe(engine.canvas);
+          expect(timeline.indexOf('stage-frame')).toBeGreaterThan(timeline.lastIndexOf('draw'));
+        }
+
+        // 4. Mid-run detach -> zero errors and zero bubbling stage-frame events
+        engine.canvas.remove();
+        stageFrameEvents.length = 0;
+        expect(() => {
+          engine.paintNow();
+          raf!.flushNext(16);
+        }).not.toThrow();
+        expect(stageFrameEvents).toHaveLength(0);
+
+        // 5. Hostile dispatchEvent throw while connected must be caught safely
+        document.body.appendChild(engine.canvas);
+        const dispatchSpy = vi
+          .spyOn(engine.canvas, 'dispatchEvent')
+          .mockImplementation(() => {
+            throw new Error('Synthetic dispatchEvent failure');
+          });
+        expect(() => engine.paintNow()).not.toThrow();
+        dispatchSpy.mockRestore();
+
+        // 6. Post-dispose paintNow is a silent no-op
+        engine.dispose();
+        stageFrameEvents.length = 0;
+        expect(() => engine.paintNow()).not.toThrow();
+        expect(stageFrameEvents).toHaveLength(0);
+      } finally {
+        engine.dispose();
+        document.removeEventListener('apogee:stage-frame', onStageFrame);
+      }
+
+      // 7. Canvas 2D fallback also dispatches bubbling apogee:stage-frame when connected and stays silent when detached
+      canvasEnv.restore();
+      canvasEnv = installCanvasMocks({ webgl2Mode: 'null', canvas2dMode: 'full' });
+      const c2dEvents: Event[] = [];
+      const onC2dFrame = (ev: Event) => c2dEvents.push(ev);
+      document.addEventListener('apogee:stage-frame', onC2dFrame);
+      const c2dEngine = createAuroraRippleEngine(
+        document,
+        makeResolvedAuroraCfg({ colorPreset: 'cobalt', motionSpeed: 0 }),
+        makeSeededRandom(802)
+      );
+      try {
+        expect(c2dEngine.backend).toBe('canvas2d');
+        c2dEngine.resize(640, 360, 1);
+        expect(c2dEvents).toHaveLength(0);
+
+        document.body.appendChild(c2dEngine.canvas);
+        c2dEngine.paintNow();
+        expect(c2dEvents).toHaveLength(1);
+        expect(c2dEvents[0].target).toBe(c2dEngine.canvas);
+        expect(c2dEvents[0].bubbles).toBe(true);
+      } finally {
+        c2dEngine.dispose();
+        document.removeEventListener('apogee:stage-frame', onC2dFrame);
+      }
+    });
+
+    it('static-image sets crossOrigin="anonymous" BEFORE .src, stamps stage kind/opacity, emits apogee:stage-frame on load/opacity/none, and rejects stale loads', () => {
+      const srcWriteOrder: Array<{
+        img: HTMLImageElement;
+        crossOriginAtSrcWrite: string | null;
+        attrAtSrcWrite: string | null;
+        src: string;
+      }> = [];
+      const createdImgs: HTMLImageElement[] = [];
+
+      const origCreateElement = document.createElement.bind(document);
+      const imgSrcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+      const createSpy = vi
+        .spyOn(document, 'createElement')
+        .mockImplementation(((tagName: string, options?: ElementCreationOptions) => {
+          const el = origCreateElement(tagName, options);
+          if (tagName.toLowerCase() === 'img') {
+            const img = el as HTMLImageElement;
+            createdImgs.push(img);
+            let storedSrc = '';
+            Object.defineProperty(img, 'src', {
+              configurable: true,
+              get: () => (imgSrcDesc?.get ? imgSrcDesc.get.call(img) : storedSrc),
+              set: (val: string) => {
+                srcWriteOrder.push({
+                  img,
+                  crossOriginAtSrcWrite: img.crossOrigin,
+                  attrAtSrcWrite: img.getAttribute('crossorigin'),
+                  src: String(val),
+                });
+                storedSrc = String(val);
+                if (imgSrcDesc?.set) {
+                  imgSrcDesc.set.call(img, val);
+                } else {
+                  img.setAttribute('src', String(val));
+                }
+              },
+            });
+          }
+          return el;
+        }) as typeof document.createElement);
+
+      const stageFrames: Array<{ target: EventTarget | null; kind: string | null; opacity: string | null }> = [];
+      const onStageFrame = (ev: Event) => {
+        const st = document.getElementById(STAGE_ID);
+        stageFrames.push({
+          target: ev.target,
+          kind: st?.getAttribute('data-apogee-stage-kind') ?? null,
+          opacity: st?.getAttribute('data-apogee-stage-opacity') ?? null,
+        });
+      };
+      document.addEventListener('apogee:stage-frame', onStageFrame);
+
+      try {
+        const cfg1 = makeDefaultConfig({
+          wallpaper: {
+            source: { kind: 'static-image', path: 'C:/walls/a.png' },
+            opacity: 0.72,
+          },
+        });
+        const h = createPluginHarness(cfg1);
+        h.setStatus({
+          workerRunning: true,
+          paused: false,
+          activeFps: 0,
+          mediaUrl: '/media/file?path=a.png',
+          backend: 'static-image',
+          lastError: null,
+        });
+        activeHarnesses.push(h);
+        const ac = new AbortController();
+        activeControllers.push(ac);
+
+        wallpaperPlugin.mount(h.ctx, ac.signal);
+        raf!.flushNext(16);
+
+        const stage = document.getElementById(STAGE_ID)!;
+        expect(stage).not.toBeNull();
+        expect(stage.getAttribute('data-apogee-stage-kind')).toBe('static-image');
+        expect(stage.getAttribute('data-apogee-stage-opacity')).toBe('0.72');
+        expect(createdImgs).toHaveLength(1);
+        expect(srcWriteOrder).toHaveLength(1);
+        expect(srcWriteOrder[0].crossOriginAtSrcWrite).toBe('anonymous');
+        expect(srcWriteOrder[0].attrAtSrcWrite).toBe('anonymous');
+        expect(srcWriteOrder[0].src).toContain('/media/file?path=a.png');
+
+        // Image load emits bubbling apogee:stage-frame on #apogee-bg-stage
+        stageFrames.length = 0;
+        const firstImg = createdImgs[0];
+        firstImg.dispatchEvent(new Event('load'));
+        expect(stageFrames).toHaveLength(1);
+        expect(stageFrames[0].target).toBe(stage);
+        expect(stageFrames[0].kind).toBe('static-image');
+        expect(stageFrames[0].opacity).toBe('0.72');
+
+        // Opacity change on same URL updates data-apogee-stage-opacity & emits apogee:stage-frame without recreating <img>
+        stageFrames.length = 0;
+        const cfgOpacity = makeDefaultConfig({
+          wallpaper: {
+            source: { kind: 'static-image', path: 'C:/walls/a.png' },
+            opacity: 0.45,
+          },
+        });
+        h.setConfig(cfgOpacity);
+        wallpaperPlugin.onConfig?.(cfgOpacity);
+        raf!.flushNext(16);
+
+        expect(createdImgs).toHaveLength(1);
+        expect(stage.getAttribute('data-apogee-stage-opacity')).toBe('0.45');
+        expect(stageFrames).toHaveLength(1);
+        expect(stageFrames[0].opacity).toBe('0.45');
+
+        // Switch to a second static image -> crossOrigin set before .src; stale load on firstImg MUST be ignored
+        stageFrames.length = 0;
+        h.setStatus({
+          workerRunning: true,
+          paused: false,
+          activeFps: 0,
+          mediaUrl: '/media/file?path=b.png',
+          backend: 'static-image',
+          lastError: null,
+        });
+        wallpaperPlugin.onWallpaperStatus?.(h.ctx.getWallpaperStatus());
+        raf!.flushNext(16);
+
+        expect(createdImgs).toHaveLength(2);
+        expect(srcWriteOrder).toHaveLength(2);
+        expect(srcWriteOrder[1].crossOriginAtSrcWrite).toBe('anonymous');
+        expect(srcWriteOrder[1].attrAtSrcWrite).toBe('anonymous');
+
+        stageFrames.length = 0;
+        firstImg.dispatchEvent(new Event('load'));
+        expect(stageFrames, 'stale load from replaced <img> must emit 0 stage frames').toHaveLength(0);
+
+        const secondImg = createdImgs[1];
+        secondImg.dispatchEvent(new Event('load'));
+        expect(stageFrames).toHaveLength(1);
+
+        // Switch to source: none -> clears children, stamps kind="none", emits apogee:stage-frame
+        stageFrames.length = 0;
+        const cfgNone = makeDefaultConfig({
+          wallpaper: { source: { kind: 'none' }, opacity: 0.45 },
+        });
+        h.setConfig(cfgNone);
+        wallpaperPlugin.onConfig?.(cfgNone);
+        raf!.flushNext(16);
+
+        expect(stage.getAttribute('data-apogee-stage-kind')).toBe('none');
+        expect(stage.children).toHaveLength(0);
+        expect(stageFrames).toHaveLength(1);
+        expect(stageFrames[0].kind).toBe('none');
+
+        // Stale load after switch to none or abort must emit 0 events
+        stageFrames.length = 0;
+        secondImg.dispatchEvent(new Event('load'));
+        expect(stageFrames).toHaveLength(0);
+
+        ac.abort();
+        secondImg.dispatchEvent(new Event('load'));
+        expect(stageFrames).toHaveLength(0);
+      } finally {
+        createSpy.mockRestore();
+        document.removeEventListener('apogee:stage-frame', onStageFrame);
+      }
+    });
+
+    it('video-loop sets crossOrigin="anonymous" BEFORE .src, emits apogee:stage-frame on loadeddata/seeked/opacity/none, and hard-stops BOTH requestVideoFrameCallback and rAF fallback pumps (0 FPS) on pause or abort', () => {
+      interface InstrumentedVideo {
+        el: HTMLVideoElement;
+        setPaused(p: boolean): void;
+        setCurrentTime(t: number): void;
+        pendingRvfcCount(): number;
+        flushRvfc(): number;
+        getLatestRvfcCallback(): (() => void) | null;
+        cancelRvfcCalls(): number;
+        pauseCalls(): number;
+      }
+
+      const srcWriteOrder: Array<{
+        crossOriginAtSrcWrite: string | null;
+        attrAtSrcWrite: string | null;
+        src: string;
+      }> = [];
+      const createdVideos: InstrumentedVideo[] = [];
+      let provideRvfc = true;
+
+      const origCreateElement = document.createElement.bind(document);
+      const videoSrcDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+      const createSpy = vi
+        .spyOn(document, 'createElement')
+        .mockImplementation(((tagName: string, options?: ElementCreationOptions) => {
+          const el = origCreateElement(tagName, options);
+          if (tagName.toLowerCase() === 'video') {
+            const video = el as HTMLVideoElement;
+            let pausedState = true;
+            let currentTimeVal = 0;
+            let storedSrc = '';
+            let rvfcSeq = 1;
+            let cancelCount = 0;
+            let pauseCount = 0;
+            let latestCb: (() => void) | null = null;
+            const rvfcPending = new Map<number, () => void>();
+
+            Object.defineProperty(video, 'paused', {
+              configurable: true,
+              get: () => pausedState,
+            });
+            Object.defineProperty(video, 'ended', {
+              configurable: true,
+              get: () => false,
+            });
+            Object.defineProperty(video, 'readyState', {
+              configurable: true,
+              get: () => 4,
+            });
+            Object.defineProperty(video, 'currentTime', {
+              configurable: true,
+              get: () => currentTimeVal,
+              set: (v: number) => {
+                currentTimeVal = v;
+              },
+            });
+            Object.defineProperty(video, 'src', {
+              configurable: true,
+              get: () => (videoSrcDesc?.get ? videoSrcDesc.get.call(video) : storedSrc),
+              set: (val: string) => {
+                srcWriteOrder.push({
+                  crossOriginAtSrcWrite: video.crossOrigin,
+                  attrAtSrcWrite: video.getAttribute('crossorigin'),
+                  src: String(val),
+                });
+                storedSrc = String(val);
+                if (videoSrcDesc?.set) {
+                  videoSrcDesc.set.call(video, val);
+                } else {
+                  video.setAttribute('src', String(val));
+                }
+              },
+            });
+
+            video.play = vi.fn(() => {
+              if (pausedState) {
+                pausedState = false;
+                video.dispatchEvent(new Event('play'));
+              }
+              return Promise.resolve();
+            });
+            video.pause = vi.fn(() => {
+              pauseCount += 1;
+              if (!pausedState) {
+                pausedState = true;
+                video.dispatchEvent(new Event('pause'));
+              }
+            });
+            video.load = vi.fn();
+
+            if (provideRvfc) {
+              (
+                video as HTMLVideoElement & {
+                  requestVideoFrameCallback?: (cb: () => void) => number;
+                  cancelVideoFrameCallback?: (id: number) => void;
+                }
+              ).requestVideoFrameCallback = vi.fn((cb: () => void) => {
+                const id = rvfcSeq++;
+                rvfcPending.set(id, cb);
+                latestCb = cb;
+                return id;
+              });
+              (
+                video as HTMLVideoElement & {
+                  cancelVideoFrameCallback?: (id: number) => void;
+                }
+              ).cancelVideoFrameCallback = vi.fn((id: number) => {
+                cancelCount += 1;
+                rvfcPending.delete(id);
+              });
+            } else {
+              delete (video as unknown as Record<string, unknown>).requestVideoFrameCallback;
+              delete (video as unknown as Record<string, unknown>).cancelVideoFrameCallback;
+            }
+
+            createdVideos.push({
+              el: video,
+              setPaused: (p: boolean) => {
+                pausedState = p;
+              },
+              setCurrentTime: (t: number) => {
+                currentTimeVal = t;
+              },
+              pendingRvfcCount: () => rvfcPending.size,
+              flushRvfc: () => {
+                const batch = Array.from(rvfcPending.entries());
+                rvfcPending.clear();
+                for (const [, cb] of batch) cb();
+                return batch.length;
+              },
+              getLatestRvfcCallback: () => latestCb,
+              cancelRvfcCalls: () => cancelCount,
+              pauseCalls: () => pauseCount,
+            });
+          }
+          return el;
+        }) as typeof document.createElement);
+
+      const stageFrames: Event[] = [];
+      const onStageFrame = (ev: Event) => stageFrames.push(ev);
+      document.addEventListener('apogee:stage-frame', onStageFrame);
+
+      try {
+        // --- Part A: requestVideoFrameCallback pump ---
+        provideRvfc = true;
+        const videoCfg = makeDefaultConfig({
+          wallpaper: {
+            source: { kind: 'video-loop', path: 'C:/walls/loop.mp4' },
+            opacity: 0.88,
+            pauseOnBlur: true,
+            pauseOnStreaming: true,
+          },
+        });
+        const h1 = createPluginHarness(videoCfg);
+        h1.setStatus({
+          workerRunning: true,
+          paused: false,
+          activeFps: 30,
+          mediaUrl: '/media/file?path=loop.mp4',
+          backend: 'video-loop',
+          lastError: null,
+        });
+        activeHarnesses.push(h1);
+        const ac1 = new AbortController();
+        activeControllers.push(ac1);
+
+        wallpaperPlugin.mount(h1.ctx, ac1.signal);
+        raf!.flushNext(16);
+
+        const stage = document.getElementById(STAGE_ID)!;
+        expect(stage.getAttribute('data-apogee-stage-kind')).toBe('video-loop');
+        expect(stage.getAttribute('data-apogee-stage-opacity')).toBe('0.88');
+        expect(createdVideos).toHaveLength(1);
+        expect(srcWriteOrder).toHaveLength(1);
+        expect(srcWriteOrder[0].crossOriginAtSrcWrite).toBe('anonymous');
+        expect(srcWriteOrder[0].attrAtSrcWrite).toBe('anonymous');
+
+        const v1 = createdVideos[0];
+        expect(v1.el.paused).toBe(false);
+        expect(v1.pendingRvfcCount()).toBe(1);
+
+        // loadeddata & seeked emit bubbling apogee:stage-frame
+        stageFrames.length = 0;
+        v1.el.dispatchEvent(new Event('loadeddata'));
+        expect(stageFrames).toHaveLength(1);
+        expect(stageFrames[0].target).toBe(stage);
+        v1.el.dispatchEvent(new Event('seeked'));
+        expect(stageFrames).toHaveLength(2);
+
+        // RVFC frames emit apogee:stage-frame while playing
+        stageFrames.length = 0;
+        expect(v1.flushRvfc()).toBe(1);
+        expect(v1.flushRvfc()).toBe(1);
+        expect(v1.flushRvfc()).toBe(1);
+        expect(stageFrames).toHaveLength(3);
+        expect(v1.pendingRvfcCount()).toBe(1);
+
+        // Opacity change updates attribute & emits apogee:stage-frame without recreating <video>
+        stageFrames.length = 0;
+        const opacityCfg = makeDefaultConfig({
+          wallpaper: {
+            source: { kind: 'video-loop', path: 'C:/walls/loop.mp4' },
+            opacity: 0.55,
+            pauseOnBlur: true,
+            pauseOnStreaming: true,
+          },
+        });
+        h1.setConfig(opacityCfg);
+        wallpaperPlugin.onConfig?.(opacityCfg);
+        raf!.flushNext(16);
+        expect(createdVideos).toHaveLength(1);
+        expect(stage.getAttribute('data-apogee-stage-opacity')).toBe('0.55');
+        expect(stageFrames).toHaveLength(1);
+
+        // PerfGovernor suspend ('streaming' / 'blurred' / 'scrolling' / 'hidden') hard-stops RVFC (0 FPS)
+        const savedCbBeforePause = v1.getLatestRvfcCallback();
+        for (const pauseState of ['streaming', 'blurred', 'scrolling', 'hidden'] as const) {
+          wallpaperPlugin.onActivity?.('active');
+          expect(v1.pendingRvfcCount()).toBe(1);
+          const cancelsBefore = v1.cancelRvfcCalls();
+          wallpaperPlugin.onActivity?.(pauseState);
+          expect(v1.el.paused, `video must pause on ${pauseState}`).toBe(true);
+          expect(v1.pendingRvfcCount(), `0 pending RVFC on ${pauseState}`).toBe(0);
+          expect(v1.cancelRvfcCalls()).toBeGreaterThan(cancelsBefore);
+        }
+
+        // Stale RVFC callback firing while paused MUST emit 0 stage frames and NOT re-arm
+        stageFrames.length = 0;
+        savedCbBeforePause?.();
+        expect(stageFrames).toHaveLength(0);
+        expect(v1.pendingRvfcCount()).toBe(0);
+
+        // Resume active -> switch to none -> stops pump, stamps kind="none", emits apogee:stage-frame
+        wallpaperPlugin.onActivity?.('active');
+        expect(v1.pendingRvfcCount()).toBe(1);
+        stageFrames.length = 0;
+        const noneCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' }, opacity: 0.55 } });
+        h1.setConfig(noneCfg);
+        wallpaperPlugin.onConfig?.(noneCfg);
+        raf!.flushNext(16);
+
+        expect(v1.pendingRvfcCount()).toBe(0);
+        expect(stage.getAttribute('data-apogee-stage-kind')).toBe('none');
+        expect(stageFrames).toHaveLength(1);
+
+        // Abort while video is actively pumping cancels RVFC cleanly & suppresses post-abort events
+        h1.setConfig(videoCfg);
+        wallpaperPlugin.onConfig?.(videoCfg);
+        raf!.flushNext(16);
+        const v2 = createdVideos[1];
+        expect(v2.pendingRvfcCount()).toBe(1);
+        const staleCbAfterAbort = v2.getLatestRvfcCallback();
+
+        ac1.abort();
+        expect(v2.pendingRvfcCount()).toBe(0);
+        expect(document.getElementById(STAGE_ID)).toBeNull();
+        stageFrames.length = 0;
+        staleCbAfterAbort?.();
+        v2.el.dispatchEvent(new Event('loadeddata'));
+        expect(stageFrames).toHaveLength(0);
+
+        // --- Part B: rAF fallback pump when requestVideoFrameCallback is absent ---
+        provideRvfc = false;
+        const h2 = createPluginHarness(videoCfg);
+        h2.setStatus({
+          workerRunning: true,
+          paused: false,
+          activeFps: 30,
+          mediaUrl: '/media/file?path=loop2.mp4',
+          backend: 'video-loop',
+          lastError: null,
+        });
+        activeHarnesses.push(h2);
+        const ac2 = new AbortController();
+        activeControllers.push(ac2);
+
+        wallpaperPlugin.mount(h2.ctx, ac2.signal);
+        raf!.flushNext(16);
+
+        const vRaf = createdVideos[2];
+        expect(vRaf.el.paused).toBe(false);
+        expect(raf!.pendingCount()).toBeGreaterThan(0);
+
+        // Advancing currentTime emits apogee:stage-frame; unchanged currentTime emits 0 redundant frames
+        stageFrames.length = 0;
+        vRaf.setCurrentTime(0.033);
+        raf!.flushNext(16);
+        expect(stageFrames).toHaveLength(1);
+
+        raf!.flushNext(16);
+        expect(stageFrames, 'unchanged currentTime must not spam stage-frame').toHaveLength(1);
+
+        vRaf.setCurrentTime(0.066);
+        raf!.flushNext(16);
+        expect(stageFrames).toHaveLength(2);
+
+        // Pausing via PerfGovernor cancels rAF pump strictly to 0 FPS
+        wallpaperPlugin.onActivity?.('blurred');
+        expect(vRaf.el.paused).toBe(true);
+        expect(raf!.pendingCount()).toBe(0);
+
+        // Resuming restarts rAF pump, and abort() cancels it cleanly to 0 FPS
+        wallpaperPlugin.onActivity?.('active');
+        expect(raf!.pendingCount()).toBeGreaterThan(0);
+        ac2.abort();
+        expect(raf!.pendingCount()).toBe(0);
+        stageFrames.length = 0;
+        vRaf.setCurrentTime(0.1);
+        raf!.flushNext(16);
+        expect(stageFrames).toHaveLength(0);
+      } finally {
+        createSpy.mockRestore();
+        document.removeEventListener('apogee:stage-frame', onStageFrame);
+      }
+    });
+  });
 });

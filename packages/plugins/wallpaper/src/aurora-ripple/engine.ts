@@ -386,6 +386,14 @@ export function createAuroraRippleEngine(
     });
     frameCount += 1;
     stale = false;
+    try {
+      const EventCtor = doc.defaultView?.Event ?? (typeof Event !== 'undefined' ? Event : null);
+      if (EventCtor && canvas.isConnected) {
+        canvas.dispatchEvent(new EventCtor('apogee:stage-frame', { bubbles: true }));
+      }
+    } catch {
+      // Ignore synthetic event dispatch errors in restricted test DOMs.
+    }
   }
 
   function resolveTargetFps(): number {

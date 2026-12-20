@@ -145,7 +145,7 @@ export function createWebGL2AuroraRenderer(
       depth: false,
       stencil: false,
       powerPreference: 'low-power',
-      preserveDrawingBuffer: false,
+      preserveDrawingBuffer: true,
     });
   } catch {
     gl = null;

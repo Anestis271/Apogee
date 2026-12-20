@@ -194,6 +194,12 @@ export interface SoftGlassTargetDescriptor {
   readonly smoothHeightKey?: string;
   /** True when a persistent floating button (e.g. `.agy-scroll-bottom`) is currently hidden via `opacity-0`. */
   readonly hiddenByOpacity?: boolean;
+  /**
+   * True when this surface rests exclusively over Plane-0 stage (`#apogee-bg-stage`) with zero
+   * live DOM content behind it (eligible for Tier-1 Unified WebGL2 GPU Glass instead of SVG
+   * `backdrop-filter`: e.g. New Conversation Context Pill and Swarm Overview cards).
+   */
+  readonly gpuGlassEligible?: boolean;
 }
 
 export type PopupFadeTiming = 'overview' | 'overlay';
@@ -2301,6 +2307,9 @@ export class HostAdapter {
               ? 12
               : 10;
 
+          const isFloatingOverlayCard =
+            isTopOverlay || card.classList.contains('hv-card');
+
           seen.add(card);
           out.push({
             element: card,
@@ -2309,6 +2318,7 @@ export class HostAdapter {
             radiusPx: this.sampleNativeRadiusPx(card, fallbackRadius, rect),
             disableSmoothHeight,
             smoothHeightKey,
+            gpuGlassEligible: !isFloatingOverlayCard,
           });
         }
 
@@ -2436,6 +2446,7 @@ export class HostAdapter {
               role: 'composer-context-bar',
               mountMode: 'leaf-plate',
               radiusPx: pillRadius,
+              gpuGlassEligible: true,
             });
           }
         }

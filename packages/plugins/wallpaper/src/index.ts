@@ -63,10 +63,79 @@ const wallpaperPlugin: ApogeePlugin = {
     document.body.prepend(stage);
 
     let mediaEl: HTMLVideoElement | HTMLImageElement | null = null;
+    let videoFrameCbHandle: number | null = null;
+    let videoRafHandle: number | null = null;
+    let videoFrameTarget: HTMLVideoElement | null = null;
     let auroraEngine: AuroraRippleEngine | null = null;
     let activeMode: 'none' | 'media' | 'aurora-ripple' = 'none';
     let activeUrl = '';
     let activeBackend = '';
+
+    const emitStageFrame = () => {
+      if (signal.aborted || !stage.isConnected) return;
+      try {
+        const EventCtor = window.Event ?? (typeof Event !== 'undefined' ? Event : null);
+        if (EventCtor) {
+          stage.dispatchEvent(new EventCtor('apogee:stage-frame', { bubbles: true }));
+        }
+      } catch {
+        // Ignore synthetic event errors in headless test DOMs.
+      }
+    };
+
+    const stopVideoFramePump = () => {
+      if (
+        videoFrameCbHandle !== null &&
+        videoFrameTarget &&
+        typeof (videoFrameTarget as HTMLVideoElement & {
+          cancelVideoFrameCallback?: (id: number) => void;
+        }).cancelVideoFrameCallback === 'function'
+      ) {
+        try {
+          (videoFrameTarget as HTMLVideoElement & {
+            cancelVideoFrameCallback: (id: number) => void;
+          }).cancelVideoFrameCallback(videoFrameCbHandle);
+        } catch {
+          // Ignore already cancelled callbacks.
+        }
+      }
+      videoFrameCbHandle = null;
+      if (videoRafHandle !== null) {
+        cancelAnimationFrame(videoRafHandle);
+        videoRafHandle = null;
+      }
+      videoFrameTarget = null;
+    };
+
+    const startVideoFramePump = (video: HTMLVideoElement) => {
+      stopVideoFramePump();
+      if (signal.aborted || video.paused || video.ended) return;
+      videoFrameTarget = video;
+      const rvfc = (video as HTMLVideoElement & {
+        requestVideoFrameCallback?: (cb: () => void) => number;
+      }).requestVideoFrameCallback;
+      if (typeof rvfc === 'function') {
+        const onVideoFrame = () => {
+          videoFrameCbHandle = null;
+          if (signal.aborted || mediaEl !== video || video.paused || video.ended) return;
+          emitStageFrame();
+          videoFrameCbHandle = rvfc.call(video, onVideoFrame);
+        };
+        videoFrameCbHandle = rvfc.call(video, onVideoFrame);
+      } else {
+        let lastTime = -1;
+        const onRaf = () => {
+          videoRafHandle = null;
+          if (signal.aborted || mediaEl !== video || video.paused || video.ended) return;
+          if (video.readyState >= 2 && video.currentTime !== lastTime) {
+            lastTime = video.currentTime;
+            emitStageFrame();
+          }
+          videoRafHandle = requestAnimationFrame(onRaf);
+        };
+        videoRafHandle = requestAnimationFrame(onRaf);
+      }
+    };
 
     let latestCfg: ApogeeConfig = ctx.getConfig();
     let latestActivity: ActivityState = ctx.perf.state;
@@ -123,6 +192,7 @@ const wallpaperPlugin: ApogeePlugin = {
     };
 
     const teardownVideo = () => {
+      stopVideoFramePump();
       if (mediaEl instanceof HTMLVideoElement) {
         mediaEl.pause();
         mediaEl.removeAttribute('src');
@@ -134,9 +204,13 @@ const wallpaperPlugin: ApogeePlugin = {
     const syncVideoPlayback = () => {
       if (!(mediaEl instanceof HTMLVideoElement)) return;
       if (shouldPauseNow()) {
+        stopVideoFramePump();
         if (!mediaEl.paused) mediaEl.pause();
-      } else if (mediaEl.paused) {
-        void mediaEl.play().catch(() => {});
+      } else {
+        if (mediaEl.paused) {
+          void mediaEl.play().catch(() => {});
+        }
+        startVideoFramePump(mediaEl);
       }
     };
 
@@ -144,7 +218,10 @@ const wallpaperPlugin: ApogeePlugin = {
       ctx.domHub.scheduleWrite(() => {
         if (signal.aborted) return;
 
-        stage.style.opacity = String(latestCfg.wallpaper.opacity);
+        const opacityStr = String(latestCfg.wallpaper.opacity);
+        const opacityChanged = stage.style.opacity !== opacityStr;
+        stage.style.opacity = opacityStr;
+        stage.setAttribute('data-apogee-stage-opacity', opacityStr);
         const source = latestCfg.wallpaper.source;
 
         if (source.kind === 'none') {
@@ -153,11 +230,14 @@ const wallpaperPlugin: ApogeePlugin = {
           activeMode = 'none';
           activeUrl = '';
           activeBackend = '';
+          stage.setAttribute('data-apogee-stage-kind', 'none');
           stage.replaceChildren();
+          emitStageFrame();
           return;
         }
 
         if (source.kind === 'aurora-ripple') {
+          stage.setAttribute('data-apogee-stage-kind', 'aurora-ripple');
           const runtimeCfg = buildAuroraRuntimeCfg();
           if (activeMode !== 'aurora-ripple' || !auroraEngine) {
             teardownVideo();
@@ -175,9 +255,13 @@ const wallpaperPlugin: ApogeePlugin = {
               auroraEngine.setPointer(ctx.pointer.state.x, ctx.pointer.state.y);
             }
             activeMode = 'aurora-ripple';
+            emitStageFrame();
           } else {
             auroraEngine.updateConfig(runtimeCfg);
             auroraEngine.setSuspended(shouldPauseNow());
+            if (opacityChanged) {
+              emitStageFrame();
+            }
           }
           return;
         }
@@ -187,9 +271,13 @@ const wallpaperPlugin: ApogeePlugin = {
         const isImage =
           source.kind === 'static-image' || latestStatus.backend === 'static-image';
         const backendTag = isImage ? 'image' : 'video';
+        stage.setAttribute('data-apogee-stage-kind', isImage ? 'static-image' : 'video-loop');
 
         if (activeMode === 'media' && url === activeUrl && backendTag === activeBackend) {
           syncVideoPlayback();
+          if (opacityChanged) {
+            emitStageFrame();
+          }
           return;
         }
 
@@ -200,24 +288,47 @@ const wallpaperPlugin: ApogeePlugin = {
         activeBackend = backendTag;
         stage.replaceChildren();
 
-        if (!url) return;
+        if (!url) {
+          emitStageFrame();
+          return;
+        }
 
         if (isImage) {
           const img = document.createElement('img');
-          img.src = url;
+          img.crossOrigin = 'anonymous';
           img.decoding = 'async';
           img.alt = '';
           img.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;';
+          img.addEventListener('load', () => {
+            if (!signal.aborted && mediaEl === img) emitStageFrame();
+          });
+          img.src = url;
           mediaEl = img;
           stage.appendChild(img);
+          if (img.complete && img.naturalWidth > 0) {
+            emitStageFrame();
+          }
         } else {
           const video = document.createElement('video');
-          video.src = url;
+          video.crossOrigin = 'anonymous';
           video.muted = true;
           video.loop = true;
           video.playsInline = true;
           video.preload = 'metadata';
           video.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;';
+          video.addEventListener('loadeddata', () => {
+            if (!signal.aborted && mediaEl === video) emitStageFrame();
+          });
+          video.addEventListener('seeked', () => {
+            if (!signal.aborted && mediaEl === video) emitStageFrame();
+          });
+          video.addEventListener('play', () => {
+            if (!signal.aborted && mediaEl === video) startVideoFramePump(video);
+          });
+          video.addEventListener('pause', () => {
+            if (videoFrameTarget === video) stopVideoFramePump();
+          });
+          video.src = url;
           mediaEl = video;
           stage.appendChild(video);
           syncVideoPlayback();

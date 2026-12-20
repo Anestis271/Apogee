@@ -14,8 +14,20 @@ export {
   DEFAULT_POINT_LIGHT_OVERLAY_Z_INDEX,
   DEFAULT_POINT_LIGHT_ROOT_UNDERLAY_Z_INDEX,
   GlassPointLightEngine,
+  buildColorLutBytes,
   type PointLightSurfaceDescriptor,
 } from './point-light';
+export {
+  GPU_GLASS_CANVAS_ID,
+  GpuGlassCompositor,
+  STAGE_ELEMENT_ID,
+  STAGE_FRAME_EVENT,
+  clampGpuGlassSurfaceToBounds,
+  computeCoverUvTransform,
+  parseCssColorToRgb01,
+  type CoverUvTransform,
+  type GpuGlassCompositorOptions,
+} from './gpu-glass-compositor';
 export {
   SdfMapCache,
   buildHexagonPathData,
@@ -84,6 +96,7 @@ export {
   type SpecularMapParams,
 } from './sdf-maps';
 
+import { GpuGlassCompositor } from './gpu-glass-compositor';
 import { SvgGlassFilterEngine } from './svg-glass-filter';
 import type { SdfMapEncodingMode } from './sdf-maps';
 import {
@@ -92,6 +105,9 @@ import {
   isPointLightPresetName,
   mergeSoftGlassParams,
   type FilterPoolStats,
+  type GpuGlassClipRect,
+  type GpuGlassStats,
+  type GpuGlassSurfaceDescriptor,
   type PointLightOccluderRect,
   type PointLightPresetName,
   type PointLightStats,
@@ -118,6 +134,8 @@ export class SoftGlassEngine {
 
   private preset: SoftGlassPresetName;
   private params: SoftGlassParams;
+  private gpuGlass: GpuGlassCompositor | null = null;
+  private gpuAvailabilityCallbacks = new Set<(active: boolean) => void>();
   private disposed = false;
 
   public constructor(doc?: Document, options: SoftGlassEngineOptions = {}) {
@@ -157,12 +175,14 @@ export class SoftGlassEngine {
     this.preset = preset;
     this.params = { ...SOFT_GLASS_PRESETS[preset] };
     this.svg.setPreset(preset);
+    this.gpuGlass?.updateParams(this.params);
   }
 
   public updateParams(patch: Partial<SoftGlassParams>): void {
     this.assertNotDisposed();
     this.params = mergeSoftGlassParams(this.params, patch);
     this.svg.updateParams(patch);
+    this.gpuGlass?.updateParams(this.params);
   }
 
   public updatePointLight(
@@ -173,6 +193,7 @@ export class SoftGlassEngine {
       ? POINT_LIGHT_PRESETS[patch]
       : patch;
     this.svg.updatePointLight(resolved);
+    this.gpuGlass?.updatePointLight(resolved);
   }
 
   public getPointLightConfig(): SoftGlassPointLightConfig {
@@ -187,6 +208,7 @@ export class SoftGlassEngine {
   ): void {
     this.assertNotDisposed();
     this.svg.setPointLightCursor(x, y, insideViewport, immediate);
+    this.gpuGlass?.setCursor(x, y, insideViewport, immediate);
   }
 
   public setExternalPointerControlled(controlled: boolean): void {
@@ -241,10 +263,117 @@ export class SoftGlassEngine {
       return;
     }
     this.svg.setSuspended(suspended);
+    this.gpuGlass?.setSuspended(suspended);
   }
 
   public isSuspended(): boolean {
     return this.svg.isSuspended();
+  }
+
+  /**
+   * Lazily initializes the single-context Tier-1 WebGL2 GPU Glass Compositor on this document
+   * (intended strictly for Primary workbench surfaces with `#apogee-bg-stage`). Returns `true`
+   * when WebGL2 GPU Glass is active, or `false` if unavailable (caller should fall back to SVG).
+   */
+  public enableGpuGlass(onAvailabilityChange?: (active: boolean) => void): boolean {
+    if (this.disposed) {
+      return false;
+    }
+    if (onAvailabilityChange) {
+      this.gpuAvailabilityCallbacks.add(onAvailabilityChange);
+    }
+    if (!this.gpuGlass) {
+      this.gpuGlass = new GpuGlassCompositor(this.document, {
+        params: this.params,
+        pointLight: this.svg.getPointLightConfig(),
+        onAvailabilityChange: (active) => {
+          for (const cb of this.gpuAvailabilityCallbacks) {
+            try {
+              cb(active);
+            } catch {
+              // Ignore listener errors.
+            }
+          }
+        },
+      });
+      this.gpuGlass.setSuspended(this.svg.isSuspended());
+    }
+    return this.gpuGlass.isActive();
+  }
+
+  public isGpuGlassActive(): boolean {
+    return !this.disposed && Boolean(this.gpuGlass?.isActive());
+  }
+
+  public upsertGpuSurface(descriptor: GpuGlassSurfaceDescriptor): void {
+    if (this.disposed || !this.gpuGlass) {
+      return;
+    }
+    this.gpuGlass.upsertSurface(descriptor);
+  }
+
+  public removeGpuSurface(id: string): void {
+    if (this.disposed || !this.gpuGlass) {
+      return;
+    }
+    this.gpuGlass.removeSurface(id);
+  }
+
+  public replaceGpuOwnerSurfaces(
+    owner: string,
+    surfaces: readonly GpuGlassSurfaceDescriptor[],
+    boundsRect?: GpuGlassClipRect
+  ): void {
+    if (this.disposed || !this.gpuGlass) {
+      return;
+    }
+    this.gpuGlass.replaceOwnerSurfaces(owner, surfaces, boundsRect);
+  }
+
+  public clearGpuOwnerSurfaces(owner: string): void {
+    if (this.disposed || !this.gpuGlass) {
+      return;
+    }
+    this.gpuGlass.clearOwnerSurfaces(owner);
+  }
+
+  public setGpuBrowserHoleRects(
+    rects: readonly PointLightOccluderRect[],
+    clipPathCss = ''
+  ): void {
+    if (this.disposed || !this.gpuGlass) {
+      return;
+    }
+    this.gpuGlass.setBrowserHoleRects(rects, clipPathCss);
+  }
+
+  public setGpuStageBackdropColor(cssColor: string): void {
+    if (this.disposed || !this.gpuGlass) {
+      return;
+    }
+    this.gpuGlass.setStageBackdropColor(cssColor);
+  }
+
+  public notifyGpuStageDirty(): void {
+    if (this.disposed || !this.gpuGlass) {
+      return;
+    }
+    this.gpuGlass.notifyStageDirty();
+  }
+
+  public getGpuGlassStats(): GpuGlassStats | null {
+    if (this.disposed || !this.gpuGlass) {
+      return null;
+    }
+    return this.gpuGlass.getStats();
+  }
+
+  public disposeGpuGlass(): void {
+    if (this.gpuGlass) {
+      this.gpuGlass.dispose();
+      this.gpuGlass = null;
+    }
+    this.gpuAvailabilityCallbacks.clear();
   }
 
   public getSurfaceCount(): number {
@@ -264,6 +393,7 @@ export class SoftGlassEngine {
       return;
     }
     this.disposed = true;
+    this.disposeGpuGlass();
     this.svg.dispose();
   }
 

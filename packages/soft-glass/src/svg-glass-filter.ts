@@ -106,6 +106,7 @@ interface ResolvedSurfaceOptions {
   disableRim: boolean;
   sizeQuantization: number;
   quantizeFilterPool: boolean;
+  allowParametric: boolean;
   label?: string;
 }
 
@@ -169,6 +170,7 @@ interface SurfaceRecord {
   pendingHeight: number | null;
   observingIntersection: boolean;
   culledByViewport: boolean;
+  filterSuspended: boolean;
   activePoolEntry: FilterPoolEntry | null;
   width: number;
   height: number;
@@ -457,7 +459,8 @@ function buildFilterPoolKey(
   const sizePrefix = options.quantizeFilterPool
     ? `q${qW}x${qH}|qfp1|sqz${options.sizeQuantization}`
     : `${exactWStr}x${exactHStr}|q${qW}x${qH}|qfp0`;
-  return `${sizePrefix}|${serializeShapeKey(options.shape)}|${buildFilterOpticsSignature(params, options)}`;
+  const paramFlag = options.allowParametric ? 'ap1' : 'ap0';
+  return `${sizePrefix}|${paramFlag}|${serializeShapeKey(options.shape)}|${buildFilterOpticsSignature(params, options)}`;
 }
 
 function computeParametricStructuralKey(
@@ -466,7 +469,7 @@ function computeParametricStructuralKey(
   params: SoftGlassParams,
   options: ResolvedSurfaceOptions
 ): string | null {
-  if (width < 4 || height < 4) {
+  if (!options.allowParametric || width < 4 || height < 4) {
     return null;
   }
   const needsFilterSdfClip =
@@ -912,6 +915,7 @@ export class SvgGlassFilterEngine {
       disableRim: options?.disableRim ?? false,
       sizeQuantization: Math.max(1, Math.round(options?.sizeQuantization ?? 4)),
       quantizeFilterPool: options?.quantizeFilterPool ?? false,
+      allowParametric: options?.allowParametric ?? true,
       label: options?.label,
     };
 
@@ -948,6 +952,7 @@ export class SvgGlassFilterEngine {
       pendingHeight: null,
       observingIntersection: false,
       culledByViewport: false,
+      filterSuspended: false,
       activePoolEntry: null,
       width: measured.width,
       height: measured.height,
@@ -1043,6 +1048,9 @@ export class SvgGlassFilterEngine {
         if (patch.quantizeFilterPool !== undefined) {
           record.options.quantizeFilterPool = patch.quantizeFilterPool;
         }
+        if (patch.allowParametric !== undefined) {
+          record.options.allowParametric = patch.allowParametric;
+        }
         if (patch.label !== undefined) {
           record.options.label = patch.label;
         }
@@ -1070,13 +1078,31 @@ export class SvgGlassFilterEngine {
           record.height = nextSize.height;
         }
 
-        if (record.culledByViewport) {
+        if (record.culledByViewport || record.filterSuspended) {
           record.diagnostics.width = record.width;
           record.diagnostics.height = record.height;
           record.diagnostics.shapeKind = record.options.shape.kind;
           return;
         }
 
+        this.rebuildSurface(record);
+      },
+      setFilterSuspended: (suspended: boolean) => {
+        if (record.disposed || this.disposed) {
+          return;
+        }
+        const next = Boolean(suspended);
+        if (record.filterSuspended === next) {
+          return;
+        }
+        record.filterSuspended = next;
+        if (!next) {
+          const nextSize = measureLocalElementSize(record.element);
+          if (nextSize.width >= 2 && nextSize.height >= 2) {
+            record.width = nextSize.width;
+            record.height = nextSize.height;
+          }
+        }
         this.rebuildSurface(record);
       },
       refresh: () => {
@@ -1567,8 +1593,8 @@ export class SvgGlassFilterEngine {
       return;
     }
 
-    // O(1) short-circuit for offscreen viewport-culled surfaces (eliminates O(N^2) long-chat resize storms).
-    if (record.culledByViewport) {
+    // O(1) short-circuit for offscreen viewport-culled or suspended surfaces (eliminates O(N^2) resize storms).
+    if (record.culledByViewport || record.filterSuspended) {
       this.cancelPendingResize(record);
       record.width = nextW;
       record.height = nextH;
@@ -1651,7 +1677,7 @@ export class SvgGlassFilterEngine {
         record.width = w;
         record.height = h;
 
-        if (record.culledByViewport) {
+        if (record.culledByViewport || record.filterSuspended) {
           record.diagnostics.width = w;
           record.diagnostics.height = h;
           continue;
@@ -2012,7 +2038,8 @@ export class SvgGlassFilterEngine {
       parametricActive: false,
     };
 
-    if (record.culledByViewport) {
+    if (record.culledByViewport || record.filterSuspended) {
+      filterId = record.filterSuspended ? 'suspended' : 'culled';
       this.releasePoolEntry(record, scope);
       record.element.style.setProperty('backdrop-filter', 'none');
       record.element.style.setProperty('-webkit-backdrop-filter', 'none');
@@ -2060,7 +2087,7 @@ export class SvgGlassFilterEngine {
       element: record.element,
       enabled: record.options.pointLight,
       pointLightLayer: record.options.pointLightLayer,
-      culledByViewport: record.culledByViewport,
+      culledByViewport: record.culledByViewport || record.filterSuspended,
       localWidth: width,
       localHeight: height,
       quantizedWidth: Math.max(2, qW || Math.round(width)),
@@ -3364,7 +3391,13 @@ export class SvgGlassFilterEngine {
     }
 
     // A2.5. Shared LinearRGB Wide Irradiance Field (`a_wide_lin`, reused by Branch A & Branch B!)
+    //       Geometry-bounded sigma avoids allocating 588x588 Skia buffers for tiny 28px pills
+    //       while keeping >= 165px surfaces at the exact locked 140px ambient scatter radius.
     if (wideLinNeeded) {
+      const effectiveWideBlur = Math.min(
+        params.ambientScatterRadius,
+        Math.max(24, Math.max(width, height) * 0.85)
+      );
       filterEl.appendChild(
         trackBox(
           createSvgElement(this.doc, 'feGaussianBlur', {
@@ -3373,7 +3406,7 @@ export class SvgGlassFilterEngine {
             y: '0',
             width: ceilWStr,
             height: ceilHStr,
-            stdDeviation: fmt(params.ambientScatterRadius, 3),
+            stdDeviation: fmt(effectiveWideBlur, 3),
             edgeMode: 'duplicate',
             'color-interpolation-filters': 'linearRGB',
             result: 'a_wide_lin',

@@ -1047,7 +1047,7 @@ function fillSolidLut2D(lut: Uint8Array, r: number, g: number, b: number): Uint8
  * - Rows 1..14: circular Gaussian angular blur smoothly narrowing from ~140 deg to ~5 deg.
  * - Row 15 (V=1, outer radial sectors & rims): crisp interpolated 360-deg sectoral gradient.
  */
-function buildColorLutBytes(
+export function buildColorLutBytes(
   colorMode: 'sectoral' | 'solid',
   solidColor: string,
   sectorStops: ReadonlyArray<PointLightColorStop>

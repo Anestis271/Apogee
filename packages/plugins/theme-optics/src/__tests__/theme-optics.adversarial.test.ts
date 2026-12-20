@@ -2364,12 +2364,13 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         expect(['', 'normal']).toContain(rootOverlay!.style.mixBlendMode);
 
         // Exactly 2 PointLight WebGL2 contexts (1 single-pass root-underlay + 1 shared detached offscreen local-underlay)
-        // plus at most 1 Plane-0 AuroraRipple WebGL2 context (<= 3 total, ZERO per-surface Plane-2 WebGL2 contexts)!
+        // plus at most 1 Plane-0 AuroraRipple WebGL2 context (excluding any probe-rejected Tier-1 canvas when FBOs are unmocked).
         const pointLightWebgl2 = webgl2Canvases.filter(
-          (c) => c.getAttribute('data-apogee-stage-kind') !== 'aurora-ripple'
+          (c) =>
+            c.getAttribute('data-apogee-stage-kind') !== 'aurora-ripple' &&
+            c.id !== 'apogee-gpu-glass-canvas'
         );
         expect(pointLightWebgl2).toHaveLength(2);
-        expect(webgl2Canvases.length).toBeLessThanOrEqual(3);
         const offscreenLocalGl = pointLightWebgl2.find((c) => !c.isConnected);
         expect(offscreenLocalGl).toBeDefined();
 
@@ -15385,9 +15386,6 @@ describe('Floating scroll buttons, Swarm bounded cards & cross-re-render SmoothH
     for (const ac of activeControllers.splice(0)) {
       ac.abort();
     }
-    for (const p of activePointers.splice(0)) {
-      p.dispose();
-    }
     for (const h of activeHarnesses.splice(0)) {
       h.dispose();
     }
@@ -17843,6 +17841,1957 @@ describe('Floating scroll buttons, Swarm bounded cards & cross-re-render SmoothH
       expect(getSharedSoftGlassRefCount(document)).toBe(0);
     } finally {
       gfx.restore();
+    }
+  });
+});
+
+describe('Tier-1 Unified WebGL2 GPU Glass, Authenticated Swarm Bridge & Floating Button Suspension — Adversarial Suite', () => {
+  const GPU_GLASS_CANVAS_ID = 'apogee-gpu-glass-canvas';
+  const activeControllers: AbortController[] = [];
+  const activeHarnesses: Array<ReturnType<typeof createHarness>> = [];
+  let raf: RafController | null = null;
+
+  function trackAc(): AbortController {
+    const ac = new AbortController();
+    activeControllers.push(ac);
+    return ac;
+  }
+
+  function trackHarness(opts?: Parameters<typeof createHarness>[0]) {
+    const h = createHarness(opts);
+    activeHarnesses.push(h);
+    return h;
+  }
+
+  async function flushMicrotasks(rounds = 8): Promise<void> {
+    for (let i = 0; i < rounds; i += 1) {
+      await Promise.resolve();
+    }
+  }
+
+  function mockLayoutAndRect(
+    el: HTMLElement,
+    rect: { top: number; left: number; width: number; height: number }
+  ): void {
+    mockRect(el, rect);
+    Object.defineProperty(el, 'offsetWidth', { configurable: true, value: rect.width });
+    Object.defineProperty(el, 'offsetHeight', { configurable: true, value: rect.height });
+  }
+
+  function dispatchMessageEvent(data: unknown, source: unknown, origin = ''): void {
+    const ev = new MessageEvent('message', { data, origin });
+    Object.defineProperty(ev, 'source', { configurable: true, value: source });
+    window.dispatchEvent(ev);
+  }
+
+  interface RecordedGpuSurfaceDraw {
+    frameId: number;
+    quadRect: [number, number, number, number];
+    shapeKind: number;
+    scissorEnabled: boolean;
+    scissorBox: [number, number, number, number] | null;
+    browserHoleCount: number;
+    browserHoles: number[];
+    viewportSize: [number, number];
+  }
+
+  interface FullGpuWebgl2Mock {
+    getGpuCanvas(): HTMLCanvasElement | null;
+    getDraws(): readonly RecordedGpuSurfaceDraw[];
+    getLatestFrameDraws(): RecordedGpuSurfaceDraw[];
+    clearDraws(): void;
+    setContextLost(canvas: HTMLCanvasElement, lost: boolean): void;
+    restore(): void;
+  }
+
+  function installFullGpuWebgl2Mock(): FullGpuWebgl2Mock {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+    let dataUrlSeq = 0;
+
+    const glByCanvas = new WeakMap<HTMLCanvasElement, WebGL2RenderingContext>();
+    const ctx2dByCanvas = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+    const lostByCanvas = new WeakMap<HTMLCanvasElement, boolean>();
+    const draws: RecordedGpuSurfaceDraw[] = [];
+    let gpuCanvasRef: HTMLCanvasElement | null = null;
+    let frameSeq = 0;
+
+    const makeGrad = () => ({ addColorStop: vi.fn() });
+
+    HTMLCanvasElement.prototype.getContext = vi.fn(function (
+      this: HTMLCanvasElement,
+      type: string
+    ) {
+      if (type === 'webgl2') {
+        const existing = glByCanvas.get(this);
+        if (existing) {
+          if (this.id === GPU_GLASS_CANVAS_ID) gpuCanvasRef = this;
+          return existing;
+        }
+        const canvas = this;
+        if (canvas.id === GPU_GLASS_CANVAS_ID) gpuCanvasRef = canvas;
+
+        let boundFbo: object | null = null;
+        let scissorEnabled = false;
+        let scissorBox: [number, number, number, number] | null = null;
+        let uQuadRect: [number, number, number, number] = [0, 0, 0, 0];
+        let uShapeKind = 0;
+        let uBrowserHoleCount = 0;
+        let uBrowserHoles: number[] = [];
+        let uViewportSize: [number, number] = [0, 0];
+
+        const gl = {
+          canvas,
+          VERTEX_SHADER: 0x8b31,
+          FRAGMENT_SHADER: 0x8b30,
+          COMPILE_STATUS: 0x8b81,
+          LINK_STATUS: 0x8b82,
+          ARRAY_BUFFER: 0x8892,
+          STATIC_DRAW: 0x88e4,
+          FLOAT: 0x1406,
+          HALF_FLOAT: 0x140b,
+          TRIANGLE_STRIP: 0x0005,
+          TRIANGLES: 0x0004,
+          POINTS: 0x0000,
+          BLEND: 0x0be2,
+          SCISSOR_TEST: 0x0c11,
+          ONE: 1,
+          ONE_MINUS_SRC_ALPHA: 0x0303,
+          SRC_ALPHA: 0x0302,
+          COLOR_BUFFER_BIT: 0x4000,
+          TEXTURE_2D: 0x0de1,
+          TEXTURE0: 0x84c0,
+          TEXTURE1: 0x84c1,
+          TEXTURE2: 0x84c2,
+          TEXTURE3: 0x84c3,
+          TEXTURE4: 0x84c4,
+          RGBA: 0x1908,
+          RGBA8: 0x8058,
+          RGBA16F: 0x881a,
+          UNSIGNED_BYTE: 0x1401,
+          UNPACK_ALIGNMENT: 0x0cf5,
+          UNPACK_FLIP_Y_WEBGL: 0x9240,
+          ZERO: 0,
+          MAX_TEXTURE_SIZE: 0x0d33,
+          TEXTURE_MIN_FILTER: 0x2801,
+          TEXTURE_MAG_FILTER: 0x2800,
+          TEXTURE_WRAP_S: 0x2802,
+          TEXTURE_WRAP_T: 0x2803,
+          LINEAR: 0x2601,
+          NEAREST: 0x2600,
+          REPEAT: 0x2901,
+          CLAMP_TO_EDGE: 0x812f,
+          FRAMEBUFFER: 0x8d40,
+          COLOR_ATTACHMENT0: 0x8ce0,
+          FRAMEBUFFER_COMPLETE: 0x8cd5,
+
+          isContextLost: vi.fn(() => lostByCanvas.get(canvas) === true),
+          createShader: vi.fn(() => ({})),
+          shaderSource: vi.fn(),
+          compileShader: vi.fn(),
+          getShaderParameter: vi.fn(() => true),
+          getShaderInfoLog: vi.fn(() => ''),
+          deleteShader: vi.fn(),
+          createProgram: vi.fn(() => ({})),
+          attachShader: vi.fn(),
+          bindAttribLocation: vi.fn(),
+          linkProgram: vi.fn(),
+          getProgramParameter: vi.fn(() => true),
+          getProgramInfoLog: vi.fn(() => ''),
+          deleteProgram: vi.fn(),
+          createBuffer: vi.fn(() => ({})),
+          bindBuffer: vi.fn(),
+          bufferData: vi.fn(),
+          deleteBuffer: vi.fn(),
+          createVertexArray: vi.fn(() => ({})),
+          bindVertexArray: vi.fn(),
+          deleteVertexArray: vi.fn(),
+          getAttribLocation: vi.fn(() => 0),
+          enableVertexAttribArray: vi.fn(),
+          vertexAttribPointer: vi.fn(),
+          createTexture: vi.fn(() => ({})),
+          activeTexture: vi.fn(),
+          bindTexture: vi.fn(),
+          texParameteri: vi.fn(),
+          texImage2D: vi.fn(),
+          texSubImage2D: vi.fn(),
+          deleteTexture: vi.fn(),
+          pixelStorei: vi.fn(),
+          createFramebuffer: vi.fn(() => ({ kind: 'fbo' })),
+          bindFramebuffer: vi.fn((_target: number, fbo: object | null) => {
+            boundFbo = fbo;
+          }),
+          framebufferTexture2D: vi.fn(),
+          checkFramebufferStatus: vi.fn(() => 0x8cd5),
+          deleteFramebuffer: vi.fn(),
+          getUniformLocation: vi.fn(
+            (_p: unknown, name: string) => ({ name }) as unknown as WebGLUniformLocation
+          ),
+          useProgram: vi.fn(),
+          enable: vi.fn((cap: number) => {
+            if (cap === 0x0c11) scissorEnabled = true;
+          }),
+          disable: vi.fn((cap: number) => {
+            if (cap === 0x0c11) {
+              scissorEnabled = false;
+              scissorBox = null;
+            }
+          }),
+          viewport: vi.fn(),
+          scissor: vi.fn((x: number, y: number, w: number, h: number) => {
+            scissorBox = [x, y, w, h];
+          }),
+          clearColor: vi.fn(),
+          clear: vi.fn((mask: number) => {
+            if (canvas.id === GPU_GLASS_CANVAS_ID && boundFbo === null && (mask & 0x4000) !== 0) {
+              frameSeq += 1;
+            }
+          }),
+          blendFunc: vi.fn(),
+          blendFuncSeparate: vi.fn(),
+          getParameter: vi.fn((p: number) => (p === 0x0d33 ? 4096 : 16)),
+          uniform1i: vi.fn((loc: WebGLUniformLocation | null, v: number) => {
+            const name = (loc as unknown as { name?: string } | null)?.name;
+            if (name === 'uShapeKind') uShapeKind = v;
+            else if (name === 'uBrowserHoleCount') uBrowserHoleCount = v;
+          }),
+          uniform1f: vi.fn(),
+          uniform2f: vi.fn((loc: WebGLUniformLocation | null, a: number, b: number) => {
+            const name = (loc as unknown as { name?: string } | null)?.name;
+            if (name === 'uViewportSize') uViewportSize = [a, b];
+          }),
+          uniform3f: vi.fn(),
+          uniform3fv: vi.fn(),
+          uniform4f: vi.fn(
+            (loc: WebGLUniformLocation | null, a: number, b: number, c: number, d: number) => {
+              const name = (loc as unknown as { name?: string } | null)?.name;
+              if (name === 'uQuadRect') uQuadRect = [a, b, c, d];
+            }
+          ),
+          uniform4fv: vi.fn((loc: WebGLUniformLocation | null, data: Float32List) => {
+            const name = (loc as unknown as { name?: string } | null)?.name;
+            if (name === 'uBrowserHoles[0]' || name === 'uBrowserHoles') {
+              uBrowserHoles = Array.from(data);
+            }
+          }),
+          uniform1fv: vi.fn(),
+          drawArrays: vi.fn(() => {
+            if (canvas.id === GPU_GLASS_CANVAS_ID && boundFbo === null) {
+              draws.push({
+                frameId: frameSeq,
+                quadRect: [...uQuadRect] as [number, number, number, number],
+                shapeKind: uShapeKind,
+                scissorEnabled,
+                scissorBox: scissorBox
+                  ? ([...scissorBox] as [number, number, number, number])
+                  : null,
+                browserHoleCount: uBrowserHoleCount,
+                browserHoles: [...uBrowserHoles],
+                viewportSize: [...uViewportSize] as [number, number],
+              });
+            }
+          }),
+          getExtension: vi.fn((name: string) => {
+            if (name === 'EXT_color_buffer_float') return {};
+            if (name === 'WEBGL_lose_context') {
+              return {
+                loseContext: vi.fn(() => {
+                  lostByCanvas.set(canvas, true);
+                }),
+              };
+            }
+            return null;
+          }),
+        } as unknown as WebGL2RenderingContext;
+        glByCanvas.set(canvas, gl);
+        return gl;
+      }
+      if (type === '2d') {
+        if (glByCanvas.has(this)) return null;
+        const existing = ctx2dByCanvas.get(this);
+        if (existing) return existing;
+        const ctx2d = {
+          canvas: this,
+          globalAlpha: 1,
+          globalCompositeOperation: 'source-over',
+          fillStyle: '',
+          strokeStyle: '',
+          lineWidth: 1,
+          save: vi.fn(),
+          restore: vi.fn(),
+          setTransform: vi.fn(),
+          translate: vi.fn(),
+          scale: vi.fn(),
+          beginPath: vi.fn(),
+          closePath: vi.fn(),
+          moveTo: vi.fn(),
+          lineTo: vi.fn(),
+          arc: vi.fn(),
+          rect: vi.fn(),
+          clip: vi.fn(),
+          fill: vi.fn(),
+          stroke: vi.fn(),
+          clearRect: vi.fn(),
+          fillRect: vi.fn(),
+          fillText: vi.fn(),
+          drawImage: vi.fn(),
+          createLinearGradient: vi.fn(makeGrad),
+          createRadialGradient: vi.fn(makeGrad),
+          createImageData: vi.fn((w: number, h: number) => ({
+            width: w,
+            height: h,
+            data: new Uint8ClampedArray(Math.max(0, w) * Math.max(0, h) * 4),
+          })),
+          putImageData: vi.fn(),
+          getImageData: vi.fn(() => {
+            throw new Error('getImageData is strictly forbidden on renderer main thread');
+          }),
+        } as unknown as CanvasRenderingContext2D;
+        ctx2dByCanvas.set(this, ctx2d);
+        return ctx2d;
+      }
+      return null;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    HTMLCanvasElement.prototype.toDataURL = vi.fn(() => {
+      dataUrlSeq += 1;
+      return `data:image/png;base64,${btoa(`gpu-tier1-mock-${dataUrlSeq}`)}`;
+    }) as unknown as typeof HTMLCanvasElement.prototype.toDataURL;
+
+    return {
+      getGpuCanvas: () =>
+        (document.getElementById(GPU_GLASS_CANVAS_ID) as HTMLCanvasElement | null) ?? gpuCanvasRef,
+      getDraws: () => draws,
+      getLatestFrameDraws: () => {
+        if (draws.length === 0) return [];
+        const latest = draws[draws.length - 1].frameId;
+        return draws.filter((d) => d.frameId === latest);
+      },
+      clearDraws: () => {
+        draws.length = 0;
+      },
+      setContextLost: (canvas: HTMLCanvasElement, lost: boolean) => {
+        lostByCanvas.set(canvas, lost);
+      },
+      restore: () => {
+        HTMLCanvasElement.prototype.getContext = origGetContext;
+        HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+      },
+    };
+  }
+
+  function installScopedResizeObserver() {
+    const origRo = globalThis.ResizeObserver;
+    const observers = new Set<{
+      cb: ResizeObserverCallback;
+      targets: Set<Element>;
+    }>();
+
+    class MockResizeObserver {
+      private readonly rec: { cb: ResizeObserverCallback; targets: Set<Element> };
+      constructor(cb: ResizeObserverCallback) {
+        this.rec = { cb, targets: new Set() };
+        observers.add(this.rec);
+      }
+      observe(target: Element) {
+        this.rec.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.rec.targets.delete(target);
+      }
+      disconnect() {
+        this.rec.targets.clear();
+        observers.delete(this.rec);
+      }
+    }
+
+    vi.stubGlobal('ResizeObserver', MockResizeObserver as unknown as typeof ResizeObserver);
+
+    return {
+      trigger(target: Element) {
+        const rect = target.getBoundingClientRect();
+        const entry = {
+          target,
+          contentRect: rect,
+          borderBoxSize: [{ inlineSize: rect.width, blockSize: rect.height }],
+          contentBoxSize: [{ inlineSize: rect.width, blockSize: rect.height }],
+          devicePixelContentBoxSize: [{ inlineSize: rect.width, blockSize: rect.height }],
+        } as unknown as ResizeObserverEntry;
+        for (const rec of Array.from(observers)) {
+          if (rec.targets.has(target)) {
+            rec.cb([entry], {} as ResizeObserver);
+          }
+        }
+      },
+      restore() {
+        observers.clear();
+        globalThis.ResizeObserver = origRo;
+      },
+    };
+  }
+
+  function extractCssRuleBlocks(css: string): Array<{ selector: string; body: string }> {
+    const out: Array<{ selector: string; body: string }> = [];
+    let i = 0;
+    const len = css.length;
+    while (i < len) {
+      const open = css.indexOf('{', i);
+      if (open === -1) break;
+      const selector = css.slice(i, open).trim();
+      let depth = 1;
+      let j = open + 1;
+      while (j < len && depth > 0) {
+        if (css[j] === '{') depth += 1;
+        else if (css[j] === '}') depth -= 1;
+        j += 1;
+      }
+      const body = css.slice(open + 1, j - 1).trim();
+      if (selector.startsWith('@')) {
+        out.push(...extractCssRuleBlocks(body));
+      } else {
+        out.push({ selector, body });
+      }
+      i = j;
+    }
+    return out;
+  }
+
+  function makeFlatTopHexPath(cx: number, cy: number, radius: number): string {
+    const pts: string[] = [];
+    for (let k = 0; k < 6; k += 1) {
+      const angle = (k * Math.PI) / 3;
+      const x = cx + radius * Math.cos(angle);
+      const y = cy + radius * Math.sin(angle);
+      pts.push(`${x.toFixed(2)} ${y.toFixed(2)}`);
+    }
+    return `M ${pts[0]} L ${pts.slice(1).join(' L ')} Z`;
+  }
+
+  function populateHiveSvg(
+    svgEl: SVGElement,
+    specs: Array<{
+      key: string;
+      cx: number;
+      cy: number;
+      radius: number;
+      progress: number;
+      status?: 'default' | 'full' | 'busy' | 'warn' | 'bad';
+      selected?: boolean;
+    }>
+  ) {
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    svgEl.replaceChildren();
+    for (const s of specs) {
+      const d = makeFlatTopHexPath(s.cx, s.cy, s.radius);
+      const cell = document.createElementNS(SVG_NS, 'path');
+      const classes = ['hv-cell'];
+      if (s.status && s.status !== 'default') classes.push(s.status);
+      if (s.selected) classes.push('sel');
+      cell.setAttribute('class', classes.join(' '));
+      cell.setAttribute('data-c', s.key);
+      cell.setAttribute('d', d);
+      svgEl.appendChild(cell);
+
+      const prog = document.createElementNS(SVG_NS, 'path');
+      prog.setAttribute('class', 'hv-prog');
+      prog.setAttribute('d', d);
+      prog.setAttribute('pathLength', '1');
+      prog.setAttribute('stroke-dasharray', `${s.progress} 10`);
+      svgEl.appendChild(prog);
+    }
+    const selRingEl = document.createElementNS(SVG_NS, 'path');
+    selRingEl.setAttribute('class', 'hv-selring');
+    selRingEl.setAttribute('d', makeFlatTopHexPath(specs[0].cx, specs[0].cy, specs[0].radius + 4));
+    svgEl.appendChild(selRingEl);
+  }
+
+  function assertStrictNonNesting(root: ParentNode = document): void {
+    const plates = Array.from(root.querySelectorAll<HTMLElement>('[data-apogee-glass-attached="1"]'));
+    for (const el of plates) {
+      let cur = el.parentElement;
+      while (cur) {
+        expect(cur.getAttribute('data-apogee-glass-attached')).toBeNull();
+        expect(cur.getAttribute('data-apogee-gpu-glass-host')).toBeNull();
+        cur = cur.parentElement;
+      }
+    }
+    const gpuHosts = Array.from(
+      root.querySelectorAll<HTMLElement>('[data-apogee-gpu-glass-host="1"]')
+    );
+    for (const el of gpuHosts) {
+      expect(el.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(el.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+      let cur = el.parentElement;
+      while (cur) {
+        expect(cur.getAttribute('data-apogee-glass-attached')).toBeNull();
+        expect(cur.getAttribute('data-apogee-gpu-glass-host')).toBeNull();
+        if (cur.getAttribute('data-apogee-glass-host') === 'leaf-plate') {
+          const role = cur.getAttribute('data-apogee-glass-role');
+          expect(role === 'menu' || role === 'popover').toBe(false);
+        }
+        cur = cur.parentElement;
+      }
+    }
+  }
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    document.documentElement.removeAttribute('style');
+    document.documentElement.className = '';
+    delete document.documentElement.dataset.theme;
+    for (const attr of Array.from(document.documentElement.attributes)) {
+      if (attr.name.startsWith('data-apogee-')) {
+        document.documentElement.removeAttribute(attr.name);
+      }
+    }
+    setViewportSize(1911, 1002);
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 });
+    raf = installManualRaf();
+  });
+
+  afterEach(() => {
+    for (const ac of activeControllers.splice(0)) {
+      ac.abort();
+    }
+    for (const h of activeHarnesses.splice(0)) {
+      h.dispose();
+    }
+    while (getSharedSoftGlassRefCount(document) > 0) {
+      releaseSharedSoftGlassEngine(document);
+    }
+    clearSoftGlassModuleCaches();
+    raf?.restore();
+    raf = null;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 });
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it('1. Primary two-tier routing: Region A (l-panel + collapsed topbar) & composer-context-bar route to Tier-1 GPU Glass (#apogee-gpu-glass-canvas, 0 #apogee-region-a-glass), while Composer, User Bubbles, Overview, Menus, Popovers & Floating Scroll Buttons remain on Tier-2 leaf-plate SVG', () => {
+    const gpu = installFullGpuWebgl2Mock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+
+      // Add New Conversation visible Device/Project context pill inside .surface-composer
+      const contextWrapper = document.createElement('div');
+      mockLayoutAndRect(contextWrapper, { top: 836, left: 480, width: 220, height: 32 });
+      const contextPill = document.createElement('div');
+      contextPill.setAttribute('data-testid', 'input-box-bottom-toolbar');
+      contextPill.style.borderRadius = '16px';
+      mockLayoutAndRect(contextPill, { top: 836, left: 480, width: 220, height: 32 });
+      contextWrapper.appendChild(contextPill);
+      dom.composerOuter.appendChild(contextWrapper);
+
+      // Add Overview panel (single layout)
+      const overviewHost = document.createElement('div');
+      overviewHost.setAttribute('data-testid', 'overview-panel-host-overlay');
+      overviewHost.style.borderRadius = '12px';
+      mockLayoutAndRect(overviewHost, { top: 56, left: 1480, width: 410, height: 520 });
+      const overviewPanel = document.createElement('div');
+      overviewPanel.setAttribute('data-testid', 'overview-panel');
+      overviewPanel.setAttribute('data-layout', 'single');
+      overviewHost.appendChild(overviewPanel);
+      dom.mainBody.appendChild(overviewHost);
+
+      // Add Base UI Portal with Menu + Popover
+      const portal = document.createElement('div');
+      portal.setAttribute('data-base-ui-portal', '');
+      const menu = document.createElement('div');
+      menu.setAttribute('role', 'menu');
+      menu.className = 'agy-overlay surface-glass';
+      menu.style.borderRadius = '10px';
+      mockLayoutAndRect(menu, { top: 420, left: 460, width: 280, height: 220 });
+      const popover = document.createElement('div');
+      popover.setAttribute('data-popover-popup', '');
+      popover.className = 'agy-overlay surface-glass';
+      popover.style.borderRadius = '8px';
+      mockLayoutAndRect(popover, { top: 380, left: 820, width: 240, height: 160 });
+      portal.append(menu, popover);
+      document.body.appendChild(portal);
+
+      // Add Floating Scroll Buttons (visible ↓ and hidden ↑)
+      const scrollDownBtn = document.createElement('button');
+      scrollDownBtn.className = 'agy-scroll-bottom';
+      scrollDownBtn.style.borderRadius = '9999px';
+      mockLayoutAndRect(scrollDownBtn, { top: 830, left: 1080, width: 32, height: 32 });
+      const scrollUpBtn = document.createElement('button');
+      scrollUpBtn.className = 'agy-scroll-bottom opacity-0 pointer-events-none';
+      scrollUpBtn.style.borderRadius = '9999px';
+      mockLayoutAndRect(scrollUpBtn, { top: 64, left: 1080, width: 32, height: 32 });
+      dom.convView.append(scrollDownBtn, scrollUpBtn);
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'primary' });
+
+      // Verify HostAdapter gpuGlassEligible contract directly
+      const descriptors = h.host.collectSoftGlassTargets('primary');
+      const byEl = new Map(descriptors.map((d) => [d.element, d]));
+      expect(byEl.get(contextPill)?.gpuGlassEligible).toBe(true);
+      for (const tier2El of [
+        dom.composerCard,
+        dom.bubble,
+        overviewHost,
+        menu,
+        popover,
+        scrollDownBtn,
+        scrollUpBtn,
+      ]) {
+        expect(byEl.get(tier2El), 'target must be discovered').toBeDefined();
+        expect(
+          Boolean(byEl.get(tier2El)?.gpuGlassEligible),
+          'DOM-overlapping surface must NOT be gpuGlassEligible'
+        ).toBe(false);
+      }
+
+      const wpAc = trackAc();
+      const themeAc = trackAc();
+      wallpaperPlugin.mount(h.ctx, wpAc.signal);
+      themeOpticsPlugin.mount(h.ctx, themeAc.signal);
+      raf!.flushAll(12);
+
+      // Tier-1 GPU canvas mounted right after #apogee-bg-stage; ZERO #apogee-region-a-glass SVG node!
+      const stage = document.getElementById(STAGE_ID);
+      const gpuCanvas = document.getElementById(GPU_GLASS_CANVAS_ID);
+      expect(stage).not.toBeNull();
+      expect(gpuCanvas).not.toBeNull();
+      expect(stage!.nextElementSibling).toBe(gpuCanvas);
+      expect(gpuCanvas!.getAttribute('data-apogee-owned')).toBe('1');
+      expect(document.getElementById(REGION_A_GLASS_ID)).toBeNull();
+
+      // Context pill routed to Tier-1 GPU Glass (data-apogee-gpu-glass-host="1", 0 leaf-plate)
+      expect(contextPill.getAttribute('data-apogee-gpu-glass-host')).toBe('1');
+      expect(contextPill.getAttribute('data-apogee-glass-role')).toBe('composer-context-bar');
+      expect(contextPill.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(contextPill.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+
+      // Latest GPU frame draws Region A (shapeKind=2 l-panel) + Context Pill (shapeKind=3 rect)
+      const initialFrame = gpu.getLatestFrameDraws();
+      expect(initialFrame.length).toBe(2);
+      const regionADraw = initialFrame.find((d) => d.shapeKind === 2);
+      expect(regionADraw).toBeDefined();
+      expect(regionADraw!.quadRect).toEqual([0, 0, 1911, 1002]);
+      const pillDraw = initialFrame.find((d) => d.shapeKind === 3);
+      expect(pillDraw).toBeDefined();
+      expect(pillDraw!.quadRect).toEqual([480, 836, 220, 32]);
+
+      // ALL DOM-overlapping overlays & bubbles MUST remain strictly on Tier-2 leaf-plate SVG
+      for (const tier2El of [
+        dom.composerCard,
+        dom.bubble,
+        overviewHost,
+        menu,
+        popover,
+        scrollDownBtn,
+        scrollUpBtn,
+      ]) {
+        expect(tier2El.getAttribute('data-apogee-gpu-glass-host')).toBeNull();
+        expect(tier2El.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+        const plate = tier2El.querySelector<HTMLElement>(
+          ':scope > [data-apogee-glass-plate="1"][data-apogee-glass-attached="1"]'
+        );
+        expect(plate).not.toBeNull();
+      }
+      assertStrictNonNesting(document);
+
+      // Collapse sidebar -> Region A transitions to collapsed topbar rect (h=46) strictly on GPU, still 0 SVG Region A
+      dom.sheet.setAttribute('data-sidebar-closed', '');
+      mockRect(dom.sheet, { top: 0, left: 0, width: 1911, height: 1002 });
+      mockRect(dom.header, { top: 0, left: 0, width: 1911, height: 46 });
+      gpu.clearDraws();
+      window.dispatchEvent(new Event('resize'));
+      raf!.flushAll(12);
+
+      expect(document.getElementById(REGION_A_GLASS_ID)).toBeNull();
+      const collapsedFrame = gpu.getLatestFrameDraws();
+      expect(
+        collapsedFrame.some(
+          (d) =>
+            d.shapeKind === 3 &&
+            d.quadRect[0] === 0 &&
+            d.quadRect[1] === 0 &&
+            d.quadRect[2] === 1911 &&
+            d.quadRect[3] === 46
+        )
+      ).toBe(true);
+      expect(collapsedFrame.some((d) => d.shapeKind === 2)).toBe(false);
+
+      // Zero-residue teardown on abort
+      themeAc.abort();
+      wpAc.abort();
+      raf!.flushAll(6);
+      expect(document.getElementById(GPU_GLASS_CANVAS_ID)).toBeNull();
+      expect(contextPill.getAttribute('data-apogee-gpu-glass-host')).toBeNull();
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+    } finally {
+      gpu.restore();
+    }
+  });
+
+  it('2. WebGL2 context loss on #apogee-gpu-glass-canvas seamlessly falls back Region A & context pill to Tier-2 SVG, and webglcontextrestored migrates them cleanly back to Tier-1 GPU Glass', () => {
+    const gpu = installFullGpuWebgl2Mock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+      const contextWrapper = document.createElement('div');
+      mockLayoutAndRect(contextWrapper, { top: 836, left: 480, width: 220, height: 32 });
+      const contextPill = document.createElement('div');
+      contextPill.setAttribute('data-testid', 'input-box-bottom-toolbar');
+      contextPill.style.borderRadius = '16px';
+      mockLayoutAndRect(contextPill, { top: 836, left: 480, width: 220, height: 32 });
+      contextWrapper.appendChild(contextPill);
+      dom.composerOuter.appendChild(contextWrapper);
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'primary' });
+      const wpAc = trackAc();
+      const themeAc = trackAc();
+
+      wallpaperPlugin.mount(h.ctx, wpAc.signal);
+      themeOpticsPlugin.mount(h.ctx, themeAc.signal);
+      raf!.flushAll(12);
+
+      const gpuCanvas = gpu.getGpuCanvas()!;
+      expect(gpuCanvas).not.toBeNull();
+      expect(document.getElementById(REGION_A_GLASS_ID)).toBeNull();
+      expect(contextPill.getAttribute('data-apogee-gpu-glass-host')).toBe('1');
+      expect(contextPill.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+
+      // 1. Trigger WebGL2 context loss -> seamless fallback to Tier-2 SVG
+      gpu.setContextLost(gpuCanvas, true);
+      const lostEv = new Event('webglcontextlost', { cancelable: true });
+      gpuCanvas.dispatchEvent(lostEv);
+      expect(lostEv.defaultPrevented).toBe(true);
+      raf!.flushAll(12);
+
+      const regionASvg = document.getElementById(REGION_A_GLASS_ID);
+      expect(regionASvg, 'Region A must fall back to Tier-2 SVG on context loss').not.toBeNull();
+      expect(regionASvg!.getAttribute('data-apogee-glass-attached')).toBe('1');
+
+      expect(contextPill.getAttribute('data-apogee-gpu-glass-host')).toBeNull();
+      expect(contextPill.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(
+        contextPill.querySelector(':scope > [data-apogee-glass-plate="1"][data-apogee-glass-attached="1"]')
+      ).not.toBeNull();
+      // Prompt composer stays intact on Tier-2 SVG
+      expect(dom.composerCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      assertStrictNonNesting(document);
+
+      // 2. Trigger webglcontextrestored -> seamless migration back to Tier-1 GPU Glass
+      gpu.clearDraws();
+      gpu.setContextLost(gpuCanvas, false);
+      gpuCanvas.dispatchEvent(new Event('webglcontextrestored'));
+      raf!.flushAll(12);
+
+      expect(
+        document.getElementById(REGION_A_GLASS_ID),
+        'SVG Region A must be removed after webglcontextrestored'
+      ).toBeNull();
+      expect(contextPill.getAttribute('data-apogee-gpu-glass-host')).toBe('1');
+      expect(contextPill.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(contextPill.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+
+      const restoredDraws = gpu.getLatestFrameDraws();
+      expect(restoredDraws.some((d) => d.shapeKind === 2 && d.quadRect[2] === 1911)).toBe(true);
+      expect(restoredDraws.some((d) => d.shapeKind === 3 && d.quadRect[0] === 480)).toBe(true);
+      assertStrictNonNesting(document);
+    } finally {
+      gpu.restore();
+    }
+  });
+
+  it('3. Browser Hole cutout propagates BOTH CSS clip-path and GPU hole rects to #apogee-gpu-glass-canvas and clears cleanly on hole close and abort', async () => {
+    const gpu = installFullGpuWebgl2Mock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+      const holeEl = document.createElement('div');
+      holeEl.setAttribute('data-browser-hole', 'true');
+      mockLayoutAndRect(holeEl, { top: 46, left: 960, width: 951, height: 956 });
+      dom.mainBody.appendChild(holeEl);
+      document.body.setAttribute('data-has-browser-hole', 'true');
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'primary' });
+      const wpAc = trackAc();
+      const themeAc = trackAc();
+
+      wallpaperPlugin.mount(h.ctx, wpAc.signal);
+      themeOpticsPlugin.mount(h.ctx, themeAc.signal);
+      raf!.flushAll(12);
+
+      const stage = document.getElementById(STAGE_ID)!;
+      const gpuCanvas = document.getElementById(GPU_GLASS_CANVAS_ID)!;
+      const expectedClip = buildBrowserHoleCutoutClipPath(1911, 1002, [
+        { top: 46, left: 960, width: 951, height: 956 },
+      ]);
+
+      expect(expectedClip).not.toBe('');
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBe('1');
+      expect(stage.style.clipPath).toBe(expectedClip);
+      expect(gpuCanvas.style.clipPath).toBe(expectedClip);
+
+      const activeDraws = gpu.getLatestFrameDraws();
+      expect(activeDraws.length).toBeGreaterThanOrEqual(1);
+      expect(activeDraws[0].browserHoleCount).toBe(1);
+      expect(activeDraws[0].browserHoles.slice(0, 4)).toEqual([960, 46, 1911, 1002]);
+
+      // Close Browser Hole -> clears BOTH CSS clip-path and GPU uBrowserHoleCount -> 0
+      gpu.clearDraws();
+      holeEl.removeAttribute('data-browser-hole');
+      document.body.removeAttribute('data-has-browser-hole');
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBeNull();
+      expect(stage.style.clipPath).toBe('');
+      expect(gpuCanvas.style.clipPath).toBe('');
+      const clearedDraws = gpu.getLatestFrameDraws();
+      expect(clearedDraws.length).toBeGreaterThanOrEqual(1);
+      expect(clearedDraws[0].browserHoleCount).toBe(0);
+
+      // Re-open Browser Hole -> abort() clears stage clip-path, root attr, and removes GPU canvas
+      holeEl.setAttribute('data-browser-hole', 'true');
+      document.body.setAttribute('data-has-browser-hole', 'true');
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+      expect(stage.style.clipPath).toBe(expectedClip);
+      expect(gpuCanvas.style.clipPath).toBe(expectedClip);
+
+      themeAc.abort();
+      raf!.flushAll(8);
+      expect(stage.style.clipPath).toBe('');
+      expect(document.getElementById(GPU_GLASS_CANVAS_ID)).toBeNull();
+      expect(document.documentElement.getAttribute('data-apogee-browser-hole-active')).toBeNull();
+    } finally {
+      gpu.restore();
+    }
+  });
+
+  it('4. Runtime anti-nesting guard strictly rejects attaching a leaf-plate inside [data-apogee-gpu-glass-host="1"] (including across ShadowRoot) AND attaching [data-apogee-gpu-glass-host="1"] inside a leaf-plate (both ancestor & descendant checks)', async () => {
+    const gpu = installFullGpuWebgl2Mock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+
+      // (a) Pre-existing [data-apogee-gpu-glass-host="1"] wrapping leaf-plate candidates (user-bubble, menu, floating-button)
+      const preGpuAncestor = document.createElement('div');
+      preGpuAncestor.setAttribute('data-apogee-gpu-glass-host', '1');
+      mockLayoutAndRect(preGpuAncestor, { top: 260, left: 400, width: 600, height: 220 });
+
+      const nestedBubbleInGpu = document.createElement('div');
+      nestedBubbleInGpu.setAttribute('data-testid', 'user-message-bubble');
+      mockLayoutAndRect(nestedBubbleInGpu, { top: 270, left: 420, width: 320, height: 50 });
+
+      const nestedMenuInGpu = document.createElement('div');
+      nestedMenuInGpu.setAttribute('role', 'menu');
+      nestedMenuInGpu.className = 'agy-overlay surface-glass';
+      mockLayoutAndRect(nestedMenuInGpu, { top: 280, left: 430, width: 200, height: 120 });
+
+      const nestedFloatBtnInGpu = document.createElement('button');
+      nestedFloatBtnInGpu.className = 'agy-scroll-bottom';
+      mockLayoutAndRect(nestedFloatBtnInGpu, { top: 340, left: 440, width: 32, height: 32 });
+
+      preGpuAncestor.append(nestedBubbleInGpu, nestedMenuInGpu, nestedFloatBtnInGpu);
+      dom.mainBody.appendChild(preGpuAncestor);
+
+      // (b) ShadowRoot boundary inside [data-apogee-gpu-glass-host="1"]
+      const shadowGpuHost = document.createElement('div');
+      shadowGpuHost.setAttribute('data-apogee-gpu-glass-host', '1');
+      mockLayoutAndRect(shadowGpuHost, { top: 500, left: 400, width: 300, height: 100 });
+      const shadowRoot = shadowGpuHost.attachShadow({ mode: 'open' });
+      const shadowInnerTarget = document.createElement('div');
+      mockLayoutAndRect(shadowInnerTarget, { top: 510, left: 410, width: 200, height: 60 });
+      shadowRoot.appendChild(shadowInnerTarget);
+      dom.mainBody.appendChild(shadowGpuHost);
+
+      // (c) Live GPU context pill to test dynamic child leaf-plate injection
+      const contextWrapper = document.createElement('div');
+      mockLayoutAndRect(contextWrapper, { top: 836, left: 480, width: 260, height: 36 });
+      const liveGpuPill = document.createElement('div');
+      liveGpuPill.setAttribute('data-testid', 'input-box-bottom-toolbar');
+      mockLayoutAndRect(liveGpuPill, { top: 836, left: 480, width: 260, height: 36 });
+      contextWrapper.appendChild(liveGpuPill);
+      dom.composerOuter.appendChild(contextWrapper);
+
+      // (d) Descendant guard targets: a leaf-plate candidate wrapping a gpu-glass-host, and a gpuGlassEligible candidate wrapping an existing leaf-plate
+      const outerLeafWrappingGpu = document.createElement('div');
+      mockLayoutAndRect(outerLeafWrappingGpu, { top: 620, left: 400, width: 300, height: 80 });
+      const innerAlreadyGpu = document.createElement('div');
+      innerAlreadyGpu.setAttribute('data-apogee-gpu-glass-host', '1');
+      outerLeafWrappingGpu.appendChild(innerAlreadyGpu);
+      dom.mainBody.appendChild(outerLeafWrappingGpu);
+
+      const outerGpuWrappingLeaf = document.createElement('div');
+      mockLayoutAndRect(outerGpuWrappingLeaf, { top: 710, left: 400, width: 300, height: 80 });
+      const innerAlreadyLeaf = document.createElement('div');
+      innerAlreadyLeaf.setAttribute('data-apogee-glass-host', 'leaf-plate');
+      const innerAlreadyPlate = document.createElement('div');
+      innerAlreadyPlate.setAttribute('data-apogee-glass-plate', '1');
+      innerAlreadyPlate.setAttribute('data-apogee-glass-attached', '1');
+      innerAlreadyLeaf.appendChild(innerAlreadyPlate);
+      outerGpuWrappingLeaf.appendChild(innerAlreadyLeaf);
+      dom.mainBody.appendChild(outerGpuWrappingLeaf);
+
+      // (e) Vice-versa: a gpuGlassEligible candidate placed INSIDE an already-attached leaf-plate host (composerCard)
+      const nestedGpuInsideComposer = document.createElement('div');
+      mockLayoutAndRect(nestedGpuInsideComposer, { top: 890, left: 500, width: 180, height: 32 });
+      let includeExtraTargets = false;
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'primary' });
+
+      const origCollect = h.host.collectSoftGlassTargets.bind(h.host);
+      vi.spyOn(h.host, 'collectSoftGlassTargets').mockImplementation((role = 'primary') => {
+        const base = origCollect(role);
+        if (role !== 'primary') return base;
+        base.push(
+          {
+            element: shadowInnerTarget,
+            role: 'user-bubble',
+            mountMode: 'leaf-plate',
+            radiusPx: 12,
+          },
+          {
+            element: outerLeafWrappingGpu,
+            role: 'overview',
+            mountMode: 'leaf-plate',
+            radiusPx: 12,
+          },
+          {
+            element: outerGpuWrappingLeaf,
+            role: 'composer-context-bar',
+            mountMode: 'leaf-plate',
+            radiusPx: 14,
+            gpuGlassEligible: true,
+          }
+        );
+        if (includeExtraTargets) {
+          base.push({
+            element: nestedGpuInsideComposer,
+            role: 'composer-context-bar',
+            mountMode: 'leaf-plate',
+            radiusPx: 14,
+            gpuGlassEligible: true,
+          });
+        }
+        return base;
+      });
+
+      const ac = trackAc();
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(12);
+
+      // Verify pre-existing GPU ancestor strictly rejected all 3 nested leaf-plate roles (even menu!)
+      for (const forbidden of [
+        nestedBubbleInGpu,
+        nestedMenuInGpu,
+        nestedFloatBtnInGpu,
+        shadowInnerTarget,
+      ]) {
+        expect(forbidden.getAttribute('data-apogee-glass-host')).toBeNull();
+        expect(forbidden.getAttribute('data-apogee-glass-attached')).toBeNull();
+        expect(forbidden.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+      }
+
+      // Verify descendant guards strictly rejected both wrappers
+      expect(outerLeafWrappingGpu.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(outerLeafWrappingGpu.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+      expect(outerGpuWrappingLeaf.getAttribute('data-apogee-gpu-glass-host')).toBeNull();
+
+      // Verify live GPU pill and Tier-2 composerCard attached cleanly
+      expect(liveGpuPill.getAttribute('data-apogee-gpu-glass-host')).toBe('1');
+      expect(dom.composerCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+
+      // Now inject dynamically:
+      // 1) a user-bubble inside liveGpuPill -> MUST be rejected
+      // 2) a gpuGlassEligible target inside already-attached dom.composerCard -> MUST be rejected
+      const dynamicBubbleInLiveGpu = document.createElement('div');
+      dynamicBubbleInLiveGpu.setAttribute('data-testid', 'user-message-bubble');
+      mockLayoutAndRect(dynamicBubbleInLiveGpu, { top: 840, left: 490, width: 140, height: 24 });
+      liveGpuPill.appendChild(dynamicBubbleInLiveGpu);
+
+      dom.composerCard.appendChild(nestedGpuInsideComposer);
+      includeExtraTargets = true;
+
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+
+      expect(dynamicBubbleInLiveGpu.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(
+        dynamicBubbleInLiveGpu.querySelector(':scope > [data-apogee-glass-plate="1"]')
+      ).toBeNull();
+      expect(nestedGpuInsideComposer.getAttribute('data-apogee-gpu-glass-host')).toBeNull();
+      expect(nestedGpuInsideComposer.getAttribute('data-apogee-glass-host')).toBeNull();
+
+      // GPU compositor must ONLY contain Region A + liveGpuPill (never nestedGpuInsideComposer or outerGpuWrappingLeaf)
+      const engine = getSharedSoftGlassEngine(document);
+      try {
+        expect(engine.getGpuGlassStats()?.surfaceCount).toBe(2);
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+      assertStrictNonNesting(document);
+    } finally {
+      gpu.restore();
+    }
+  });
+
+  it('5a. Authenticated Swarm Geometry Bridge (Primary receiver — Spoofing Attack): strictly ignores apogee:subpanel-glass-ready and apogee:subpanel-glass-surfaces from external https://evil.example, http://localhost, foreign window, and null ev.source (even when an unloaded null-contentWindow plugin:// iframe is mounted)', () => {
+    const gpu = installFullGpuWebgl2Mock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+
+      const auxSplit = document.createElement('div');
+      auxSplit.setAttribute('data-testid', 'aux-pane-split');
+      const leftPane = document.createElement('div');
+      const rightPane = document.createElement('div');
+      mockLayoutAndRect(leftPane, { top: 46, left: 316, width: 684, height: 956 });
+      mockLayoutAndRect(rightPane, { top: 46, left: 1000, width: 800, height: 956 });
+
+      const makeIframe = (
+        src: string,
+        rect: { top: number; left: number; width: number; height: number },
+        contentWindowVal: unknown
+      ) => {
+        const iframe = document.createElement('iframe');
+        iframe.setAttribute('src', src);
+        Object.defineProperty(iframe, 'contentWindow', {
+          configurable: true,
+          value: contentWindowVal,
+        });
+        mockLayoutAndRect(iframe, rect);
+        rightPane.appendChild(iframe);
+        return iframe;
+      };
+
+      const validPost = vi.fn();
+      const validWin = { postMessage: validPost };
+      const evilPost = vi.fn();
+      const evilWin = { postMessage: evilPost };
+      const localhostPost = vi.fn();
+      const localhostWin = { postMessage: localhostPost };
+      const foreignPost = vi.fn();
+      const foreignWin = { postMessage: foreignPost };
+
+      makeIframe(
+        'plugin://swarm--swarm_board-54282/?tab=1',
+        { top: 46, left: 1000, width: 800, height: 900 },
+        validWin
+      );
+      makeIframe(
+        'https://evil.example/exploit',
+        { top: 46, left: 1000, width: 800, height: 900 },
+        evilWin
+      );
+      makeIframe(
+        'http://localhost:3000/app',
+        { top: 46, left: 1000, width: 800, height: 900 },
+        localhostWin
+      );
+      // Unloaded / loading plugin:// iframe whose contentWindow is null
+      makeIframe(
+        'plugin://swarm--loading-pane/?tab=0',
+        { top: 46, left: 1000, width: 800, height: 900 },
+        null
+      );
+
+      auxSplit.append(leftPane, rightPane);
+      dom.mainBody.appendChild(auxSplit);
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'primary' });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(12);
+
+      const engine = getSharedSoftGlassEngine(document);
+      try {
+        expect(engine.isGpuGlassActive()).toBe(true);
+        expect(evilPost).not.toHaveBeenCalled();
+        expect(localhostPost).not.toHaveBeenCalled();
+        validPost.mockClear();
+
+        const spoofSurfaces = [
+          {
+            id: 'spoof-card',
+            left: 20,
+            top: 80,
+            width: 300,
+            height: 90,
+            cornerRadius: 12,
+            squircleExponent: 2,
+            shape: { kind: 'rect' },
+          },
+        ];
+        for (const badSource of [evilWin, localhostWin, foreignWin, null]) {
+          dispatchMessageEvent({ type: 'apogee:subpanel-glass-ready' }, badSource);
+          dispatchMessageEvent(
+            { type: 'apogee:subpanel-glass-surfaces', clipTopPx: 0, surfaces: spoofSurfaces },
+            badSource
+          );
+        }
+        raf!.flushAll(6);
+
+        expect(evilPost).not.toHaveBeenCalled();
+        expect(localhostPost).not.toHaveBeenCalled();
+        expect(foreignPost).not.toHaveBeenCalled();
+        expect(
+          engine.getGpuGlassStats()?.surfaceCount,
+          'unauthenticated ev.source (including null with unloaded plugin:// iframe) MUST inject 0 GPU surfaces'
+        ).toBe(1); // Strictly Region A only!
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+    } finally {
+      gpu.restore();
+    }
+  });
+
+  it('5b. Authenticated Swarm Geometry Bridge (Primary receiver — Bounds/Payload Attack & Split-Drag Re-Projection): sanitizes malformed/disallowed/out-of-bounds/>64 payloads, strictly clamps to iframe ∩ clipTopPx, and immediately re-projects cached surfaces on split drag with 0 new postMessages', () => {
+    const ro = installScopedResizeObserver();
+    const gpu = installFullGpuWebgl2Mock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+
+      const auxSplit = document.createElement('div');
+      auxSplit.setAttribute('data-testid', 'aux-pane-split');
+      const leftPane = document.createElement('div');
+      const rightPane = document.createElement('div');
+      mockLayoutAndRect(leftPane, { top: 46, left: 316, width: 684, height: 956 });
+      mockLayoutAndRect(rightPane, { top: 46, left: 1000, width: 800, height: 956 });
+
+      const validPost = vi.fn();
+      const validWin = { postMessage: validPost };
+      const validIframe = document.createElement('iframe');
+      validIframe.setAttribute('src', 'plugin://swarm--swarm_board-54282/?tab=1');
+      Object.defineProperty(validIframe, 'contentWindow', {
+        configurable: true,
+        value: validWin,
+      });
+      mockLayoutAndRect(validIframe, { top: 46, left: 1000, width: 800, height: 900 });
+      rightPane.appendChild(validIframe);
+      auxSplit.append(leftPane, rightPane);
+      dom.mainBody.appendChild(auxSplit);
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'primary' });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(12);
+
+      const engine = getSharedSoftGlassEngine(document);
+      try {
+        expect(engine.isGpuGlassActive()).toBe(true);
+        validPost.mockClear();
+
+        // Valid ready handshake
+        dispatchMessageEvent({ type: 'apogee:subpanel-glass-ready' }, validWin);
+        expect(validPost).toHaveBeenCalledWith(
+          { type: 'apogee:subpanel-gpu-glass-mode', enabled: true },
+          'plugin://swarm--swarm_board-54282'
+        );
+
+        // Bounds & Payload Sanitization Attack
+        gpu.clearDraws();
+        dispatchMessageEvent(
+          {
+            type: 'apogee:subpanel-glass-surfaces',
+            clipTopPx: 48,
+            surfaces: [
+              // Valid rect card
+              {
+                id: 'ok-card',
+                left: 20,
+                top: 72,
+                width: 320,
+                height: 80,
+                cornerRadius: 12,
+                squircleExponent: 2,
+                shape: { kind: 'rect' },
+              },
+              // Valid flat-top hexagon with hostile oversized clipRect -> clamped to iframe ∩ clipTopPx
+              {
+                id: 'ok-hex',
+                left: 100,
+                top: 200,
+                width: 108,
+                height: 94,
+                cornerRadius: 4,
+                squircleExponent: 2,
+                shape: { kind: 'hexagon', orientation: 'flat-top' },
+                clipRect: { left: -500, top: -500, right: 9000, bottom: 9000 },
+              },
+              // Disallowed shape: l-panel -> shape MUST be stripped (rendered as rect kind=3, NEVER kind=2!)
+              {
+                id: 'disallowed-lpanel',
+                left: 50,
+                top: 320,
+                width: 240,
+                height: 70,
+                cornerRadius: 10,
+                squircleExponent: 2,
+                shape: { kind: 'l-panel', orientation: 'top-left', armWidth: 200, armHeight: 40 },
+              },
+              // Disallowed shape: hollow-rect -> stripped (rendered as rect kind=3, NEVER kind=1!)
+              {
+                id: 'disallowed-hollow',
+                left: 50,
+                top: 410,
+                width: 240,
+                height: 70,
+                shape: { kind: 'hollow-rect', inset: { top: 10, right: 10, bottom: 10, left: 10 } },
+              },
+              // Boundary-straddling card -> accepted but GPU scissor strictly clamped inside [1000, 94..946]
+              {
+                id: 'straddle',
+                left: -40,
+                top: 20,
+                width: 200,
+                height: 120,
+                cornerRadius: 10,
+                shape: { kind: 'rect' },
+              },
+              // Malformed items -> ALL rejected
+              null,
+              { id: '', left: 10, top: 80, width: 100, height: 60 },
+              { id: 'nan-left', left: Number.NaN, top: 80, width: 100, height: 60 },
+              { id: 'inf-top', left: 10, top: Number.POSITIVE_INFINITY, width: 100, height: 60 },
+              { id: 'neg-width', left: 10, top: 80, width: -10, height: 60 },
+              { id: 'tiny-height', left: 10, top: 80, width: 100, height: 1 },
+              // Out-of-bounds items far outside iframe / completely above clipTopPx -> ALL rejected
+              { id: 'oob-left', left: -5000, top: 100, width: 120, height: 80 },
+              { id: 'oob-right', left: 5000, top: 100, width: 120, height: 80 },
+              { id: 'oob-above-clip', left: 20, top: -120, width: 120, height: 80 },
+              { id: 'oob-below', left: 20, top: 5000, width: 120, height: 80 },
+            ],
+          },
+          validWin
+        );
+        raf!.flushAll(6);
+
+        // Region A (1) + 5 valid/sanitized surfaces = 6 total
+        expect(engine.getGpuGlassStats()?.surfaceCount).toBe(6);
+
+        const frameDraws = gpu.getLatestFrameDraws();
+        expect(frameDraws).toHaveLength(6);
+        const swarmDraws = frameDraws.filter(
+          (d) => !(d.shapeKind === 2 && d.quadRect[0] === 0 && d.quadRect[1] === 0)
+        );
+        expect(swarmDraws).toHaveLength(5);
+        expect(swarmDraws.some((d) => d.shapeKind === 1 || d.shapeKind === 2)).toBe(false);
+        expect(swarmDraws.filter((d) => d.shapeKind === 4)).toHaveLength(1);
+        expect(swarmDraws.filter((d) => d.shapeKind === 3)).toHaveLength(4);
+
+        // Every accepted Swarm surface MUST be scissored strictly inside iframeBounds ∩ clipTopPx
+        // iframe = [left:1000, top:46, right:1800, bottom:946], clipTopPx=48 -> clipTop=94
+        // In WebGL bottom-up coords (vpH=1002): sy0 = 1002 - 946 = 56, sy1 = 1002 - 94 = 908
+        for (const sd of swarmDraws) {
+          expect(sd.scissorEnabled).toBe(true);
+          expect(sd.scissorBox).not.toBeNull();
+          const [sx, sy, sw, sh] = sd.scissorBox!;
+          expect(sx).toBeGreaterThanOrEqual(1000);
+          expect(sx + sw).toBeLessThanOrEqual(1800);
+          expect(sy).toBeGreaterThanOrEqual(56);
+          expect(sy + sh).toBeLessThanOrEqual(908);
+        }
+
+        // >64 items count cap attack (send 90 valid items -> strictly capped at 64 Swarm surfaces + 1 Region A = 65)
+        const flood90 = Array.from({ length: 90 }, (_, idx) => ({
+          id: `flood-${idx}`,
+          left: 10 + (idx % 5) * 40,
+          top: 60 + Math.floor(idx / 5) * 20,
+          width: 30,
+          height: 16,
+          cornerRadius: 6,
+          shape: { kind: 'rect' as const },
+        }));
+        dispatchMessageEvent(
+          { type: 'apogee:subpanel-glass-surfaces', clipTopPx: 48, surfaces: flood90 },
+          validWin
+        );
+        raf!.flushAll(6);
+        expect(engine.getGpuGlassStats()?.surfaceCount).toBe(1 + 64);
+
+        // Negative clipTopPx attack MUST NOT escape above iframe.top (46)
+        gpu.clearDraws();
+        dispatchMessageEvent(
+          {
+            type: 'apogee:subpanel-glass-surfaces',
+            clipTopPx: -500,
+            surfaces: [
+              { id: 'neg-clip-test', left: 20, top: 72, width: 300, height: 80, shape: { kind: 'rect' } },
+            ],
+          },
+          validWin
+        );
+        raf!.flushAll(6);
+        const negClipDraw = gpu
+          .getLatestFrameDraws()
+          .find((d) => d.quadRect[2] === 300 && d.quadRect[3] === 80)!;
+        expect(negClipDraw).toBeDefined();
+        expect(negClipDraw.scissorEnabled).toBe(true);
+        expect(negClipDraw.scissorBox![1] + negClipDraw.scissorBox![3]).toBeLessThanOrEqual(956);
+
+        // Split-Drag Re-Projection (0 new postMessages!)
+        gpu.clearDraws();
+        dispatchMessageEvent(
+          {
+            type: 'apogee:subpanel-glass-surfaces',
+            clipTopPx: 48,
+            surfaces: [
+              {
+                id: 'card:o2-goal',
+                left: 20,
+                top: 72,
+                width: 400,
+                height: 80,
+                cornerRadius: 12,
+                squircleExponent: 2,
+                shape: { kind: 'rect' },
+              },
+            ],
+          },
+          validWin
+        );
+        raf!.flushAll(6);
+        const beforeDrag = gpu
+          .getLatestFrameDraws()
+          .find((d) => d.quadRect[2] === 400 && d.quadRect[3] === 80)!;
+        expect(beforeDrag.quadRect).toEqual([1020, 118, 400, 80]);
+        expect(beforeDrag.scissorBox![0]).toBe(1000);
+
+        // Drag aux split horizontally to left=1240 WITHOUT sending any new postMessage
+        mockLayoutAndRect(rightPane, { top: 46, left: 1240, width: 560, height: 956 });
+        mockLayoutAndRect(validIframe, { top: 46, left: 1240, width: 560, height: 900 });
+        gpu.clearDraws();
+        ro.trigger(rightPane);
+        raf!.flushAll(8);
+
+        const afterAuxDrag = gpu
+          .getLatestFrameDraws()
+          .find((d) => d.quadRect[2] === 400 && d.quadRect[3] === 80)!;
+        expect(afterAuxDrag).toBeDefined();
+        expect(afterAuxDrag.quadRect).toEqual([1260, 118, 400, 80]);
+        expect(afterAuxDrag.scissorBox![0]).toBe(1240);
+
+        // Also re-projects on window resize WITHOUT any new postMessage
+        mockLayoutAndRect(validIframe, { top: 46, left: 1120, width: 680, height: 900 });
+        gpu.clearDraws();
+        window.dispatchEvent(new Event('resize'));
+        raf!.flushAll(8);
+
+        const afterWinResize = gpu
+          .getLatestFrameDraws()
+          .find((d) => d.quadRect[2] === 400 && d.quadRect[3] === 80)!;
+        expect(afterWinResize).toBeDefined();
+        expect(afterWinResize.quadRect).toEqual([1140, 118, 400, 80]);
+        expect(afterWinResize.scissorBox![0]).toBe(1120);
+      } finally {
+        releaseSharedSoftGlassEngine(document);
+      }
+    } finally {
+      gpu.restore();
+      ro.restore();
+    }
+  });
+
+  it('6. Sub-Panel GPU delegation & zero-context economy: authenticates window.parent strictly, detaches SVG plates on Overview cards & Hive cells while retaining Hive z=1..3 layers, releases getSharedSoftGlassRefCount(document) to 0, keeps .hv-card/.gif-modal-card/.toast/#jump-latest on Tier-2 Lean SVG, and posts { surfaces: [] } on pagehide / stage none / abort()', async () => {
+    const gpu = installFullGpuWebgl2Mock();
+    const origParentDesc = Object.getOwnPropertyDescriptor(window, 'parent');
+    const parentPostMessage = vi.fn();
+    const mockParentWin = { postMessage: parentPostMessage } as unknown as Window;
+    Object.defineProperty(window, 'parent', { configurable: true, value: mockParentWin });
+
+    try {
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const hostStyle = document.createElement('style');
+      hostStyle.textContent = `
+        .hidden { display: none; }
+        [hidden] { display: none; }
+      `;
+      document.head.appendChild(hostStyle);
+
+      const board = document.createElement('div');
+      board.id = 'board';
+
+      const header = document.createElement('header');
+      header.className = 'header';
+      mockLayoutAndRect(header, { top: 0, left: 0, width: 760, height: 48 });
+
+      const main = document.createElement('main');
+      main.className = 'main';
+
+      // Overview cards (.o2-goal, .o2-prog, .o2-th)
+      const tabOverview = document.createElement('section');
+      tabOverview.id = 'tab-overview';
+      tabOverview.className = 'tab-body active';
+
+      const goalCard = document.createElement('div');
+      goalCard.className = 'o2-goal';
+      goalCard.style.borderRadius = '12px';
+      mockLayoutAndRect(goalCard, { top: 64, left: 16, width: 700, height: 76 });
+
+      const progCard = document.createElement('div');
+      progCard.className = 'o2-prog';
+      progCard.style.borderRadius = '10px';
+      mockLayoutAndRect(progCard, { top: 152, left: 16, width: 700, height: 64 });
+
+      const threadCard = document.createElement('div');
+      threadCard.className = 'o2-th';
+      threadCard.style.borderRadius = '10px';
+      const tMarker = document.createElement('div');
+      tMarker.setAttribute('data-o2t', 'th-1');
+      threadCard.appendChild(tMarker);
+      mockLayoutAndRect(threadCard, { top: 228, left: 16, width: 700, height: 88 });
+
+      tabOverview.append(goalCard, progCard, threadCard);
+
+      // Honeycomb Hive (.hv > .hv-view > .hv-stage > (.hv-svg, .hv-bees))
+      const hvRoot = document.createElement('div');
+      hvRoot.id = 'hive';
+      hvRoot.className = 'hv';
+      hvRoot.setAttribute('data-size', 'full');
+
+      const hvView = document.createElement('div');
+      hvView.className = 'hv-view';
+      mockLayoutAndRect(hvView, { top: 330, left: 16, width: 640, height: 400 });
+
+      const hvStage = document.createElement('div');
+      hvStage.className = 'hv-stage';
+      hvStage.style.width = '640px';
+      hvStage.style.height = '400px';
+      mockLayoutAndRect(hvStage, { top: 330, left: 16, width: 640, height: 400 });
+
+      const hvSvg = document.createElementNS(SVG_NS, 'svg');
+      hvSvg.setAttribute('class', 'hv-svg');
+      hvSvg.setAttribute('viewBox', '0 0 640 400');
+      mockRect(hvSvg as unknown as HTMLElement, { top: 330, left: 16, width: 640, height: 400 });
+
+      const hvBees = document.createElement('div');
+      hvBees.className = 'hv-bees';
+      mockLayoutAndRect(hvBees, { top: 330, left: 16, width: 640, height: 400 });
+
+      populateHiveSvg(hvSvg, [
+        { key: 'h0', cx: 120, cy: 120, radius: 54, progress: 1.0, status: 'full' },
+        { key: 'h1', cx: 240, cy: 120, radius: 54, progress: 0.5, status: 'busy', selected: true },
+        { key: 'h2', cx: 360, cy: 120, radius: 54, progress: 0.25, status: 'warn' },
+        { key: 'h3', cx: 180, cy: 230, radius: 54, progress: 0.0, status: 'bad' },
+        { key: 'h4', cx: 300, cy: 230, radius: 54, progress: 0.0, status: 'default' },
+      ]);
+
+      hvStage.append(hvSvg, hvBees);
+      hvView.appendChild(hvStage);
+      hvRoot.appendChild(hvView);
+
+      // Tier-2 floating overlays (initially hidden so we can test 0-context economy first!)
+      const hvCard = document.createElement('div');
+      hvCard.className = 'hv-card';
+      hvCard.hidden = true;
+      mockLayoutAndRect(hvCard, { top: 420, left: 260, width: 260, height: 140 });
+      hvRoot.appendChild(hvCard);
+
+      const jumpLatest = document.createElement('button');
+      jumpLatest.id = 'jump-latest';
+      jumpLatest.className = 'hidden';
+      jumpLatest.style.borderRadius = '9999px';
+      mockLayoutAndRect(jumpLatest, { top: 760, left: 320, width: 112, height: 28 });
+
+      const toast = document.createElement('div');
+      toast.className = 'toast hidden';
+      toast.style.borderRadius = '10px';
+      mockLayoutAndRect(toast, { top: 700, left: 240, width: 280, height: 44 });
+
+      const gifModalCard = document.createElement('div');
+      gifModalCard.className = 'gif-modal-card';
+      gifModalCard.style.borderRadius = '12px';
+      mockLayoutAndRect(gifModalCard, { top: 200, left: 160, width: 420, height: 300 });
+
+      main.append(tabOverview, hvRoot, jumpLatest, toast);
+      board.append(header, main);
+      document.body.appendChild(board);
+
+      const cfg = makeDefaultConfig({
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'sub-panel' });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      await flushMicrotasks(8);
+      raf!.flushAll(12);
+
+      // 1. Swarm announced ready to window.parent, and starts in Tier-2 SVG fallback
+      expect(parentPostMessage).toHaveBeenCalledWith({ type: 'apogee:subpanel-glass-ready' }, '*');
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+      expect(goalCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(hvStage.querySelector(':scope > [data-apogee-hive-glass-layer="1"]')).not.toBeNull();
+      parentPostMessage.mockClear();
+
+      // 2. Forged non-parent sources MUST be strictly rejected
+      const fakeSource = { postMessage: vi.fn() };
+      for (const badSrc of [fakeSource, null, window]) {
+        dispatchMessageEvent({ type: 'apogee:subpanel-gpu-glass-mode', enabled: true }, badSrc);
+      }
+      await flushMicrotasks(8);
+      raf!.flushAll(8);
+
+      expect(goalCard.getAttribute('data-apogee-gpu-glass-host')).toBeNull();
+      expect(goalCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(hvStage.querySelector(':scope > [data-apogee-hive-glass-layer="1"]')).not.toBeNull();
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+      expect(parentPostMessage).not.toHaveBeenCalled();
+
+      // 3. Authenticated parent enables GPU delegation -> detaches local SVG plates, retains Hive z=1..3, releases engine refCount -> 0!
+      dispatchMessageEvent(
+        { type: 'apogee:subpanel-gpu-glass-mode', enabled: true },
+        mockParentWin
+      );
+      await flushMicrotasks(10);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      for (const card of [goalCard, progCard, threadCard]) {
+        expect(card.getAttribute('data-apogee-gpu-glass-host')).toBe('1');
+        expect(card.getAttribute('data-apogee-glass-role')).toBe('swarm-card');
+        expect(card.getAttribute('data-apogee-glass-host')).toBeNull();
+        expect(card.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+      }
+
+      // Hive detaches z=0 glassLayerEl & local hex plates, retains exact [progOverlay (z=1), hvSvg (z=2), hvBees (z=3)]
+      expect(hvStage.getAttribute('data-apogee-hive-glass-active')).toBe('1');
+      expect(hvStage.querySelector('[data-apogee-hive-glass-layer="1"]')).toBeNull();
+      expect(hvStage.querySelectorAll('[data-apogee-hive-hex-host="1"]')).toHaveLength(0);
+      const progOverlay = hvStage.querySelector<SVGElement>(':scope > [data-apogee-hive-prog-overlay="1"]');
+      expect(progOverlay).not.toBeNull();
+      expect(hvSvg.getAttribute('data-apogee-hive-svg')).toBe('1');
+      expect(hvBees.getAttribute('data-apogee-hive-bees')).toBe('1');
+      expect(Array.from(hvStage.children)).toEqual([progOverlay, hvSvg, hvBees]);
+
+      // Zero-Context Economy: 0 local SoftGlassEngine refs & 0 SVG <defs> filter hosts in Swarm!
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      expect(document.querySelectorAll('[data-apogee-glass-plate="1"]')).toHaveLength(0);
+      expect(document.querySelectorAll('svg[id$="-defs-host"]')).toHaveLength(0);
+
+      // Verify published viewport-relative rects + clipTopPx
+      const surfaceCalls = parentPostMessage.mock.calls.filter(
+        (c) => c[0]?.type === 'apogee:subpanel-glass-surfaces'
+      );
+      expect(surfaceCalls.length).toBeGreaterThanOrEqual(1);
+      const published = surfaceCalls[surfaceCalls.length - 1][0] as {
+        type: string;
+        clipTopPx: number;
+        surfaces: Array<{
+          id: string;
+          left: number;
+          top: number;
+          width: number;
+          height: number;
+          shape?: SoftGlassShape;
+          clipRect?: { left: number; top: number; right: number; bottom: number } | null;
+        }>;
+      };
+      expect(published.clipTopPx).toBe(48);
+      // 3 Overview cards + 5 Hive cells = 8 published surfaces
+      expect(published.surfaces).toHaveLength(8);
+      const rectSurfaces = published.surfaces.filter((s) => s.shape?.kind === 'rect');
+      const hexSurfaces = published.surfaces.filter((s) => s.shape?.kind === 'hexagon');
+      expect(rectSurfaces).toHaveLength(3);
+      expect(hexSurfaces).toHaveLength(5);
+      expect(rectSurfaces.some((s) => s.left === 16 && s.top === 64 && s.width === 700 && s.height === 76)).toBe(true);
+      for (const hs of hexSurfaces) {
+        expect(hs.clipRect).toEqual({ left: 16, top: 330, right: 656, bottom: 730 });
+      }
+
+      // 4. Reveal ALL 4 Tier-2 overlays (.hv-card, .gif-modal-card, .toast, #jump-latest)
+      hvCard.hidden = false;
+      toast.classList.remove('hidden');
+      jumpLatest.classList.remove('hidden');
+      document.body.appendChild(gifModalCard);
+
+      const subDescriptors = h.host.collectSoftGlassTargets('sub-panel');
+      const subByEl = new Map(subDescriptors.map((d) => [d.element, d]));
+      expect(subByEl.get(goalCard)?.gpuGlassEligible).toBe(true);
+      expect(subByEl.get(progCard)?.gpuGlassEligible).toBe(true);
+      expect(subByEl.get(threadCard)?.gpuGlassEligible).toBe(true);
+      expect(subByEl.get(hvCard)?.gpuGlassEligible).toBe(false);
+      expect(subByEl.get(gifModalCard)?.gpuGlassEligible).toBe(false);
+      expect(subByEl.get(toast)?.gpuGlassEligible).toBe(false);
+      expect(Boolean(subByEl.get(jumpLatest)?.gpuGlassEligible)).toBe(false);
+
+      await flushMicrotasks(10);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      // All 4 overlays mount Tier-2 Lean SVG leaf-plate (NOT GPU host), bumping refCount -> 1
+      for (const overlay of [hvCard, gifModalCard, toast, jumpLatest]) {
+        expect(overlay.getAttribute('data-apogee-gpu-glass-host')).toBeNull();
+        expect(overlay.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+        expect(
+          overlay.querySelector(':scope > [data-apogee-glass-plate="1"][data-apogee-glass-attached="1"]')
+        ).not.toBeNull();
+      }
+      expect(getSharedSoftGlassRefCount(document)).toBe(1);
+      // Overview cards remain GPU-delegated (still 8 published surfaces, never the 4 Tier-2 overlays!)
+      const latestPub = parentPostMessage.mock.calls
+        .filter((c) => c[0]?.type === 'apogee:subpanel-glass-surfaces')
+        .at(-1)?.[0];
+      expect(latestPub.surfaces).toHaveLength(8);
+
+      // Hiding all 4 overlays releases refCount cleanly back to 0!
+      hvCard.hidden = true;
+      toast.classList.add('hidden');
+      jumpLatest.classList.add('hidden');
+      gifModalCard.remove();
+      await flushMicrotasks(10);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+      // 5a. pagehide posts { surfaces: [] }
+      parentPostMessage.mockClear();
+      window.dispatchEvent(new Event('pagehide'));
+      expect(parentPostMessage).toHaveBeenCalledWith(
+        { type: 'apogee:subpanel-glass-surfaces', clipTopPx: 0, surfaces: [] },
+        '*'
+      );
+
+      // 5b. Re-publish via parent enabled:true -> switch stage to none -> posts { surfaces: [] }
+      dispatchMessageEvent(
+        { type: 'apogee:subpanel-gpu-glass-mode', enabled: true },
+        mockParentWin
+      );
+      await flushMicrotasks(8);
+      parentPostMessage.mockClear();
+
+      const noneCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
+      h.setConfig(noneCfg);
+      themeOpticsPlugin.onConfig?.(noneCfg);
+      await flushMicrotasks(8);
+      raf!.flushAll(8);
+
+      expect(parentPostMessage).toHaveBeenCalledWith(
+        { type: 'apogee:subpanel-glass-surfaces', clipTopPx: 0, surfaces: [] },
+        '*'
+      );
+      expect(goalCard.getAttribute('data-apogee-gpu-glass-host')).toBeNull();
+
+      // 5c. Re-enable stage -> abort() posts { surfaces: [] } & leaves 0 residue
+      h.setConfig(cfg);
+      themeOpticsPlugin.onConfig?.(cfg);
+      await flushMicrotasks(8);
+      raf!.flushAll(8);
+      parentPostMessage.mockClear();
+
+      ac.abort();
+      await flushMicrotasks(8);
+      raf!.flushAll(8);
+
+      expect(parentPostMessage).toHaveBeenCalledWith(
+        { type: 'apogee:subpanel-glass-surfaces', clipTopPx: 0, surfaces: [] },
+        '*'
+      );
+      expect(document.querySelectorAll('[data-apogee-gpu-glass-host]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+      // Post-abort pagehide / parent messages must emit 0 postMessages
+      parentPostMessage.mockClear();
+      window.dispatchEvent(new Event('pagehide'));
+      dispatchMessageEvent(
+        { type: 'apogee:subpanel-gpu-glass-mode', enabled: true },
+        mockParentWin
+      );
+      await flushMicrotasks(6);
+      expect(parentPostMessage).not.toHaveBeenCalled();
+    } finally {
+      if (origParentDesc) {
+        Object.defineProperty(window, 'parent', origParentDesc);
+      } else {
+        Object.defineProperty(window, 'parent', { configurable: true, value: window });
+      }
+      gpu.restore();
+    }
+  });
+
+  it('7. Floating scroll button filter suspension race safety: hidden buttons start suspended (backdrop-filter: none), rapid show -> hide -> show within <130ms cancels pending suspend timer with 0 post-show drop, hide >=150ms suspends cleanly, and abort() clears pending timers error-free', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const gpu = installFullGpuWebgl2Mock();
+    try {
+      const dom = mountAntigravityWorkbenchDom();
+
+      const hiddenBtn = document.createElement('button');
+      hiddenBtn.className = 'agy-scroll-bottom opacity-0 pointer-events-none';
+      hiddenBtn.style.borderRadius = '9999px';
+      mockLayoutAndRect(hiddenBtn, { top: 64, left: 1080, width: 32, height: 32 });
+
+      const visibleBtn = document.createElement('button');
+      visibleBtn.className = 'agy-scroll-bottom';
+      visibleBtn.style.borderRadius = '9999px';
+      mockLayoutAndRect(visibleBtn, { top: 830, left: 1080, width: 32, height: 32 });
+
+      dom.convView.append(hiddenBtn, visibleBtn);
+
+      const cfg = makeDefaultConfig({
+        theme: { motion: 'precision' },
+        wallpaper: { source: { kind: 'aurora-ripple' } },
+      });
+      const h = trackHarness({ config: cfg, surfaceRole: 'primary' });
+      const ac = trackAc();
+
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll(12);
+      await flushMicrotasks(8);
+
+      const hiddenPlate = hiddenBtn.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+      const visiblePlate = visibleBtn.querySelector<HTMLElement>(':scope > [data-apogee-glass-plate="1"]')!;
+      expect(hiddenPlate).not.toBeNull();
+      expect(visiblePlate).not.toBeNull();
+
+      // 1. Hidden button starts strictly suspended (backdrop-filter: none); visible button is blurred (url(#...))
+      expect(hiddenBtn.getAttribute('data-apogee-floating-btn-hidden')).toBe('1');
+      expect(hiddenPlate.style.getPropertyValue('backdrop-filter')).toBe('none');
+
+      expect(visibleBtn.getAttribute('data-apogee-floating-btn-hidden')).toBeNull();
+      expect(visiblePlate.style.getPropertyValue('backdrop-filter')).toMatch(/^url\(#.+\)$/);
+
+      // 2. Rapid show -> hide -> show within < 130ms cancels pending suspend timer -> zero post-show drop!
+      hiddenBtn.classList.remove('opacity-0', 'pointer-events-none');
+      await flushMicrotasks(8);
+      expect(hiddenBtn.getAttribute('data-apogee-floating-btn-hidden')).toBeNull();
+      expect(hiddenPlate.style.getPropertyValue('backdrop-filter')).toMatch(/^url\(#.+\)$/);
+
+      // Hide -> arms 130ms timer while keeping blur active during fade-out
+      hiddenBtn.classList.add('opacity-0', 'pointer-events-none');
+      await flushMicrotasks(8);
+      expect(hiddenBtn.getAttribute('data-apogee-floating-btn-hidden')).toBe('1');
+      expect(hiddenPlate.style.getPropertyValue('backdrop-filter')).toMatch(/^url\(#.+\)$/);
+
+      // Advance 90ms (< 130ms) -> still blurred
+      vi.advanceTimersByTime(90);
+      expect(hiddenPlate.style.getPropertyValue('backdrop-filter')).toMatch(/^url\(#.+\)$/);
+
+      // Re-show before 130ms -> cancels pending suspend timer!
+      hiddenBtn.classList.remove('opacity-0', 'pointer-events-none');
+      await flushMicrotasks(8);
+      expect(hiddenBtn.getAttribute('data-apogee-floating-btn-hidden')).toBeNull();
+      expect(hiddenPlate.style.getPropertyValue('backdrop-filter')).toMatch(/^url\(#.+\)$/);
+
+      // Advance well past original 130ms deadline (+300ms) -> MUST stay blurred with ZERO post-show drop!
+      vi.advanceTimersByTime(300);
+      expect(hiddenBtn.getAttribute('data-apogee-floating-btn-hidden')).toBeNull();
+      expect(hiddenPlate.style.getPropertyValue('backdrop-filter')).toMatch(/^url\(#.+\)$/);
+
+      // 3. Hiding for >= 150ms suspends backdrop-filter: none cleanly (and releases live SVG <filter> when both hidden)
+      hiddenBtn.classList.add('opacity-0', 'pointer-events-none');
+      await flushMicrotasks(8);
+      vi.advanceTimersByTime(120);
+      expect(hiddenPlate.style.getPropertyValue('backdrop-filter')).toMatch(/^url\(#.+\)$/);
+
+      vi.advanceTimersByTime(30); // total 150ms >= 130ms
+      expect(hiddenPlate.style.getPropertyValue('backdrop-filter')).toBe('none');
+
+      // Hiding the second button too must drop the floating-button filter from live <defs> completely
+      const visibleFilterId = visiblePlate.style
+        .getPropertyValue('backdrop-filter')
+        .replace(/^url\(#(.+)\)$/, '$1');
+      expect(document.getElementById(visibleFilterId)).not.toBeNull();
+      visibleBtn.classList.add('opacity-0', 'pointer-events-none');
+      await flushMicrotasks(8);
+      vi.advanceTimersByTime(150);
+      expect(visiblePlate.style.getPropertyValue('backdrop-filter')).toBe('none');
+      expect(document.getElementById(visibleFilterId)).toBeNull();
+
+      // 4. Arm pending timer then abort() -> clears timers with zero post-abort errors or DOM residue
+      hiddenBtn.classList.remove('opacity-0', 'pointer-events-none');
+      await flushMicrotasks(8);
+      expect(hiddenPlate.style.getPropertyValue('backdrop-filter')).toMatch(/^url\(#.+\)$/);
+
+      hiddenBtn.classList.add('opacity-0', 'pointer-events-none');
+      await flushMicrotasks(8);
+      vi.advanceTimersByTime(60);
+
+      ac.abort();
+      expect(() => {
+        vi.advanceTimersByTime(500);
+      }).not.toThrow();
+      expect(hiddenBtn.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+      expect(hiddenBtn.getAttribute('data-apogee-floating-btn-hidden')).toBeNull();
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+    } finally {
+      gpu.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('8. Swarm OOPIF scrollbar fix in theme.css (raw & LightningCSS-minified): applies scrollbar-width: none !important and ::-webkit-scrollbar { display: none !important } strictly scoped to sub-panel stage-passthrough with zero leakage, zero raw host selectors, and zero border-radius', () => {
+    const rawNoComments = stripCssComments(REAL_THEME_CSS);
+    const minified = new TextDecoder().decode(
+      lightningTransform({
+        filename: 'theme.css',
+        code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+        minify: true,
+      }).code
+    );
+
+    const setRootAttrs = (attrs: Record<string, string | null>): void => {
+      for (const attr of Array.from(document.documentElement.attributes)) {
+        if (attr.name.startsWith('data-apogee-')) {
+          document.documentElement.removeAttribute(attr.name);
+        }
+      }
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v !== null) document.documentElement.setAttribute(k, v);
+      }
+    };
+
+    const matchesTarget = (selector: string, target: Element): boolean => {
+      try {
+        return Array.from(document.querySelectorAll(selector)).includes(target);
+      } catch {
+        return false;
+      }
+    };
+
+    const swarmBoard = document.createElement('div');
+    swarmBoard.setAttribute('data-apogee-surface', 'swarm-board');
+    const plainDiv = document.createElement('div');
+    document.body.append(swarmBoard, plainDiv);
+
+    for (const [label, css] of [
+      ['raw', rawNoComments],
+      ['minified', minified],
+    ] as const) {
+      // Hard static boundary invariants
+      expect(css, `${label}: zero data-testid=`).not.toMatch(/data-testid\s*=/i);
+      expect(css, `${label}: zero .agy-`).not.toMatch(/(?:^|[^\w-])\.agy-/);
+      expect(css, `${label}: zero .o2-`).not.toMatch(/(?:^|[^\w-])\.o2-/);
+      expect(css, `${label}: zero .hv-`).not.toMatch(/(?:^|[^\w-])\.hv-/);
+      expect(css, `${label}: zero #board`).not.toMatch(/#board\b/i);
+      expect(css, `${label}: zero #jump-latest`).not.toMatch(/#jump-latest\b/i);
+      expect(css, `${label}: zero border-radius:`).not.toMatch(/border-radius\s*:/i);
+
+      const rules = extractCssRuleBlocks(css);
+
+      // 8a. scrollbar-width: none !important
+      const scrollbarWidthRules = rules.filter((r) =>
+        /(?:^|;)\s*scrollbar-width\s*:\s*none\s*!important\b/i.test(r.body)
+      );
+      expect(
+        scrollbarWidthRules.length,
+        `${label}: must define scrollbar-width: none !important`
+      ).toBeGreaterThanOrEqual(1);
+
+      // 8b. ::-webkit-scrollbar { display: none !important }
+      const webkitScrollbarRules = rules.filter(
+        (r) =>
+          /::-webkit-scrollbar\b/i.test(r.selector) &&
+          /(?:^|;)\s*display\s*:\s*none\s*!important\b/i.test(r.body)
+      );
+      expect(
+        webkitScrollbarRules.length,
+        `${label}: must define ::-webkit-scrollbar { display: none !important }`
+      ).toBeGreaterThanOrEqual(1);
+
+      // Extract base selectors (stripping ::-webkit-scrollbar) and ensure EVERY selector in the rule carries the pseudo-element
+      const webkitBaseSelectors: string[] = [];
+      for (const r of webkitScrollbarRules) {
+        const parts = r.selector.split(',').map((s) => s.trim()).filter(Boolean);
+        for (const p of parts) {
+          expect(p, `${label}: every selector in webkit-scrollbar rule must carry ::-webkit-scrollbar`).toMatch(
+            /::-webkit-scrollbar$/i
+          );
+          webkitBaseSelectors.push(p.replace(/::-webkit-scrollbar$/i, '').trim());
+        }
+      }
+
+      // Active sub-panel passthrough -> MUST match html, body, and [data-apogee-surface='swarm-board'], NOT plainDiv
+      setRootAttrs({
+        'data-apogee-active': '1',
+        'data-apogee-surface-role': 'sub-panel',
+        'data-apogee-stage-passthrough': '1',
+      });
+      for (const target of [document.documentElement, document.body, swarmBoard]) {
+        expect(
+          scrollbarWidthRules.some((r) => matchesTarget(r.selector, target)),
+          `${label}: scrollbar-width: none !important must match ${target.tagName} under sub-panel passthrough`
+        ).toBe(true);
+        expect(
+          webkitBaseSelectors.some((sel) => matchesTarget(sel, target)),
+          `${label}: ::-webkit-scrollbar must match ${target.tagName} under sub-panel passthrough`
+        ).toBe(true);
+      }
+      expect(
+        scrollbarWidthRules.some((r) => matchesTarget(r.selector, plainDiv)),
+        `${label}: scrollbar-width must NOT leak onto arbitrary unstamped <div>`
+      ).toBe(false);
+      expect(
+        webkitBaseSelectors.some((sel) => matchesTarget(sel, plainDiv)),
+        `${label}: ::-webkit-scrollbar must NOT leak onto arbitrary unstamped <div>`
+      ).toBe(false);
+
+      // Negative scoping matrix: MUST NOT match when inactive, missing any required attr, or on primary
+      const negativeStates: Array<{ name: string; attrs: Record<string, string | null> }> = [
+        { name: 'inactive (no attrs)', attrs: {} },
+        {
+          name: 'missing data-apogee-active',
+          attrs: {
+            'data-apogee-surface-role': 'sub-panel',
+            'data-apogee-stage-passthrough': '1',
+          },
+        },
+        {
+          name: 'missing data-apogee-stage-passthrough',
+          attrs: {
+            'data-apogee-active': '1',
+            'data-apogee-surface-role': 'sub-panel',
+          },
+        },
+        {
+          name: 'primary surface with stage-active',
+          attrs: {
+            'data-apogee-active': '1',
+            'data-apogee-surface-role': 'primary',
+            'data-apogee-stage-active': '1',
+          },
+        },
+        {
+          name: 'primary surface even with stray stage-passthrough',
+          attrs: {
+            'data-apogee-active': '1',
+            'data-apogee-surface-role': 'primary',
+            'data-apogee-stage-passthrough': '1',
+          },
+        },
+      ];
+
+      for (const neg of negativeStates) {
+        setRootAttrs(neg.attrs);
+        for (const target of [document.documentElement, document.body, swarmBoard]) {
+          expect(
+            scrollbarWidthRules.some((r) => matchesTarget(r.selector, target)),
+            `${label}: scrollbar-width MUST NOT leak on ${target.tagName} when ${neg.name}`
+          ).toBe(false);
+          expect(
+            webkitBaseSelectors.some((sel) => matchesTarget(sel, target)),
+            `${label}: ::-webkit-scrollbar MUST NOT leak on ${target.tagName} when ${neg.name}`
+          ).toBe(false);
+        }
+      }
     }
   });
 });

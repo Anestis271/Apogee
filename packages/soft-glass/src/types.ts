@@ -255,6 +255,12 @@ export interface SurfaceOptions {
    * without synchronous PNG re-encoding churn. Default: false.
    */
   quantizeFilterPool?: boolean;
+  /**
+   * Enable size-invariant parametric multi-tile SVG `<filter>` packs for zero-PNG live resize
+   * (`SmoothHeight` / sash drag). Set to `false` on non-resizing small Tier-2 surfaces (e.g.
+   * floating buttons, compact bubbles) to emit compact single-image static masks. Default: true.
+   */
+  allowParametric?: boolean;
   /** Optional debug label stored in diagnostics. */
   label?: string;
 }
@@ -305,9 +311,59 @@ export interface SurfaceHandle {
   updateGeometry(update: SurfaceGeometryUpdate): void;
   /** Zero-reflow position invalidation hook for rAF translate3d dragging. */
   notifyPositionChanged(): void;
+  /**
+   * Temporarily detaches `backdrop-filter` and releases active `<defs>` refcount while hidden
+   * (e.g., hidden floating scroll buttons after fade-out) for strict 0-GPU idle cost, restoring
+   * synchronously on `setFilterSuspended(false)`.
+   */
+  setFilterSuspended(suspended: boolean): void;
   refresh(): void;
   getDiagnostics(): SurfaceDiagnostics;
   dispose(): void;
+}
+
+export interface GpuGlassClipRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface GpuGlassSurfaceDescriptor {
+  id: string;
+  /** Optional owner group tag (e.g. `'primary'` or authenticated iframe id) for atomic pruning. */
+  owner?: string;
+  /** Viewport-space bounding rect in CSS px. */
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  /** Shape topology (`rect`, `l-panel`, `hexagon`, `hollow-rect`, with optional `openEdges`). */
+  shape?: SoftGlassShape;
+  cornerRadius?: number;
+  squircleExponent?: number;
+  /** Optional viewport-space clip rectangle (e.g. Swarm iframe rect + sticky header top). */
+  clipRect?: GpuGlassClipRect | null;
+  /** Surface opacity multiplier `[0..1]` (default: 1). */
+  opacity?: number;
+  /** Enable fused 3D virtual cursor point-light on this surface (default: true). */
+  pointLight?: boolean;
+  /** Ascending draw order (back-to-front; default: 0). */
+  zOrder?: number;
+  /** Optional surface-local exclude rects (up to 4). */
+  excludeRects?: SoftGlassExcludeRect[];
+}
+
+export interface GpuGlassStats {
+  active: boolean;
+  contextLost: boolean;
+  surfaceCount: number;
+  renderedSurfaces: number;
+  pyramidBuilds: number;
+  frameRenders: number;
+  running: boolean;
+  stageKind: string;
+  stageSourceReady: boolean;
 }
 
 export interface PointLightColorStop {
