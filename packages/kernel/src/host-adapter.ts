@@ -125,6 +125,7 @@ export interface ComposerParts {
   readonly deviceProjectBar: HTMLElement | null;
   readonly deviceProjectBarVisible: boolean;
   readonly snowOverlay: HTMLElement | null;
+  readonly snowDismissButton?: HTMLElement | null;
   readonly frostOverlay: HTMLElement | null;
   readonly isFloatingPill?: boolean;
 }
@@ -219,6 +220,13 @@ export interface SoftGlassTargetDescriptor {
    * whose opacity keyframe must be neutralized so no Chromium Backdrop Root blinds the dialog.
    */
   readonly modalWrapper?: HTMLElement | null;
+  /**
+   * Optional direct scrollable content container inside an `overflow-y-auto` floating popover /
+   * hover card (e.g. `[data-testid="running-items-card"]` inside `[data-hover-card-popup]`) so
+   * bounded vertical scrolling stays intact while the outer `leaf-plate` host remains
+   * `overflow: visible` for unclipped 6px local point-light micro-bloom.
+   */
+  readonly scrollBodyElement?: HTMLElement | null;
 }
 
 export type PopupFadeTiming = 'overview' | 'overlay';
@@ -311,6 +319,7 @@ const COMPOSER_CARD_SEL = '.surface-composer-card';
 const COMPOSER_FLOATING_PILL_SEL = '.agy-floating-composer-pill';
 const COMPOSER_CONTEXT_BAR_SEL = tid('input-box-bottom-toolbar');
 const COMPOSER_SNOW_SEL = tid('holiday-snow-overlay');
+const COMPOSER_SNOW_DISMISS_SEL = tid('holiday-frost-dismiss-button');
 const COMPOSER_FROST_SEL = tid('holiday-frost-overlay');
 const TAKEOVER_FRAME_SEL = '.agy-takeover-frame';
 const TAKEOVER_CARD_SEL = '.agy-takeover-card';
@@ -333,7 +342,13 @@ const MENU_POPUP_SEL = [
   '[data-radix-portal] [role="menu"]',
   '[data-floating-ui-portal] [role="menu"]',
 ].join(',');
-const POPOVER_POPUP_SEL = '[data-popover-popup].agy-overlay,[data-popover-popup]';
+const POPOVER_POPUP_SEL = [
+  '[data-popover-popup].agy-overlay',
+  '[data-popover-popup]',
+  '[data-hover-card-popup].agy-overlay',
+  '[data-hover-card-popup]',
+].join(',');
+const RUNNING_ITEMS_CARD_SEL = tid('running-items-card');
 const DIALOG_POPUP_SEL = [
   '[role="dialog"].agy-dialog:not(.settings-modal-container):not([class*="rounded-none"])',
   '[role="alertdialog"].agy-dialog:not(.settings-modal-container):not([class*="rounded-none"])',
@@ -356,7 +371,7 @@ const GLASS_PROTECTED_SURFACE_SEL = [
 ].join(',');
 const POPUP_ANIM_WRAPPER_SEL =
   '[data-starting-style],[data-ending-style],[data-apogee-popup-fade-host="ancestor"],.animate-slideIn,.animate-overview-panel';
-const PORTAL_CHILD_POPUP_SEL = `[role="menu"],[data-popover-popup],[role="dialog"],[role="alertdialog"],${OVERVIEW_HOST_SEL}`;
+const PORTAL_CHILD_POPUP_SEL = `[role="menu"],[data-popover-popup],[data-hover-card-popup],[role="dialog"],[role="alertdialog"],${OVERVIEW_HOST_SEL}`;
 const POPUP_MUTATION_ATTRS = new Set([
   'data-starting-style',
   'data-ending-style',
@@ -459,7 +474,7 @@ const CANVAS_BACKDROP_STATIC_SEL = [
   tid('overview-panel-host'),
 ].join(',');
 const STAGE_PROTECTED_OVERLAY_SEL =
-  '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-popover-popup],[role="tooltip"],.surface-opaque';
+  '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-popover-popup],[data-hover-card-popup],[role="tooltip"],.surface-opaque';
 const PROJECT_HEADER_SEL = tid('project-header');
 const SIDEBAR_BG_PATCH_SEL = `.bg-sidebar,${PROJECT_HEADER_SEL}`;
 const STAGE_BG_UTILITY_SEL = [
@@ -487,7 +502,7 @@ const PROTECTED_CONTROL_TAGS = new Set([
   'IFRAME',
 ]);
 const SCRIM_PROTECTED_ANCESTOR_SEL =
-  'button,input,textarea,select,pre,code,[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-popover-popup],[role="tooltip"],[role="button"],[contenteditable]:not([contenteditable="false"])';
+  'button,input,textarea,select,pre,code,[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-popover-popup],[data-hover-card-popup],[role="tooltip"],[role="button"],[contenteditable]:not([contenteditable="false"])';
 const CHROME_SLOTS: readonly HostSlotId[] = [
   'titleBar',
   'activityBar',
@@ -2191,6 +2206,20 @@ export class HostAdapter {
         }
       }
 
+      let snowDismissButton: HTMLElement | null = null;
+      const dismissSearchRoots: ParentNode[] = [];
+      if (snowOverlay) dismissSearchRoots.push(snowOverlay);
+      if (searchRoot && searchRoot !== snowOverlay) dismissSearchRoots.push(searchRoot);
+      for (const root of dismissSearchRoots) {
+        for (const btn of root.querySelectorAll<HTMLElement>(COMPOSER_SNOW_DISMISS_SEL)) {
+          if (!btn.closest(OWNED) && !btn.closest(BROWSER_HOLE_ACTIVE_SEL)) {
+            snowDismissButton = btn;
+            break;
+          }
+        }
+        if (snowDismissButton) break;
+      }
+
       let frostOverlay: HTMLElement | null = null;
       const frostRoot: ParentNode | null = card ?? searchRoot;
       if (frostRoot) {
@@ -2215,6 +2244,7 @@ export class HostAdapter {
         deviceProjectBar,
         deviceProjectBarVisible,
         snowOverlay,
+        ...(snowDismissButton ? { snowDismissButton } : {}),
         frostOverlay,
         isFloatingPill,
       };
@@ -2222,17 +2252,34 @@ export class HostAdapter {
 
     try {
       for (const candidate of this.doc.querySelectorAll<HTMLElement>(COMPOSER_CARD_SEL)) {
-        if (candidate.closest(OWNED) || seenCards.has(candidate)) continue;
+        if (
+          candidate.closest(OWNED) ||
+          candidate.closest(BROWSER_HOLE_ACTIVE_SEL) ||
+          seenCards.has(candidate)
+        ) {
+          continue;
+        }
         if (!this.isVisibleInTree(candidate)) continue;
         seenCards.add(candidate);
         const closestOuter = candidate.closest<HTMLElement>(COMPOSER_OUTER_SEL);
-        const outer = closestOuter && !closestOuter.closest(OWNED) ? closestOuter : null;
+        const outer =
+          closestOuter &&
+          !closestOuter.closest(OWNED) &&
+          !closestOuter.closest(BROWSER_HOLE_ACTIVE_SEL)
+            ? closestOuter
+            : null;
         if (outer) seenOuters.add(outer);
         results.push(buildParts(outer, candidate));
       }
 
       for (const candidate of this.doc.querySelectorAll<HTMLElement>(COMPOSER_OUTER_SEL)) {
-        if (candidate.closest(OWNED) || seenOuters.has(candidate)) continue;
+        if (
+          candidate.closest(OWNED) ||
+          candidate.closest(BROWSER_HOLE_ACTIVE_SEL) ||
+          seenOuters.has(candidate)
+        ) {
+          continue;
+        }
         if (!this.isVisibleInTree(candidate)) continue;
         seenOuters.add(candidate);
         results.push(buildParts(candidate, null));
@@ -2413,7 +2460,7 @@ export class HostAdapter {
       if (hasTruthyAttr(el, 'data-closed') || hasTruthyAttr(el, 'data-ending-style')) return true;
       if (el.getAttribute('data-state') === 'closed') return true;
       const closedAnc = el.closest<HTMLElement>(
-        '[role="menu"][data-closed]:not([data-closed="false"]),[data-popover-popup][data-closed]:not([data-closed="false"]),[role="menu"][data-state="closed"],[data-popover-popup][data-state="closed"]'
+        '[role="menu"][data-closed]:not([data-closed="false"]),[data-popover-popup][data-closed]:not([data-closed="false"]),[data-hover-card-popup][data-closed]:not([data-closed="false"]),[role="menu"][data-state="closed"],[data-popover-popup][data-state="closed"],[data-hover-card-popup][data-state="closed"]'
       );
       if (closedAnc && !isEndingAttachedPopup(closedAnc)) return true;
       return false;
@@ -2592,7 +2639,9 @@ export class HostAdapter {
 
       // 3. Overview Panel (`single` vs `cards` strictly mutually exclusive)
       for (const host of this.doc.querySelectorAll<HTMLElement>(OVERVIEW_HOST_SEL)) {
-        if (host.closest(OWNED) || isOverviewClosed(host)) continue;
+        if (host.closest(OWNED) || host.closest(BROWSER_HOLE_ACTIVE_SEL) || isOverviewClosed(host)) {
+          continue;
+        }
         const overviewAnimating = isOverviewHostAnimating(host);
         if (!this.isVisibleInTree(host, 5, overviewAnimating, overviewAnimating)) continue;
         const panel = host.querySelector<HTMLElement>(OVERVIEW_PANEL_SEL);
@@ -2642,18 +2691,40 @@ export class HostAdapter {
         });
       }
 
-      // 5. Popovers (Context Viewer — ALWAYS leaf-plate)
+      // 5. Popovers & Hover Cards (Context Viewer, Running Subagents/Tasks Card, Hover Cards — ALWAYS leaf-plate)
       for (const popover of this.doc.querySelectorAll<HTMLElement>(POPOVER_POPUP_SEL)) {
         if (isClosedPopup(popover)) continue;
         const anim = isActivelyAnimatingPopup(popover);
         const rect = canAccept(popover, false, anim, anim);
         if (rect === false) continue;
+        const isHoverCard = popover.hasAttribute('data-hover-card-popup');
+        let scrollBodyElement: HTMLElement | null = null;
+        if (isHoverCard) {
+          const st = this.safeComputedStyle(popover);
+          const hasScrollableOverflow =
+            popover.classList.contains('overflow-y-auto') ||
+            popover.classList.contains('overflow-auto') ||
+            st?.overflowY === 'auto' ||
+            st?.overflowY === 'scroll';
+          if (hasScrollableOverflow) {
+            const directChildren = Array.from(popover.children).filter(
+              (c): c is HTMLElement => c instanceof HTMLElement && !c.closest(OWNED)
+            );
+            const runningCard = directChildren.find((c) => c.matches(RUNNING_ITEMS_CARD_SEL));
+            if (runningCard) {
+              scrollBodyElement = runningCard;
+            } else if (directChildren.length === 1 && directChildren[0].tagName === 'DIV') {
+              scrollBodyElement = directChildren[0];
+            }
+          }
+        }
         seen.add(popover);
         out.push({
           element: popover,
           role: 'popover',
           mountMode: 'leaf-plate',
-          radiusPx: this.sampleNativeRadiusPx(popover, 8, rect),
+          radiusPx: this.sampleNativeRadiusPx(popover, isHoverCard ? 12 : 8, rect),
+          ...(scrollBodyElement ? { scrollBodyElement } : {}),
         });
       }
 
@@ -2880,7 +2951,7 @@ export class HostAdapter {
       if (hasTruthyAttr(el, 'data-closed') || hasTruthyAttr(el, 'data-ending-style')) return true;
       if (el.getAttribute('data-state') === 'closed') return true;
       const closedAnc = el.closest<HTMLElement>(
-        '[role="menu"][data-closed]:not([data-closed="false"]),[data-popover-popup][data-closed]:not([data-closed="false"]),[role="menu"][data-state="closed"],[data-popover-popup][data-state="closed"]'
+        '[role="menu"][data-closed]:not([data-closed="false"]),[data-popover-popup][data-closed]:not([data-closed="false"]),[data-hover-card-popup][data-closed]:not([data-closed="false"]),[role="menu"][data-state="closed"],[data-popover-popup][data-state="closed"],[data-hover-card-popup][data-state="closed"]'
       );
       if (closedAnc && !isEndingAttachedPopup(closedAnc)) return true;
       return false;
@@ -2905,7 +2976,9 @@ export class HostAdapter {
       // 1. Overview Panel hosts (`single` = self, `cards` = ancestor)
       const hasLayout = this.hasActiveLayoutEngine();
       for (const host of this.doc.querySelectorAll<HTMLElement>(OVERVIEW_HOST_SEL)) {
-        if (host.closest(OWNED) || isOverviewClosed(host)) continue;
+        if (host.closest(OWNED) || host.closest(BROWSER_HOLE_ACTIVE_SEL) || isOverviewClosed(host)) {
+          continue;
+        }
         const anim =
           !host.hidden &&
           (hasTruthyAttr(host, 'data-open') ||
@@ -2927,7 +3000,13 @@ export class HostAdapter {
       for (const popup of this.doc.querySelectorAll<HTMLElement>(
         `${MENU_POPUP_SEL},${POPOVER_POPUP_SEL}`
       )) {
-        if (popup.closest(OWNED) || isClosedWithoutEnding(popup)) continue;
+        if (
+          popup.closest(OWNED) ||
+          popup.closest(BROWSER_HOLE_ACTIVE_SEL) ||
+          isClosedWithoutEnding(popup)
+        ) {
+          continue;
+        }
         const anim =
           !popup.hidden &&
           (popup.hasAttribute('data-open') ||
@@ -3727,6 +3806,7 @@ export class HostAdapter {
         if (el.closest(OWNED)) continue;
         if (
           el.matches(DIALOG_POPUP_SEL) ||
+          el.matches(POPOVER_POPUP_SEL) ||
           el.getAttribute('data-apogee-glass-attached') === '1' ||
           el.hasAttribute('data-apogee-glass-host') ||
           el.hasAttribute('data-apogee-glass-role') ||

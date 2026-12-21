@@ -134,6 +134,7 @@ interface ManagedPlane2Surface {
   suspendTimerId: ReturnType<typeof setTimeout> | null;
   innerClearEl: HTMLElement | null;
   modalWrapperEl: HTMLElement | null;
+  scrollBodyEl: HTMLElement | null;
   dialogEnterRafId: number | null;
   dialogEnterTimerId: ReturnType<typeof setTimeout> | null;
   dialogEnterAc: AbortController | null;
@@ -727,6 +728,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     const stampedComposerOuters = new Set<HTMLElement>();
     const stampedComposerFrosts = new Set<HTMLElement>();
     const stampedComposerSnows = new Set<HTMLElement>();
+    const stampedComposerSnowDismisses = new Set<HTMLElement>();
     const stampedComposerContextWrappers = new Set<HTMLElement>();
     const activeComposerPairs = new Map<HTMLElement, HTMLElement>();
 
@@ -1058,6 +1060,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       activeComposerPairs.clear();
       syncAttrSet(stampedComposerFrosts, [], 'data-apogee-composer-frost', false);
       syncAttrSet(stampedComposerSnows, [], 'data-apogee-composer-snow', false);
+      syncAttrSet(stampedComposerSnowDismisses, [], 'data-apogee-composer-snow-dismiss', false);
       syncAttrSet(stampedComposerContextWrappers, [], 'data-apogee-composer-context-wrapper', false);
     };
 
@@ -2085,6 +2088,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       const nextOuters = new Set<HTMLElement>();
       const nextFrosts: HTMLElement[] = [];
       const nextSnows: HTMLElement[] = [];
+      const nextSnowDismisses: HTMLElement[] = [];
       const nextContextWrappers: HTMLElement[] = [];
       const resizeSet = new Set<HTMLElement>();
 
@@ -2106,6 +2110,9 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
         if (parts.snowOverlay) {
           nextSnows.push(parts.snowOverlay);
+        }
+        if (parts.snowDismissButton) {
+          nextSnowDismisses.push(parts.snowDismissButton);
         }
         if (parts.deviceProjectBarVisible && parts.deviceProjectWrapper) {
           nextContextWrappers.push(parts.deviceProjectWrapper);
@@ -2131,6 +2138,12 @@ const themeOpticsPlugin: ApogeePlugin = {
 
       syncAttrSet(stampedComposerFrosts, nextFrosts, 'data-apogee-composer-frost', true);
       syncAttrSet(stampedComposerSnows, nextSnows, 'data-apogee-composer-snow', true);
+      syncAttrSet(
+        stampedComposerSnowDismisses,
+        nextSnowDismisses,
+        'data-apogee-composer-snow-dismiss',
+        true
+      );
       syncAttrSet(
         stampedComposerContextWrappers,
         nextContextWrappers,
@@ -2636,8 +2649,11 @@ const themeOpticsPlugin: ApogeePlugin = {
 
     const releaseSurfaceAuxAttr = (
       el: HTMLElement | null,
-      attr: 'data-apogee-glass-inner-clear' | 'data-apogee-modal-wrapper',
-      field: 'innerClearEl' | 'modalWrapperEl',
+      attr:
+        | 'data-apogee-glass-inner-clear'
+        | 'data-apogee-modal-wrapper'
+        | 'data-apogee-glass-scroll-body',
+      field: 'innerClearEl' | 'modalWrapperEl' | 'scrollBodyEl',
       excluding: ManagedPlane2Surface
     ) => {
       if (!el) return;
@@ -2652,8 +2668,15 @@ const themeOpticsPlugin: ApogeePlugin = {
       clearDialogEnterState(entry);
       releaseSurfaceAuxAttr(entry.innerClearEl, 'data-apogee-glass-inner-clear', 'innerClearEl', entry);
       releaseSurfaceAuxAttr(entry.modalWrapperEl, 'data-apogee-modal-wrapper', 'modalWrapperEl', entry);
+      releaseSurfaceAuxAttr(
+        entry.scrollBodyEl,
+        'data-apogee-glass-scroll-body',
+        'scrollBodyEl',
+        entry
+      );
       entry.innerClearEl = null;
       entry.modalWrapperEl = null;
+      entry.scrollBodyEl = null;
       try {
         entry.smoothHeight?.dispose();
       } catch {
@@ -3567,6 +3590,19 @@ const themeOpticsPlugin: ApogeePlugin = {
               nextModalWrapper.setAttribute('data-apogee-modal-wrapper', '1');
             }
           }
+          const nextScrollBody = target.scrollBodyElement ?? null;
+          if (existing.scrollBodyEl !== nextScrollBody) {
+            releaseSurfaceAuxAttr(
+              existing.scrollBodyEl,
+              'data-apogee-glass-scroll-body',
+              'scrollBodyEl',
+              existing
+            );
+            existing.scrollBodyEl = nextScrollBody;
+            if (nextScrollBody) {
+              nextScrollBody.setAttribute('data-apogee-glass-scroll-body', '1');
+            }
+          }
           if (existing.smoothHeightKey && !existing.smoothHeight?.isAnimating()) {
             const box = measureHostLayoutBox(existing.hostEl);
             if (box.w >= 8 && box.h >= 8) {
@@ -3615,6 +3651,10 @@ const themeOpticsPlugin: ApogeePlugin = {
           const modalWrapperEl = target.modalWrapper ?? null;
           if (modalWrapperEl) {
             modalWrapperEl.setAttribute('data-apogee-modal-wrapper', '1');
+          }
+          const scrollBodyEl = target.scrollBodyElement ?? null;
+          if (scrollBodyEl) {
+            scrollBodyEl.setAttribute('data-apogee-glass-scroll-body', '1');
           }
 
           const plate = doc.createElement('div');
@@ -3736,6 +3776,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             suspendTimerId: null,
             innerClearEl,
             modalWrapperEl,
+            scrollBodyEl,
             dialogEnterRafId: null,
             dialogEnterTimerId: null,
             dialogEnterAc: null,
@@ -3851,6 +3892,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             suspendTimerId: null,
             innerClearEl: null,
             modalWrapperEl: null,
+            scrollBodyEl: null,
             dialogEnterRafId: null,
             dialogEnterTimerId: null,
             dialogEnterAc: null,

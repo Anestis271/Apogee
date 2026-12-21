@@ -460,6 +460,11 @@
   transform: translateY(calc(var(--apogee-composer-card-offset-top, 0px) + 5px)) !important;
 }
 
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-composer-snow-dismiss='1'] {
+  display: none !important;
+  pointer-events: none !important;
+}
+
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-composer-context-wrapper='1'] {
   order: -1 !important;
   width: fit-content !important;
@@ -561,6 +566,18 @@
   backdrop-filter: none !important;
   box-shadow: none !important;
   border-color: transparent !important;
+}
+
+/*
+ * Preserve bounded vertical scrolling inside overflow-y-auto floating popovers / hover cards
+ * (e.g. Running Subagents/Tasks card) while the outer leaf-plate host stays `overflow: visible`
+ * so 6px outward point-light micro-bloom remains unclipped.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-glass-scroll-body='1'] {
+  flex: 0 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain !important;
 }
 
 /*
