@@ -14,6 +14,7 @@ import type { ApogeeConfig, SurfaceRole, WallpaperStatus } from '@apogee/protoco
 import {
   SoftGlassEngine,
   clearSoftGlassModuleCaches,
+  getSharedSoftGlassEngine,
   getSharedSoftGlassRefCount,
   releaseSharedSoftGlassEngine,
   type SurfaceOptions,
@@ -1451,6 +1452,932 @@ describe('theme-optics Plane-2 inline panels & floating dialogs (adversarial bla
       expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
       expect(collectAllApogeeAttributes()).toEqual([]);
       expect(getSharedSoftGlassRefCount(document)).toBe(0);
+    });
+  });
+
+  describe('Inline Step Plan / Checklist Cards ([data-testid="step-plan"])', () => {
+    function installMockCanvasContexts(): () => void {
+      const origGetContext = HTMLCanvasElement.prototype.getContext;
+      const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+      const glByCanvas = new WeakMap<HTMLCanvasElement, WebGL2RenderingContext>();
+      const ctx2dByCanvas = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+      let dataUrlSeq = 0;
+
+      const makeGrad = () => ({ addColorStop: vi.fn() });
+
+      HTMLCanvasElement.prototype.getContext = vi.fn(function (
+        this: HTMLCanvasElement,
+        type: string
+      ) {
+        if (type === 'webgl2') {
+          const existing = glByCanvas.get(this);
+          if (existing) return existing;
+          const gl = {
+            canvas: this,
+            VERTEX_SHADER: 0x8b31,
+            FRAGMENT_SHADER: 0x8b30,
+            COMPILE_STATUS: 0x8b81,
+            LINK_STATUS: 0x8b82,
+            ARRAY_BUFFER: 0x8892,
+            STATIC_DRAW: 0x88e4,
+            FLOAT: 0x1406,
+            TEXTURE_2D: 0x0de1,
+            TEXTURE_MIN_FILTER: 0x2801,
+            TEXTURE_MAG_FILTER: 0x2800,
+            TEXTURE_WRAP_S: 0x2802,
+            TEXTURE_WRAP_T: 0x2803,
+            LINEAR: 0x2601,
+            REPEAT: 0x2901,
+            CLAMP_TO_EDGE: 0x812f,
+            UNPACK_ALIGNMENT: 0x0cf5,
+            RGBA: 0x1908,
+            UNSIGNED_BYTE: 0x1401,
+            TEXTURE0: 0x84c0,
+            TEXTURE1: 0x84c1,
+            SCISSOR_TEST: 0x0c11,
+            COLOR_BUFFER_BIT: 0x4000,
+            BLEND: 0x0be2,
+            ZERO: 0,
+            ONE: 1,
+            ONE_MINUS_SRC_ALPHA: 0x0303,
+            TRIANGLES: 0x0004,
+            MAX_TEXTURE_SIZE: 0x0d33,
+            createShader: vi.fn(() => ({} as WebGLShader)),
+            shaderSource: vi.fn(),
+            compileShader: vi.fn(),
+            getShaderParameter: vi.fn(() => true),
+            getShaderInfoLog: vi.fn(() => ''),
+            deleteShader: vi.fn(),
+            createProgram: vi.fn(() => ({} as WebGLProgram)),
+            attachShader: vi.fn(),
+            linkProgram: vi.fn(),
+            getProgramParameter: vi.fn(() => true),
+            getProgramInfoLog: vi.fn(() => ''),
+            deleteProgram: vi.fn(),
+            createVertexArray: vi.fn(() => ({} as WebGLVertexArrayObject)),
+            bindVertexArray: vi.fn(),
+            deleteVertexArray: vi.fn(),
+            createBuffer: vi.fn(() => ({} as WebGLBuffer)),
+            bindBuffer: vi.fn(),
+            bufferData: vi.fn(),
+            deleteBuffer: vi.fn(),
+            getAttribLocation: vi.fn(() => 0),
+            enableVertexAttribArray: vi.fn(),
+            vertexAttribPointer: vi.fn(),
+            createTexture: vi.fn(() => ({} as WebGLTexture)),
+            bindTexture: vi.fn(),
+            texParameteri: vi.fn(),
+            texImage2D: vi.fn(),
+            deleteTexture: vi.fn(),
+            pixelStorei: vi.fn(),
+            activeTexture: vi.fn(),
+            getUniformLocation: vi.fn(() => ({} as WebGLUniformLocation)),
+            useProgram: vi.fn(),
+            enable: vi.fn(),
+            disable: vi.fn(),
+            viewport: vi.fn(),
+            scissor: vi.fn(),
+            clearColor: vi.fn(),
+            clear: vi.fn(),
+            blendFunc: vi.fn(),
+            blendFuncSeparate: vi.fn(),
+            getParameter: vi.fn((p: number) => (p === 0x0d33 ? 4096 : 16)),
+            uniform1i: vi.fn(),
+            uniform1f: vi.fn(),
+            uniform2f: vi.fn(),
+            uniform4f: vi.fn(),
+            uniform4fv: vi.fn(),
+            uniform1fv: vi.fn(),
+            drawArrays: vi.fn(),
+            getExtension: vi.fn(() => ({ loseContext: vi.fn() })),
+          } as unknown as WebGL2RenderingContext;
+          glByCanvas.set(this, gl);
+          return gl;
+        }
+        if (type === '2d') {
+          if (glByCanvas.has(this)) return null;
+          const existing = ctx2dByCanvas.get(this);
+          if (existing) return existing;
+          const ctx2d = {
+            canvas: this,
+            globalAlpha: 1,
+            globalCompositeOperation: 'source-over',
+            fillStyle: '',
+            strokeStyle: '',
+            lineWidth: 1,
+            save: vi.fn(),
+            restore: vi.fn(),
+            setTransform: vi.fn(),
+            translate: vi.fn(),
+            scale: vi.fn(),
+            beginPath: vi.fn(),
+            closePath: vi.fn(),
+            moveTo: vi.fn(),
+            lineTo: vi.fn(),
+            arc: vi.fn(),
+            rect: vi.fn(),
+            clip: vi.fn(),
+            fill: vi.fn(),
+            stroke: vi.fn(),
+            clearRect: vi.fn(),
+            fillRect: vi.fn(),
+            fillText: vi.fn(),
+            drawImage: vi.fn(),
+            createLinearGradient: vi.fn(makeGrad),
+            createRadialGradient: vi.fn(makeGrad),
+            createImageData: vi.fn((w: number, h: number) => ({
+              width: w,
+              height: h,
+              data: new Uint8ClampedArray(Math.max(0, w) * Math.max(0, h) * 4),
+            })),
+            putImageData: vi.fn(),
+            getImageData: vi.fn(() => {
+              throw new Error('getImageData is strictly forbidden on renderer main thread');
+            }),
+          } as unknown as CanvasRenderingContext2D;
+          ctx2dByCanvas.set(this, ctx2d);
+          return ctx2d;
+        }
+        return null;
+      }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+      HTMLCanvasElement.prototype.toDataURL = vi.fn(() => {
+        dataUrlSeq += 1;
+        return `data:image/png;base64,${btoa(`mock-step-plan-${dataUrlSeq}`)}`;
+      }) as unknown as typeof HTMLCanvasElement.prototype.toDataURL;
+
+      return () => {
+        HTMLCanvasElement.prototype.getContext = origGetContext;
+        HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+      };
+    }
+
+    function buildStepPlanCard(options?: {
+      scrollable?: boolean;
+      radius?: string;
+      rect?: { top: number; left: number; width: number; height: number };
+      steps?: Array<{ status: 'done' | 'in_progress' | 'pending'; text: string }>;
+    }) {
+      const card = document.createElement('div');
+      card.setAttribute('data-testid', 'step-plan');
+      card.className = options?.scrollable
+        ? 'rounded-xl border border-border overflow-hidden my-1.5'
+        : 'rounded-xl border border-border px-3 py-2 my-1.5';
+      if (options?.radius !== undefined) {
+        card.style.borderRadius = options.radius;
+      }
+      mockRect(card, options?.rect ?? { top: 140, left: 420, width: 620, height: 120 });
+
+      const steps = options?.steps ?? [
+        { status: 'done', text: 'Analyze requirements' },
+        { status: 'in_progress', text: 'Implement step plan glass' },
+        { status: 'pending', text: 'Verify zero-residue teardown' },
+      ];
+      const ol = document.createElement('ol');
+      ol.setAttribute(
+        'aria-label',
+        `${steps.filter((s) => s.status === 'done').length} of ${steps.length} steps completed`
+      );
+      ol.className = 'm-0 flex list-none flex-col gap-2 p-0';
+
+      const items: HTMLLIElement[] = [];
+      for (const step of steps) {
+        const li = document.createElement('li');
+        li.setAttribute('data-testid', 'step-plan-item');
+        li.setAttribute('data-status', step.status);
+        li.textContent = step.text;
+        ol.appendChild(li);
+        items.push(li);
+      }
+
+      let scrollWrapper: HTMLDivElement | null = null;
+      if (options?.scrollable) {
+        scrollWrapper = document.createElement('div');
+        scrollWrapper.className = 'px-3 py-2 outline-none max-h-48 overflow-y-auto';
+        scrollWrapper.style.overflowY = 'auto';
+        scrollWrapper.appendChild(ol);
+        card.appendChild(scrollWrapper);
+      } else {
+        card.appendChild(ol);
+      }
+
+      return { card, scrollWrapper, ol, items };
+    }
+
+    it('attaches Tier-2 leaf-plate + sg-point-light-local strictly before <ol> (and before inner scroll wrapper), enables viewportCulling: true & sizeQuantization: 4, and ignores [data-testid="step-plan-chip"]', () => {
+      const restoreCanvas = installMockCanvasContexts();
+      try {
+        const dom = mountBaseWorkbench();
+
+        const liveCard = buildStepPlanCard({
+          rect: { top: 120, left: 420, width: 620, height: 120 },
+        });
+        const customRadiusCard = buildStepPlanCard({
+          radius: '16px',
+          rect: { top: 260, left: 420, width: 620, height: 120 },
+        });
+        const scrollableCard = buildStepPlanCard({
+          scrollable: true,
+          radius: '14px',
+          rect: { top: 400, left: 420, width: 620, height: 192 },
+        });
+
+        const chipTrigger = document.createElement('button');
+        chipTrigger.type = 'button';
+        chipTrigger.setAttribute('data-testid', 'step-plan-chip');
+        chipTrigger.className = 'rounded-xl border border-border px-2.5 py-1';
+        chipTrigger.style.borderRadius = '12px';
+        chipTrigger.textContent = '1 of 3 steps completed';
+        mockRect(chipTrigger, { top: 80, left: 420, width: 180, height: 32 });
+
+        dom.autoScroll.append(
+          chipTrigger,
+          liveCard.card,
+          customRadiusCard.card,
+          scrollableCard.card
+        );
+
+        const attachOptionsByHost = new Map<HTMLElement, SurfaceOptions | undefined>();
+        const origAttach = SoftGlassEngine.prototype.attachSurface;
+        vi.spyOn(SoftGlassEngine.prototype, 'attachSurface').mockImplementation(function (
+          this: SoftGlassEngine,
+          el: HTMLElement,
+          opts?: SurfaceOptions
+        ) {
+          if (el.getAttribute('data-apogee-glass-plate') === '1' && el.parentElement) {
+            attachOptionsByHost.set(el.parentElement, opts);
+          }
+          return origAttach.call(this, el, opts);
+        });
+
+        const h = trackHarness({ config: makeDefaultConfig() });
+        const ac = trackAc();
+        themeOpticsPlugin.mount(h.ctx, ac.signal);
+        raf!.flushAll();
+
+        // Sweep pointer over both live and scrollable cards so local point-light canvases mount
+        const engine = getSharedSoftGlassEngine(document);
+        try {
+          engine.setPointLightCursor(560, 180, true, true);
+          raf!.flushAll();
+          engine.setPointLightCursor(560, 460, true, true);
+          raf!.flushAll();
+        } finally {
+          releaseSharedSoftGlassEngine(document);
+        }
+
+        const expectedCards: Array<[typeof liveCard, string]> = [
+          [liveCard, '12px'],
+          [customRadiusCard, '16px'],
+          [scrollableCard, '14px'],
+        ];
+
+        for (const [entry, expectedRadius] of expectedCards) {
+          const { card } = entry;
+          expect(card.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+          expect(card.getAttribute('data-apogee-glass-role')).toBe('step-plan');
+
+          const plate = getOwnLeafPlate(card);
+          expect(plate).not.toBeNull();
+          expect(plate!.getAttribute('data-apogee-glass-attached')).toBe('1');
+          expect(plate!.style.borderRadius).toBe(expectedRadius);
+          expect(plate!.style.clipPath).toBe('');
+
+          const opts = attachOptionsByHost.get(card);
+          expect(opts?.viewportCulling).toBe(true);
+          expect(opts?.sizeQuantization).toBe(4);
+        }
+
+        // Strict child ordering on live card: [data-apogee-glass-plate="1"] -> canvas.sg-point-light-local -> <ol>
+        const livePlate = getOwnLeafPlate(liveCard.card)!;
+        const liveCanvas = liveCard.card.querySelector<HTMLCanvasElement>(
+          ':scope > canvas.sg-point-light-local'
+        );
+        expect(liveCanvas).not.toBeNull();
+        expect(liveCanvas!.getAttribute('data-apogee-owned')).toBe('1');
+        expect(liveCanvas!.getAttribute('data-apogee-glass-light')).toBe('1');
+
+        const liveChildren = Array.from(liveCard.card.children);
+        expect(liveChildren.indexOf(livePlate)).toBe(0);
+        expect(liveChildren.indexOf(liveCanvas!)).toBe(1);
+        expect(liveChildren.indexOf(liveCard.ol)).toBe(2);
+
+        // Strict child ordering on scrollable card: plate -> canvas.sg-point-light-local -> inner scroll wrapper (with <ol> intact inside)
+        const scrollPlate = getOwnLeafPlate(scrollableCard.card)!;
+        const scrollCanvas = scrollableCard.card.querySelector<HTMLCanvasElement>(
+          ':scope > canvas.sg-point-light-local'
+        );
+        expect(scrollCanvas).not.toBeNull();
+        const scrollChildren = Array.from(scrollableCard.card.children);
+        expect(scrollChildren.indexOf(scrollPlate)).toBe(0);
+        expect(scrollChildren.indexOf(scrollCanvas!)).toBe(1);
+        expect(scrollChildren.indexOf(scrollableCard.scrollWrapper!)).toBe(2);
+        expect(scrollableCard.scrollWrapper!.contains(scrollableCard.ol)).toBe(true);
+        expect(scrollableCard.scrollWrapper!.style.overflowY).toBe('auto');
+
+        // Collapsed chip trigger MUST NEVER receive Soft Glass
+        expect(chipTrigger.getAttribute('data-apogee-glass-host')).toBeNull();
+        expect(chipTrigger.getAttribute('data-apogee-glass-role')).toBeNull();
+        expect(getOwnLeafPlate(chipTrigger)).toBeNull();
+        expect(chipTrigger.querySelector('canvas.sg-point-light-local')).toBeNull();
+
+        assertZeroNestedGlass();
+      } finally {
+        restoreCanvas();
+      }
+    });
+
+    it('enables zero-overshoot SmoothHeight on [data-testid="step-plan"] inside .agy-sheet / autoscroll-viewport across dynamic step insertion and removal, respecting MotionTier', async () => {
+      const origWinRO = window.ResizeObserver;
+      const origGlobalRO = globalThis.ResizeObserver;
+      const origAnimate = HTMLElement.prototype.animate;
+
+      const instances: Array<{ cb: ResizeObserverCallback; targets: Set<Element> }> = [];
+      class ControlledResizeObserver {
+        private readonly rec: { cb: ResizeObserverCallback; targets: Set<Element> };
+        constructor(cb: ResizeObserverCallback) {
+          this.rec = { cb, targets: new Set<Element>() };
+          instances.push(this.rec);
+        }
+        observe(target: Element): void {
+          this.rec.targets.add(target);
+        }
+        unobserve(target: Element): void {
+          this.rec.targets.delete(target);
+        }
+        disconnect(): void {
+          this.rec.targets.clear();
+        }
+      }
+
+      const animatedCalls = new Map<
+        HTMLElement,
+        Array<{
+          keyframes: Keyframe[] | PropertyIndexedKeyframes | null;
+          options: KeyframeAnimationOptions | number | undefined;
+        }>
+      >();
+      const activeMockAnims = new Set<{ finish: () => void }>();
+      HTMLElement.prototype.animate = vi.fn(function (
+        this: HTMLElement,
+        keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
+        options?: KeyframeAnimationOptions | number
+      ) {
+        const list = animatedCalls.get(this) ?? [];
+        list.push({ keyframes, options });
+        animatedCalls.set(this, list);
+        const listeners: Record<string, Array<() => void>> = {};
+        const anim: {
+          playState: string;
+          currentTime: number;
+          onfinish: (() => void) | null;
+          oncancel: (() => void) | null;
+          cancel: () => void;
+          finish: () => void;
+          addEventListener: (type: string, fn: () => void) => void;
+          removeEventListener: (type: string, fn: () => void) => void;
+        } = {
+          playState: 'running',
+          currentTime: 0,
+          onfinish: null,
+          oncancel: null,
+          cancel: vi.fn<() => void>(() => {
+            anim.playState = 'idle';
+            activeMockAnims.delete(anim);
+            anim.oncancel?.();
+            for (const fn of listeners.cancel ?? []) fn();
+          }),
+          finish: vi.fn<() => void>(() => {
+            anim.playState = 'finished';
+            activeMockAnims.delete(anim);
+            anim.onfinish?.();
+            for (const fn of listeners.finish ?? []) fn();
+          }),
+          addEventListener: vi.fn<(type: string, fn: () => void) => void>(
+            (type: string, fn: () => void) => {
+              (listeners[type] ??= []).push(fn);
+            }
+          ),
+          removeEventListener: vi.fn<(type: string, fn: () => void) => void>(
+            (type: string, fn: () => void) => {
+              const arr = listeners[type];
+              if (!arr) return;
+              const idx = arr.indexOf(fn);
+              if (idx >= 0) arr.splice(idx, 1);
+            }
+          ),
+        };
+        activeMockAnims.add(anim);
+        return anim as unknown as Animation;
+      });
+      const finishRunningAnimations = () => {
+        for (const anim of Array.from(activeMockAnims)) {
+          anim.finish();
+        }
+      };
+      window.ResizeObserver = ControlledResizeObserver as unknown as typeof ResizeObserver;
+      globalThis.ResizeObserver = ControlledResizeObserver as unknown as typeof ResizeObserver;
+
+      const fireResize = (el: HTMLElement, width: number, height: number) => {
+        mockRect(el, { top: 140, left: 420, width, height });
+        const entry = {
+          target: el,
+          borderBoxSize: [{ inlineSize: width, blockSize: height }],
+          contentBoxSize: [{ inlineSize: width, blockSize: height }],
+          contentRect: {
+            width,
+            height,
+            top: 0,
+            left: 0,
+            right: width,
+            bottom: height,
+            x: 0,
+            y: 0,
+          },
+        } as unknown as ResizeObserverEntry;
+        for (const inst of instances) {
+          if (inst.targets.has(el)) {
+            inst.cb([entry], {} as ResizeObserver);
+          }
+        }
+      };
+
+      try {
+        const dom = mountBaseWorkbench();
+        const plan = buildStepPlanCard({
+          rect: { top: 140, left: 420, width: 600, height: 96 },
+        });
+        dom.autoScroll.appendChild(plan.card);
+        expect(dom.sheet.contains(plan.card)).toBe(true);
+
+        const h = trackHarness({ config: makeDefaultConfig({ theme: { motion: 'precision' } }) });
+        const ac = trackAc();
+        themeOpticsPlugin.mount(h.ctx, ac.signal);
+        raf!.flushAll();
+
+        expect(plan.card.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+        expect(plan.card.getAttribute('data-apogee-glass-role')).toBe('step-plan');
+
+        // Seed baseline measurement
+        fireResize(plan.card, 600, 96);
+        animatedCalls.clear();
+
+        // 1. Dynamic step insertion (growing card height smoothly)
+        plan.items[1].setAttribute('data-status', 'done');
+        const addedStep4 = document.createElement('li');
+        addedStep4.setAttribute('data-testid', 'step-plan-item');
+        addedStep4.setAttribute('data-status', 'in_progress');
+        addedStep4.textContent = 'Run typecheck';
+        const addedStep5 = document.createElement('li');
+        addedStep5.setAttribute('data-testid', 'step-plan-item');
+        addedStep5.setAttribute('data-status', 'pending');
+        addedStep5.textContent = 'Report results';
+        plan.ol.append(addedStep4, addedStep5);
+        await flushMicrotasks();
+        raf!.flushAll();
+
+        fireResize(plan.card, 600, 176);
+
+        const growCalls = animatedCalls.get(plan.card) ?? [];
+        expect(growCalls.length).toBeGreaterThanOrEqual(1);
+        expect(
+          String((growCalls[0].options as KeyframeAnimationOptions | undefined)?.easing ?? '')
+        ).toContain('linear(');
+        expect(plan.card.querySelectorAll(':scope > [data-apogee-glass-plate="1"]')).toHaveLength(
+          1
+        );
+        expect(plan.ol.querySelectorAll('li[data-testid="step-plan-item"]')).toHaveLength(5);
+
+        // 2. Dynamic step removal after grow settles (shrinking card height smoothly)
+        finishRunningAnimations();
+        raf!.flushAll();
+        animatedCalls.clear();
+        addedStep5.remove();
+        addedStep4.remove();
+        await flushMicrotasks();
+        raf!.flushAll();
+
+        fireResize(plan.card, 600, 96);
+
+        const shrinkCalls = animatedCalls.get(plan.card) ?? [];
+        expect(shrinkCalls.length).toBeGreaterThanOrEqual(1);
+        expect(
+          String((shrinkCalls[0].options as KeyframeAnimationOptions | undefined)?.easing ?? '')
+        ).toContain('linear(');
+        expect(plan.card.querySelectorAll(':scope > [data-apogee-glass-plate="1"]')).toHaveLength(
+          1
+        );
+        expect(plan.ol.querySelectorAll('li[data-testid="step-plan-item"]')).toHaveLength(3);
+
+        // 2b. Late dynamically inserted [data-testid="step-plan"] (mid-conversation update_steps) also wires SmoothHeight
+        finishRunningAnimations();
+        raf!.flushAll();
+        const latePlan = buildStepPlanCard({
+          rect: { top: 280, left: 420, width: 600, height: 88 },
+        });
+        dom.autoScroll.appendChild(latePlan.card);
+        await flushMicrotasks();
+        raf!.flushAll();
+        expect(latePlan.card.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+        expect(latePlan.card.getAttribute('data-apogee-glass-role')).toBe('step-plan');
+
+        fireResize(latePlan.card, 600, 88);
+        animatedCalls.clear();
+        fireResize(latePlan.card, 600, 152);
+        const lateCalls = animatedCalls.get(latePlan.card) ?? [];
+        expect(lateCalls.length).toBeGreaterThanOrEqual(1);
+        expect(
+          String((lateCalls[0].options as KeyframeAnimationOptions | undefined)?.easing ?? '')
+        ).toContain('linear(');
+
+        // 3. MotionTier 'reduced' & 'off' must disable SmoothHeight interpolation while preserving Soft Glass
+        finishRunningAnimations();
+        raf!.flushAll();
+        for (const tier of ['reduced', 'off'] as const) {
+          const nextCfg = makeDefaultConfig({ theme: { motion: tier } });
+          h.setConfig(nextCfg);
+          themeOpticsPlugin.onConfig?.(nextCfg);
+          raf!.flushAll();
+          animatedCalls.clear();
+
+          fireResize(plan.card, 600, tier === 'reduced' ? 148 : 112);
+          expect(animatedCalls.get(plan.card) ?? []).toHaveLength(0);
+          expect(plan.card.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+          expect(getOwnLeafPlate(plan.card)).not.toBeNull();
+        }
+      } finally {
+        window.ResizeObserver = origWinRO;
+        globalThis.ResizeObserver = origGlobalRO;
+        HTMLElement.prototype.animate = origAnimate;
+      }
+    });
+
+    it('strictly forbids nested Soft Glass when [data-testid="step-plan"] sits inside .agy-dialog, Overview panel, [data-hover-card-popup], user-bubble, composer, GPU glass host, or another step-plan (initial and late-inserted)', async () => {
+      const dom = mountBaseWorkbench();
+
+      // Positive control: top-level inline step-plan in autoscroll-viewport
+      const topLevelPlan = buildStepPlanCard({
+        rect: { top: 60, left: 420, width: 520, height: 100 },
+      });
+      dom.autoScroll.appendChild(topLevelPlan.card);
+
+      // 1. Inside floating .agy-dialog
+      const outerDialog = document.createElement('div');
+      outerDialog.setAttribute('role', 'dialog');
+      outerDialog.className = 'agy-dialog';
+      outerDialog.style.borderRadius = '16px';
+      mockRect(outerDialog, { top: 140, left: 440, width: 520, height: 280 });
+      const planInDialog = buildStepPlanCard({
+        rect: { top: 160, left: 460, width: 460, height: 100 },
+      });
+      outerDialog.appendChild(planInDialog.card);
+      document.body.appendChild(outerDialog);
+
+      // 2a. Inside Overview panel (single mode — outer overview host is the leaf-plate host)
+      const overviewHost = document.createElement('div');
+      overviewHost.setAttribute('data-testid', 'overview-panel-host-overlay');
+      overviewHost.style.borderRadius = '14px';
+      const overviewPanel = document.createElement('div');
+      overviewPanel.setAttribute('data-testid', 'overview-panel');
+      overviewPanel.setAttribute('data-layout', 'single');
+      mockRect(overviewHost, { top: 60, left: 1000, width: 380, height: 340 });
+      mockRect(overviewPanel, { top: 60, left: 1000, width: 380, height: 340 });
+      const planInOverviewSingle = buildStepPlanCard({
+        rect: { top: 90, left: 1020, width: 340, height: 100 },
+      });
+      overviewPanel.appendChild(planInOverviewSingle.card);
+      overviewHost.appendChild(overviewPanel);
+      document.body.appendChild(overviewHost);
+
+      // 2b. Inside Overview panel (cards mode — overview-panel-overview-card is the leaf-plate host)
+      const overviewCardsHost = document.createElement('div');
+      overviewCardsHost.setAttribute('data-testid', 'overview-panel-host-sibling');
+      mockRect(overviewCardsHost, { top: 640, left: 1000, width: 380, height: 240 });
+      const overviewCardsPanel = document.createElement('div');
+      overviewCardsPanel.setAttribute('data-testid', 'overview-panel');
+      overviewCardsPanel.setAttribute('data-layout', 'cards');
+      const overviewCard = document.createElement('div');
+      overviewCard.setAttribute('data-testid', 'overview-panel-overview-card');
+      overviewCard.style.borderRadius = '14px';
+      mockRect(overviewCard, { top: 652, left: 1012, width: 356, height: 180 });
+      const planInOverviewCard = buildStepPlanCard({
+        rect: { top: 672, left: 1024, width: 320, height: 100 },
+      });
+      overviewCard.appendChild(planInOverviewCard.card);
+      overviewCardsPanel.appendChild(overviewCard);
+      overviewCardsHost.appendChild(overviewCardsPanel);
+      document.body.appendChild(overviewCardsHost);
+
+      // 3. Inside [data-hover-card-popup]
+      const hoverPortal = document.createElement('div');
+      hoverPortal.setAttribute('data-base-ui-portal', '');
+      const hoverPopup = document.createElement('div');
+      hoverPopup.setAttribute('data-hover-card-popup', '');
+      hoverPopup.setAttribute('data-open', '');
+      hoverPopup.className = 'agy-overlay surface-glass rounded-xl';
+      hoverPopup.style.borderRadius = '12px';
+      mockRect(hoverPopup, { top: 420, left: 1000, width: 340, height: 200 });
+      const planInHoverCard = buildStepPlanCard({
+        rect: { top: 440, left: 1016, width: 300, height: 100 },
+      });
+      hoverPopup.appendChild(planInHoverCard.card);
+      hoverPortal.appendChild(hoverPopup);
+      document.body.appendChild(hoverPortal);
+
+      // 4. Inside User Message Bubble
+      const outerBubble = document.createElement('div');
+      outerBubble.setAttribute('data-testid', 'user-message-bubble');
+      outerBubble.style.borderRadius = '20px';
+      mockRect(outerBubble, { top: 200, left: 420, width: 520, height: 180 });
+      const planInBubble = buildStepPlanCard({
+        rect: { top: 220, left: 440, width: 460, height: 100 },
+      });
+      outerBubble.appendChild(planInBubble.card);
+      dom.autoScroll.appendChild(outerBubble);
+
+      // 5. Inside Prompt Composer
+      const planInComposer = buildStepPlanCard({
+        rect: { top: 824, left: 440, width: 520, height: 64 },
+      });
+      dom.composerCard.appendChild(planInComposer.card);
+
+      // 6. Inside GPU glass host ([data-apogee-gpu-glass-host="1"])
+      const gpuHost = document.createElement('div');
+      gpuHost.setAttribute('data-apogee-gpu-glass-host', '1');
+      mockRect(gpuHost, { top: 440, left: 420, width: 500, height: 140 });
+      const planInGpuHost = buildStepPlanCard({
+        rect: { top: 460, left: 440, width: 440, height: 90 },
+      });
+      gpuHost.appendChild(planInGpuHost.card);
+      dom.mainBody.appendChild(gpuHost);
+
+      // 7. Nested step-plan inside top-level step-plan
+      const planInPlan = buildStepPlanCard({
+        rect: { top: 80, left: 440, width: 440, height: 60 },
+      });
+      topLevelPlan.items[0].appendChild(planInPlan.card);
+
+      const h = trackHarness({ config: makeDefaultConfig() });
+      const ac = trackAc();
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll();
+
+      // Outer hosts MUST win and stay attached
+      expect(topLevelPlan.card.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(outerDialog.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(overviewHost.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(overviewCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(hoverPopup.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(outerBubble.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(dom.composerCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+
+      // Every nested step-plan MUST be refused (zero inner leaf-plate or light canvas)
+      const nestedPlans: Array<[string, HTMLElement]> = [
+        ['dialog', planInDialog.card],
+        ['overview-single', planInOverviewSingle.card],
+        ['overview-card', planInOverviewCard.card],
+        ['hover-card-popup', planInHoverCard.card],
+        ['user-bubble', planInBubble.card],
+        ['composer', planInComposer.card],
+        ['gpu-glass-host', planInGpuHost.card],
+        ['outer-step-plan', planInPlan.card],
+      ];
+      for (const [label, nestedEl] of nestedPlans) {
+        expect(nestedEl.getAttribute('data-apogee-glass-host'), label).toBeNull();
+        expect(nestedEl.getAttribute('data-apogee-glass-role'), label).toBeNull();
+        expect(nestedEl.getAttribute('data-apogee-glass-attached'), label).toBeNull();
+        expect(getOwnLeafPlate(nestedEl), label).toBeNull();
+        expect(nestedEl.querySelector(':scope > canvas.sg-point-light-local'), label).toBeNull();
+      }
+
+      // Dynamic late insertion into already-attached dialog & hover-card-popup MUST also be refused
+      const lateInDialog = buildStepPlanCard({
+        rect: { top: 280, left: 460, width: 420, height: 80 },
+      });
+      const lateInHover = buildStepPlanCard({
+        rect: { top: 520, left: 1016, width: 300, height: 70 },
+      });
+      outerDialog.appendChild(lateInDialog.card);
+      hoverPopup.appendChild(lateInHover.card);
+      await flushMicrotasks();
+      raf!.flushAll();
+
+      for (const lateEl of [lateInDialog.card, lateInHover.card]) {
+        expect(lateEl.getAttribute('data-apogee-glass-host')).toBeNull();
+        expect(lateEl.getAttribute('data-apogee-glass-role')).toBeNull();
+        expect(getOwnLeafPlate(lateEl)).toBeNull();
+      }
+
+      assertZeroNestedGlass();
+    });
+
+    it('performs zero-residue teardown on dynamic collapse via step-plan-chip, stage disable (kind: "none"), re-enable, and plugin ac.abort()', async () => {
+      const restoreCanvas = installMockCanvasContexts();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const dom = mountBaseWorkbench();
+
+        const livePlan = buildStepPlanCard({
+          radius: '12px',
+          rect: { top: 120, left: 420, width: 620, height: 120 },
+        });
+        const scrollablePlan = buildStepPlanCard({
+          scrollable: true,
+          radius: '14px',
+          rect: { top: 260, left: 420, width: 620, height: 180 },
+        });
+        dom.autoScroll.append(livePlan.card, scrollablePlan.card);
+
+        const activeCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } });
+        const h = trackHarness({ config: activeCfg });
+        const ac = trackAc();
+        themeOpticsPlugin.mount(h.ctx, ac.signal);
+        raf!.flushAll();
+
+        // Trigger local point-light canvases on both cards
+        const engine = getSharedSoftGlassEngine(document);
+        try {
+          engine.setPointLightCursor(560, 170, true, true);
+          raf!.flushAll();
+          engine.setPointLightCursor(560, 320, true, true);
+          raf!.flushAll();
+        } finally {
+          releaseSharedSoftGlassEngine(document);
+        }
+
+        expect(livePlan.card.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+        expect(getOwnLeafPlate(livePlan.card)).not.toBeNull();
+        expect(
+          livePlan.card.querySelector(':scope > canvas.sg-point-light-local')
+        ).not.toBeNull();
+        expect(scrollablePlan.card.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+        expect(getOwnLeafPlate(scrollablePlan.card)).not.toBeNull();
+
+        // 1. Dynamic collapse: remove live [data-testid="step-plan"] and replace with [data-testid="step-plan-chip"]
+        const collapsedChip = document.createElement('button');
+        collapsedChip.type = 'button';
+        collapsedChip.setAttribute('data-testid', 'step-plan-chip');
+        collapsedChip.style.borderRadius = '12px';
+        collapsedChip.textContent = '1 of 3 steps completed';
+        mockRect(collapsedChip, { top: 120, left: 420, width: 180, height: 32 });
+        livePlan.card.replaceWith(collapsedChip);
+        await flushMicrotasks();
+        raf!.flushAll();
+
+        // Collapsed (removed) step-plan card must be detached cleanly with zero Apogee residue
+        expect(livePlan.card.getAttribute('data-apogee-glass-host')).toBeNull();
+        expect(livePlan.card.getAttribute('data-apogee-glass-role')).toBeNull();
+        expect(livePlan.card.getAttribute('data-apogee-glass-attached')).toBeNull();
+        expect(getOwnLeafPlate(livePlan.card)).toBeNull();
+        expect(livePlan.card.querySelector('canvas.sg-point-light-local')).toBeNull();
+        expect(livePlan.card.querySelector('[data-apogee-owned="1"]')).toBeNull();
+
+        // Replacement chip stays unattached, while sibling scrollable card remains intact
+        expect(collapsedChip.getAttribute('data-apogee-glass-host')).toBeNull();
+        expect(getOwnLeafPlate(collapsedChip)).toBeNull();
+        expect(scrollablePlan.card.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+        expect(
+          scrollablePlan.card.querySelectorAll(':scope > [data-apogee-glass-plate="1"]')
+        ).toHaveLength(1);
+
+        // Re-expand chip into a fresh [data-testid="step-plan"] -> attaches cleanly
+        const reExpandedPlan = buildStepPlanCard({
+          radius: '12px',
+          rect: { top: 120, left: 420, width: 620, height: 120 },
+        });
+        collapsedChip.replaceWith(reExpandedPlan.card);
+        await flushMicrotasks();
+        raf!.flushAll();
+        expect(reExpandedPlan.card.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+        expect(reExpandedPlan.card.getAttribute('data-apogee-glass-role')).toBe('step-plan');
+        expect(
+          reExpandedPlan.card.querySelectorAll(':scope > [data-apogee-glass-plate="1"]')
+        ).toHaveLength(1);
+
+        // 2. Stage disable (wallpaper.source = { kind: 'none' }) -> complete Soft Glass teardown
+        const disabledCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
+        h.setConfig(disabledCfg);
+        themeOpticsPlugin.onConfig?.(disabledCfg);
+        raf!.flushAll();
+        vi.advanceTimersByTime(600);
+        raf!.flushAll();
+
+        expect(document.querySelectorAll('[data-apogee-glass-plate="1"]')).toHaveLength(0);
+        expect(document.querySelectorAll('canvas.sg-point-light-local')).toHaveLength(0);
+        expect(document.querySelectorAll('[data-apogee-glass-light="1"]')).toHaveLength(0);
+        expect(document.querySelectorAll('[data-apogee-glass-host]')).toHaveLength(0);
+        expect(document.querySelectorAll('[data-apogee-glass-role]')).toHaveLength(0);
+        expect(document.querySelectorAll('[data-apogee-glass-attached]')).toHaveLength(0);
+        expect(reExpandedPlan.card.contains(reExpandedPlan.ol)).toBe(true);
+        expect(scrollablePlan.card.contains(scrollablePlan.ol)).toBe(true);
+
+        // 3. Stage re-enable -> clean re-attachment with zero duplicate plates
+        h.setConfig(activeCfg);
+        themeOpticsPlugin.onConfig?.(activeCfg);
+        raf!.flushAll();
+
+        for (const cardEl of [reExpandedPlan.card, scrollablePlan.card]) {
+          expect(cardEl.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+          expect(cardEl.getAttribute('data-apogee-glass-role')).toBe('step-plan');
+          expect(cardEl.querySelectorAll(':scope > [data-apogee-glass-plate="1"]')).toHaveLength(1);
+        }
+        expect(getSharedSoftGlassRefCount(document)).toBe(1);
+
+        // 4. Plugin ac.abort() -> absolute zero residue & zero post-abort mutations
+        ac.abort();
+
+        expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+        expect(document.querySelectorAll('canvas.sg-point-light-local')).toHaveLength(0);
+        expect(collectAllApogeeAttributes()).toEqual([]);
+        expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+        // Post-abort mutations, rAFs, timers, and resize MUST NOT re-attach anything
+        raf!.flushAll();
+        vi.advanceTimersByTime(2000);
+        raf!.flushAll();
+        window.dispatchEvent(new Event('resize'));
+
+        const postAbortPlan = buildStepPlanCard({
+          rect: { top: 460, left: 420, width: 620, height: 120 },
+        });
+        dom.autoScroll.appendChild(postAbortPlan.card);
+        await flushMicrotasks();
+        raf!.flushAll();
+        vi.advanceTimersByTime(1000);
+
+        expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+        expect(document.querySelectorAll('canvas.sg-point-light-local')).toHaveLength(0);
+        expect(collectAllApogeeAttributes()).toEqual([]);
+        expect(getSharedSoftGlassRefCount(document)).toBe(0);
+      } finally {
+        restoreCanvas();
+      }
+    });
+
+    it('never mounts Soft Glass on [data-testid="step-plan"] inside active browser-hole, owned containers, or sub-panel satellite surfaces', () => {
+      const dom = mountBaseWorkbench();
+      document.body.setAttribute('data-has-browser-hole', 'true');
+      try {
+        const holeTrue = document.createElement('div');
+        holeTrue.setAttribute('data-browser-hole', 'true');
+        const planInHoleTrue = buildStepPlanCard({
+          rect: { top: 120, left: 420, width: 520, height: 110 },
+        });
+        holeTrue.appendChild(planInHoleTrue.card);
+
+        const holeEmpty = document.createElement('div');
+        holeEmpty.setAttribute('data-browser-hole', '');
+        const planInHoleEmpty = buildStepPlanCard({
+          rect: { top: 240, left: 420, width: 520, height: 110 },
+        });
+        holeEmpty.appendChild(planInHoleEmpty.card);
+
+        const holeFalse = document.createElement('div');
+        holeFalse.setAttribute('data-browser-hole', 'false');
+        const planInHoleFalse = buildStepPlanCard({
+          rect: { top: 360, left: 420, width: 520, height: 110 },
+        });
+        holeFalse.appendChild(planInHoleFalse.card);
+
+        const ownedWrap = document.createElement('div');
+        ownedWrap.setAttribute('data-apogee-owned', '1');
+        const planInOwned = buildStepPlanCard({
+          rect: { top: 480, left: 420, width: 520, height: 110 },
+        });
+        ownedWrap.appendChild(planInOwned.card);
+
+        dom.autoScroll.append(holeTrue, holeEmpty, holeFalse, ownedWrap);
+
+        // 1. Sub-panel satellite mode must NEVER initialize Soft Glass on step-plan cards
+        const subH = trackHarness({ config: makeDefaultConfig(), surfaceRole: 'sub-panel' });
+        const subAc = trackAc();
+        themeOpticsPlugin.mount(subH.ctx, subAc.signal);
+        raf!.flushAll();
+        expect(planInHoleFalse.card.getAttribute('data-apogee-glass-host')).toBeNull();
+        expect(getOwnLeafPlate(planInHoleFalse.card)).toBeNull();
+        subAc.abort();
+
+        // 2. Primary surface attaches [data-browser-hole="false"] under body[data-has-browser-hole="true"],
+        //    while skipping [data-browser-hole="true"], [data-browser-hole=""], and [data-apogee-owned="1"]
+        const h = trackHarness({ config: makeDefaultConfig(), surfaceRole: 'primary' });
+        const ac = trackAc();
+        themeOpticsPlugin.mount(h.ctx, ac.signal);
+        raf!.flushAll();
+
+        expect(planInHoleFalse.card.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+        expect(planInHoleFalse.card.getAttribute('data-apogee-glass-role')).toBe('step-plan');
+        expect(getOwnLeafPlate(planInHoleFalse.card)).not.toBeNull();
+
+        for (const blocked of [planInHoleTrue.card, planInHoleEmpty.card, planInOwned.card]) {
+          expect(blocked.getAttribute('data-apogee-glass-host')).toBeNull();
+          expect(blocked.getAttribute('data-apogee-glass-role')).toBeNull();
+          expect(getOwnLeafPlate(blocked)).toBeNull();
+        }
+
+        assertZeroNestedGlass();
+      } finally {
+        document.body.removeAttribute('data-has-browser-hole');
+      }
     });
   });
 });

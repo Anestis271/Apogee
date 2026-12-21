@@ -3671,6 +3671,7 @@ const themeOpticsPlugin: ApogeePlugin = {
               target.role === 'takeover-card' ||
               target.role === 'changed-files-card' ||
               target.role === 'artifact-card' ||
+              target.role === 'step-plan' ||
               target.role === 'dialog' ||
               target.role === 'menu' ||
               target.role === 'popover' ||
@@ -3743,6 +3744,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             target.role === 'user-bubble' ||
             target.role === 'changed-files-card' ||
             target.role === 'artifact-card' ||
+            target.role === 'step-plan' ||
             target.role === 'swarm-card';
           const allowParametric = target.role !== 'floating-button';
           handle = engine.attachSurface(plate, {
@@ -3867,6 +3869,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             target.role === 'user-bubble' ||
             target.role === 'changed-files-card' ||
             target.role === 'artifact-card' ||
+            target.role === 'step-plan' ||
             target.role === 'swarm-card';
           const handle = engine.attachSurface(target.element, {
             shape: { kind: 'rect' },

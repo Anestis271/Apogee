@@ -924,4 +924,503 @@ describe('HostAdapter Soft Glass Plane-2 panel families (adversarial black-box)'
       ).toBe(false);
     });
   });
+
+  describe('Inline Step Plan / Checklist Cards ([data-testid="step-plan"])', () => {
+    function buildStepPlanCard(options?: {
+      scrollable?: boolean;
+      radius?: string;
+      rect?: { top: number; left: number; width: number; height: number } | null;
+      steps?: Array<{ status: 'done' | 'in_progress' | 'pending'; text: string }>;
+    }) {
+      const card = document.createElement('div');
+      card.setAttribute('data-testid', 'step-plan');
+      card.className = options?.scrollable
+        ? 'rounded-xl border border-border overflow-hidden my-1.5'
+        : 'rounded-xl border border-border px-3 py-2 my-1.5';
+      if (options?.radius !== undefined) {
+        card.style.borderRadius = options.radius;
+      }
+      if (options?.rect !== null) {
+        mockRect(card, options?.rect ?? { top: 160, left: 380, width: 600, height: 128 });
+      }
+
+      const steps = options?.steps ?? [
+        { status: 'done', text: 'Inspect specification' },
+        { status: 'in_progress', text: 'Write adversarial tests' },
+        { status: 'pending', text: 'Run verification gate' },
+      ];
+      const ol = document.createElement('ol');
+      ol.setAttribute(
+        'aria-label',
+        `${steps.filter((s) => s.status === 'done').length} of ${steps.length} steps completed`
+      );
+      ol.className = 'm-0 flex list-none flex-col gap-2 p-0';
+
+      const items: HTMLLIElement[] = [];
+      for (const step of steps) {
+        const li = document.createElement('li');
+        li.setAttribute('data-testid', 'step-plan-item');
+        li.setAttribute('data-status', step.status);
+        li.textContent = step.text;
+        ol.appendChild(li);
+        items.push(li);
+      }
+
+      let scrollWrapper: HTMLDivElement | null = null;
+      if (options?.scrollable) {
+        scrollWrapper = document.createElement('div');
+        scrollWrapper.className = 'px-3 py-2 outline-none max-h-48 overflow-y-auto';
+        scrollWrapper.appendChild(ol);
+        card.appendChild(scrollWrapper);
+      } else {
+        card.appendChild(ol);
+      }
+
+      return { card, scrollWrapper, ol, items };
+    }
+
+    it('collects live and scrollable [data-testid="step-plan"] cards with sampled native radius (12px fallback when layoutless/uncomputed) and never matches [data-testid="step-plan-chip"] or near-match decoys', () => {
+      const conv = document.createElement('div');
+      conv.setAttribute('data-testid', 'conversation-view');
+
+      // 1. Live card with uncomputed borderRadius -> fallback 12px
+      const fallbackCard = buildStepPlanCard({
+        rect: { top: 120, left: 360, width: 620, height: 112 },
+      });
+
+      // 2. Live card with explicit custom computed native radius -> real sampled 16px
+      const customRadiusCard = buildStepPlanCard({
+        radius: '16px',
+        rect: { top: 248, left: 360, width: 620, height: 120 },
+      });
+
+      // 3. Scrollable variant (inner max-h-48 overflow-y-auto) with explicit 14px radius
+      const scrollableCustomCard = buildStepPlanCard({
+        scrollable: true,
+        radius: '14px',
+        rect: { top: 384, left: 360, width: 620, height: 192 },
+      });
+
+      // 4. Scrollable variant with uncomputed borderRadius -> fallback 12px
+      const scrollableFallbackCard = buildStepPlanCard({
+        scrollable: true,
+        rect: { top: 590, left: 360, width: 620, height: 192 },
+      });
+
+      // 5. Collapsed chip triggers (button and div) -> MUST NEVER match as step-plan or any glass target
+      const chipBtn = document.createElement('button');
+      chipBtn.type = 'button';
+      chipBtn.setAttribute('data-testid', 'step-plan-chip');
+      chipBtn.className = 'rounded-xl border border-border px-2.5 py-1';
+      chipBtn.style.borderRadius = '12px';
+      chipBtn.textContent = '1 of 5 steps completed';
+      mockRect(chipBtn, { top: 80, left: 360, width: 180, height: 32 });
+
+      const chipDiv = document.createElement('div');
+      chipDiv.setAttribute('data-testid', 'step-plan-chip');
+      chipDiv.style.borderRadius = '12px';
+      chipDiv.textContent = 'Expand steps';
+      mockRect(chipDiv, { top: 80, left: 560, width: 140, height: 32 });
+
+      // 6. Near-match data-testid decoys -> MUST NEVER match
+      const decoys: HTMLElement[] = [];
+      for (const id of ['step-plan-header', 'step-plan-wrapper', 'my-step-plan', 'step-plans']) {
+        const decoy = document.createElement('div');
+        decoy.setAttribute('data-testid', id);
+        decoy.style.borderRadius = '12px';
+        mockRect(decoy, { top: 800, left: 360, width: 300, height: 48 });
+        decoys.push(decoy);
+      }
+
+      conv.append(
+        chipBtn,
+        chipDiv,
+        fallbackCard.card,
+        customRadiusCard.card,
+        scrollableCustomCard.card,
+        scrollableFallbackCard.card,
+        ...decoys
+      );
+      document.body.appendChild(conv);
+
+      const targets = host.collectSoftGlassTargets('primary');
+
+      expect(findTarget(targets, fallbackCard.card)).toMatchObject({
+        role: 'step-plan',
+        mountMode: 'leaf-plate',
+        radiusPx: 12,
+      });
+      expect(findTarget(targets, customRadiusCard.card)).toMatchObject({
+        role: 'step-plan',
+        mountMode: 'leaf-plate',
+        radiusPx: 16,
+      });
+      expect(findTarget(targets, scrollableCustomCard.card)).toMatchObject({
+        role: 'step-plan',
+        mountMode: 'leaf-plate',
+        radiusPx: 14,
+      });
+      expect(findTarget(targets, scrollableFallbackCard.card)).toMatchObject({
+        role: 'step-plan',
+        mountMode: 'leaf-plate',
+        radiusPx: 12,
+      });
+
+      // Inner scroll wrapper, <ol>, and [data-testid="step-plan-item"] must never be emitted separately
+      expect(findTarget(targets, scrollableCustomCard.scrollWrapper!)).toBeUndefined();
+      expect(findTarget(targets, scrollableCustomCard.ol)).toBeUndefined();
+      for (const li of [...fallbackCard.items, ...scrollableCustomCard.items]) {
+        expect(findTarget(targets, li)).toBeUndefined();
+      }
+
+      // Collapsed chips and near-match decoys must NEVER be collected
+      expect(findTarget(targets, chipBtn)).toBeUndefined();
+      expect(findTarget(targets, chipDiv)).toBeUndefined();
+      for (const decoy of decoys) {
+        expect(findTarget(targets, decoy)).toBeUndefined();
+      }
+
+      // Strictly 4 step-plan targets emitted, no duplicates
+      expect(targets.filter((t) => t.role === 'step-plan')).toHaveLength(4);
+    });
+
+    it('falls back to 12px radius when DOM is completely layoutless (unmocked 0x0 rects)', () => {
+      const conv = document.createElement('div');
+      conv.setAttribute('data-testid', 'conversation-view');
+      const layoutless = buildStepPlanCard({ rect: null });
+      conv.appendChild(layoutless.card);
+      document.body.appendChild(conv);
+
+      const targets = host.collectSoftGlassTargets('primary');
+      expect(findTarget(targets, layoutless.card)).toMatchObject({
+        role: 'step-plan',
+        mountMode: 'leaf-plate',
+        radiusPx: 12,
+      });
+    });
+
+    it('isolates sub-panel targets: collectSoftGlassTargets("sub-panel") never emits primary [data-testid="step-plan"]', () => {
+      const conv = document.createElement('div');
+      conv.setAttribute('data-testid', 'conversation-view');
+      const liveCard = buildStepPlanCard({
+        radius: '12px',
+        rect: { top: 120, left: 360, width: 600, height: 120 },
+      });
+      const scrollableCard = buildStepPlanCard({
+        scrollable: true,
+        radius: '14px',
+        rect: { top: 260, left: 360, width: 600, height: 180 },
+      });
+      conv.append(liveCard.card, scrollableCard.card);
+      document.body.appendChild(conv);
+
+      const primaryTargets = host.collectSoftGlassTargets('primary');
+      expect(findTarget(primaryTargets, liveCard.card)?.role).toBe('step-plan');
+      expect(findTarget(primaryTargets, scrollableCard.card)?.role).toBe('step-plan');
+
+      const subPanelTargets = host.collectSoftGlassTargets('sub-panel');
+      expect(findTarget(subPanelTargets, liveCard.card)).toBeUndefined();
+      expect(findTarget(subPanelTargets, scrollableCard.card)).toBeUndefined();
+      expect(subPanelTargets.filter((t) => t.role === 'step-plan')).toHaveLength(0);
+    });
+
+    it('excludes owned decoys, active browser-hole ancestors, hidden/display:none/visibility:hidden/opacity:0, and sub-8px rects when layout is active while accepting [data-browser-hole="false"] and body[data-has-browser-hole="true"]', () => {
+      document.body.setAttribute('data-has-browser-hole', 'true');
+      try {
+        const shell = document.createElement('div');
+        shell.className = 'agy-shell';
+        mockRect(shell, { top: 0, left: 0, width: 1440, height: 900 });
+
+        const conv = document.createElement('div');
+        conv.setAttribute('data-testid', 'conversation-view');
+        mockRect(conv, { top: 46, left: 300, width: 1140, height: 854 });
+
+        // Positive controls (also guarantee active layout)
+        const outsideHoleCard = buildStepPlanCard({
+          radius: '14px',
+          rect: { top: 80, left: 360, width: 600, height: 110 },
+        });
+
+        const holeFalseAncestor = document.createElement('div');
+        holeFalseAncestor.setAttribute('data-browser-hole', 'false');
+        const inHoleFalseCard = buildStepPlanCard({
+          radius: '15px',
+          rect: { top: 200, left: 360, width: 600, height: 110 },
+        });
+        holeFalseAncestor.appendChild(inHoleFalseCard.card);
+
+        const exact8pxCard = buildStepPlanCard({
+          radius: '12px',
+          rect: { top: 320, left: 360, width: 8, height: 8 },
+        });
+
+        // Excluded: direct & ancestor [data-apogee-owned="1"]
+        const ownedDirect = buildStepPlanCard({
+          rect: { top: 340, left: 360, width: 600, height: 100 },
+        });
+        ownedDirect.card.setAttribute('data-apogee-owned', '1');
+
+        const ownedAncestor = document.createElement('div');
+        ownedAncestor.setAttribute('data-apogee-owned', '1');
+        const inOwnedAncestor = buildStepPlanCard({
+          rect: { top: 450, left: 360, width: 600, height: 100 },
+        });
+        ownedAncestor.appendChild(inOwnedAncestor.card);
+
+        // Excluded: [data-browser-hole="true"] & [data-browser-hole=""] (ancestor and direct)
+        const holeTrueAncestor = document.createElement('div');
+        holeTrueAncestor.setAttribute('data-browser-hole', 'true');
+        const inHoleTrue = buildStepPlanCard({
+          rect: { top: 340, left: 360, width: 600, height: 100 },
+        });
+        holeTrueAncestor.appendChild(inHoleTrue.card);
+
+        const holeEmptyAncestor = document.createElement('div');
+        holeEmptyAncestor.setAttribute('data-browser-hole', '');
+        const inHoleEmpty = buildStepPlanCard({
+          rect: { top: 450, left: 360, width: 600, height: 100 },
+        });
+        holeEmptyAncestor.appendChild(inHoleEmpty.card);
+
+        const directHoleTrue = buildStepPlanCard({
+          rect: { top: 560, left: 360, width: 600, height: 100 },
+        });
+        directHoleTrue.card.setAttribute('data-browser-hole', 'true');
+
+        const directHoleEmpty = buildStepPlanCard({
+          rect: { top: 670, left: 360, width: 600, height: 100 },
+        });
+        directHoleEmpty.card.setAttribute('data-browser-hole', '');
+
+        // Excluded: visibility/hidden/opacity states
+        const hiddenSelf = buildStepPlanCard({
+          rect: { top: 340, left: 360, width: 600, height: 100 },
+        });
+        hiddenSelf.card.hidden = true;
+
+        const hiddenAncestor = document.createElement('div');
+        hiddenAncestor.hidden = true;
+        const inHiddenAncestor = buildStepPlanCard({
+          rect: { top: 340, left: 360, width: 600, height: 100 },
+        });
+        hiddenAncestor.appendChild(inHiddenAncestor.card);
+
+        const displayNone = buildStepPlanCard({
+          rect: { top: 340, left: 360, width: 600, height: 100 },
+        });
+        displayNone.card.style.display = 'none';
+
+        const visibilityHidden = buildStepPlanCard({
+          rect: { top: 340, left: 360, width: 600, height: 100 },
+        });
+        visibilityHidden.card.style.visibility = 'hidden';
+
+        const opacityZero = buildStepPlanCard({
+          rect: { top: 340, left: 360, width: 600, height: 100 },
+        });
+        opacityZero.card.style.opacity = '0';
+
+        // Excluded: sub-8px rects when layout is active
+        const sub8Width = buildStepPlanCard({
+          rect: { top: 340, left: 360, width: 7, height: 120 },
+        });
+        const sub8Height = buildStepPlanCard({
+          rect: { top: 340, left: 360, width: 480, height: 7 },
+        });
+        const zeroRect = buildStepPlanCard({
+          rect: { top: 340, left: 360, width: 0, height: 0 },
+        });
+
+        conv.append(
+          outsideHoleCard.card,
+          holeFalseAncestor,
+          exact8pxCard.card,
+          ownedDirect.card,
+          ownedAncestor,
+          holeTrueAncestor,
+          holeEmptyAncestor,
+          directHoleTrue.card,
+          directHoleEmpty.card,
+          hiddenSelf.card,
+          hiddenAncestor,
+          displayNone.card,
+          visibilityHidden.card,
+          opacityZero.card,
+          sub8Width.card,
+          sub8Height.card,
+          zeroRect.card
+        );
+        shell.appendChild(conv);
+        document.body.appendChild(shell);
+
+        const targets = host.collectSoftGlassTargets('primary');
+
+        // Accepted positive controls
+        expect(findTarget(targets, outsideHoleCard.card)).toMatchObject({
+          role: 'step-plan',
+          mountMode: 'leaf-plate',
+          radiusPx: 14,
+        });
+        expect(findTarget(targets, inHoleFalseCard.card)).toMatchObject({
+          role: 'step-plan',
+          mountMode: 'leaf-plate',
+          radiusPx: 15,
+        });
+        expect(findTarget(targets, exact8pxCard.card)).toMatchObject({
+          role: 'step-plan',
+          mountMode: 'leaf-plate',
+          // 12px radius geometrically clamps to min(8, 8) / 2 = 4px
+          radiusPx: 4,
+        });
+
+        // Excluded adversarial vectors
+        const excludedCases: Array<[string, HTMLElement]> = [
+          ['ownedDirect', ownedDirect.card],
+          ['inOwnedAncestor', inOwnedAncestor.card],
+          ['inHoleTrue', inHoleTrue.card],
+          ['inHoleEmpty', inHoleEmpty.card],
+          ['directHoleTrue', directHoleTrue.card],
+          ['directHoleEmpty', directHoleEmpty.card],
+          ['hiddenSelf', hiddenSelf.card],
+          ['inHiddenAncestor', inHiddenAncestor.card],
+          ['displayNone', displayNone.card],
+          ['visibilityHidden', visibilityHidden.card],
+          ['opacityZero', opacityZero.card],
+          ['sub8Width', sub8Width.card],
+          ['sub8Height', sub8Height.card],
+          ['zeroRect', zeroRect.card],
+        ];
+        for (const [label, el] of excludedCases) {
+          expect(findTarget(targets, el), `expected ${label} to be excluded`).toBeUndefined();
+        }
+        expect(targets.filter((t) => t.role === 'step-plan')).toHaveLength(3);
+      } finally {
+        document.body.removeAttribute('data-has-browser-hole');
+      }
+    });
+
+    it('protects [data-testid="step-plan"] (standard and scrollable) and all descendants from backdrop-clear, no-bg-transition, scrim, and immediate-fast collectors', () => {
+      const convView = document.createElement('div');
+      convView.setAttribute('data-testid', 'conversation-view');
+      mockRect(convView, { top: 46, left: 316, width: 1124, height: 854 });
+
+      // Positive controls OUTSIDE step-plan proving collectors actively match unprotected nodes
+      const unprotectedBg = document.createElement('div');
+      unprotectedBg.className = 'bg-background transition-colors';
+      mockRect(unprotectedBg, { top: 60, left: 320, width: 900, height: 40 });
+
+      const unprotectedScrim = document.createElement('div');
+      unprotectedScrim.className = 'absolute inset-x-0 bottom-0 pointer-events-none';
+      unprotectedScrim.style.position = 'absolute';
+      unprotectedScrim.style.pointerEvents = 'none';
+      unprotectedScrim.style.backgroundImage =
+        'linear-gradient(to top, rgb(18, 20, 26), transparent)';
+      mockRect(unprotectedScrim, { top: 820, left: 320, width: 900, height: 80 });
+
+      function populateAdversarialStepPlanInners(parent: HTMLElement) {
+        const innerBg = document.createElement('div');
+        innerBg.className = 'bg-background transition-colors';
+        mockRect(innerBg, { top: 140, left: 360, width: 420, height: 28 });
+
+        const innerSidebarBg = document.createElement('div');
+        innerSidebarBg.className = 'bg-sidebar transition-colors';
+        mockRect(innerSidebarBg, { top: 170, left: 360, width: 420, height: 28 });
+
+        const innerScrim = document.createElement('div');
+        innerScrim.className = 'absolute inset-0 pointer-events-none';
+        innerScrim.style.position = 'absolute';
+        innerScrim.style.pointerEvents = 'none';
+        innerScrim.style.backgroundImage =
+          'linear-gradient(to top, rgb(18, 20, 26), transparent)';
+        mockRect(innerScrim, { top: 140, left: 360, width: 420, height: 64 });
+
+        parent.append(innerBg, innerSidebarBg, innerScrim);
+        return [innerBg, innerSidebarBg, innerScrim];
+      }
+
+      // 1. Standard inline step-plan with adversarial bg/transition classes on root, <li>, and inner nodes
+      const stdPlan = buildStepPlanCard({
+        rect: { top: 120, left: 360, width: 600, height: 140 },
+      });
+      stdPlan.card.classList.add('bg-background', 'transition-colors');
+      stdPlan.items[0].className = 'bg-background transition-colors';
+      stdPlan.items[1].className = 'bg-sidebar transition-colors';
+      const stdInners = populateAdversarialStepPlanInners(stdPlan.items[2]);
+
+      // 2. Scrollable step-plan with adversarial classes on root, scroll wrapper, <li>, and inner nodes
+      const scrollPlan = buildStepPlanCard({
+        scrollable: true,
+        rect: { top: 280, left: 360, width: 600, height: 192 },
+      });
+      scrollPlan.card.classList.add('bg-background', 'transition-colors');
+      scrollPlan.scrollWrapper!.classList.add('bg-background', 'transition-colors');
+      scrollPlan.items[0].className = 'bg-background transition-colors';
+      const scrollInners = populateAdversarialStepPlanInners(scrollPlan.scrollWrapper!);
+
+      convView.append(unprotectedBg, unprotectedScrim, stdPlan.card, scrollPlan.card);
+      document.body.appendChild(convView);
+
+      const protectedEls: HTMLElement[] = [
+        stdPlan.card,
+        stdPlan.ol,
+        ...stdPlan.items,
+        ...stdInners,
+        scrollPlan.card,
+        scrollPlan.scrollWrapper!,
+        scrollPlan.ol,
+        ...scrollPlan.items,
+        ...scrollInners,
+      ];
+
+      // 1. collectCanvasBackdropClearTargets
+      const backdropClears = host.collectCanvasBackdropClearTargets('primary');
+      expect(backdropClears).toContain(unprotectedBg);
+      for (const el of protectedEls) {
+        expect(backdropClears).not.toContain(el);
+      }
+
+      // 2. collectStageNoBgTransitionTargets
+      const noBgTransitions = host.collectStageNoBgTransitionTargets();
+      expect(noBgTransitions).toContain(unprotectedBg);
+      for (const el of protectedEls) {
+        expect(noBgTransitions).not.toContain(el);
+      }
+
+      // 3. collectStageScrimOverlays
+      const scrims = host.collectStageScrimOverlays();
+      for (const el of protectedEls) {
+        expect(scrims).not.toContain(el);
+      }
+
+      // 4. collectImmediateStageFastTargets (both root additions and live descendant step insertions)
+      const fast = host.collectImmediateStageFastTargets([
+        makeMutationRecord({
+          type: 'childList',
+          target: convView,
+          addedNodes: [unprotectedBg, stdPlan.card, scrollPlan.card],
+        }),
+        makeMutationRecord({
+          type: 'childList',
+          target: stdPlan.ol,
+          addedNodes: stdPlan.items,
+        }),
+        makeMutationRecord({
+          type: 'childList',
+          target: stdPlan.items[2],
+          addedNodes: stdInners,
+        }),
+        makeMutationRecord({
+          type: 'childList',
+          target: scrollPlan.scrollWrapper!,
+          addedNodes: scrollInners,
+        }),
+      ]);
+      expect(fast.stageClear).toContain(unprotectedBg);
+      expect(fast.noBgTransition).toContain(unprotectedBg);
+      for (const el of protectedEls) {
+        expect(fast.stageClear).not.toContain(el);
+        expect(fast.noBgTransition).not.toContain(el);
+      }
+    });
+  });
 });

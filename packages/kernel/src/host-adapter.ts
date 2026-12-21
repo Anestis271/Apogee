@@ -185,6 +185,7 @@ export type SoftGlassTargetRole =
   | 'user-bubble'
   | 'changed-files-card'
   | 'artifact-card'
+  | 'step-plan'
   | 'overview'
   | 'menu'
   | 'popover'
@@ -328,6 +329,7 @@ const USER_BUBBLE_SEL = `${tid('user-message-bubble')},.agy-user-bubble`;
 const CHANGED_FILES_CARD_SEL = tid('changed-files-card');
 const CHANGED_FILES_CARD_HEADER_SEL = tid('changed-files-card-header');
 const ARTIFACT_CARD_SEL = `${tid('artifact-card')},${tid('bubble-artifact-card')}`;
+const STEP_PLAN_SEL = tid('step-plan');
 const OVERVIEW_HOST_SEL = [
   tid('overview-panel-host-sibling'),
   tid('overview-panel-host-gutter'),
@@ -366,6 +368,7 @@ const GLASS_PROTECTED_SURFACE_SEL = [
   USER_BUBBLE_SEL,
   CHANGED_FILES_CARD_SEL,
   ARTIFACT_CARD_SEL,
+  STEP_PLAN_SEL,
   OVERVIEW_HOST_SEL,
   DIALOG_POPUP_SEL,
 ].join(',');
@@ -2634,6 +2637,20 @@ export class HostAdapter {
           role: 'artifact-card',
           mountMode: 'leaf-plate',
           radiusPx: this.sampleNativeRadiusPx(card, 16, rect),
+        });
+      }
+
+      // 2d. Inline Step Plan / Checklist Cards (`update_steps` live & expanded checklist panels)
+      for (const card of this.doc.querySelectorAll<HTMLElement>(STEP_PLAN_SEL)) {
+        if (card.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
+        const rect = canAccept(card, false);
+        if (rect === false) continue;
+        seen.add(card);
+        out.push({
+          element: card,
+          role: 'step-plan',
+          mountMode: 'leaf-plate',
+          radiusPx: this.sampleNativeRadiusPx(card, 12, rect),
         });
       }
 
