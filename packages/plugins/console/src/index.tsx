@@ -8,6 +8,7 @@ import type {
 import type {
   AdaptivePalette,
   ApogeeConfig,
+  ApogeeConfigPatch,
   AuroraFrameRate,
   AuroraRippleConfig,
   ColorThemePreset,
@@ -133,10 +134,11 @@ type WallpaperEngineCaptureMode = 'wallpaper-engine-baked' | 'wallpaper-engine-l
 
 const DEFAULT_AURORA_RIPPLE: AuroraRippleConfig = {
   frameRate: 'native',
-  auroraIntensity: 1.0,
-  dotWaveIntensity: 0.9,
-  matrixOpacity: 0.38,
+  auroraIntensity: 0.3,
+  dotWaveIntensity: 0.35,
+  matrixOpacity: 0.4,
   motionSpeed: 1.0,
+  edgeAurora: false,
   clickRipple: true,
   interactiveHover: true,
 };
@@ -144,6 +146,67 @@ const DEFAULT_AURORA_RIPPLE: AuroraRippleConfig = {
 function readAuroraRippleConfig(cfg: ApogeeConfig): AuroraRippleConfig {
   const ar = cfg.wallpaper.auroraRipple;
   return ar ? { ...DEFAULT_AURORA_RIPPLE, ...ar } : DEFAULT_AURORA_RIPPLE;
+}
+
+/**
+ * Builds an atomic protocol-aligned patch restoring every Apogee tuning parameter
+ * to factory defaults while preserving the active `wallpaper.source` and saved
+ * `rememberedSources` paths so resetting parameters never blanks the user's stage.
+ */
+export function buildDefaultConfigResetPatch(current: ApogeeConfig): ApogeeConfigPatch {
+  return {
+    theme: {
+      colorScheme: { mode: 'preset', preset: 'prism' },
+      motion: 'precision',
+      smoothCaret: true,
+      streamingInkFade: true,
+    },
+    softGlass: {
+      masterIntensity: 1.65,
+      pureWhiteLight: false,
+    },
+    typography: {
+      preferVfCjk: true,
+      useLocalFonts: true,
+      monoFamily: 'Maple Mono',
+    },
+    wallpaper: {
+      source: current.wallpaper.source,
+      opacity: 1.0,
+      maxFps: 30,
+      pauseOnBlur: false,
+      pauseOnStreaming: false,
+      auroraRipple: { ...DEFAULT_AURORA_RIPPLE },
+      rememberedSources: readRememberedSources(current),
+    },
+    mascot: {
+      enabled: false,
+      variant: 'deepy',
+      stackable: true,
+      pauseOnStreaming: true,
+    },
+    i18n: {
+      enabled: true,
+      locale: 'auto',
+      localizeSwarm: true,
+    },
+    telemetry: {
+      enabled: true,
+      showHomeDashboard: true,
+      showQuotaBar: true,
+    },
+    workbench: {
+      effortSlider: true,
+      inlineDiff: true,
+      omniViewer: true,
+      chatMode: false,
+      codeFolding: true,
+      railOutline: true,
+      contextMenuBtw: true,
+      composerDraftGuard: true,
+      projectPartitions: false,
+    },
+  };
 }
 
 const DEFAULT_REMEMBERED_SOURCES: RememberedStageSources = {
@@ -461,6 +524,7 @@ const consolePlugin: ApogeePlugin = {
     const [followBgTooltipOpen, setFollowBgTooltipOpen] = createSignal(false);
     const [followBgGuideOpen, setFollowBgGuideOpen] = createSignal(false);
     const [stageSourceHighlight, setStageSourceHighlight] = createSignal(false);
+    const [resetDefaultsDone, setResetDefaultsDone] = createSignal(false);
     const [activity, setActivity] = createSignal(ctx.perf.state);
     const [wpStatus, setWpStatus] = createSignal(ctx.getWallpaperStatus());
     const [telemetry, setTelemetry] = createSignal(ctx.getTelemetry());
@@ -476,6 +540,7 @@ const consolePlugin: ApogeePlugin = {
     let followBgTooltipTimer: ReturnType<typeof setTimeout> | null = null;
     let followBgGuideTimer: ReturnType<typeof setTimeout> | null = null;
     let stageHighlightTimer: ReturnType<typeof setTimeout> | null = null;
+    let resetDefaultsTimer: ReturnType<typeof setTimeout> | null = null;
 
     const clearFollowBgTimers = () => {
       if (followBgTooltipTimer !== null) {
@@ -489,6 +554,10 @@ const consolePlugin: ApogeePlugin = {
       if (stageHighlightTimer !== null) {
         clearTimeout(stageHighlightTimer);
         stageHighlightTimer = null;
+      }
+      if (resetDefaultsTimer !== null) {
+        clearTimeout(resetDefaultsTimer);
+        resetDefaultsTimer = null;
       }
     };
 
@@ -990,6 +1059,25 @@ const consolePlugin: ApogeePlugin = {
             ];
           }
         );
+        const handleRestoreDefaults = () => {
+          clearFollowBgTimers();
+          setFollowBgTooltipOpen(false);
+          setFollowBgGuideOpen(false);
+          setStageSourceHighlight(false);
+          setMonoFamilyDraft('Maple Mono');
+          lastSyncedMonoFamily = 'Maple Mono';
+          if (monoInputEl && monoInputEl.value !== 'Maple Mono') {
+            monoInputEl.value = 'Maple Mono';
+          }
+          ctx.patchConfig(buildDefaultConfigResetPatch(c()));
+          setResetDefaultsDone(true);
+          resetDefaultsTimer = setTimeout(() => {
+            resetDefaultsTimer = null;
+            if (!signal.aborted) {
+              setResetDefaultsDone(false);
+            }
+          }, 1400);
+        };
         const isMacHost = createMemo(() => {
           const capPlatform = ctx.getCapabilities()?.platform;
           if (capPlatform) return capPlatform === 'macos';
@@ -1341,9 +1429,22 @@ const consolePlugin: ApogeePlugin = {
                     <span class="ap-brand-title">Apogee</span>
                     <span class="ap-brand-cn">{msg().brandSub}</span>
                   </div>
-                  <button type="button" class="ap-close" onClick={() => setConsoleOpen(false)}>
-                    {msg().closeEsc}
-                  </button>
+                  <div class="ap-header-actions">
+                    <button
+                      type="button"
+                      class="ap-reset-btn"
+                      data-apogee-reset-defaults="1"
+                      data-apogee-reset-done={resetDefaultsDone() ? '1' : undefined}
+                      title={msg().resetDefaultsTitle}
+                      aria-label={msg().resetDefaultsTitle}
+                      onClick={handleRestoreDefaults}
+                    >
+                      {resetDefaultsDone() ? msg().resetDefaultsDone : msg().resetDefaults}
+                    </button>
+                    <button type="button" class="ap-close" onClick={() => setConsoleOpen(false)}>
+                      {msg().closeEsc}
+                    </button>
+                  </div>
                 </header>
 
                 <nav
@@ -2153,6 +2254,20 @@ const consolePlugin: ApogeePlugin = {
                                 wallpaper: {
                                   ...c().wallpaper,
                                   auroraRipple: { ...ar, motionSpeed },
+                                },
+                              });
+                            }}
+                          />
+                          <ToggleRow
+                            title={msg().stage.edgeAurora}
+                            description={msg().stage.edgeAuroraDesc}
+                            checked={readAuroraRippleConfig(c()).edgeAurora}
+                            onChange={(edgeAurora) => {
+                              const ar = readAuroraRippleConfig(c());
+                              ctx.patchConfig({
+                                wallpaper: {
+                                  ...c().wallpaper,
+                                  auroraRipple: { ...ar, edgeAurora },
                                 },
                               });
                             }}

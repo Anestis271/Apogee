@@ -46,8 +46,9 @@ function isEventInsideApogeeConsole(ev: Event): boolean {
  * Tier-2 Ambient Full-Bleed Stage Presenter (Plane 0 — `#apogee-bg-stage`).
  *
  * Supports:
- * - Unified `AuroraRipple` WebGL2 procedural stage (anti-banded volumetric bottom-horizon
- *   aurora + 3D perspective dotted particle ocean + 2D damped-wave alphanumeric matrix).
+ * - Unified `AuroraRipple` WebGL2 procedural stage (anti-banded volumetric silk & caustic
+ *   bottom + Region A perimeter aurora + single-eval conformal perspective halftone dot lattice
+ *   + 2D damped-wave alphanumeric matrix).
  * - Static images (`<img>`), local videos (`<video>`), Wallpaper Engine baked/live streams.
  * - Strict `PerfGovernor` `0 FPS` hard pause during `streaming`, `scrolling`, `blurred`, or `hidden`.
  * - Zero CPU pixel readbacks and zero `:root` CSS thrashing.
@@ -348,7 +349,7 @@ const wallpaperPlugin: ApogeePlugin = {
     };
     window.addEventListener('resize', onResize, { passive: true, signal });
 
-    // Passive primary click listener triggers 2D character ripples + 3D dot-wave rings
+    // Passive primary click listener triggers 2D character ripples + aurora refraction impulses
     // everywhere in the workbench except inside Apogee's Console drawer.
     const onPointerDown = (ev: PointerEvent) => {
       if (signal.aborted || activeMode !== 'aurora-ripple' || !auroraEngine) return;

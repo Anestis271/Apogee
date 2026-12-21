@@ -29,7 +29,11 @@ import {
   getSharedSoftGlassRefCount,
   releaseSharedSoftGlassEngine,
 } from '@apogee/soft-glass';
-import consolePlugin, { inferMediaSourceKind, normalizeMediaPathInput } from '../index';
+import consolePlugin, {
+  buildDefaultConfigResetPatch,
+  inferMediaSourceKind,
+  normalizeMediaPathInput,
+} from '../index';
 import { formatHostI18nDiagnostic, formatLocaleNativeName, getConsoleMessages } from '../i18n';
 
 const TRIGGER_STYLE_ID = 'apogee-console-trigger-css';
@@ -48,7 +52,7 @@ function makeDefaultConfig(): ApogeeConfig {
       streamingInkFade: true,
     },
     softGlass: {
-      masterIntensity: 1.08,
+      masterIntensity: 1.65,
       pureWhiteLight: false,
     },
     typography: {
@@ -64,10 +68,11 @@ function makeDefaultConfig(): ApogeeConfig {
       pauseOnStreaming: true,
       auroraRipple: {
         frameRate: 'native',
-        auroraIntensity: 1.0,
-        dotWaveIntensity: 0.9,
-        matrixOpacity: 0.38,
+        auroraIntensity: 0.3,
+        dotWaveIntensity: 0.35,
+        matrixOpacity: 0.4,
         motionSpeed: 1.0,
+        edgeAurora: true,
         clickRipple: true,
         interactiveHover: true,
       },
@@ -1679,7 +1684,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     glowSlider.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     expect(applyLatestPatchToHarness().wallpaper?.auroraRipple.auroraIntensity).toBeCloseTo(1.35, 4);
 
-    const dotSlider = findRangeInSection(auroraSection, 'Dot Wave');
+    const dotSlider = findRangeInSection(auroraSection, 'Aurora Lattice');
     dotSlider.value = '0.45';
     dotSlider.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     expect(applyLatestPatchToHarness().wallpaper?.auroraRipple.dotWaveIntensity).toBeCloseTo(0.45, 4);
@@ -1694,9 +1699,13 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     speedSlider.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     expect(applyLatestPatchToHarness().wallpaper?.auroraRipple.motionSpeed).toBeCloseTo(1.6, 4);
 
-    // 2c. Exactly 2 toggles inside Aurora Ripple section dispatch exact boolean flips
+    // 2c. Exactly 3 toggles inside Aurora Ripple section dispatch exact boolean flips
     const auroraSwitches = auroraSection.querySelectorAll<HTMLButtonElement>('button[role="switch"]');
-    expect(auroraSwitches).toHaveLength(2);
+    expect(auroraSwitches).toHaveLength(3);
+
+    const edgeAuroraSw = findSwitchInSection(auroraSection, 'Edge Aurora');
+    edgeAuroraSw.click();
+    expect(applyLatestPatchToHarness().wallpaper?.auroraRipple.edgeAurora).toBe(false);
 
     const clickRippleSw = findSwitchInSection(auroraSection, 'Click Ripples');
     clickRippleSw.click();
@@ -1713,6 +1722,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       dotWaveIntensity: 0.45,
       matrixOpacity: 0.72,
       motionSpeed: 1.6,
+      edgeAurora: false,
       clickRipple: false,
       interactiveHover: false,
     });
@@ -1744,9 +1754,10 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     const restoredAuroraSection = findSectionByTitle('Aurora Ripple')!;
     expect(restoredAuroraSection).toBeDefined();
     expect(Number(findRangeInSection(restoredAuroraSection, 'Aurora Glow').value)).toBeCloseTo(1.35, 4);
-    expect(Number(findRangeInSection(restoredAuroraSection, 'Dot Wave').value)).toBeCloseTo(0.45, 4);
+    expect(Number(findRangeInSection(restoredAuroraSection, 'Aurora Lattice').value)).toBeCloseTo(0.45, 4);
     expect(Number(findRangeInSection(restoredAuroraSection, 'Matrix Opacity').value)).toBeCloseTo(0.72, 4);
     expect(Number(findRangeInSection(restoredAuroraSection, 'Motion Speed').value)).toBeCloseTo(1.6, 4);
+    expect(findSwitchInSection(restoredAuroraSection, 'Edge Aurora').getAttribute('aria-checked')).toBe('false');
     expect(findSwitchInSection(restoredAuroraSection, 'Click Ripples').getAttribute('aria-checked')).toBe('false');
     expect(findSwitchInSection(restoredAuroraSection, 'Hover Parallax').getAttribute('aria-checked')).toBe('false');
   });
@@ -1881,6 +1892,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
         dotWaveIntensity: 0.6,
         matrixOpacity: 0.52,
         motionSpeed: 1.3,
+        edgeAurora: true,
         clickRipple: false,
         interactiveHover: false,
       },
@@ -1970,6 +1982,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           dotWaveIntensity: 0.6,
           matrixOpacity: 0.52,
           motionSpeed: 1.3,
+          edgeAurora: true,
           clickRipple: false,
           interactiveHover: false,
         },
@@ -1999,6 +2012,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       dotWaveIntensity: 0.6,
       matrixOpacity: 0.52,
       motionSpeed: 1.3,
+      edgeAurora: true,
       clickRipple: false,
       interactiveHover: false,
     });
@@ -2026,7 +2040,8 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     const expectedPreservedAurora = { ...h.ctx.getConfig().wallpaper.auroraRipple };
     expect(expectedPreservedAurora.frameRate).toBe('30');
     expect(expectedPreservedAurora.auroraIntensity).toBeCloseTo(1.4, 4);
-    expect(expectedPreservedAurora.clickRipple).toBe(true);
+    expect(expectedPreservedAurora.edgeAurora).toBe(false);
+    expect(expectedPreservedAurora.clickRipple).toBe(false);
 
     // 5. Switch stage sources: Follow Color Scheme -> Static Image -> None (Solid) -> Video Loop -> Follow Color Scheme
     //    frameRate MUST stay '30' in every patchConfig payload and re-render as selected on return!
@@ -4077,6 +4092,940 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
         path: 'C:\\legacy\\wall.png',
       });
       expect(ui.getMediaInput()!.value).toBe('C:\\legacy\\wall.png');
+    });
+  });
+
+  describe('Edge Aurora Toggle: Localization (en / zh-CN / zh-TW) & Non-Clobbering Patches', () => {
+    it('localizes Edge Aurora across en, zh-CN, zh-TW (and unsupported locale fallback), dispatches exact non-clobbering edgeAurora patches, syncs external updates, and handles legacy configs omitting edgeAurora', () => {
+      // 1. Direct i18n catalog verification across en / zh-CN / zh-TW
+      expect(getConsoleMessages('en').stage.edgeAurora).toBe('Edge Aurora');
+      expect(getConsoleMessages('en').stage.edgeAuroraDesc.length).toBeGreaterThan(0);
+      expect(getConsoleMessages('zh-CN').stage.edgeAurora).toBe('侧栏与顶栏极光');
+      expect(getConsoleMessages('zh-CN').stage.edgeAuroraDesc.length).toBeGreaterThan(0);
+      expect(getConsoleMessages('zh-TW').stage.edgeAurora).toBe('側欄與頂欄極光');
+      expect(getConsoleMessages('zh-TW').stage.edgeAuroraDesc.length).toBeGreaterThan(0);
+
+      // 2. Mount Console with rich non-default sibling config so any clobbering is caught immediately
+      const initial = makeDefaultConfig();
+      initial.theme.motion = 'off';
+      initial.theme.colorScheme = { mode: 'preset', preset: 'nebula' };
+      initial.softGlass = { masterIntensity: 1.65, pureWhiteLight: true };
+      initial.wallpaper = {
+        source: { kind: 'aurora-ripple' },
+        opacity: 0.82,
+        maxFps: 45,
+        pauseOnBlur: false,
+        pauseOnStreaming: false,
+        auroraRipple: {
+          frameRate: '60',
+          auroraIntensity: 1.3,
+          dotWaveIntensity: 0.55,
+          matrixOpacity: 0.64,
+          motionSpeed: 1.4,
+          edgeAurora: true,
+          clickRipple: false,
+          interactiveHover: false,
+        },
+        rememberedSources: {
+          staticImagePath: 'D:\\Walls\\peak.avif',
+          videoLoopPath: 'D:\\Walls\\loop.mp4',
+          weWorkshopId: '2849103842',
+          weBakedVideoPath: 'D:\\Walls\\baked.mp4',
+          weSceneTitle: 'Alpine Dusk',
+        },
+      };
+
+      const h = createHarness(initial, {
+        effectiveLocale: 'en',
+        uiLocale: 'en',
+        officialEnabled: false,
+        mode: 'official-bridge',
+        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+      });
+      harnesses.push(h);
+      const ac = new AbortController();
+      controllers.push(ac);
+
+      const applyLatestPatch = (): ApogeeConfigPatch => {
+        const lastCall = h.patchConfig.mock.calls.at(-1);
+        expect(lastCall).toBeDefined();
+        const patch = lastCall![0] as ApogeeConfigPatch;
+        h.setConfig({
+          ...h.ctx.getConfig(),
+          ...(patch.wallpaper ? { wallpaper: patch.wallpaper } : {}),
+        });
+        h.emitStateChange();
+        return patch;
+      };
+
+      consolePlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll();
+
+      // Open Console & navigate to Stage tab (index 1)
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+      );
+      raf!.flushAll();
+      const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+      const tabs = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+      tabs[1].click();
+      raf!.flushAll();
+
+      const findEdgeAuroraRow = (sectionTitle: string, expectedLabel: string, expectedDesc: string) => {
+        const section = Array.from(shadow.querySelectorAll<HTMLElement>('section.ap-section')).find(
+          (s) => s.querySelector('.ap-eyebrow')?.textContent?.trim() === sectionTitle
+        );
+        expect(section, `missing Aurora Ripple section "${sectionTitle}"`).toBeDefined();
+        const titleEl = Array.from(section!.querySelectorAll<HTMLElement>('.ap-row-title')).find(
+          (el) => el.textContent?.trim() === expectedLabel
+        );
+        expect(titleEl, `missing toggle title "${expectedLabel}"`).toBeDefined();
+        const row = titleEl!.closest('.ap-toggle-row, .ap-row') ?? titleEl!.parentElement!.parentElement!;
+        const descEl = row.querySelector<HTMLElement>('.ap-row-desc');
+        expect(descEl?.textContent?.trim()).toBe(expectedDesc);
+        const sw = row.querySelector<HTMLButtonElement>('button[role="switch"]');
+        expect(sw, `missing switch button for "${expectedLabel}"`).not.toBeNull();
+        return sw!;
+      };
+
+      // 2a. English (`en`): initial checked=true -> click dispatches exact patch with edgeAurora: false
+      const swEn = findEdgeAuroraRow(
+        'Aurora Ripple',
+        'Edge Aurora',
+        getConsoleMessages('en').stage.edgeAuroraDesc
+      );
+      expect(swEn.getAttribute('aria-checked')).toBe('true');
+
+      h.patchConfig.mockClear();
+      swEn.click();
+      expect(h.patchConfig).toHaveBeenCalledTimes(1);
+      const patchOff = applyLatestPatch();
+      expect(Object.keys(patchOff)).toEqual(['wallpaper']);
+      expect(patchOff.wallpaper).toEqual({
+        ...initial.wallpaper,
+        auroraRipple: {
+          ...initial.wallpaper.auroraRipple,
+          edgeAurora: false,
+        },
+      });
+      expect(
+        findEdgeAuroraRow(
+          'Aurora Ripple',
+          'Edge Aurora',
+          getConsoleMessages('en').stage.edgeAuroraDesc
+        ).getAttribute('aria-checked')
+      ).toBe('false');
+
+      // 2b. Simplified Chinese (`zh-CN`): live locale switch updates title/desc, click toggles edgeAurora -> true
+      h.setHostLocale({
+        effectiveLocale: 'zh-CN',
+        uiLocale: 'zh-CN',
+        officialEnabled: false,
+        mode: 'official-bridge',
+        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+      });
+      h.emitStateChange();
+
+      const swZhCn = findEdgeAuroraRow(
+        '极光波纹',
+        '侧栏与顶栏极光',
+        getConsoleMessages('zh-CN').stage.edgeAuroraDesc
+      );
+      expect(swZhCn.getAttribute('aria-checked')).toBe('false');
+
+      h.patchConfig.mockClear();
+      swZhCn.click();
+      expect(h.patchConfig).toHaveBeenCalledTimes(1);
+      const patchOn = applyLatestPatch();
+      expect(Object.keys(patchOn)).toEqual(['wallpaper']);
+      expect(patchOn.wallpaper).toEqual({
+        ...initial.wallpaper,
+        auroraRipple: {
+          ...initial.wallpaper.auroraRipple,
+          edgeAurora: true,
+        },
+      });
+      expect(
+        findEdgeAuroraRow(
+          '极光波纹',
+          '侧栏与顶栏极光',
+          getConsoleMessages('zh-CN').stage.edgeAuroraDesc
+        ).getAttribute('aria-checked')
+      ).toBe('true');
+
+      // 2c. Traditional Chinese (`zh-TW`): live locale switch updates title/desc, click toggles edgeAurora -> false
+      h.setHostLocale({
+        effectiveLocale: 'zh-TW',
+        uiLocale: 'zh-TW',
+        officialEnabled: false,
+        mode: 'official-bridge',
+        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+      });
+      h.emitStateChange();
+
+      const swZhTw = findEdgeAuroraRow(
+        '極光波紋',
+        '側欄與頂欄極光',
+        getConsoleMessages('zh-TW').stage.edgeAuroraDesc
+      );
+      expect(swZhTw.getAttribute('aria-checked')).toBe('true');
+
+      h.patchConfig.mockClear();
+      swZhTw.click();
+      expect(h.patchConfig).toHaveBeenCalledTimes(1);
+      const patchOffTw = applyLatestPatch();
+      expect(Object.keys(patchOffTw)).toEqual(['wallpaper']);
+      expect(patchOffTw.wallpaper).toEqual({
+        ...initial.wallpaper,
+        auroraRipple: {
+          ...initial.wallpaper.auroraRipple,
+          edgeAurora: false,
+        },
+      });
+      expect(
+        findEdgeAuroraRow(
+          '極光波紋',
+          '側欄與頂欄極光',
+          getConsoleMessages('zh-TW').stage.edgeAuroraDesc
+        ).getAttribute('aria-checked')
+      ).toBe('false');
+
+      // 2d. Unsupported plugin locale (`ja` -> uiLocale `en`) falls back cleanly to `Edge Aurora`
+      h.setHostLocale({
+        effectiveLocale: 'ja',
+        uiLocale: 'en',
+        officialEnabled: false,
+        mode: 'official-bridge',
+        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+      });
+      h.emitStateChange();
+      expect(
+        findEdgeAuroraRow(
+          'Aurora Ripple',
+          'Edge Aurora',
+          getConsoleMessages('en').stage.edgeAuroraDesc
+        ).getAttribute('aria-checked')
+      ).toBe('false');
+
+      // 2e. External daemon config updates sync aria-checked cleanly with zero spurious patches
+      h.patchConfig.mockClear();
+      h.setConfig({
+        ...h.ctx.getConfig(),
+        wallpaper: {
+          ...h.ctx.getConfig().wallpaper,
+          auroraRipple: {
+            ...h.ctx.getConfig().wallpaper.auroraRipple,
+            edgeAurora: true,
+          },
+        },
+      });
+      h.emitStateChange();
+      expect(h.patchConfig).not.toHaveBeenCalled();
+      expect(
+        findEdgeAuroraRow(
+          'Aurora Ripple',
+          'Edge Aurora',
+          getConsoleMessages('en').stage.edgeAuroraDesc
+        ).getAttribute('aria-checked')
+      ).toBe('true');
+
+      // 2f. Legacy runtime config omitting `edgeAurora` property defaults cleanly to checked=false
+      //     and clicking dispatches explicit edgeAurora: true without clobbering siblings.
+      const legacyAr = { ...h.ctx.getConfig().wallpaper.auroraRipple } as Record<string, unknown>;
+      delete legacyAr.edgeAurora;
+      h.setConfig({
+        ...h.ctx.getConfig(),
+        wallpaper: {
+          ...h.ctx.getConfig().wallpaper,
+          auroraRipple: legacyAr as unknown as ApogeeConfig['wallpaper']['auroraRipple'],
+        },
+      });
+      h.emitStateChange();
+
+      const legacySw = findEdgeAuroraRow(
+        'Aurora Ripple',
+        'Edge Aurora',
+        getConsoleMessages('en').stage.edgeAuroraDesc
+      );
+      expect(legacySw.getAttribute('aria-checked')).toBe('false');
+      h.patchConfig.mockClear();
+      legacySw.click();
+      expect(h.patchConfig).toHaveBeenCalledTimes(1);
+      const legacyPatch = applyLatestPatch();
+      expect(legacyPatch.wallpaper?.auroraRipple).toEqual({
+        ...initial.wallpaper.auroraRipple,
+        edgeAurora: true,
+      });
+    });
+  });
+
+  describe('Lattice Style (dotMode) Permanent Removal & Aurora Ripple Surface Hygiene', () => {
+    it('permanently removes dotMode/dotModes from ConsoleMessages and never renders Lattice Style controls across all tabs and locales (en, zh-CN, zh-TW, fallback)', () => {
+      // 1. i18n dictionaries across all locales MUST NOT expose `dotModes` or `stage.dotMode`
+      for (const loc of ['en', 'zh-CN', 'zh-TW', 'fr'] as const) {
+        const msgs = getConsoleMessages(loc as never) as unknown as Record<string, unknown>;
+        expect('dotModes' in msgs, `${loc} must not define dotModes`).toBe(false);
+        const stage = msgs.stage as Record<string, unknown>;
+        expect('dotMode' in stage, `${loc}.stage must not define dotMode`).toBe(false);
+      }
+
+      // 2. Mount Console with aurora-ripple active (plus a legacy smuggled runtime dotMode key)
+      const initial = makeDefaultConfig();
+      initial.theme.motion = 'off';
+      initial.wallpaper.source = { kind: 'aurora-ripple' };
+      (initial.wallpaper.auroraRipple as unknown as Record<string, unknown>).dotMode = 'circle';
+
+      const h = createHarness(initial, {
+        effectiveLocale: 'en',
+        uiLocale: 'en',
+        officialEnabled: false,
+        mode: 'official-bridge',
+        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+      });
+      harnesses.push(h);
+      const ac = new AbortController();
+      controllers.push(ac);
+
+      consolePlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll();
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+      );
+      raf!.flushAll();
+
+      const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+      const forbiddenTokens = [
+        'Lattice Style',
+        '点阵形态',
+        '點陣形態',
+        'Spindle',
+        'Perspective',
+        'Circle',
+        '斜向纺锤',
+        '透视拉丝',
+        '严格正圆',
+        '斜向紡錘',
+        '嚴格正圓',
+      ];
+
+      for (const uiLocale of ['en', 'zh-CN', 'zh-TW'] as const) {
+        h.setHostLocale({
+          effectiveLocale: uiLocale,
+          uiLocale,
+          officialEnabled: false,
+          mode: 'official-bridge',
+          supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+        });
+        h.emitStateChange();
+
+        const tabs = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+        expect(tabs).toHaveLength(4);
+        for (const tab of tabs) {
+          tab.click();
+          raf!.flushAll();
+          const text = shadow.querySelector('.ap-rail')?.textContent ?? '';
+          for (const token of forbiddenTokens) {
+            expect(text, `removed token "${token}" appeared in ${uiLocale} tab "${tab.textContent}"`).not.toContain(
+              token
+            );
+          }
+        }
+
+        // On Stage tab, Aurora Ripple section has strictly 1 segmented control (Frame Rate), 4 sliders, 3 toggles
+        tabs[1].click();
+        raf!.flushAll();
+        const expectedSectionTitle = getConsoleMessages(uiLocale).sections.auroraRipple;
+        const auroraSection = Array.from(shadow.querySelectorAll<HTMLElement>('section.ap-section')).find(
+          (s) => s.querySelector('.ap-eyebrow')?.textContent?.trim() === expectedSectionTitle
+        );
+        expect(auroraSection).toBeDefined();
+        expect(auroraSection!.querySelectorAll('[role="group"].ap-seg')).toHaveLength(1);
+        expect(auroraSection!.querySelectorAll('input[type="range"]')).toHaveLength(4);
+        expect(auroraSection!.querySelectorAll('button[role="switch"]')).toHaveLength(3);
+      }
+    });
+  });
+
+  describe('Restore Defaults Button & buildDefaultConfigResetPatch: Atomic Defaults, Source Preservation, Cleanup & Abort Hygiene', () => {
+    function makeHeavilyCustomizedConfig(
+      source: ApogeeConfig['wallpaper']['source'],
+      rememberedSources: RememberedStageSources = {
+        staticImagePath: 'D:\\Walls\\alpine.avif',
+        videoLoopPath: 'D:\\Clips\\loop.mp4',
+        weWorkshopId: '2849103842',
+        weBakedVideoPath: 'D:\\WE\\baked.mp4',
+        weSceneTitle: 'Alpine Dusk',
+      }
+    ): ApogeeConfig {
+      return {
+        schemaVersion: 4,
+        theme: {
+          colorScheme: { mode: 'follow-background', preset: 'amber' },
+          motion: 'off',
+          smoothCaret: false,
+          streamingInkFade: false,
+        },
+        softGlass: {
+          masterIntensity: 2.85,
+          pureWhiteLight: true,
+        },
+        typography: {
+          preferVfCjk: false,
+          useLocalFonts: false,
+          monoFamily: 'Fira Code',
+        },
+        wallpaper: {
+          source,
+          opacity: 0.42,
+          maxFps: 12,
+          pauseOnBlur: true,
+          pauseOnStreaming: true,
+          auroraRipple: {
+            frameRate: '30',
+            auroraIntensity: 1.45,
+            dotWaveIntensity: 0.05,
+            matrixOpacity: 0.95,
+            motionSpeed: 1.9,
+            edgeAurora: true,
+            clickRipple: false,
+            interactiveHover: false,
+          },
+          rememberedSources,
+        },
+        mascot: {
+          enabled: true,
+          variant: 'kestrel',
+          stackable: false,
+          pauseOnStreaming: false,
+        },
+        i18n: {
+          enabled: false,
+          locale: 'ja',
+          localizeSwarm: false,
+        },
+        telemetry: {
+          enabled: false,
+          showHomeDashboard: false,
+          showQuotaBar: false,
+        },
+        workbench: {
+          effortSlider: false,
+          inlineDiff: false,
+          omniViewer: false,
+          chatMode: true,
+          codeFolding: false,
+          railOutline: false,
+          contextMenuBtw: false,
+          composerDraftGuard: false,
+          projectPartitions: true,
+        },
+      };
+    }
+
+    const EXPECTED_FACTORY_PATCH_WITHOUT_SOURCE = {
+      theme: {
+        colorScheme: { mode: 'preset', preset: 'prism' },
+        motion: 'precision',
+        smoothCaret: true,
+        streamingInkFade: true,
+      },
+      softGlass: {
+        masterIntensity: 1.65,
+        pureWhiteLight: false,
+      },
+      typography: {
+        preferVfCjk: true,
+        useLocalFonts: true,
+        monoFamily: 'Maple Mono',
+      },
+      mascot: {
+        enabled: false,
+        variant: 'deepy',
+        stackable: true,
+        pauseOnStreaming: true,
+      },
+      i18n: {
+        enabled: true,
+        locale: 'auto',
+        localizeSwarm: true,
+      },
+      telemetry: {
+        enabled: true,
+        showHomeDashboard: true,
+        showQuotaBar: true,
+      },
+      workbench: {
+        effortSlider: true,
+        inlineDiff: true,
+        omniViewer: true,
+        chatMode: false,
+        codeFolding: true,
+        railOutline: true,
+        contextMenuBtw: true,
+        composerDraftGuard: true,
+        projectPartitions: false,
+      },
+    } as const;
+
+    const EXPECTED_FACTORY_AURORA_RIPPLE = {
+      frameRate: 'native',
+      auroraIntensity: 0.3,
+      dotWaveIntensity: 0.35,
+      matrixOpacity: 0.4,
+      motionSpeed: 1.0,
+      edgeAurora: false,
+      clickRipple: true,
+      interactiveHover: true,
+    } as const;
+
+    it('buildDefaultConfigResetPatch restores EVERY tuning parameter to exact protocol defaults across all 6 WallpaperSource variants while preserving source & rememberedSources verbatim and surviving missing rememberedSources', () => {
+      const allSources: readonly ApogeeConfig['wallpaper']['source'][] = [
+        { kind: 'none' },
+        { kind: 'aurora-ripple' },
+        { kind: 'static-image', path: 'D:\\Walls\\keep-me.avif' },
+        { kind: 'video-loop', path: 'D:\\Clips\\keep-video.mp4' },
+        {
+          kind: 'wallpaper-engine-baked',
+          workshop_id: '2849103842',
+          baked_video_path: 'D:\\WE\\keep-baked.mp4',
+        },
+        {
+          kind: 'wallpaper-engine-live',
+          workshop_id: '99887766',
+          scene_title: 'Midnight Ridge',
+        },
+      ];
+
+      for (const source of allSources) {
+        const current = makeHeavilyCustomizedConfig(source);
+        // Smuggle a legacy `dotMode` field onto runtime config; reset patch MUST strip it
+        (current.wallpaper.auroraRipple as unknown as Record<string, unknown>).dotMode = 'spindle';
+
+        const patch = buildDefaultConfigResetPatch(current);
+
+        expect(patch).toEqual({
+          ...EXPECTED_FACTORY_PATCH_WITHOUT_SOURCE,
+          wallpaper: {
+            source,
+            opacity: 1.0,
+            maxFps: 30,
+            pauseOnBlur: false,
+            pauseOnStreaming: false,
+            auroraRipple: EXPECTED_FACTORY_AURORA_RIPPLE,
+            rememberedSources: current.wallpaper.rememberedSources,
+          },
+        });
+        expect('dotMode' in patch.wallpaper!.auroraRipple).toBe(false);
+
+        // Defensive copy: mutating returned rememberedSources / auroraRipple must NOT mutate `current`
+        patch.wallpaper!.rememberedSources.staticImagePath = 'MUTATED';
+        patch.wallpaper!.auroraRipple.auroraIntensity = 9.99;
+        expect(current.wallpaper.rememberedSources.staticImagePath).toBe('D:\\Walls\\alpine.avif');
+        expect(current.wallpaper.auroraRipple.auroraIntensity).toBe(1.45);
+
+        // Idempotency: applying the reset patch and building again yields identical patch
+        const freshPatch = buildDefaultConfigResetPatch(current);
+        const applied: ApogeeConfig = {
+          schemaVersion: current.schemaVersion,
+          theme: freshPatch.theme!,
+          softGlass: freshPatch.softGlass!,
+          typography: freshPatch.typography!,
+          wallpaper: freshPatch.wallpaper!,
+          mascot: freshPatch.mascot!,
+          i18n: freshPatch.i18n!,
+          telemetry: freshPatch.telemetry!,
+          workbench: freshPatch.workbench!,
+        };
+        expect(buildDefaultConfigResetPatch(applied)).toEqual(freshPatch);
+      }
+
+      // Legacy runtime config lacking `rememberedSources` recovers cleanly without throwing
+      const legacyCfg = makeHeavilyCustomizedConfig({
+        kind: 'static-image',
+        path: 'C:\\legacy\\wall.png',
+      });
+      delete (legacyCfg.wallpaper as unknown as Record<string, unknown>).rememberedSources;
+      const legacyPatch = buildDefaultConfigResetPatch(legacyCfg);
+      expect(legacyPatch.wallpaper?.source).toEqual({
+        kind: 'static-image',
+        path: 'C:\\legacy\\wall.png',
+      });
+      expect(legacyPatch.wallpaper?.rememberedSources).toEqual({
+        staticImagePath: '',
+        videoLoopPath: '',
+        weWorkshopId: '',
+        weBakedVideoPath: '',
+        weSceneTitle: '',
+      });
+    });
+
+    it('renders localized Restore Defaults header button across all tabs & locales (en, zh-CN, zh-TW, fallback), dispatches atomic reset preserving source/rememberedSources, clears monoFamilyDraft & Follow Background guide/tooltip, and manages restored state idempotently', () => {
+      // 1. Direct i18n catalog verification across en / zh-CN / zh-TW / unsupported fallback
+      expect(getConsoleMessages('en').resetDefaults).toBe('Reset');
+      expect(getConsoleMessages('en').resetDefaultsTitle).toBe('Restore default Apogee parameters');
+      expect(getConsoleMessages('en').resetDefaultsDone).toBe('Restored');
+      expect(getConsoleMessages('zh-CN').resetDefaults).toBe('恢复默认');
+      expect(getConsoleMessages('zh-CN').resetDefaultsTitle).toBe('恢复所有 Apogee 默认参数');
+      expect(getConsoleMessages('zh-CN').resetDefaultsDone).toBe('已恢复');
+      expect(getConsoleMessages('zh-TW').resetDefaults).toBe('恢復預設');
+      expect(getConsoleMessages('zh-TW').resetDefaultsTitle).toBe('恢復所有 Apogee 預設參數');
+      expect(getConsoleMessages('zh-TW').resetDefaultsDone).toBe('已恢復');
+      expect(getConsoleMessages('fr' as never).resetDefaults).toBe('Reset');
+      expect(getConsoleMessages('fr' as never).resetDefaultsTitle).toBe('Restore default Apogee parameters');
+      expect(getConsoleMessages('fr' as never).resetDefaultsDone).toBe('Restored');
+
+      // 2. Verify console.css reset button styling compiles cleanly via LightningCSS
+      const consoleCss = fs.readFileSync(path.resolve(import.meta.dirname, '../console.css'), 'utf8');
+      const minified = new TextDecoder().decode(
+        lightningTransform({
+          filename: 'console.css',
+          code: Buffer.from(consoleCss, 'utf8'),
+          minify: true,
+        }).code
+      );
+      expect(minified).toContain('.ap-reset-btn{');
+      expect(minified).toContain('.ap-reset-btn[data-apogee-reset-done="1"]{');
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      try {
+        const initial = makeHeavilyCustomizedConfig({ kind: 'aurora-ripple' });
+        const h = createHarness(initial, {
+          effectiveLocale: 'en',
+          uiLocale: 'en',
+          officialEnabled: false,
+          mode: 'official-bridge',
+          supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+        });
+        harnesses.push(h);
+        const ac = new AbortController();
+        controllers.push(ac);
+
+        consolePlugin.mount(h.ctx, ac.signal);
+        raf!.flushAll();
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+        );
+        raf!.flushAll();
+
+        const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+        const getResetBtn = () =>
+          shadow.querySelector<HTMLButtonElement>(
+            '.ap-header button.ap-reset-btn[data-apogee-reset-defaults="1"]'
+          );
+
+        // 3. Button is visible in header across ALL 4 tabs and updates live across locales
+        const getTabs = () => Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+        expect(getTabs()).toHaveLength(4);
+        for (const [uiLocale, effLocale] of [
+          ['en', 'en'],
+          ['zh-CN', 'zh-CN'],
+          ['zh-TW', 'zh-TW'],
+          ['en', 'ja'], // unsupported locale -> en fallback
+        ] as const) {
+          h.setHostLocale({
+            effectiveLocale: effLocale,
+            uiLocale,
+            officialEnabled: false,
+            mode: 'official-bridge',
+            supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+          });
+          h.emitStateChange();
+          const expectedMsgs = getConsoleMessages(uiLocale);
+          const currentTabs = getTabs();
+          expect(currentTabs).toHaveLength(4);
+          for (const tab of currentTabs) {
+            tab.click();
+            raf!.flushAll();
+            const btn = getResetBtn();
+            expect(btn, `reset button missing on tab "${tab.textContent}" in ${effLocale}`).not.toBeNull();
+            expect(btn!.textContent?.trim()).toBe(expectedMsgs.resetDefaults);
+            expect(btn!.getAttribute('title')).toBe(expectedMsgs.resetDefaultsTitle);
+            expect(btn!.getAttribute('aria-label')).toBe(expectedMsgs.resetDefaultsTitle);
+            expect(btn!.getAttribute('data-apogee-reset-done')).toBeNull();
+          }
+        }
+
+        // Return to Optics tab in English
+        getTabs()[0].click();
+        raf!.flushAll();
+
+        // 4. Create dirty unapplied monoFamilyDraft AND open Follow Background tooltip + inline guide
+        const monoInput = shadow.querySelector<HTMLInputElement>(
+          'input[aria-label="Custom monospace font family"]'
+        )!;
+        expect(monoInput).not.toBeNull();
+        monoInput.focus();
+        monoInput.value = 'Iosevka Custom Unapplied';
+        monoInput.dispatchEvent(new Event('input', { bubbles: true }));
+        expect(monoInput.value).toBe('Iosevka Custom Unapplied');
+
+        const followBtn = shadow.querySelectorAll<HTMLButtonElement>(
+          '[role="group"][aria-label="Unified Color Scheme"] button.ap-color-chip'
+        )[6];
+        expect(followBtn.getAttribute('aria-disabled')).toBe('true');
+        followBtn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+        vi.advanceTimersByTime(600);
+        expect(shadow.querySelector('[role="tooltip"]')).not.toBeNull();
+
+        followBtn.click();
+        expect(shadow.querySelector('.ap-inline-guide')).not.toBeNull();
+
+        // 5. Click Restore Defaults -> single atomic patchConfig + instant draft/guide/tooltip cleanup + restored badge
+        h.patchConfig.mockClear();
+        const resetBtn = getResetBtn()!;
+        const expectedPatch = buildDefaultConfigResetPatch(h.ctx.getConfig());
+        resetBtn.click();
+
+        expect(h.patchConfig).toHaveBeenCalledTimes(1);
+        expect(h.patchConfig).toHaveBeenCalledWith(expectedPatch);
+        const dispatchedPatch = h.patchConfig.mock.calls[0][0] as ApogeeConfigPatch;
+        expect(dispatchedPatch.wallpaper?.source).toEqual({ kind: 'aurora-ripple' });
+        expect(dispatchedPatch.wallpaper?.rememberedSources).toEqual(initial.wallpaper.rememberedSources);
+
+        // Apply patched config (simulating daemon ConfigUpdated broadcast)
+        h.setConfig({
+          schemaVersion: 4,
+          theme: dispatchedPatch.theme!,
+          softGlass: dispatchedPatch.softGlass!,
+          typography: dispatchedPatch.typography!,
+          wallpaper: dispatchedPatch.wallpaper!,
+          mascot: dispatchedPatch.mascot!,
+          i18n: dispatchedPatch.i18n!,
+          telemetry: dispatchedPatch.telemetry!,
+          workbench: dispatchedPatch.workbench!,
+        });
+        h.emitStateChange();
+
+        // Draft cleared to 'Maple Mono', guide & tooltip dismissed immediately
+        expect(monoInput.value).toBe('Maple Mono');
+        expect(shadow.querySelector('.ap-inline-guide')).toBeNull();
+        expect(shadow.querySelector('[role="tooltip"]')).toBeNull();
+
+        // Restored feedback attribute & localized label active
+        expect(resetBtn.getAttribute('data-apogee-reset-done')).toBe('1');
+        expect(resetBtn.textContent?.trim()).toBe('Restored');
+
+        // 6. Repeated click mid-window is idempotent and extends the reset-done timer cleanly
+        vi.advanceTimersByTime(1000);
+        expect(resetBtn.getAttribute('data-apogee-reset-done')).toBe('1');
+        h.patchConfig.mockClear();
+        resetBtn.click();
+        expect(h.patchConfig).toHaveBeenCalledTimes(1);
+        expect(h.patchConfig).toHaveBeenCalledWith(expectedPatch);
+        expect(resetBtn.getAttribute('data-apogee-reset-done')).toBe('1');
+
+        // 900ms after second click (1900ms after first): first timer MUST NOT have prematurely cleared done state
+        vi.advanceTimersByTime(900);
+        expect(resetBtn.getAttribute('data-apogee-reset-done')).toBe('1');
+        expect(resetBtn.textContent?.trim()).toBe('Restored');
+
+        // Advance past timeout -> done state clears and button text returns to 'Reset'
+        vi.advanceTimersByTime(2000);
+        expect(resetBtn.getAttribute('data-apogee-reset-done')).toBeNull();
+        expect(resetBtn.textContent?.trim()).toBe('Reset');
+
+        // 7. Clicking Restore Defaults from Tools tab with active Static Image preserves static-image path verbatim
+        const staticCfg = makeHeavilyCustomizedConfig({
+          kind: 'static-image',
+          path: 'D:\\Keep\\hero.avif',
+        });
+        h.setConfig(staticCfg);
+        h.emitStateChange();
+        getTabs()[2].click(); // Tools tab
+        raf!.flushAll();
+
+        h.patchConfig.mockClear();
+        getResetBtn()!.click();
+        expect(h.patchConfig).toHaveBeenCalledTimes(1);
+        const staticResetPatch = h.patchConfig.mock.calls[0][0] as ApogeeConfigPatch;
+        expect(staticResetPatch).toEqual(buildDefaultConfigResetPatch(staticCfg));
+        expect(staticResetPatch.wallpaper?.source).toEqual({
+          kind: 'static-image',
+          path: 'D:\\Keep\\hero.avif',
+        });
+        expect(staticResetPatch.wallpaper?.rememberedSources).toEqual(
+          staticCfg.wallpaper.rememberedSources
+        );
+
+        // Switch locale while restored badge is active -> badge localizes live to zh-CN / zh-TW
+        h.setHostLocale({
+          effectiveLocale: 'zh-CN',
+          uiLocale: 'zh-CN',
+          officialEnabled: false,
+          mode: 'official-bridge',
+          supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+        });
+        h.emitStateChange();
+        expect(getResetBtn()!.textContent?.trim()).toBe('已恢复');
+
+        h.setHostLocale({
+          effectiveLocale: 'zh-TW',
+          uiLocale: 'zh-TW',
+          officialEnabled: false,
+          mode: 'official-bridge',
+          supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+        });
+        h.emitStateChange();
+        expect(getResetBtn()!.textContent?.trim()).toBe('已恢復');
+
+        vi.advanceTimersByTime(5000);
+        expect(getResetBtn()!.getAttribute('data-apogee-reset-done')).toBeNull();
+        expect(getResetBtn()!.textContent?.trim()).toBe('恢復預設');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('clears pending reset-defaults feedback timer cleanly on ac.abort() and rail close with zero stray timers, throws, or post-abort mutations', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      try {
+        // Scenario A: Abort while reset-done timer AND pending Follow Background hover delay are active
+        {
+          const cfg = makeHeavilyCustomizedConfig({ kind: 'aurora-ripple' });
+          const h = createHarness(cfg, {
+            effectiveLocale: 'en',
+            uiLocale: 'en',
+            officialEnabled: false,
+            mode: 'official-bridge',
+            supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+          });
+          harnesses.push(h);
+          const ac = new AbortController();
+          controllers.push(ac);
+
+          consolePlugin.mount(h.ctx, ac.signal);
+          raf!.flushAll();
+          window.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+          );
+          raf!.flushAll();
+
+          const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+          const resetBtn = shadow.querySelector<HTMLButtonElement>(
+            'button.ap-reset-btn[data-apogee-reset-defaults="1"]'
+          )!;
+          const baselineTimers = vi.getTimerCount();
+          resetBtn.click();
+          expect(resetBtn.getAttribute('data-apogee-reset-done')).toBe('1');
+          expect(vi.getTimerCount()).toBe(baselineTimers + 1);
+
+          h.patchConfig.mockClear();
+          ac.abort();
+          // Console's own reset-done timer MUST be cleared immediately on ac.abort()
+          expect(vi.getTimerCount()).toBe(baselineTimers);
+          h.dispose();
+          expect(vi.getTimerCount()).toBe(0);
+
+          expect(() => {
+            vi.advanceTimersByTime(60_000);
+            raf!.flushAll();
+          }).not.toThrow();
+
+          expect(h.patchConfig).not.toHaveBeenCalled();
+          expect(document.getElementById(CONSOLE_HOST_ID)).toBeNull();
+          expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+          expect(getSharedSoftGlassRefCount(document)).toBe(0);
+        }
+
+        // Scenario B: Clicking Restore Defaults while Follow Background hover-delay timer is in flight
+        //             MUST cancel the pending tooltip timer so the tooltip never resurrects after reset
+        {
+          const cfg = makeHeavilyCustomizedConfig({ kind: 'aurora-ripple' });
+          const h = createHarness(cfg, {
+            effectiveLocale: 'en',
+            uiLocale: 'en',
+            officialEnabled: false,
+            mode: 'official-bridge',
+            supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+          });
+          harnesses.push(h);
+          const ac = new AbortController();
+          controllers.push(ac);
+
+          consolePlugin.mount(h.ctx, ac.signal);
+          raf!.flushAll();
+          window.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+          );
+          raf!.flushAll();
+
+          const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+          const followBtn = shadow.querySelectorAll<HTMLButtonElement>(
+            '[role="group"][aria-label="Unified Color Scheme"] button.ap-color-chip'
+          )[6];
+          const resetBtn = shadow.querySelector<HTMLButtonElement>(
+            'button.ap-reset-btn[data-apogee-reset-defaults="1"]'
+          )!;
+
+          // Hover Follow Background (arms 180ms tooltip timer) and click Reset 50ms later
+          followBtn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+          vi.advanceTimersByTime(50);
+          resetBtn.click();
+          // Advancing past the 180ms hover delay MUST NOT resurrect the dismissed tooltip!
+          vi.advanceTimersByTime(250);
+          expect(shadow.querySelector('[role="tooltip"]')).toBeNull();
+
+          ac.abort();
+          h.dispose();
+          expect(vi.getTimerCount()).toBe(0);
+        }
+
+        // Scenario C: Close rail via Escape while reset-done timer is active, advance timers, then reopen cleanly
+        {
+          const cfg = makeHeavilyCustomizedConfig({ kind: 'aurora-ripple' });
+          const h = createHarness(cfg, {
+            effectiveLocale: 'en',
+            uiLocale: 'en',
+            officialEnabled: false,
+            mode: 'official-bridge',
+            supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
+          });
+          harnesses.push(h);
+          const ac = new AbortController();
+          controllers.push(ac);
+
+          consolePlugin.mount(h.ctx, ac.signal);
+          raf!.flushAll();
+          window.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+          );
+          raf!.flushAll();
+
+          const shadow = document.getElementById(CONSOLE_HOST_ID)!.shadowRoot!;
+          const resetBtn = shadow.querySelector<HTMLButtonElement>(
+            'button.ap-reset-btn[data-apogee-reset-defaults="1"]'
+          )!;
+          resetBtn.click();
+          expect(resetBtn.getAttribute('data-apogee-reset-done')).toBe('1');
+
+          // Close via Escape while motion === 'off' -> unmounts immediately
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          expect(shadow.querySelector('.ap-rail')).toBeNull();
+
+          expect(() => {
+            vi.advanceTimersByTime(60_000);
+            raf!.flushAll();
+          }).not.toThrow();
+
+          // Reopen -> reset button mounts cleanly without stale done state
+          window.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'a', altKey: true, shiftKey: true, bubbles: true })
+          );
+          raf!.flushAll();
+          const reopenedBtn = shadow.querySelector<HTMLButtonElement>(
+            'button.ap-reset-btn[data-apogee-reset-defaults="1"]'
+          )!;
+          expect(reopenedBtn).not.toBeNull();
+          expect(reopenedBtn.getAttribute('data-apogee-reset-done')).toBeNull();
+          expect(reopenedBtn.textContent?.trim()).toBe('Reset');
+
+          ac.abort();
+          h.dispose();
+          expect(vi.getTimerCount()).toBe(0);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

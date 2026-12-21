@@ -645,7 +645,7 @@ export function buildUnifiedPointLightPatch(
   const intensity =
     typeof rawIntensity === 'number' && Number.isFinite(rawIntensity)
       ? Math.max(0, Math.min(3, rawIntensity))
-      : 1.08;
+      : 1.65;
   const enabled = intensity > 0.001;
   const pureWhite = Boolean(cfg?.softGlass?.pureWhiteLight);
 

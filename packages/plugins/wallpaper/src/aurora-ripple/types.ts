@@ -28,9 +28,9 @@ export interface ResolvedAuroraColors {
   readonly auroraSecondary: Rgb01;
   /** Bright luminous caustic core hue at the horizon & wave crests. */
   readonly auroraCore: Rgb01;
-  /** 3D perspective dot-wave trough color. */
+  /** Conformal perspective halftone lattice outer-edge tint color. */
   readonly dotShadow: Rgb01;
-  /** 3D perspective dot-wave crest color. */
+  /** Conformal perspective halftone lattice highlight color. */
   readonly dotCrest: Rgb01;
   /** Muted alphanumeric matrix base ink (`[0, 1]`). */
   readonly glyphInk: Rgb01;
@@ -44,7 +44,7 @@ export interface ResolvedAuroraColors {
   readonly fontFamily: string;
 }
 
-/** One active click-wave ring impulse shared by the 3D dot wave and horizon aurora shimmer. */
+/** One active click-wave refraction impulse shared by the aurora field and halftone lattice. */
 export interface StageImpulse {
   /** Normalized horizontal position in `[0, 1]` (left = 0, right = 1). */
   x: number;
@@ -64,6 +64,7 @@ export interface ResolvedAuroraConfig {
   readonly dotWaveIntensity: number;
   readonly matrixOpacity: number;
   readonly motionSpeed: number;
+  readonly edgeAurora: boolean;
   readonly clickRipple: boolean;
   readonly interactiveHover: boolean;
   readonly maxFps: number;
@@ -84,6 +85,7 @@ export interface AuroraFrameInput {
   readonly auroraIntensity: number;
   readonly dotWaveIntensity: number;
   readonly matrixOpacity: number;
+  readonly edgeAurora: boolean;
   readonly impulses: readonly StageImpulse[];
   readonly gridCols: number;
   readonly gridRows: number;
@@ -126,10 +128,11 @@ export function sanitizeAuroraConfig(
   return {
     colorPreset,
     frameRate,
-    auroraIntensity: clamp(raw?.auroraIntensity, 0, 1.5, 1.0),
-    dotWaveIntensity: clamp(raw?.dotWaveIntensity, 0, 1.5, 0.9),
-    matrixOpacity: clamp(raw?.matrixOpacity, 0, 1, 0.38),
+    auroraIntensity: clamp(raw?.auroraIntensity, 0, 1.5, 0.3),
+    dotWaveIntensity: clamp(raw?.dotWaveIntensity, 0, 1.5, 0.35),
+    matrixOpacity: clamp(raw?.matrixOpacity, 0, 1, 0.4),
     motionSpeed: clamp(raw?.motionSpeed, 0, 2, 1.0),
+    edgeAurora: raw?.edgeAurora === true,
     clickRipple: raw?.clickRipple !== false,
     interactiveHover: raw?.interactiveHover !== false,
     maxFps: clamp(maxFps, 1, 60, 30),

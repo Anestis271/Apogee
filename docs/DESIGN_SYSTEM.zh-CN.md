@@ -57,7 +57,7 @@
 
 - **锁定光学参数（零冗杂滑块）**：全部 **37 项 `SOFT_GLASS_BASE_OPTICS` 参数**（折射、边缘透镜、倒角光泽、色散、蓝噪点抖动等）及形状无关的 **`prism-sectoral`** 点光源物理参数（`bevelSpecular: 1.25`、`bevelRoughness: 0.22`、`frostedScatter: 0.56`、`rimWidth: 2.1`、全形态统一且形状/尺寸无关的局部 `(dn, dt)` 3D `collimation: 0.8` 覆盖 `l-panel` / `hollow-rect` / `openEdges` / `rect`、`orthogonalDim: 0.12`、`volumetricDodge: 0.8`、`damping: 18`）全部**锁定为默认值，不暴露任何调试滑块**；内部仅按宿主组件实际几何（宽高、圆角、超椭圆、形态）自适应调整。
 - **极简用户控制（`schemaVersion: 4` `ApogeeConfig.softGlass` 与控制台）**：
-  1. **`masterIntensity`**：指针点光源主强度（`0.0..=3.0`，默认 `1.08`）。
+  1. **`masterIntensity`**：指针点光源主强度（`0.0..=3.0`，默认 `1.65`）。
   2. **`pureWhiteLight`（`boolean`，默认 `false`）**：可选纯白光源开关，开启后将指针点光源切换为中性柔和白光（`#fffdf7`），同时保持按钮强调色、UI 渐变与 `Aurora Ripple` 舞台继续跟随统一配色方案。
 - **允许浮层重叠，严禁玻璃嵌套**：独立悬浮的柔光玻璃弹出层/面板允许覆盖在底层柔光玻璃之上（如 Model Picker 浮于 Prompt Composer 之上、`Thinking effort` 紧邻 Model Picker、Console 浮于 Region A/Overview 之上），更高层级的非玻璃控件（`↓` 滚动到底部按钮、Tooltip、模态框）亦自动经由 Chromium 原生 DOM 层叠顺序自然遮挡底层光晕；**严禁柔光玻璃内部再嵌套柔光玻璃**，由结构约束与运行时祖先守卫双重阻断。
 
@@ -77,14 +77,14 @@
 
 ## 3. 全窗 Stage 背景源 `[静态/视频/极光波纹已实现；WE 规划于 M2]`
 
-所有 Stage 背景源均隔离运行在 **Plane 0（`#apogee-bg-stage`）**，默认在 `PerfGovernor` 进入 `streaming`、`scrolling`、`blurred` 或 `hidden` 状态时硬停帧至 `0 FPS`：
+所有 Stage 背景源均隔离运行在 **Plane 0（`#apogee-bg-stage`）**，并支持按需开启 `PerfGovernor` 在 `streaming`/`scrolling`（`pauseOnStreaming`，默认关闭）或 `blurred`/`hidden`（`pauseOnBlur`，默认关闭）时的 `0 FPS` 硬停帧：
 
 1. **无背景（`none`）**：纯净原生工作区（零舞台开销；直接取代旧的 `wallpaper.enabled` 冗余开关）。
-2. **跟随配色方案 — `Aurora Ripple`（`aurora-ripple`，极光 + 3D 点阵波浪 + 字符矩阵波纹）**：100% 净室单上下文 WebGL2 多遍程序化舞台（含 Canvas 2D 回退），直接受统一**配色方案**驱动（移除独立子色板）：
-   - *底部地平线全光谱体积极光*：线性光多瓣地平线辉光 + 流动焦散光带，接入横向 6 色标全光谱色散（`uSpectrum[6]` + `uSpectrumFlow`，`Prism` 呈现连续横向全光谱流动），配备 3 通道 TPDF 抖动消除深色 8-bit 断层，自动匹配宿主深浅基底。
-   - *3D 透视粒子点阵波浪海*：`128×56` 透视点阵波浪在底部地平线柔和起伏，带光谱波峰着色、远景雾化、两侧羽化衰减、4 槽同步点击涟漪扩散环与可选阻尼指针微澜。
-   - *字符矩阵与 2D 阻尼波动方程*：高分 HiDPI 等宽字母数字矩阵（`0-9a-zA-Z`，`7×15 px` 网格），叠加漂移分形云层掩膜与底部全光谱极光耦合照亮；在控制台抽屉外点击窗口任意位置即可触发物理 2D 阻尼水波（$\partial^2 h/\partial t^2 = c^2 \nabla^2 h - \gamma \partial h/\partial t$），衰减落地后自动归零 `0 CPU`。
-   - *克制参数面板（`WallpaperConfig.auroraRipple`）*：`frameRate`（默认 `Native` 原生最高刷新率 / `60 FPS` / `30 FPS`，聚焦静止不降频，无变化帧零 CPU 跳过 `cellData` 上传）、`auroraIntensity`（`0–150%`）、`dotWaveIntensity`（`0–150%`）、`matrixOpacity`（`0–100%`）、`motionSpeed`（`0–200%`）、`clickRipple`、`interactiveHover`，以及通用 `wallpaper.opacity`。
+2. **跟随配色方案 — `Aurora Ripple`（`aurora-ripple`，fBm 涌动极光 + 共形半色调点阵 + 字符矩阵波纹）**：100% 净室单上下文 WebGL2 多遍程序化舞台（含 Canvas 2D 回退），直接受统一**配色方案**驱动（移除独立子色板）：
+   - *融合 fBm 涌动极光（底部主极光 + 可开关 Region A 顶/左短极光）*：采用 Quintic C2 旋转 3/4-octave fBm 构建涌动浪峰帘幕场（$D \in [0, 1]$ 几何包络 + 有符号浪峰信号 `crestSignal` + 垂向丝帘褶皱 `curtainRibbon` + 归一化极光高度 $h = y_{\text{warped}} / \text{localReach}$ 下的**统一 Chapman 大气辐射剖面** `radiance` $\propto \exp(1.50(1 - z - e^{-z}))$ —— 用单一 $C^\infty$ 连续物理方程直接生成带柔和起伏高亮核心带的极光本体（峰值亮度 `+20%`、零上下硬边界、无外贴独立条带），物理核心海拔 `hPeak * localReach` 与带宽 `hSpread * localReach`（约 `3.6×–4.5×` 跨度）天然随局部极光高度 `localReach` 同步缩放；基准高度克制校准在 `0.245`，浪峰探至约 `33%` 后干净归零保护 Region B 阅读区），经由相位锁定的纯彩三段色阶（薄雾上缘 → 流动亮幕 → 高饱和纯彩 Chapman 核心带，消除跨色段相位漂移与 `coreLin` 掺白，配合最大通道锁色相软压防过曝发白）接入 6 套统一主题的自左向右横向光谱流动（`uSpectrum[6]` + `uSpectrumFlow`，`Mono` 保持纯粹消色差），同步保留可选开启（`edgeAurora`，默认关闭）的左侧栏与 30% 紧凑顶栏 fBm 短极光带供 Region A 柔光玻璃折射，并配备点击光学折射波纹与 3 通道 TPDF 抗断层抖动。
+   - *共形透视半色调点阵（`HALFTONE_DOT_FS`）*：零 VBO 单次采样全屏片元通道，上沿由极光密度阈值 `BAND_LOW = 0.07` 封顶、下沿由无平底截断的波浪下界 `lowerEdgeY ∈ [-3.8%, 8.8%]` 叠加 2D 旋转 `fbm3` 与极光帘褶雾化打散及 `10.8%` 宽幅凹曲线透明度/半径/色彩自然消融塑造，叠合浪峰聚拢权重 × `sqrt(auroraAlpha)` 零孤点约束仅在底部极光浪峰过渡带显形（Region A 侧/顶栏玻璃保持零颗粒通透）；固定采用自然透视拉丝共形扇形网格（`10.8 CSS px` 网格间距，纤细微点径比例 `0.038–0.183`）叠加反向微浪、单格周期向上蒸腾漂移、Nyquist 防摩尔纹衰减及深色提亮荧光 / 浅色高对比建筑墨色反相着色。
+   - *字符矩阵与 2D 阻尼波动方程*：高分 HiDPI 等宽字母数字矩阵（`0-9a-zA-Z`，`7×15 px` 网格），叠加漂移分形云层掩膜并与底部 fBm 极光密度场及可开关边缘极光共享解析受光耦合；在控制台抽屉外点击窗口任意位置即可触发物理 2D 阻尼水波（$\partial^2 h/\partial t^2 = c^2 \nabla^2 h - \gamma \partial h/\partial t$），衰减落地后自动归零 `0 CPU`。
+   - *克制参数面板（`WallpaperConfig.auroraRipple`）*：`frameRate`（默认 `Native` 原生最高刷新率 / `60 FPS` / `30 FPS`，聚焦静止不降频，无变化帧零 CPU 跳过 `cellData` 上传）、`auroraIntensity`（`0–150%`，默认 `30%`）、`dotWaveIntensity`（`0–150%`，默认 `35%`，控制固定透视拉丝共形半色调点阵强度）、`matrixOpacity`（`0–100%`，默认 `40%`）、`motionSpeed`（`0–200%`，默认 `100%` 且基准速率按内部 `1.3×` 校准）、`edgeAurora`（侧栏与 30% 紧凑顶栏 Region A 短极光带开关，默认关闭）、`clickRipple`（默认开启）、`interactiveHover`（默认开启），以及通用 `wallpaper.opacity`、可选 `pauseOnStreaming` / `pauseOnBlur`（默认关闭）与控制台顶栏「恢复默认」一键还原参数按钮（不清空当前背景源及已记住媒体路径）。
 3. **静态壁纸（`static-image`）**：通过恒定内存流式 `/media/file` 展示本地图片，并解锁 `跟随背景` OKLCH 自动取色。
 4. **本地视频循环（`video-loop`）**：基于 HTTP `206 Range` 硬件解码播放本地 MP4/WebM/AV1，并从解码帧解锁 `跟随背景` OKLCH 自动取色。
 5. **Wallpaper Engine（`wallpaper-engine-baked` / `wallpaper-engine-live`）`[UI 与协议就绪；捕获引擎规划于 M2]`**：内置 `烘焙循环 / 实时捕获` 分段子模式、Workshop ID 与可选预烘焙路径；扫描 Steam 创意工坊（`431960`）；WE Video 壁纸直接流式播放或无损封装；WE Scene（`.pkg`）经由系统捕获（`windows-rs` WGC / `linux-wallpaperengine`）录帧，再调用用户 `PATH` 中的 `ffmpeg` 或 OS 原生硬件编码器烘焙交叉淡化循环（严禁打包 GPL `ffmpeg`）。macOS 无原生 WE 支持（控制台给出明确提示，使用静态/视频/跟随配色方案 Stage）。

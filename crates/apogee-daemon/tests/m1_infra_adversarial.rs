@@ -608,7 +608,11 @@ fn activity_zero_primary_windows_always_pauses() {
 #[test]
 fn activity_multi_window_arbitration_never_freezes_active_foreground_window() {
     let mut agg = WindowActivityAggregator::new();
-    let cfg = WallpaperConfig::default();
+    let cfg = WallpaperConfig {
+        pause_on_blur: true,
+        pause_on_streaming: true,
+        ..WallpaperConfig::default()
+    };
 
     let g1 = agg.register_window("w1", SurfaceRole::Primary);
     let g2 = agg.register_window("w2", SurfaceRole::Primary);
@@ -650,7 +654,11 @@ fn activity_multi_window_arbitration_never_freezes_active_foreground_window() {
 #[test]
 fn activity_subpanel_never_affects_primary_pause_decision() {
     let mut agg = WindowActivityAggregator::new();
-    let cfg = WallpaperConfig::default();
+    let cfg = WallpaperConfig {
+        pause_on_blur: true,
+        pause_on_streaming: true,
+        ..WallpaperConfig::default()
+    };
 
     // Only a SubPanel connected -> still 0 primary windows -> paused
     assert_eq!(agg.register_window("swarm-sub-1", SurfaceRole::SubPanel), 0);
@@ -733,18 +741,28 @@ fn activity_respects_wallpaper_config_override_flags() {
     }
 
     // Mixed multi-window: W1 Blurred + W2 Streaming with pause_on_blur = false -> W1 keeps it alive
+    let both_pause = WallpaperConfig {
+        pause_on_blur: true,
+        pause_on_streaming: true,
+        ..WallpaperConfig::default()
+    };
     agg.register_window("w2", SurfaceRole::Primary);
     agg.update_activity("w1", ActivityState::Blurred);
     agg.update_activity("w2", ActivityState::Streaming);
     assert!(!agg.should_suspend(&no_blur_pause));
     assert!(!agg.should_suspend(&no_stream_pause));
-    assert!(agg.should_suspend(&WallpaperConfig::default()));
+    assert!(!agg.should_suspend(&WallpaperConfig::default()));
+    assert!(agg.should_suspend(&both_pause));
 }
 
 #[test]
 fn activity_reconnect_generation_race_prevents_stale_eviction_or_state_clobber() {
     let mut agg = WindowActivityAggregator::new();
-    let cfg = WallpaperConfig::default();
+    let cfg = WallpaperConfig {
+        pause_on_blur: true,
+        pause_on_streaming: true,
+        ..WallpaperConfig::default()
+    };
 
     // W1 connects (gen 1) and enters Blurred
     let gen1 = agg.register_window("w1", SurfaceRole::Primary);
@@ -786,7 +804,11 @@ fn activity_reconnect_generation_race_prevents_stale_eviction_or_state_clobber()
 #[test]
 fn activity_disconnecting_last_active_primary_flips_aggregate_to_paused() {
     let mut agg = WindowActivityAggregator::new();
-    let cfg = WallpaperConfig::default();
+    let cfg = WallpaperConfig {
+        pause_on_blur: true,
+        pause_on_streaming: true,
+        ..WallpaperConfig::default()
+    };
 
     let _g1 = agg.register_window("w1", SurfaceRole::Primary);
     let g2 = agg.register_window("w2", SurfaceRole::Primary);

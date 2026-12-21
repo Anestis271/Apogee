@@ -466,7 +466,7 @@ export const POINT_LIGHT_PRESETS: Record<PointLightPresetName, SoftGlassPointLig
   }),
   'prism-sectoral': freezePointLightConfig({
     ...SOFT_LIGHT_BASE_CONFIG,
-    intensity: 1.08,
+    intensity: 1.65,
     bevelSpecular: 1.25,
     bevelRoughness: 0.22,
     frostedScatter: 0.56,

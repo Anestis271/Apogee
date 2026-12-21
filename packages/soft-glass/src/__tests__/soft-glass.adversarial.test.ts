@@ -521,7 +521,7 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
       enabled: true,
       zHeight: 96,
       radius: 460,
-      intensity: 1.08,
+      intensity: 1.65,
       bevelSpecular: 1.25,
       bevelRoughness: 0.22,
       frostedScatter: 0.56,
@@ -595,7 +595,7 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
         { angleDeg: 1080, color: '#ABC' },
       ],
     });
-    expect(sanitizedPl.intensity).toBe(1.08);
+    expect(sanitizedPl.intensity).toBe(1.65);
     expect(sanitizedPl.zHeight).toBe(15);
     expect(sanitizedPl.radius).toBe(1600);
     expect(sanitizedPl.bevelRoughness).toBe(0.22);
@@ -7141,7 +7141,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
       enabled: true,
       zHeight: 96,
       radius: 460,
-      intensity: 1.08,
+      intensity: 1.65,
       bevelSpecular: 1.25,
       bevelRoughness: 0.22,
       frostedScatter: 0.56,
@@ -19046,10 +19046,11 @@ describe('Adversarial: Schema v4 Unified Color Themes SSOT (color-themes.ts)', (
         pauseOnStreaming: true,
         auroraRipple: {
           frameRate: 'native',
-          auroraIntensity: 1.0,
-          dotWaveIntensity: 0.9,
-          matrixOpacity: 0.38,
+          auroraIntensity: 0.3,
+          dotWaveIntensity: 0.35,
+          matrixOpacity: 0.4,
           motionSpeed: 1.0,
+          edgeAurora: true,
           clickRipple: true,
           interactiveHover: true,
         },
@@ -19396,15 +19397,15 @@ describe('Adversarial: Schema v4 Unified Color Themes SSOT (color-themes.ts)', (
       expect(patch.intensity).toBeCloseTo(2.15, 6);
     }
 
-    // 2. masterIntensity clamping & non-finite fallback to 1.08
+    // 2. masterIntensity clamping & non-finite fallback to 1.65
     const bounds: Array<[number, number]> = [
       [0, 0],
       [3, 3],
       [-5, 0],
       [99, 3],
-      [Number.NaN, 1.08],
-      [Number.POSITIVE_INFINITY, 1.08],
-      [Number.NEGATIVE_INFINITY, 1.08],
+      [Number.NaN, 1.65],
+      [Number.POSITIVE_INFINITY, 1.65],
+      [Number.NEGATIVE_INFINITY, 1.65],
     ];
     for (const [raw, expected] of bounds) {
       const pWhite = buildUnifiedPointLightPatch(
@@ -21112,7 +21113,7 @@ describe('Adversarial: Issue #6 — Unified Shape- & Size-Invariant Local (dn, d
       enabled: true,
       zHeight: 96,
       radius: 460,
-      intensity: 1.08,
+      intensity: 1.65,
       bevelSpecular: 1.25,
       bevelRoughness: 0.22,
       frostedScatter: 0.56,
@@ -21933,6 +21934,7 @@ describe('Adversarial: Issue #6 — Unified Shape- & Size-Invariant Local (dn, d
       );
     };
 
+    const intensityScale = DEFAULT_POINT_LIGHT_CONFIG.intensity / 1.08;
     let prevCrossDrive: number | null = null;
     for (let dx = 60; dx >= -77; dx -= 1) {
       const lpRes = evalEdgeCross(dx, 0, false);
@@ -21950,8 +21952,8 @@ describe('Adversarial: Issue #6 — Unified Shape- & Size-Invariant Local (dn, d
 
       if (prevCrossDrive !== null) {
         // Bounded step across dn=0 transition (crest bridges without dead-spot drop to 0)
-        // and strictly smooth (< 0.035) everywhere outside and inside away from the dn=0 crest handoff
-        const maxStep = dx === -1 ? 0.14 : 0.035;
+        // and strictly smooth (< 0.035 at baseline 1.08 intensity) everywhere outside and inside away from the dn=0 crest handoff
+        const maxStep = (dx === -1 ? 0.14 : 0.035) * intensityScale;
         expect(
           Math.abs(lpRes.rimDrive - prevCrossDrive),
           `dx=${dx} smooth step continuity`
@@ -21966,7 +21968,7 @@ describe('Adversarial: Issue #6 — Unified Shape- & Size-Invariant Local (dn, d
       const ev = evalEdgeCross(dx, 20, false);
       if (prevOffAxisDrive !== null) {
         expect(Math.abs(ev.rimDrive - prevOffAxisDrive), `off-axis dy=20 dx=${dx} smooth`).toBeLessThan(
-          0.03
+          0.03 * intensityScale
         );
       }
       prevOffAxisDrive = ev.rimDrive;

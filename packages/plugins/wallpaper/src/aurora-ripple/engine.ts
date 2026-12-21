@@ -21,6 +21,8 @@ const IMPULSE_LIFETIME_SEC = 2.6;
 const POINTER_DAMPING = 9.0;
 const POINTER_SETTLE_EPS = 0.0015;
 const MAX_DPR = 2.0;
+// Calibrates 100% (`motionSpeed = 1.0`) to the previous 130% baseline speed.
+const BASE_MOTION_SPEED_SCALE = 1.3;
 
 export interface AuroraRippleEngineDiagnostics {
   readonly backend: 'webgl2' | 'canvas2d' | 'none';
@@ -50,7 +52,7 @@ export interface AuroraRippleEngine {
 
 /**
  * Unified Plane-0 `Aurora Ripple` stage engine:
- *  - Orchestrates the 2D damped wave PDE, 4-slot 3D dot-wave/aurora click impulse buffer,
+ *  - Orchestrates the 2D damped wave PDE, 4-slot aurora/halftone-lattice click impulse buffer,
  *    damped pointer parallax, drifting fractal cloud pockets, and split-rate scheduling.
  *  - Strictly enforces `0 FPS` hard pause when suspended or under `reduced`/`off` motion tiers.
  */
@@ -322,7 +324,7 @@ export function createAuroraRippleEngine(
 
     const clampedDt = Math.min(dtSec, 0.1);
     if (cfg.motionSpeed > 0.001) {
-      timeSec += clampedDt * cfg.motionSpeed;
+      timeSec += clampedDt * cfg.motionSpeed * BASE_MOTION_SPEED_SCALE;
     }
 
     if (waves.active()) {
@@ -376,6 +378,7 @@ export function createAuroraRippleEngine(
       auroraIntensity: cfg.auroraIntensity,
       dotWaveIntensity: cfg.dotWaveIntensity,
       matrixOpacity: cfg.matrixOpacity,
+      edgeAurora: cfg.edgeAurora,
       impulses,
       gridCols,
       gridRows,

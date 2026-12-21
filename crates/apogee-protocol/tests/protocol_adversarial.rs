@@ -220,7 +220,7 @@ fn parse_v4_soft_glass_config_preserved_and_partial_defaults_applied() {
     let cfg = parse_config_json(partial_white);
     assert_config_invariants(&cfg);
     assert_eq!(cfg.schema_version, 4);
-    assert!((cfg.soft_glass.master_intensity - 1.08).abs() < 1e-6);
+    assert!((cfg.soft_glass.master_intensity - 1.65).abs() < 1e-6);
     assert!(cfg.soft_glass.pure_white_light);
 
     let partial_intensity = r#"{
@@ -420,7 +420,7 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
     });
 
     assert_config_invariants(&cfg);
-    assert!((cfg.soft_glass.master_intensity - 1.08).abs() < 1e-6);
+    assert!((cfg.soft_glass.master_intensity - 1.65).abs() < 1e-6);
     assert!(cfg.soft_glass.pure_white_light);
     assert_eq!(cfg.typography.mono_family, "Maple Mono");
     assert_eq!(cfg.wallpaper.opacity, 0.0);
@@ -469,7 +469,7 @@ fn apply_patch_empty_preserves_untouched_sections() {
         mode: ColorThemeMode::FollowBackground,
         preset: ColorThemePreset::Amber,
     };
-    cfg.soft_glass.master_intensity = 1.65;
+    cfg.soft_glass.master_intensity = 2.15;
     cfg.soft_glass.pure_white_light = true;
     cfg.typography.mono_family = "Cascadia Code".to_string();
     cfg.wallpaper.max_fps = 24;
@@ -477,7 +477,7 @@ fn apply_patch_empty_preserves_untouched_sections() {
     cfg.apply_patch(ApogeeConfigPatch::default());
     assert_eq!(cfg.theme.color_scheme.mode, ColorThemeMode::FollowBackground);
     assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Amber);
-    assert!((cfg.soft_glass.master_intensity - 1.65).abs() < 1e-6);
+    assert!((cfg.soft_glass.master_intensity - 2.15).abs() < 1e-6);
     assert!(cfg.soft_glass.pure_white_light);
     assert_eq!(cfg.typography.mono_family, "Cascadia Code");
     assert_eq!(cfg.wallpaper.max_fps, 24);
@@ -703,13 +703,14 @@ fn legacy_frosted_glass_types_are_absent_from_protocol_and_generated_types() {
 fn soft_glass_sanitize_and_migrate_edge_cases_recover_cleanly() {
     // 1. Direct sanitize() boundary values
     for (raw, expected) in [
-        (f32::NAN, 1.08_f32),
+        (f32::NAN, 1.65_f32),
         (f32::INFINITY, 3.0),
         (f32::NEG_INFINITY, 0.0),
         (-1e-6, 0.0),
         (-999.0, 0.0),
         (0.0, 0.0),
         (1.08, 1.08),
+        (1.65, 1.65),
         (3.0, 3.0),
         (3.0001, 3.0),
         (1e30, 3.0),
@@ -868,10 +869,11 @@ fn apply_patch_ignores_stray_removed_fields_without_corrupting_defaults() {
 fn aurora_ripple_config_defaults_and_camel_case_serde_roundtrip() {
     let def = AuroraRippleConfig::default();
     assert_eq!(def.frame_rate, AuroraFrameRate::Native);
-    assert!((def.aurora_intensity - 1.0).abs() < 1e-6);
-    assert!((def.dot_wave_intensity - 0.9).abs() < 1e-6);
-    assert!((def.matrix_opacity - 0.38).abs() < 1e-6);
+    assert!((def.aurora_intensity - 0.30).abs() < 1e-6);
+    assert!((def.dot_wave_intensity - 0.35).abs() < 1e-6);
+    assert!((def.matrix_opacity - 0.40).abs() < 1e-6);
     assert!((def.motion_speed - 1.0).abs() < 1e-6);
+    assert!(!def.edge_aurora);
     assert!(def.click_ripple);
     assert!(def.interactive_hover);
 
@@ -879,6 +881,8 @@ fn aurora_ripple_config_defaults_and_camel_case_serde_roundtrip() {
     let obj = val
         .as_object()
         .expect("AuroraRippleConfig must serialize as JSON object");
+    assert!(obj.get("dotMode").is_none());
+    assert!(obj.get("dot_mode").is_none());
     let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
     keys.sort_unstable();
     assert_eq!(
@@ -887,6 +891,7 @@ fn aurora_ripple_config_defaults_and_camel_case_serde_roundtrip() {
             "auroraIntensity",
             "clickRipple",
             "dotWaveIntensity",
+            "edgeAurora",
             "frameRate",
             "interactiveHover",
             "matrixOpacity",
@@ -894,13 +899,15 @@ fn aurora_ripple_config_defaults_and_camel_case_serde_roundtrip() {
         ]
     );
 
-    // Partial AuroraRippleConfig JSON inherits omitted defaults
+    // Partial AuroraRippleConfig JSON inherits omitted calibrated defaults
     let partial: AuroraRippleConfig = serde_json::from_str(r#"{"motionSpeed":0.25}"#)
         .expect("deserialize partial AuroraRippleConfig");
+    assert_eq!(partial.frame_rate, AuroraFrameRate::Native);
     assert!((partial.motion_speed - 0.25).abs() < 1e-6);
-    assert!((partial.aurora_intensity - 1.0).abs() < 1e-6);
-    assert!((partial.dot_wave_intensity - 0.9).abs() < 1e-6);
-    assert!((partial.matrix_opacity - 0.38).abs() < 1e-6);
+    assert!((partial.aurora_intensity - 0.30).abs() < 1e-6);
+    assert!((partial.dot_wave_intensity - 0.35).abs() < 1e-6);
+    assert!((partial.matrix_opacity - 0.40).abs() < 1e-6);
+    assert!(!partial.edge_aurora);
     assert!(partial.click_ripple);
     assert!(partial.interactive_hover);
 
@@ -935,6 +942,10 @@ fn aurora_ripple_sanitize_and_apply_patch_clamp_nan_infinity_and_out_of_bounds_f
         ..Default::default()
     });
     assert_config_invariants(&cfg);
+    assert!((cfg.wallpaper.aurora_ripple.aurora_intensity - 0.30).abs() < 1e-6);
+    assert!((cfg.wallpaper.aurora_ripple.dot_wave_intensity - 0.35).abs() < 1e-6);
+    assert!((cfg.wallpaper.aurora_ripple.matrix_opacity - 0.40).abs() < 1e-6);
+    assert!((cfg.wallpaper.aurora_ripple.motion_speed - 1.0).abs() < 1e-6);
     assert!((cfg.wallpaper.aurora_ripple.aurora_intensity - def.aurora_intensity).abs() < 1e-6);
     assert!((cfg.wallpaper.aurora_ripple.dot_wave_intensity - def.dot_wave_intensity).abs() < 1e-6);
     assert!((cfg.wallpaper.aurora_ripple.matrix_opacity - def.matrix_opacity).abs() < 1e-6);
@@ -1057,6 +1068,9 @@ fn parse_recovers_malformed_nested_aurora_ripple_while_preserving_siblings() {
         serde_json::json!({ "dotWaveIntensity": null }),
         serde_json::json!({ "matrixOpacity": {} }),
         serde_json::json!({ "motionSpeed": [] }),
+        serde_json::json!({ "edgeAurora": "yes" }),
+        serde_json::json!({ "edgeAurora": 1 }),
+        serde_json::json!({ "edgeAurora": null }),
         serde_json::json!({ "clickRipple": "yes" }),
         serde_json::json!({ "interactiveHover": 1 }),
     ];
@@ -2288,7 +2302,7 @@ fn v4_color_scheme_partial_json_unknown_variants_and_wire_messages_strictly_vali
             preset: ColorThemePreset::Prism,
         }
     );
-    assert!((SoftGlassConfig::default().master_intensity - 1.08).abs() < 1e-6);
+    assert!((SoftGlassConfig::default().master_intensity - 1.65).abs() < 1e-6);
     assert!(!SoftGlassConfig::default().pure_white_light);
 
     // 2. Partial ColorSchemeConfig inherits missing field defaults
@@ -2441,5 +2455,678 @@ fn v4_color_scheme_partial_json_unknown_variants_and_wire_messages_strictly_vali
         let back: DaemonCapabilities =
             serde_json::from_value(v).expect("roundtrip DaemonCapabilities");
         assert_eq!(back, caps);
+    }
+}
+
+#[test]
+fn aurora_edge_aurora_malformed_fallback_partial_default_and_patch_toggle() {
+    // 1. Default & camelCase JSON wire format + generated TS binding check
+    let def = AuroraRippleConfig::default();
+    assert!(!def.edge_aurora, "AuroraRippleConfig::default().edge_aurora must be false");
+
+    for flag in [true, false] {
+        let ar = AuroraRippleConfig {
+            edge_aurora: flag,
+            ..AuroraRippleConfig::default()
+        };
+        let val = serde_json::to_value(&ar).expect("serialize AuroraRippleConfig");
+        assert_eq!(val.get("edgeAurora").and_then(|v| v.as_bool()), Some(flag));
+        assert!(
+            val.get("edge_aurora").is_none(),
+            "AuroraRippleConfig must serialize camelCase edgeAurora, not snake_case"
+        );
+        let decoded: AuroraRippleConfig =
+            serde_json::from_value(val).expect("deserialize AuroraRippleConfig");
+        assert_eq!(decoded.edge_aurora, flag);
+    }
+
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let ar_ts = std::fs::read_to_string(
+        manifest_dir.join("../../packages/generated-types/src/AuroraRippleConfig.ts"),
+    )
+    .expect("read generated AuroraRippleConfig.ts");
+    assert!(
+        ar_ts.contains("edgeAurora: boolean"),
+        "AuroraRippleConfig.ts must declare edgeAurora: boolean"
+    );
+
+    // 2. Partial JSON omitting edgeAurora defaults to false while preserving all sibling fields
+    //    (and unknown snake_case `edge_aurora: true` is ignored rather than overriding default)
+    for raw_partial in [
+        serde_json::json!({
+            "schemaVersion": 4,
+            "theme": { "colorScheme": { "mode": "preset", "preset": "nebula" }, "motion": "reduced" },
+            "wallpaper": {
+                "source": { "kind": "aurora-ripple" },
+                "opacity": 0.84,
+                "maxFps": 45,
+                "pauseOnBlur": false,
+                "pauseOnStreaming": false,
+                "auroraRipple": {
+                    "frameRate": "60",
+                    "auroraIntensity": 1.35,
+                    "dotWaveIntensity": 0.45,
+                    "matrixOpacity": 0.72,
+                    "motionSpeed": 1.6,
+                    "clickRipple": false,
+                    "interactiveHover": false
+                }
+            }
+        }),
+        serde_json::json!({
+            "schemaVersion": 4,
+            "theme": { "colorScheme": { "mode": "preset", "preset": "nebula" }, "motion": "reduced" },
+            "wallpaper": {
+                "source": { "kind": "aurora-ripple" },
+                "opacity": 0.84,
+                "maxFps": 45,
+                "pauseOnBlur": false,
+                "pauseOnStreaming": false,
+                "auroraRipple": {
+                    "frameRate": "60",
+                    "auroraIntensity": 1.35,
+                    "dotWaveIntensity": 0.45,
+                    "matrixOpacity": 0.72,
+                    "motionSpeed": 1.6,
+                    "edge_aurora": true,
+                    "clickRipple": false,
+                    "interactiveHover": false
+                }
+            }
+        }),
+    ] {
+        let cfg = parse_config_json(&raw_partial.to_string());
+        assert_config_invariants(&cfg);
+        assert!(
+            !cfg.wallpaper.aurora_ripple.edge_aurora,
+            "omitting edgeAurora must default to false: {raw_partial}"
+        );
+        assert_eq!(cfg.wallpaper.aurora_ripple.frame_rate, AuroraFrameRate::Fps60);
+        assert!((cfg.wallpaper.aurora_ripple.aurora_intensity - 1.35).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.dot_wave_intensity - 0.45).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.matrix_opacity - 0.72).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.motion_speed - 1.6).abs() < 1e-6);
+        assert!(!cfg.wallpaper.aurora_ripple.click_ripple);
+        assert!(!cfg.wallpaper.aurora_ripple.interactive_hover);
+        assert!((cfg.wallpaper.opacity - 0.84).abs() < 1e-6);
+        assert_eq!(cfg.wallpaper.max_fps, 45);
+        assert!(!cfg.wallpaper.pause_on_blur);
+        assert!(!cfg.wallpaper.pause_on_streaming);
+        assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Nebula);
+        assert_eq!(cfg.theme.motion, MotionTier::Reduced);
+    }
+
+    // 3. Malformed non-boolean edgeAurora values fall back cleanly during parse_config_json
+    //    while preserving ALL valid sibling wallpaper fields and root sections
+    let bad_edge_aurora_values = [
+        serde_json::json!("yes"),
+        serde_json::json!("true"),
+        serde_json::json!("false"),
+        serde_json::json!(""),
+        serde_json::json!(1),
+        serde_json::json!(0),
+        serde_json::json!(-1),
+        serde_json::json!(1.5),
+        serde_json::json!(null),
+        serde_json::json!({}),
+        serde_json::json!([]),
+        serde_json::json!({ "enabled": false }),
+    ];
+
+    for bad_val in &bad_edge_aurora_values {
+        let raw_doc = serde_json::json!({
+            "schemaVersion": 4,
+            "theme": {
+                "colorScheme": { "mode": "preset", "preset": "aurora" },
+                "motion": "reduced",
+                "smoothCaret": false,
+                "streamingInkFade": false
+            },
+            "softGlass": {
+                "masterIntensity": 1.92,
+                "pureWhiteLight": true
+            },
+            "typography": {
+                "preferVfCjk": false,
+                "useLocalFonts": true,
+                "monoFamily": "Cascadia Code"
+            },
+            "wallpaper": {
+                "source": { "kind": "aurora-ripple" },
+                "opacity": 0.79,
+                "maxFps": 48,
+                "pauseOnBlur": false,
+                "pauseOnStreaming": false,
+                "rememberedSources": {
+                    "staticImagePath": "D:/Walls/alpine.avif"
+                },
+                "auroraRipple": {
+                    "frameRate": "30",
+                    "auroraIntensity": 1.4,
+                    "dotWaveIntensity": 0.5,
+                    "matrixOpacity": 0.65,
+                    "motionSpeed": 1.5,
+                    "edgeAurora": bad_val,
+                    "clickRipple": false,
+                    "interactiveHover": false
+                }
+            },
+            "mascot": { "enabled": true, "variant": "kestrel" },
+            "i18n": { "enabled": true, "locale": "zh-TW", "localizeSwarm": false },
+            "telemetry": { "enabled": false },
+            "workbench": { "chatMode": true }
+        });
+
+        let cfg = parse_config_json(&raw_doc.to_string());
+        assert_config_invariants(&cfg);
+        assert_eq!(
+            cfg.wallpaper.aurora_ripple,
+            AuroraRippleConfig::default(),
+            "malformed edgeAurora={bad_val} must fall back cleanly to AuroraRippleConfig::default()"
+        );
+        assert!(!cfg.wallpaper.aurora_ripple.edge_aurora);
+        // Valid sibling fields inside wallpaper & all other sections MUST survive intact
+        assert_eq!(cfg.wallpaper.source, WallpaperSource::AuroraRipple);
+        assert!((cfg.wallpaper.opacity - 0.79).abs() < 1e-6);
+        assert_eq!(cfg.wallpaper.max_fps, 48);
+        assert!(!cfg.wallpaper.pause_on_blur);
+        assert!(!cfg.wallpaper.pause_on_streaming);
+        assert_eq!(
+            cfg.wallpaper.remembered_sources.static_image_path,
+            "D:/Walls/alpine.avif"
+        );
+        assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Aurora);
+        assert_eq!(cfg.theme.motion, MotionTier::Reduced);
+        assert!(!cfg.theme.smooth_caret);
+        assert!(!cfg.theme.streaming_ink_fade);
+        assert!((cfg.soft_glass.master_intensity - 1.92).abs() < 1e-6);
+        assert!(cfg.soft_glass.pure_white_light);
+        assert_eq!(cfg.typography.mono_family, "Cascadia Code");
+        assert!(!cfg.typography.prefer_vf_cjk);
+        assert!(cfg.mascot.enabled);
+        assert_eq!(cfg.mascot.variant, "kestrel");
+        assert_eq!(cfg.i18n.locale, "zh-TW");
+        assert!(!cfg.i18n.localize_swarm);
+        assert!(!cfg.telemetry.enabled);
+        assert!(cfg.workbench.chat_mode);
+    }
+
+    // 4. apply_patch toggles edgeAurora: false <-> true preserving ALL sibling fields & sections
+    let mut cfg = ApogeeConfig::default();
+    cfg.theme.color_scheme = ColorSchemeConfig {
+        mode: ColorThemeMode::Preset,
+        preset: ColorThemePreset::Cobalt,
+    };
+    cfg.theme.motion = MotionTier::Reduced;
+    cfg.soft_glass = SoftGlassConfig {
+        master_intensity: 1.75,
+        pure_white_light: true,
+    };
+    cfg.typography.mono_family = "JetBrains Mono".to_string();
+    cfg.mascot.enabled = true;
+    cfg.i18n.locale = "zh-CN".to_string();
+    cfg.telemetry.enabled = false;
+    cfg.workbench.chat_mode = true;
+    cfg.wallpaper.source = WallpaperSource::AuroraRipple;
+    cfg.wallpaper.opacity = 0.86;
+    cfg.wallpaper.max_fps = 42;
+    cfg.wallpaper.pause_on_blur = false;
+    cfg.wallpaper.pause_on_streaming = false;
+    cfg.wallpaper.remembered_sources.static_image_path = "C:/Walls/peak.png".to_string();
+    cfg.wallpaper.aurora_ripple = AuroraRippleConfig {
+        frame_rate: AuroraFrameRate::Fps60,
+        aurora_intensity: 1.32,
+        dot_wave_intensity: 0.48,
+        matrix_opacity: 0.66,
+        motion_speed: 1.45,
+        edge_aurora: true,
+        click_ripple: false,
+        interactive_hover: false,
+    };
+
+    let baseline = cfg.clone();
+
+    // Toggle true -> false via apply_patch
+    let mut wp_off = cfg.wallpaper.clone();
+    wp_off.aurora_ripple.edge_aurora = false;
+    cfg.apply_patch(ApogeeConfigPatch {
+        wallpaper: Some(wp_off),
+        ..Default::default()
+    });
+    assert_config_invariants(&cfg);
+    assert!(!cfg.wallpaper.aurora_ripple.edge_aurora);
+    assert_eq!(cfg.wallpaper.aurora_ripple.frame_rate, baseline.wallpaper.aurora_ripple.frame_rate);
+    assert_eq!(
+        cfg.wallpaper.aurora_ripple.aurora_intensity,
+        baseline.wallpaper.aurora_ripple.aurora_intensity
+    );
+    assert_eq!(
+        cfg.wallpaper.aurora_ripple.dot_wave_intensity,
+        baseline.wallpaper.aurora_ripple.dot_wave_intensity
+    );
+    assert_eq!(
+        cfg.wallpaper.aurora_ripple.matrix_opacity,
+        baseline.wallpaper.aurora_ripple.matrix_opacity
+    );
+    assert_eq!(
+        cfg.wallpaper.aurora_ripple.motion_speed,
+        baseline.wallpaper.aurora_ripple.motion_speed
+    );
+    assert_eq!(cfg.wallpaper.aurora_ripple.click_ripple, baseline.wallpaper.aurora_ripple.click_ripple);
+    assert_eq!(
+        cfg.wallpaper.aurora_ripple.interactive_hover,
+        baseline.wallpaper.aurora_ripple.interactive_hover
+    );
+    assert_eq!(cfg.wallpaper.opacity, baseline.wallpaper.opacity);
+    assert_eq!(cfg.wallpaper.max_fps, baseline.wallpaper.max_fps);
+    assert_eq!(cfg.wallpaper.pause_on_blur, baseline.wallpaper.pause_on_blur);
+    assert_eq!(cfg.wallpaper.pause_on_streaming, baseline.wallpaper.pause_on_streaming);
+    assert_eq!(cfg.wallpaper.remembered_sources, baseline.wallpaper.remembered_sources);
+    assert_eq!(cfg.theme, baseline.theme);
+    assert_eq!(cfg.soft_glass, baseline.soft_glass);
+    assert_eq!(cfg.typography, baseline.typography);
+    assert_eq!(cfg.mascot, baseline.mascot);
+    assert_eq!(cfg.i18n, baseline.i18n);
+    assert_eq!(cfg.telemetry, baseline.telemetry);
+    assert_eq!(cfg.workbench, baseline.workbench);
+
+    // Toggle false -> true via ClientMessage::PatchConfig wire deserialization
+    let wire_on = serde_json::json!({
+        "type": "patch_config",
+        "patch": {
+            "wallpaper": {
+                "source": { "kind": "aurora-ripple" },
+                "opacity": baseline.wallpaper.opacity,
+                "maxFps": baseline.wallpaper.max_fps,
+                "pauseOnBlur": baseline.wallpaper.pause_on_blur,
+                "pauseOnStreaming": baseline.wallpaper.pause_on_streaming,
+                "rememberedSources": baseline.wallpaper.remembered_sources,
+                "auroraRipple": {
+                    "frameRate": "60",
+                    "auroraIntensity": baseline.wallpaper.aurora_ripple.aurora_intensity,
+                    "dotWaveIntensity": baseline.wallpaper.aurora_ripple.dot_wave_intensity,
+                    "matrixOpacity": baseline.wallpaper.aurora_ripple.matrix_opacity,
+                    "motionSpeed": baseline.wallpaper.aurora_ripple.motion_speed,
+                    "edgeAurora": true,
+                    "clickRipple": false,
+                    "interactiveHover": false
+                }
+            }
+        }
+    });
+    let msg: ClientMessage =
+        serde_json::from_value(wire_on).expect("deserialize PatchConfig with edgeAurora: true");
+    match msg {
+        ClientMessage::PatchConfig { patch } => cfg.apply_patch(patch),
+        other => panic!("expected PatchConfig, got {other:?}"),
+    }
+    assert_config_invariants(&cfg);
+    assert_eq!(cfg, baseline);
+}
+
+#[test]
+fn aurora_dot_mode_permanently_removed_and_legacy_dot_mode_silently_ignored() {
+    // 1. AuroraDotMode & dot_mode / dotMode MUST be permanently absent from Rust protocol,
+    //    serialized defaults, and generated TypeScript bindings.
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let lib_rs = std::fs::read_to_string(manifest_dir.join("src/lib.rs"))
+        .expect("read crates/apogee-protocol/src/lib.rs");
+    for forbidden in ["AuroraDotMode", "dot_mode", "dotMode"] {
+        assert!(
+            !lib_rs.contains(forbidden),
+            "removed symbol '{forbidden}' must be permanently absent from crates/apogee-protocol/src/lib.rs"
+        );
+    }
+
+    let gen_dir = manifest_dir.join("../../packages/generated-types/src");
+    assert!(gen_dir.is_dir(), "generated-types/src must exist");
+    assert!(
+        !gen_dir.join("AuroraDotMode.ts").exists(),
+        "stale generated binding AuroraDotMode.ts must not exist"
+    );
+
+    let ar_ts = std::fs::read_to_string(gen_dir.join("AuroraRippleConfig.ts"))
+        .expect("read generated AuroraRippleConfig.ts");
+    for forbidden in ["AuroraDotMode", "dotMode", "dot_mode"] {
+        assert!(
+            !ar_ts.contains(forbidden),
+            "AuroraRippleConfig.ts must not reference removed '{forbidden}'"
+        );
+    }
+
+    let index_ts =
+        std::fs::read_to_string(gen_dir.join("index.ts")).expect("read generated index.ts");
+    assert!(
+        !index_ts.contains("AuroraDotMode"),
+        "generated-types/src/index.ts must not re-export AuroraDotMode"
+    );
+
+    for entry in std::fs::read_dir(&gen_dir).expect("read generated-types/src") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) == Some("ts") {
+            let text = std::fs::read_to_string(&path).expect("read generated .ts");
+            for forbidden in ["AuroraDotMode", "dotMode", "dot_mode"] {
+                assert!(
+                    !text.contains(forbidden),
+                    "removed identifier '{forbidden}' leaked into {}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    let default_json =
+        serde_json::to_string(&ApogeeConfig::default()).expect("serialize default ApogeeConfig");
+    assert!(!default_json.contains("dotMode"));
+    assert!(!default_json.contains("dot_mode"));
+
+    // 2. Backward compatibility: persisted Schema v4 JSON carrying legacy or arbitrary `"dotMode"`
+    //    (or `"dot_mode"`) MUST be silently ignored while preserving ALL custom non-default
+    //    sibling fields in `auroraRipple`, `wallpaper`, and every root section.
+    let legacy_dot_mode_values = [
+        serde_json::json!("spindle"),
+        serde_json::json!("perspective"),
+        serde_json::json!("circle"),
+        serde_json::json!("Spindle"),
+        serde_json::json!("CIRCLE"),
+        serde_json::json!("dots"),
+        serde_json::json!(""),
+        serde_json::json!(123),
+        serde_json::json!(0),
+        serde_json::json!(-1),
+        serde_json::json!(null),
+        serde_json::json!(true),
+        serde_json::json!(false),
+        serde_json::json!({}),
+        serde_json::json!([]),
+        serde_json::json!({ "nested": "spindle" }),
+    ];
+
+    let source_cases = [
+        (
+            serde_json::json!({ "kind": "aurora-ripple" }),
+            WallpaperSource::AuroraRipple,
+        ),
+        (
+            serde_json::json!({ "kind": "static-image", "path": "D:/Walls/peak.avif" }),
+            WallpaperSource::StaticImage {
+                path: "D:/Walls/peak.avif".to_string(),
+            },
+        ),
+    ];
+
+    for (raw_source, expected_source) in &source_cases {
+        for legacy_val in &legacy_dot_mode_values {
+            let raw_doc = serde_json::json!({
+                "schemaVersion": 4,
+                "theme": {
+                    "colorScheme": { "mode": "preset", "preset": "aurora" },
+                    "motion": "reduced",
+                    "smoothCaret": false,
+                    "streamingInkFade": false
+                },
+                "softGlass": {
+                    "masterIntensity": 1.92,
+                    "pureWhiteLight": true
+                },
+                "typography": {
+                    "preferVfCjk": false,
+                    "useLocalFonts": false,
+                    "monoFamily": "Cascadia Code"
+                },
+                "wallpaper": {
+                    "source": raw_source,
+                    "opacity": 0.79,
+                    "maxFps": 48,
+                    "pauseOnBlur": false,
+                    "pauseOnStreaming": false,
+                    "rememberedSources": {
+                        "staticImagePath": "D:/Walls/alpine.avif",
+                        "videoLoopPath": "D:/Clips/loop.mp4"
+                    },
+                    "auroraRipple": {
+                        "frameRate": "30",
+                        "auroraIntensity": 1.4,
+                        "dotWaveIntensity": 0.5,
+                        "dotMode": legacy_val,
+                        "dot_mode": "circle",
+                        "matrixOpacity": 0.65,
+                        "motionSpeed": 1.5,
+                        "edgeAurora": false,
+                        "clickRipple": false,
+                        "interactiveHover": false
+                    }
+                },
+                "mascot": { "enabled": true, "variant": "kestrel" },
+                "i18n": { "enabled": false, "locale": "zh-TW", "localizeSwarm": false },
+                "telemetry": { "enabled": false },
+                "workbench": { "chatMode": true }
+            });
+
+            let cfg = parse_config_json(&raw_doc.to_string());
+            assert_config_invariants(&cfg);
+
+            // ALL custom auroraRipple sibling fields MUST survive intact (NOT reset to defaults!)
+            assert_eq!(
+                cfg.wallpaper.aurora_ripple,
+                AuroraRippleConfig {
+                    frame_rate: AuroraFrameRate::Fps30,
+                    aurora_intensity: 1.4,
+                    dot_wave_intensity: 0.5,
+                    matrix_opacity: 0.65,
+                    motion_speed: 1.5,
+                    edge_aurora: false,
+                    click_ripple: false,
+                    interactive_hover: false,
+                },
+                "legacy dotMode={legacy_val} must be silently ignored while preserving auroraRipple siblings"
+            );
+
+            // Sibling wallpaper fields & all root sections MUST survive intact
+            assert_eq!(&cfg.wallpaper.source, expected_source);
+            assert!((cfg.wallpaper.opacity - 0.79).abs() < 1e-6);
+            assert_eq!(cfg.wallpaper.max_fps, 48);
+            assert!(!cfg.wallpaper.pause_on_blur);
+            assert!(!cfg.wallpaper.pause_on_streaming);
+            let expected_static_remembered = match expected_source {
+                WallpaperSource::StaticImage { path } => path.as_str(),
+                _ => "D:/Walls/alpine.avif",
+            };
+            assert_eq!(
+                cfg.wallpaper.remembered_sources.static_image_path,
+                expected_static_remembered
+            );
+            assert_eq!(
+                cfg.wallpaper.remembered_sources.video_loop_path,
+                "D:/Clips/loop.mp4"
+            );
+            assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Aurora);
+            assert_eq!(cfg.theme.motion, MotionTier::Reduced);
+            assert!(!cfg.theme.smooth_caret);
+            assert!(!cfg.theme.streaming_ink_fade);
+            assert!((cfg.soft_glass.master_intensity - 1.92).abs() < 1e-6);
+            assert!(cfg.soft_glass.pure_white_light);
+            assert_eq!(cfg.typography.mono_family, "Cascadia Code");
+            assert!(!cfg.typography.prefer_vf_cjk);
+            assert!(!cfg.typography.use_local_fonts);
+            assert!(cfg.mascot.enabled);
+            assert_eq!(cfg.mascot.variant, "kestrel");
+            assert!(!cfg.i18n.enabled);
+            assert_eq!(cfg.i18n.locale, "zh-TW");
+            assert!(!cfg.i18n.localize_swarm);
+            assert!(!cfg.telemetry.enabled);
+            assert!(cfg.workbench.chat_mode);
+        }
+    }
+
+    // 3. Direct AuroraRippleConfig & ClientMessage::PatchConfig with legacy `dotMode`
+    //    also silently ignore it while applying all valid fields cleanly.
+    for legacy_val in [
+        serde_json::json!("spindle"),
+        serde_json::json!("circle"),
+        serde_json::json!(123),
+        serde_json::json!(null),
+    ] {
+        let only_dot_mode: AuroraRippleConfig =
+            serde_json::from_value(serde_json::json!({ "dotMode": legacy_val }))
+                .expect("AuroraRippleConfig with only legacy dotMode must deserialize to default");
+        assert_eq!(only_dot_mode, AuroraRippleConfig::default());
+
+        let wire_msg = serde_json::json!({
+            "type": "patch_config",
+            "patch": {
+                "wallpaper": {
+                    "source": { "kind": "aurora-ripple" },
+                    "auroraRipple": {
+                        "frameRate": "60",
+                        "auroraIntensity": 0.85,
+                        "dotWaveIntensity": 0.72,
+                        "dotMode": legacy_val,
+                        "matrixOpacity": 0.55,
+                        "motionSpeed": 1.35,
+                        "edgeAurora": false,
+                        "clickRipple": false,
+                        "interactiveHover": true
+                    }
+                }
+            }
+        });
+        let msg: ClientMessage = serde_json::from_value(wire_msg)
+            .expect("PatchConfig carrying legacy dotMode must deserialize cleanly");
+        let mut cfg = ApogeeConfig::default();
+        match msg {
+            ClientMessage::PatchConfig { patch } => cfg.apply_patch(patch),
+            other => panic!("expected PatchConfig, got {other:?}"),
+        }
+        assert_config_invariants(&cfg);
+        assert_eq!(
+            cfg.wallpaper.aurora_ripple,
+            AuroraRippleConfig {
+                frame_rate: AuroraFrameRate::Fps60,
+                aurora_intensity: 0.85,
+                dot_wave_intensity: 0.72,
+                matrix_opacity: 0.55,
+                motion_speed: 1.35,
+                edge_aurora: false,
+                click_ripple: false,
+                interactive_hover: true,
+            }
+        );
+    }
+}
+
+#[test]
+fn protocol_v4_calibrated_defaults_and_isolated_nan_bounds_sanitization() {
+    // 1. Exact calibrated defaults contract
+    let sg = SoftGlassConfig::default();
+    assert!((sg.master_intensity - 1.65).abs() < 1e-6);
+    assert!(!sg.pure_white_light);
+
+    let ar = AuroraRippleConfig::default();
+    assert_eq!(ar.frame_rate, AuroraFrameRate::Native);
+    assert!((ar.aurora_intensity - 0.30).abs() < 1e-6);
+    assert!((ar.dot_wave_intensity - 0.35).abs() < 1e-6);
+    assert!((ar.matrix_opacity - 0.40).abs() < 1e-6);
+    assert!((ar.motion_speed - 1.0).abs() < 1e-6);
+    assert!(!ar.edge_aurora);
+    assert!(ar.click_ripple);
+    assert!(ar.interactive_hover);
+
+    let wp_def = WallpaperConfig::default();
+    assert!(!wp_def.pause_on_blur);
+    assert!(!wp_def.pause_on_streaming);
+
+    // 2. Single-field NaN recovery MUST recover ONLY the poisoned field to its exact calibrated
+    //    default while leaving all valid non-default sibling floats untouched.
+    let custom_ar = AuroraRippleConfig {
+        frame_rate: AuroraFrameRate::Fps60,
+        aurora_intensity: 1.15,
+        dot_wave_intensity: 0.85,
+        matrix_opacity: 0.75,
+        motion_speed: 1.65,
+        edge_aurora: false,
+        click_ripple: false,
+        interactive_hover: false,
+    };
+
+    // auroraIntensity = NaN -> 0.30
+    {
+        let mut cfg = ApogeeConfig::default();
+        cfg.soft_glass.master_intensity = 2.4;
+        cfg.wallpaper.aurora_ripple = AuroraRippleConfig {
+            aurora_intensity: f32::NAN,
+            ..custom_ar.clone()
+        };
+        cfg.sanitize();
+        assert_config_invariants(&cfg);
+        assert!((cfg.wallpaper.aurora_ripple.aurora_intensity - 0.30).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.dot_wave_intensity - 0.85).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.matrix_opacity - 0.75).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.motion_speed - 1.65).abs() < 1e-6);
+        assert!((cfg.soft_glass.master_intensity - 2.4).abs() < 1e-6);
+    }
+
+    // dotWaveIntensity = NaN -> 0.35
+    {
+        let mut cfg = ApogeeConfig::default();
+        cfg.soft_glass.master_intensity = 2.4;
+        cfg.wallpaper.aurora_ripple = AuroraRippleConfig {
+            dot_wave_intensity: f32::NAN,
+            ..custom_ar.clone()
+        };
+        cfg.sanitize();
+        assert_config_invariants(&cfg);
+        assert!((cfg.wallpaper.aurora_ripple.aurora_intensity - 1.15).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.dot_wave_intensity - 0.35).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.matrix_opacity - 0.75).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.motion_speed - 1.65).abs() < 1e-6);
+        assert!((cfg.soft_glass.master_intensity - 2.4).abs() < 1e-6);
+    }
+
+    // matrixOpacity = NaN -> 0.40
+    {
+        let mut cfg = ApogeeConfig::default();
+        cfg.soft_glass.master_intensity = 2.4;
+        cfg.wallpaper.aurora_ripple = AuroraRippleConfig {
+            matrix_opacity: f32::NAN,
+            ..custom_ar.clone()
+        };
+        cfg.sanitize();
+        assert_config_invariants(&cfg);
+        assert!((cfg.wallpaper.aurora_ripple.aurora_intensity - 1.15).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.dot_wave_intensity - 0.85).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.matrix_opacity - 0.40).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.motion_speed - 1.65).abs() < 1e-6);
+        assert!((cfg.soft_glass.master_intensity - 2.4).abs() < 1e-6);
+    }
+
+    // motionSpeed = NaN -> 1.0
+    {
+        let mut cfg = ApogeeConfig::default();
+        cfg.soft_glass.master_intensity = 2.4;
+        cfg.wallpaper.aurora_ripple = AuroraRippleConfig {
+            motion_speed: f32::NAN,
+            ..custom_ar.clone()
+        };
+        cfg.sanitize();
+        assert_config_invariants(&cfg);
+        assert!((cfg.wallpaper.aurora_ripple.aurora_intensity - 1.15).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.dot_wave_intensity - 0.85).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.matrix_opacity - 0.75).abs() < 1e-6);
+        assert!((cfg.wallpaper.aurora_ripple.motion_speed - 1.0).abs() < 1e-6);
+        assert!((cfg.soft_glass.master_intensity - 2.4).abs() < 1e-6);
+    }
+
+    // softGlass.masterIntensity = NaN -> 1.65
+    {
+        let mut cfg = ApogeeConfig::default();
+        cfg.soft_glass.master_intensity = f32::NAN;
+        cfg.soft_glass.pure_white_light = true;
+        cfg.wallpaper.aurora_ripple = custom_ar.clone();
+        cfg.sanitize();
+        assert_config_invariants(&cfg);
+        assert!((cfg.soft_glass.master_intensity - 1.65).abs() < 1e-6);
+        assert!(cfg.soft_glass.pure_white_light);
+        assert_eq!(cfg.wallpaper.aurora_ripple, custom_ar);
     }
 }

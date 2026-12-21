@@ -1,30 +1,11 @@
 import { MATRIX_CONSTANTS, MATRIX_GLYPHS } from './noise';
 import {
   AURORA_HORIZON_FS,
-  DOT_WAVE_FS,
-  DOT_WAVE_VS,
   FULLSCREEN_TRIANGLE_VS,
+  HALFTONE_DOT_FS,
   MATRIX_GLYPH_FS,
 } from './shaders';
 import type { AuroraFrameInput, AuroraStageRenderer } from './types';
-
-const DOT_GRID_COLS = 128;
-const DOT_GRID_ROWS = 56;
-const DOT_VERTEX_COUNT = DOT_GRID_COLS * DOT_GRID_ROWS;
-
-function buildDotGridVertices(): Float32Array {
-  const verts = new Float32Array(DOT_VERTEX_COUNT * 2);
-  let idx = 0;
-  for (let row = 0; row < DOT_GRID_ROWS; row += 1) {
-    const v = row / (DOT_GRID_ROWS - 1);
-    for (let col = 0; col < DOT_GRID_COLS; col += 1) {
-      const u = col / (DOT_GRID_COLS - 1);
-      verts[idx++] = u;
-      verts[idx++] = v;
-    }
-  }
-  return verts;
-}
 
 function compileShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
   const shader = gl.createShader(type);
@@ -79,6 +60,7 @@ interface AuroraProgramUniforms {
   uResolution: WebGLUniformLocation | null;
   uTime: WebGLUniformLocation | null;
   uAuroraIntensity: WebGLUniformLocation | null;
+  uEdgeAurora: WebGLUniformLocation | null;
   uIsLight: WebGLUniformLocation | null;
   uPointer: WebGLUniformLocation | null;
   uPointerStrength: WebGLUniformLocation | null;
@@ -92,11 +74,12 @@ interface AuroraProgramUniforms {
   uImpulses: WebGLUniformLocation | null;
 }
 
-interface DotProgramUniforms {
-  uTime: WebGLUniformLocation | null;
-  uAspect: WebGLUniformLocation | null;
+interface HalftoneProgramUniforms {
+  uResolution: WebGLUniformLocation | null;
   uDpr: WebGLUniformLocation | null;
+  uTime: WebGLUniformLocation | null;
   uDotWaveIntensity: WebGLUniformLocation | null;
+  uAuroraIntensity: WebGLUniformLocation | null;
   uIsLight: WebGLUniformLocation | null;
   uPointer: WebGLUniformLocation | null;
   uPointerStrength: WebGLUniformLocation | null;
@@ -117,6 +100,7 @@ interface MatrixProgramUniforms {
   uAtlasCell: WebGLUniformLocation | null;
   uGlyphCount: WebGLUniformLocation | null;
   uAuroraIntensity: WebGLUniformLocation | null;
+  uEdgeAurora: WebGLUniformLocation | null;
   uTime: WebGLUniformLocation | null;
   uIsLight: WebGLUniformLocation | null;
   uPointer: WebGLUniformLocation | null;
@@ -130,7 +114,10 @@ interface MatrixProgramUniforms {
 
 /**
  * Single-context WebGL2 multi-pass renderer for the unified `Aurora Ripple` stage.
- * Uses only ONE WebGL2 context (3 draw calls total: aurora, dot ocean, glyph atlas).
+ * Uses ONE WebGL2 context, ONE empty VAO, and ZERO VBOs across all 3 fullscreen passes:
+ *  - Pass 1: Fused Quintic fBm bottom aurora + toggleable Left/Top Region A perimeter auroras
+ *  - Pass 2: Single-eval conformal perspective halftone dot matrix (bottom aurora crest band)
+ *  - Pass 3: HiDPI alphanumeric character matrix coupled to the live fBm aurora field
  */
 export function createWebGL2AuroraRenderer(
   canvas: HTMLCanvasElement,
@@ -157,15 +144,13 @@ export function createWebGL2AuroraRenderer(
   if (!atlasCtx) return null;
 
   let auroraProgram: WebGLProgram | null = null;
-  let dotProgram: WebGLProgram | null = null;
+  let halftoneProgram: WebGLProgram | null = null;
   let matrixProgram: WebGLProgram | null = null;
   let auroraUniforms: AuroraProgramUniforms | null = null;
-  let dotUniforms: DotProgramUniforms | null = null;
+  let halftoneUniforms: HalftoneProgramUniforms | null = null;
   let matrixUniforms: MatrixProgramUniforms | null = null;
 
   let emptyVao: WebGLVertexArrayObject | null = null;
-  let dotVao: WebGLVertexArrayObject | null = null;
-  let dotVbo: WebGLBuffer | null = null;
   let cellTexture: WebGLTexture | null = null;
   let atlasTexture: WebGLTexture | null = null;
 
@@ -185,7 +170,6 @@ export function createWebGL2AuroraRenderer(
   if (
     typeof gl.createVertexArray !== 'function' ||
     typeof gl.bindVertexArray !== 'function' ||
-    typeof gl.createBuffer !== 'function' ||
     typeof gl.uniform4fv !== 'function' ||
     typeof gl.texSubImage2D !== 'function'
   ) {
@@ -194,18 +178,18 @@ export function createWebGL2AuroraRenderer(
 
   const impulseVec = new Float32Array(16);
   const spectrumVec = new Float32Array(18);
-  const dotGridVerts = buildDotGridVertices();
 
   function buildResources(): void {
     if (!gl || disposed) return;
     auroraProgram = linkProgram(gl, FULLSCREEN_TRIANGLE_VS, AURORA_HORIZON_FS);
-    dotProgram = linkProgram(gl, DOT_WAVE_VS, DOT_WAVE_FS);
+    halftoneProgram = linkProgram(gl, FULLSCREEN_TRIANGLE_VS, HALFTONE_DOT_FS);
     matrixProgram = linkProgram(gl, FULLSCREEN_TRIANGLE_VS, MATRIX_GLYPH_FS);
 
     auroraUniforms = {
       uResolution: gl.getUniformLocation(auroraProgram, 'uResolution'),
       uTime: gl.getUniformLocation(auroraProgram, 'uTime'),
       uAuroraIntensity: gl.getUniformLocation(auroraProgram, 'uAuroraIntensity'),
+      uEdgeAurora: gl.getUniformLocation(auroraProgram, 'uEdgeAurora'),
       uIsLight: gl.getUniformLocation(auroraProgram, 'uIsLight'),
       uPointer: gl.getUniformLocation(auroraProgram, 'uPointer'),
       uPointerStrength: gl.getUniformLocation(auroraProgram, 'uPointerStrength'),
@@ -219,20 +203,21 @@ export function createWebGL2AuroraRenderer(
       uImpulses: gl.getUniformLocation(auroraProgram, 'uImpulses[0]'),
     };
 
-    dotUniforms = {
-      uTime: gl.getUniformLocation(dotProgram, 'uTime'),
-      uAspect: gl.getUniformLocation(dotProgram, 'uAspect'),
-      uDpr: gl.getUniformLocation(dotProgram, 'uDpr'),
-      uDotWaveIntensity: gl.getUniformLocation(dotProgram, 'uDotWaveIntensity'),
-      uIsLight: gl.getUniformLocation(dotProgram, 'uIsLight'),
-      uPointer: gl.getUniformLocation(dotProgram, 'uPointer'),
-      uPointerStrength: gl.getUniformLocation(dotProgram, 'uPointerStrength'),
-      uDotShadow: gl.getUniformLocation(dotProgram, 'uDotShadow'),
-      uDotCrest: gl.getUniformLocation(dotProgram, 'uDotCrest'),
-      uAuroraCore: gl.getUniformLocation(dotProgram, 'uAuroraCore'),
-      uSpectrum: gl.getUniformLocation(dotProgram, 'uSpectrum[0]'),
-      uSpectrumFlow: gl.getUniformLocation(dotProgram, 'uSpectrumFlow'),
-      uImpulses: gl.getUniformLocation(dotProgram, 'uImpulses[0]'),
+    halftoneUniforms = {
+      uResolution: gl.getUniformLocation(halftoneProgram, 'uResolution'),
+      uDpr: gl.getUniformLocation(halftoneProgram, 'uDpr'),
+      uTime: gl.getUniformLocation(halftoneProgram, 'uTime'),
+      uDotWaveIntensity: gl.getUniformLocation(halftoneProgram, 'uDotWaveIntensity'),
+      uAuroraIntensity: gl.getUniformLocation(halftoneProgram, 'uAuroraIntensity'),
+      uIsLight: gl.getUniformLocation(halftoneProgram, 'uIsLight'),
+      uPointer: gl.getUniformLocation(halftoneProgram, 'uPointer'),
+      uPointerStrength: gl.getUniformLocation(halftoneProgram, 'uPointerStrength'),
+      uDotShadow: gl.getUniformLocation(halftoneProgram, 'uDotShadow'),
+      uDotCrest: gl.getUniformLocation(halftoneProgram, 'uDotCrest'),
+      uAuroraCore: gl.getUniformLocation(halftoneProgram, 'uAuroraCore'),
+      uSpectrum: gl.getUniformLocation(halftoneProgram, 'uSpectrum[0]'),
+      uSpectrumFlow: gl.getUniformLocation(halftoneProgram, 'uSpectrumFlow'),
+      uImpulses: gl.getUniformLocation(halftoneProgram, 'uImpulses[0]'),
     };
 
     matrixUniforms = {
@@ -244,6 +229,7 @@ export function createWebGL2AuroraRenderer(
       uAtlasCell: gl.getUniformLocation(matrixProgram, 'uAtlasCell'),
       uGlyphCount: gl.getUniformLocation(matrixProgram, 'uGlyphCount'),
       uAuroraIntensity: gl.getUniformLocation(matrixProgram, 'uAuroraIntensity'),
+      uEdgeAurora: gl.getUniformLocation(matrixProgram, 'uEdgeAurora'),
       uTime: gl.getUniformLocation(matrixProgram, 'uTime'),
       uIsLight: gl.getUniformLocation(matrixProgram, 'uIsLight'),
       uPointer: gl.getUniformLocation(matrixProgram, 'uPointer'),
@@ -256,15 +242,6 @@ export function createWebGL2AuroraRenderer(
     };
 
     emptyVao = gl.createVertexArray();
-    dotVao = gl.createVertexArray();
-    dotVbo = gl.createBuffer();
-    gl.bindVertexArray(dotVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, dotVbo);
-    gl.bufferData(gl.ARRAY_BUFFER, dotGridVerts, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.bindVertexArray(null);
-
     cellTexture = createLinearTexture(gl, 0, gl.NEAREST);
     atlasTexture = createLinearTexture(gl, 1, gl.LINEAR);
 
@@ -348,11 +325,9 @@ export function createWebGL2AuroraRenderer(
   } catch {
     if (gl && !isGlLost()) {
       if (auroraProgram) gl.deleteProgram(auroraProgram);
-      if (dotProgram) gl.deleteProgram(dotProgram);
+      if (halftoneProgram) gl.deleteProgram(halftoneProgram);
       if (matrixProgram) gl.deleteProgram(matrixProgram);
       if (emptyVao && typeof gl.deleteVertexArray === 'function') gl.deleteVertexArray(emptyVao);
-      if (dotVao && typeof gl.deleteVertexArray === 'function') gl.deleteVertexArray(dotVao);
-      if (dotVbo && typeof gl.deleteBuffer === 'function') gl.deleteBuffer(dotVbo);
       if (cellTexture) gl.deleteTexture(cellTexture);
       if (atlasTexture) gl.deleteTexture(atlasTexture);
       try {
@@ -386,23 +361,42 @@ export function createWebGL2AuroraRenderer(
 
     draw(frame: AuroraFrameInput): void {
       if (!gl || disposed || isGlLost()) return;
-      if (!auroraProgram || !dotProgram || !matrixProgram) return;
-      if (!auroraUniforms || !dotUniforms || !matrixUniforms) return;
+      if (!auroraProgram || !halftoneProgram || !matrixProgram) return;
+      if (!auroraUniforms || !halftoneUniforms || !matrixUniforms) return;
 
-      const w = Math.max(1, Math.round(frame.widthPx));
-      const h = Math.max(1, Math.round(frame.heightPx));
+      const clampFinite = (v: number, min: number, max: number, fallback: number): number =>
+        Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
+
+      const w = Math.max(1, Math.round(Number.isFinite(frame.widthPx) ? frame.widthPx : 1));
+      const h = Math.max(1, Math.round(Number.isFinite(frame.heightPx) ? frame.heightPx : 1));
       if (canvas.width !== w) canvas.width = w;
       if (canvas.height !== h) canvas.height = h;
 
-      // Pack up to 4 active click impulses without per-frame allocation.
+      const safeDpr = clampFinite(frame.dpr, 1, 4, 1);
+      const safeTimeSec = Number.isFinite(frame.timeSec) ? frame.timeSec : 0;
+      const safeAuroraIntensity = clampFinite(frame.auroraIntensity, 0, 1.5, 0);
+      const safeDotWaveIntensity = clampFinite(frame.dotWaveIntensity, 0, 1.5, 0);
+      const safeMatrixOpacity = clampFinite(frame.matrixOpacity, 0, 1, 0);
+      const safePointerX = clampFinite(frame.pointerX, 0, 1, 0.5);
+      const safePointerY = clampFinite(frame.pointerY, 0, 1, 0.25);
+      const safePointerStrength = clampFinite(frame.pointerStrength, 0, 1, 0);
+
+      // Pack up to 4 active click impulses without per-frame allocation (reject non-finite poison).
       for (let i = 0; i < 4; i += 1) {
         const imp = frame.impulses[i];
         const base = i * 4;
-        if (imp && imp.amplitude > 0.001) {
-          impulseVec[base] = imp.x;
-          impulseVec[base + 1] = imp.y;
-          impulseVec[base + 2] = imp.ageSec;
-          impulseVec[base + 3] = imp.amplitude;
+        if (
+          imp &&
+          Number.isFinite(imp.x) &&
+          Number.isFinite(imp.y) &&
+          Number.isFinite(imp.ageSec) &&
+          Number.isFinite(imp.amplitude) &&
+          imp.amplitude > 0.001
+        ) {
+          impulseVec[base] = Math.max(0, Math.min(1, imp.x));
+          impulseVec[base + 1] = Math.max(0, Math.min(1, imp.y));
+          impulseVec[base + 2] = Math.max(0, imp.ageSec);
+          impulseVec[base + 3] = Math.min(2, imp.amplitude);
         } else {
           impulseVec[base] = 0;
           impulseVec[base + 1] = 0;
@@ -413,26 +407,29 @@ export function createWebGL2AuroraRenderer(
 
       const c = frame.colors;
       const isLightF = c.isLight ? 1.0 : 0.0;
+      const edgeAuroraF = frame.edgeAurora ? 1.0 : 0.0;
+      const safeSpectrumFlow = clampFinite(c.spectrumFlow, 0, 1, 0);
       for (let i = 0; i < 6; i += 1) {
         const stop = c.spectrumStops[i];
         const base = i * 3;
-        spectrumVec[base] = stop[0];
-        spectrumVec[base + 1] = stop[1];
-        spectrumVec[base + 2] = stop[2];
+        spectrumVec[base] = clampFinite(stop[0], 0, 1, 0);
+        spectrumVec[base + 1] = clampFinite(stop[1], 0, 1, 0);
+        spectrumVec[base + 2] = clampFinite(stop[2], 0, 1, 0);
       }
 
       gl.viewport(0, 0, w, h);
+      gl.bindVertexArray(emptyVao);
 
-      // ── Pass 1: Atmospheric Base + Volumetric Bottom-Horizon Aurora ──
+      // ── Pass 1: Atmospheric Base + Volumetric Silk & Caustic Aurora (Bottom + Region A Perimeter) ──
       gl.disable(gl.BLEND);
       gl.useProgram(auroraProgram);
-      gl.bindVertexArray(emptyVao);
       gl.uniform2f(auroraUniforms.uResolution, w, h);
-      gl.uniform1f(auroraUniforms.uTime, frame.timeSec);
-      gl.uniform1f(auroraUniforms.uAuroraIntensity, frame.auroraIntensity);
+      gl.uniform1f(auroraUniforms.uTime, safeTimeSec);
+      gl.uniform1f(auroraUniforms.uAuroraIntensity, safeAuroraIntensity);
+      gl.uniform1f(auroraUniforms.uEdgeAurora, edgeAuroraF);
       gl.uniform1f(auroraUniforms.uIsLight, isLightF);
-      gl.uniform2f(auroraUniforms.uPointer, frame.pointerX, frame.pointerY);
-      gl.uniform1f(auroraUniforms.uPointerStrength, frame.pointerStrength);
+      gl.uniform2f(auroraUniforms.uPointer, safePointerX, safePointerY);
+      gl.uniform1f(auroraUniforms.uPointerStrength, safePointerStrength);
       gl.uniform3f(auroraUniforms.uBgTop, c.bgTop[0], c.bgTop[1], c.bgTop[2]);
       gl.uniform3f(auroraUniforms.uBgBottom, c.bgBottom[0], c.bgBottom[1], c.bgBottom[2]);
       gl.uniform3f(
@@ -451,7 +448,7 @@ export function createWebGL2AuroraRenderer(
       if (typeof gl.uniform3fv === 'function') {
         gl.uniform3fv(auroraUniforms.uSpectrum, spectrumVec);
       }
-      gl.uniform1f(auroraUniforms.uSpectrumFlow, c.spectrumFlow);
+      gl.uniform1f(auroraUniforms.uSpectrumFlow, safeSpectrumFlow);
       gl.uniform4fv(auroraUniforms.uImpulses, impulseVec);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -459,31 +456,31 @@ export function createWebGL2AuroraRenderer(
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
-      // ── Pass 2: 3D Perspective Dotted Particle Wave Mesh ──
-      if (frame.dotWaveIntensity > 0.001) {
-        gl.useProgram(dotProgram);
-        gl.bindVertexArray(dotVao);
-        gl.uniform1f(dotUniforms.uTime, frame.timeSec);
-        gl.uniform1f(dotUniforms.uAspect, w / Math.max(h, 1));
-        gl.uniform1f(dotUniforms.uDpr, frame.dpr);
-        gl.uniform1f(dotUniforms.uDotWaveIntensity, frame.dotWaveIntensity);
-        gl.uniform1f(dotUniforms.uIsLight, isLightF);
-        gl.uniform2f(dotUniforms.uPointer, frame.pointerX, frame.pointerY);
-        gl.uniform1f(dotUniforms.uPointerStrength, frame.pointerStrength);
-        gl.uniform3f(dotUniforms.uDotShadow, c.dotShadow[0], c.dotShadow[1], c.dotShadow[2]);
-        gl.uniform3f(dotUniforms.uDotCrest, c.dotCrest[0], c.dotCrest[1], c.dotCrest[2]);
-        gl.uniform3f(dotUniforms.uAuroraCore, c.auroraCore[0], c.auroraCore[1], c.auroraCore[2]);
+      // ── Pass 2: Conformal Perspective Halftone Dot Matrix (Bottom Aurora Crest Band Only) ──
+      if (safeDotWaveIntensity > 0.001 && safeAuroraIntensity > 0.001) {
+        gl.useProgram(halftoneProgram);
+        gl.uniform2f(halftoneUniforms.uResolution, w, h);
+        gl.uniform1f(halftoneUniforms.uDpr, safeDpr);
+        gl.uniform1f(halftoneUniforms.uTime, safeTimeSec);
+        gl.uniform1f(halftoneUniforms.uDotWaveIntensity, safeDotWaveIntensity);
+        gl.uniform1f(halftoneUniforms.uAuroraIntensity, safeAuroraIntensity);
+        gl.uniform1f(halftoneUniforms.uIsLight, isLightF);
+        gl.uniform2f(halftoneUniforms.uPointer, safePointerX, safePointerY);
+        gl.uniform1f(halftoneUniforms.uPointerStrength, safePointerStrength);
+        gl.uniform3f(halftoneUniforms.uDotShadow, c.dotShadow[0], c.dotShadow[1], c.dotShadow[2]);
+        gl.uniform3f(halftoneUniforms.uDotCrest, c.dotCrest[0], c.dotCrest[1], c.dotCrest[2]);
+        gl.uniform3f(halftoneUniforms.uAuroraCore, c.auroraCore[0], c.auroraCore[1], c.auroraCore[2]);
         if (typeof gl.uniform3fv === 'function') {
-          gl.uniform3fv(dotUniforms.uSpectrum, spectrumVec);
+          gl.uniform3fv(halftoneUniforms.uSpectrum, spectrumVec);
         }
-        gl.uniform1f(dotUniforms.uSpectrumFlow, c.spectrumFlow);
-        gl.uniform4fv(dotUniforms.uImpulses, impulseVec);
-        gl.drawArrays(gl.POINTS, 0, DOT_VERTEX_COUNT);
+        gl.uniform1f(halftoneUniforms.uSpectrumFlow, safeSpectrumFlow);
+        gl.uniform4fv(halftoneUniforms.uImpulses, impulseVec);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
 
       // ── Pass 3: Alphanumeric Character Matrix & 2D Wave Field ──
-      if (frame.matrixOpacity > 0.001 && frame.gridCols > 0 && frame.gridRows > 0 && cellTexture) {
-        ensureGlyphAtlas(c.fontFamily, frame.dpr);
+      if (safeMatrixOpacity > 0.001 && frame.gridCols > 0 && frame.gridRows > 0 && cellTexture) {
+        ensureGlyphAtlas(c.fontFamily, safeDpr);
 
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, cellTexture);
@@ -522,28 +519,28 @@ export function createWebGL2AuroraRenderer(
         }
 
         gl.useProgram(matrixProgram);
-        gl.bindVertexArray(emptyVao);
         gl.uniform2f(matrixUniforms.uSize, w, h);
         gl.uniform2f(matrixUniforms.uGrid, frame.gridCols, frame.gridRows);
         gl.uniform2f(
           matrixUniforms.uCellPixels,
-          frame.cellWidthCss * frame.dpr,
-          frame.cellHeightCss * frame.dpr
+          frame.cellWidthCss * safeDpr,
+          frame.cellHeightCss * safeDpr
         );
         gl.uniform2f(matrixUniforms.uAtlasCell, atlasCellW, atlasCellH);
         gl.uniform1f(matrixUniforms.uGlyphCount, MATRIX_GLYPHS.length);
-        gl.uniform1f(matrixUniforms.uAuroraIntensity, frame.auroraIntensity);
-        gl.uniform1f(matrixUniforms.uTime, frame.timeSec);
+        gl.uniform1f(matrixUniforms.uAuroraIntensity, safeAuroraIntensity);
+        gl.uniform1f(matrixUniforms.uEdgeAurora, edgeAuroraF);
+        gl.uniform1f(matrixUniforms.uTime, safeTimeSec);
         gl.uniform1f(matrixUniforms.uIsLight, isLightF);
-        gl.uniform2f(matrixUniforms.uPointer, frame.pointerX, frame.pointerY);
-        gl.uniform1f(matrixUniforms.uPointerStrength, frame.pointerStrength);
+        gl.uniform2f(matrixUniforms.uPointer, safePointerX, safePointerY);
+        gl.uniform1f(matrixUniforms.uPointerStrength, safePointerStrength);
         gl.uniform3f(matrixUniforms.uGlyphInk, c.glyphInk[0], c.glyphInk[1], c.glyphInk[2]);
         gl.uniform3f(matrixUniforms.uGlyphWave, c.glyphWave[0], c.glyphWave[1], c.glyphWave[2]);
         gl.uniform3f(matrixUniforms.uAuroraCore, c.auroraCore[0], c.auroraCore[1], c.auroraCore[2]);
         if (typeof gl.uniform3fv === 'function') {
           gl.uniform3fv(matrixUniforms.uSpectrum, spectrumVec);
         }
-        gl.uniform1f(matrixUniforms.uSpectrumFlow, c.spectrumFlow);
+        gl.uniform1f(matrixUniforms.uSpectrumFlow, safeSpectrumFlow);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
 
@@ -560,11 +557,9 @@ export function createWebGL2AuroraRenderer(
 
       if (gl && !isGlLost()) {
         if (auroraProgram) gl.deleteProgram(auroraProgram);
-        if (dotProgram) gl.deleteProgram(dotProgram);
+        if (halftoneProgram) gl.deleteProgram(halftoneProgram);
         if (matrixProgram) gl.deleteProgram(matrixProgram);
         if (emptyVao && typeof gl.deleteVertexArray === 'function') gl.deleteVertexArray(emptyVao);
-        if (dotVao && typeof gl.deleteVertexArray === 'function') gl.deleteVertexArray(dotVao);
-        if (dotVbo && typeof gl.deleteBuffer === 'function') gl.deleteBuffer(dotVbo);
         if (cellTexture) gl.deleteTexture(cellTexture);
         if (atlasTexture) gl.deleteTexture(atlasTexture);
         try {
@@ -576,11 +571,9 @@ export function createWebGL2AuroraRenderer(
         }
       }
       auroraProgram = null;
-      dotProgram = null;
+      halftoneProgram = null;
       matrixProgram = null;
       emptyVao = null;
-      dotVao = null;
-      dotVbo = null;
       cellTexture = null;
       atlasTexture = null;
       gl = null;

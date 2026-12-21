@@ -2959,7 +2959,7 @@ describe('Schema v4: PluginRegistry & bootApogee wallpaper source.kind gating + 
         smoothCaret: true,
         streamingInkFade: true,
       },
-      softGlass: { masterIntensity: 1.08, pureWhiteLight: false },
+      softGlass: { masterIntensity: 1.65, pureWhiteLight: false },
       typography: { preferVfCjk: true, useLocalFonts: false, monoFamily: 'Maple Mono' },
       wallpaper: {
         source,
@@ -2969,10 +2969,11 @@ describe('Schema v4: PluginRegistry & bootApogee wallpaper source.kind gating + 
         pauseOnStreaming: true,
         auroraRipple: {
           frameRate: 'native',
-          auroraIntensity: 1.0,
-          dotWaveIntensity: 0.9,
-          matrixOpacity: 0.38,
+          auroraIntensity: 0.3,
+          dotWaveIntensity: 0.35,
+          matrixOpacity: 0.4,
           motionSpeed: 1.0,
+          edgeAurora: true,
           clickRipple: true,
           interactiveHover: true,
         },

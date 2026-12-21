@@ -4,6 +4,9 @@ export interface ConsoleMessages {
   readonly triggerAria: string;
   readonly triggerTitle: string;
   readonly brandSub: string;
+  readonly resetDefaults: string;
+  readonly resetDefaultsTitle: string;
+  readonly resetDefaultsDone: string;
   readonly closeEsc: string;
   readonly tabs: {
     readonly appearance: string;
@@ -99,6 +102,8 @@ export interface ConsoleMessages {
     readonly dotWave: string;
     readonly matrixOpacity: string;
     readonly motionSpeed: string;
+    readonly edgeAurora: string;
+    readonly edgeAuroraDesc: string;
     readonly clickRipples: string;
     readonly clickRipplesDesc: string;
     readonly hoverParallax: string;
@@ -152,6 +157,9 @@ const MESSAGES_EN: ConsoleMessages = {
   triggerAria: 'Apogee Console',
   triggerTitle: 'Apogee Console (Alt+Shift+A)',
   brandSub: '远地点',
+  resetDefaults: 'Reset',
+  resetDefaultsTitle: 'Restore default Apogee parameters',
+  resetDefaultsDone: 'Restored',
   closeEsc: 'ESC',
   tabs: {
     appearance: 'Optics',
@@ -246,13 +254,15 @@ const MESSAGES_EN: ConsoleMessages = {
     pauseOnBlurDesc: 'Zero GPU draw while Antigravity is unfocused',
     frameRate: 'Frame Rate',
     auroraGlow: 'Aurora Glow',
-    dotWave: 'Dot Wave',
+    dotWave: 'Aurora Lattice',
     matrixOpacity: 'Matrix Opacity',
     motionSpeed: 'Motion Speed',
+    edgeAurora: 'Edge Aurora',
+    edgeAuroraDesc: 'Compact flowing aurora behind left sidebar & top titlebar glass',
     clickRipples: 'Click Ripples',
-    clickRipplesDesc: '2D matrix wave & 3D dot ocean rings on click',
+    clickRipplesDesc: '2D matrix wave & synchronized aurora refraction on click',
     hoverParallax: 'Hover Parallax',
-    hoverParallaxDesc: 'Subtle damped horizon & dot-wave cursor wake',
+    hoverParallaxDesc: 'Subtle damped aurora silk draft & halftone lattice shimmer',
     pixelMascot: 'Pixel Mascot',
     pixelMascotDesc: 'OffscreenCanvas worker above composer (0 FPS when busy)',
   },
@@ -302,6 +312,9 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
   triggerAria: 'Apogee 控制台',
   triggerTitle: 'Apogee 控制台 (Alt+Shift+A)',
   brandSub: '远地点',
+  resetDefaults: '恢复默认',
+  resetDefaultsTitle: '恢复所有 Apogee 默认参数',
+  resetDefaultsDone: '已恢复',
   closeEsc: 'ESC',
   tabs: {
     appearance: '光学',
@@ -394,13 +407,15 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
     pauseOnBlurDesc: 'Antigravity 处于后台时零 GPU 渲染开销',
     frameRate: '帧率',
     auroraGlow: '极光辉光',
-    dotWave: '点阵波浪',
+    dotWave: '极光点阵',
     matrixOpacity: '字符矩阵不透明度',
     motionSpeed: '动画速度',
+    edgeAurora: '侧栏与顶栏极光',
+    edgeAuroraDesc: '在左侧栏与顶部标题栏背后补充短极光带，增强柔光玻璃折射',
     clickRipples: '点击涟漪',
-    clickRipplesDesc: '点击时触发二维字符波纹与三维点阵扩散环',
+    clickRipplesDesc: '点击时触发二维字符波纹与同步极光折射涟漪',
     hoverParallax: '悬停视差',
-    hoverParallaxDesc: '跟随鼠标的阻尼地平线视差与点阵尾迹',
+    hoverParallaxDesc: '跟随鼠标的阻尼极光流场微动与半色调点阵微光',
     pixelMascot: '像素伙伴',
     pixelMascotDesc: '输入框上方的 OffscreenCanvas 独立工作线程（忙碌时 0 FPS）',
   },
@@ -450,6 +465,9 @@ const MESSAGES_ZH_TW: ConsoleMessages = {
   triggerAria: 'Apogee 控制台',
   triggerTitle: 'Apogee 控制台 (Alt+Shift+A)',
   brandSub: '遠地點',
+  resetDefaults: '恢復預設',
+  resetDefaultsTitle: '恢復所有 Apogee 預設參數',
+  resetDefaultsDone: '已恢復',
   closeEsc: 'ESC',
   tabs: {
     appearance: '光學',
@@ -542,13 +560,15 @@ const MESSAGES_ZH_TW: ConsoleMessages = {
     pauseOnBlurDesc: 'Antigravity 處於背景時零 GPU 渲染開銷',
     frameRate: '影格率',
     auroraGlow: '極光輝光',
-    dotWave: '點陣波浪',
+    dotWave: '極光點陣',
     matrixOpacity: '字元矩陣不透明度',
     motionSpeed: '動畫速度',
+    edgeAurora: '側欄與頂欄極光',
+    edgeAuroraDesc: '在左側欄與頂部標題列背後補充短極光帶，增強柔光玻璃折射',
     clickRipples: '點擊漣漪',
-    clickRipplesDesc: '點擊時觸發二維字元波紋與三維點陣擴散環',
+    clickRipplesDesc: '點擊時觸發二維字元波紋與同步極光折射漣漪',
     hoverParallax: '懸停視差',
-    hoverParallaxDesc: '跟隨滑鼠的阻尼地平線視差與點陣尾跡',
+    hoverParallaxDesc: '跟隨滑鼠的阻尼極光流場微動與半色調點陣微光',
     pixelMascot: '像素夥伴',
     pixelMascotDesc: '輸入框上方的 OffscreenCanvas 獨立工作執行緒（忙碌時 0 FPS）',
   },

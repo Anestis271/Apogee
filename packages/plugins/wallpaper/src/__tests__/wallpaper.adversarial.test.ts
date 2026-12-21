@@ -81,10 +81,11 @@ function makeDefaultConfig(overrides?: {
       ...overrides?.wallpaper,
       auroraRipple: {
         frameRate: 'native',
-        auroraIntensity: 1.0,
-        dotWaveIntensity: 0.9,
-        matrixOpacity: 0.38,
+        auroraIntensity: 0.3,
+        dotWaveIntensity: 0.35,
+        matrixOpacity: 0.4,
         motionSpeed: 1.0,
+        edgeAurora: true,
         clickRipple: true,
         interactiveHover: true,
         ...overrides?.wallpaper?.auroraRipple,
@@ -133,10 +134,11 @@ function makeResolvedAuroraCfg(overrides?: Partial<ResolvedAuroraConfig>): Resol
   return {
     colorPreset: 'cobalt',
     frameRate: 'native',
-    auroraIntensity: 1.0,
-    dotWaveIntensity: 0.9,
-    matrixOpacity: 0.38,
+    auroraIntensity: 0.3,
+    dotWaveIntensity: 0.35,
+    matrixOpacity: 0.4,
     motionSpeed: 1.0,
+    edgeAurora: true,
     clickRipple: true,
     interactiveHover: true,
     maxFps: 30,
@@ -1007,6 +1009,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
           dotWaveIntensity: 99,
           matrixOpacity: -4,
           motionSpeed: Number.POSITIVE_INFINITY,
+          edgeAurora: false,
           clickRipple: false,
           interactiveHover: false,
         },
@@ -1016,7 +1019,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
         '   '
       );
       expect(poisoned.colorPreset).toBe('prism');
-      expect(poisoned.auroraIntensity).toBe(1.0);
+      expect(poisoned.auroraIntensity).toBe(0.3);
       expect(poisoned.dotWaveIntensity).toBe(1.5);
       expect(poisoned.matrixOpacity).toBe(0.0);
       expect(poisoned.motionSpeed).toBe(1.0);
@@ -1027,9 +1030,9 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
 
       const defaulted = sanitizeAuroraConfig(undefined, undefined, Number.NaN, 'reduced', 'JetBrains Mono');
       expect(defaulted.colorPreset).toBe('prism');
-      expect(defaulted.auroraIntensity).toBe(1.0);
-      expect(defaulted.dotWaveIntensity).toBe(0.9);
-      expect(defaulted.matrixOpacity).toBe(0.38);
+      expect(defaulted.auroraIntensity).toBe(0.3);
+      expect(defaulted.dotWaveIntensity).toBe(0.35);
+      expect(defaulted.matrixOpacity).toBe(0.4);
       expect(defaulted.motionSpeed).toBe(1.0);
       expect(defaulted.clickRipple).toBe(true);
       expect(defaulted.interactiveHover).toBe(true);
@@ -2041,7 +2044,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
       const initHash = canvasEnv.stats.cellTexUploads.at(-1)?.hash;
       expect(initHash).toBeDefined();
 
-      // 60 frames over ~333.3ms at 180Hz (< 500ms 2 Hz tick, < 823.5ms driftCols),
+      // 60 frames over ~333.3ms at 180Hz (< 384.6ms tick=1 at 1.3x baseline, < 633.5ms driftCols=1),
       // even with continuous pointer hover motion (hover must NOT dirty cellData!)
       for (let i = 0; i < 60; i += 1) {
         engine.setPointer(100 + i * 10, 200 + i * 4);
@@ -2052,24 +2055,24 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
       expect(dSteady.cellUploadCount - dInit.cellUploadCount).toBe(0);
       expect(canvasEnv.stats.texSubImage2DCalls - texSubInit).toBe(0);
 
-      // Cross 500ms glyph tick boundary (advance 40 more frames -> ~555.6ms, still < 823.5ms driftCols)
-      raf!.advanceFrames(40, 1000 / 180);
+      // Cross 384.6ms glyph tick boundary at 1.3x baseline (advance 20 more frames -> ~444.4ms, still < 633.5ms driftCols)
+      raf!.advanceFrames(20, 1000 / 180);
       const dAfterTick = engine.getDiagnostics();
-      expect(dAfterTick.frameCount - dSteady.frameCount).toBe(40);
+      expect(dAfterTick.frameCount - dSteady.frameCount).toBe(20);
       expect(dAfterTick.cellUploadCount - dSteady.cellUploadCount).toBe(1);
       expect(canvasEnv.stats.texSubImage2DCalls - texSubInit).toBe(1);
       const afterTickHash = canvasEnv.stats.cellTexUploads.at(-1)?.hash;
       expect(afterTickHash).not.toBe(initHash);
 
-      // Next 36 frames (~555.6ms -> ~755.6ms, still tick=1, driftCols=0) must skip all uploads
+      // Next 28 frames (~444.4ms -> ~600.0ms, still tick=1, driftCols=0) must skip all uploads
       const uploadsBeforeMidSteady = dAfterTick.cellUploadCount;
       const texSubBeforeMidSteady = canvasEnv.stats.texSubImage2DCalls;
-      raf!.advanceFrames(36, 1000 / 180);
+      raf!.advanceFrames(28, 1000 / 180);
       expect(engine.getDiagnostics().cellUploadCount).toBe(uploadsBeforeMidSteady);
       expect(canvasEnv.stats.texSubImage2DCalls).toBe(texSubBeforeMidSteady);
 
-      // Cross driftCols boundary (~823.5ms = 7 / 8.5s; advance 27 frames -> ~905.6ms, still tick=1 < 1000ms)
-      raf!.advanceFrames(27, 1000 / 180);
+      // Cross driftCols boundary (~633.5ms = (7 / 8.5) / 1.3; advance 18 frames -> ~700.0ms, still tick=1 < 769.2ms)
+      raf!.advanceFrames(18, 1000 / 180);
       const dAfterDrift = engine.getDiagnostics();
       expect(dAfterDrift.cellUploadCount - uploadsBeforeMidSteady).toBe(1);
       expect(canvasEnv.stats.texSubImage2DCalls - texSubBeforeMidSteady).toBe(1);
@@ -2086,8 +2089,8 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
       const longUploads = dLong.cellUploadCount - uLong0;
       const longTexSub = canvasEnv.stats.texSubImage2DCalls - tLong0;
       expect(longFrames).toBe(360);
-      expect(longUploads).toBeGreaterThanOrEqual(4); // 2 Hz tick over 2s
-      expect(longUploads).toBeLessThanOrEqual(10); // ~4 ticks + ~2-3 driftCols, far below 360
+      expect(longUploads).toBeGreaterThanOrEqual(5); // 2.6 Hz tick over 2s at 1.3x baseline
+      expect(longUploads).toBeLessThanOrEqual(12); // ~5 ticks + ~3 driftCols, far below 360
       expect(longTexSub).toBe(longUploads);
       engine.dispose();
 

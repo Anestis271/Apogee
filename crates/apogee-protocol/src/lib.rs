@@ -129,7 +129,7 @@ pub struct AdaptivePalette {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SoftGlassConfig {
-    /// Cursor point-light master intensity (`0.0` .. `3.0`, default `1.08`).
+    /// Cursor point-light master intensity (`0.0` .. `3.0`, default `1.65`).
     pub master_intensity: f32,
     /// Use pure neutral soft white (`#fffdf7`) for Plane-3 cursor point-light instead of the active color scheme gradient.
     pub pure_white_light: bool,
@@ -138,7 +138,7 @@ pub struct SoftGlassConfig {
 impl Default for SoftGlassConfig {
     fn default() -> Self {
         Self {
-            master_intensity: 1.08,
+            master_intensity: 1.65,
             pure_white_light: false,
         }
     }
@@ -289,17 +289,19 @@ pub enum AuroraFrameRate {
 pub struct AuroraRippleConfig {
     /// Target presentation cadence (`"native"` | `"60"` | `"30"`, default `"native"`).
     pub frame_rate: AuroraFrameRate,
-    /// Volumetric bottom-horizon aurora glow intensity (`0.0..=1.5`, default `1.0`).
+    /// Volumetric aurora glow intensity (`0.0..=1.5`, default `0.30`).
     pub aurora_intensity: f32,
-    /// 3D perspective dotted particle ocean intensity (`0.0..=1.5`, default `0.9`).
+    /// Conformal perspective halftone dot matrix intensity (`0.0..=1.5`, default `0.35`).
     pub dot_wave_intensity: f32,
-    /// Alphanumeric character matrix base opacity (`0.0..=1.0`, default `0.38`).
+    /// Alphanumeric character matrix base opacity (`0.0..=1.0`, default `0.40`).
     pub matrix_opacity: f32,
-    /// Ambient aurora drift, dot-wave undulation & idle glyph tick speed (`0.0..=2.0`, default `1.0`).
+    /// Ambient aurora drift, halftone wave/rise speed & idle glyph tick speed (`0.0..=2.0`, default `1.0`).
     pub motion_speed: f32,
-    /// Launch 2D physical character ripples & synchronized 3D dot-wave rings on primary clicks.
+    /// Render compact flowing aurora bands along the left sidebar & top titlebar behind Region A Soft Glass (`false` by default).
+    pub edge_aurora: bool,
+    /// Launch 2D physical character ripples & synchronized aurora optical refraction on primary clicks.
     pub click_ripple: bool,
-    /// Subtle damped cursor parallax on the horizon aurora & gentle 3D dot-wave wake.
+    /// Subtle damped cursor silk draft on the aurora & halftone lattice.
     pub interactive_hover: bool,
 }
 
@@ -307,10 +309,11 @@ impl Default for AuroraRippleConfig {
     fn default() -> Self {
         Self {
             frame_rate: AuroraFrameRate::Native,
-            aurora_intensity: 1.0,
-            dot_wave_intensity: 0.9,
-            matrix_opacity: 0.38,
+            aurora_intensity: 0.30,
+            dot_wave_intensity: 0.35,
+            matrix_opacity: 0.40,
             motion_speed: 1.0,
+            edge_aurora: false,
             click_ripple: true,
             interactive_hover: true,
         }
@@ -357,8 +360,8 @@ impl Default for WallpaperConfig {
             source: WallpaperSource::None,
             opacity: 1.0,
             max_fps: 30,
-            pause_on_blur: true,
-            pause_on_streaming: true,
+            pause_on_blur: false,
+            pause_on_streaming: false,
             aurora_ripple: AuroraRippleConfig::default(),
             remembered_sources: RememberedStageSources::default(),
         }
@@ -1020,7 +1023,7 @@ mod tests {
     fn config_patch_clamps_bounds() {
         let mut cfg = ApogeeConfig::default();
         assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
-        assert!((cfg.soft_glass.master_intensity - 1.08).abs() < 1e-6);
+        assert!((cfg.soft_glass.master_intensity - 1.65).abs() < 1e-6);
         assert!(!cfg.soft_glass.pure_white_light);
         assert_eq!(cfg.theme.color_scheme.mode, ColorThemeMode::Preset);
         assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Prism);
@@ -1066,7 +1069,7 @@ mod tests {
             }),
             ..Default::default()
         });
-        assert!((cfg.soft_glass.master_intensity - 1.08).abs() < 1e-6);
+        assert!((cfg.soft_glass.master_intensity - 1.65).abs() < 1e-6);
         assert!(!cfg.soft_glass.pure_white_light);
     }
 
