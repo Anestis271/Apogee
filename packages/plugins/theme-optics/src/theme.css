@@ -423,16 +423,36 @@
 }
 
 /*
- * Backdrop-Root-free conversation top-edge fade:
- * Restores vanilla AGY's smooth 28px top-edge fade strictly onto straddling leaf content blocks
- * (never on the scroll container or Soft Glass leaf-plate hosts) so User Message Bubbles preserve
- * full Plane 0 refraction while text fades cleanly at the top edge (bottom stays crisp with 0 fade).
+ * Backdrop-Root-free conversation top & bottom edge fades:
+ * Restores smooth 28px top-edge and bottom-edge fades strictly onto straddling leaf content blocks
+ * (never on the scroll container or Soft Glass leaf-plate hosts) so User Message Bubbles & inline
+ * Soft Glass cards preserve full Plane 0 refraction while text and glass children fade smoothly at
+ * both viewport boundaries.
  */
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-top-fade='1'] {
   mask-image: linear-gradient(
     to bottom,
     transparent var(--apogee-top-fade-start, 0px),
     #000 var(--apogee-top-fade-end, 28px)
+  ) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-bottom-fade='1'] {
+  mask-image: linear-gradient(
+    to bottom,
+    #000 var(--apogee-bottom-fade-start, calc(100% - 28px)),
+    transparent var(--apogee-bottom-fade-end, 100%)
+  ) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-top-fade='1'][data-apogee-bottom-fade='1'] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent var(--apogee-top-fade-start, 0px),
+    #000 var(--apogee-top-fade-end, 28px),
+    #000 var(--apogee-bottom-fade-start, calc(100% - 28px)),
+    transparent var(--apogee-bottom-fade-end, 100%)
   ) !important;
 }
 

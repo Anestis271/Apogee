@@ -668,6 +668,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     const stampedSwarmToolbarStuck = new Set<HTMLElement>();
     const stampedSwarmTabPanes = new Set<HTMLElement>();
     const stampedTopFadeEls = new Set<HTMLElement>();
+    const stampedBottomFadeEls = new Set<HTMLElement>();
     const mirroredDocs = new Set<Document>();
     const sidebarModifierAttr = ctx.host.getSidebarModifierHeldAttribute();
 
@@ -1700,6 +1701,12 @@ const themeOpticsPlugin: ApogeePlugin = {
       el.style.removeProperty('--apogee-top-fade-end');
     };
 
+    const clearBottomFadeEl = (el: HTMLElement) => {
+      el.removeAttribute('data-apogee-bottom-fade');
+      el.style.removeProperty('--apogee-bottom-fade-start');
+      el.style.removeProperty('--apogee-bottom-fade-end');
+    };
+
     const detachConversationTopFadeObservers = () => {
       topFadeObserverAc?.abort();
       topFadeObserverAc = null;
@@ -1713,6 +1720,10 @@ const themeOpticsPlugin: ApogeePlugin = {
         clearTopFadeEl(el);
       }
       stampedTopFadeEls.clear();
+      for (const el of stampedBottomFadeEls) {
+        clearBottomFadeEl(el);
+      }
+      stampedBottomFadeEls.clear();
     };
 
     const refreshCachedVpGlassHosts = (viewports: readonly HTMLElement[]) => {
@@ -1751,10 +1762,10 @@ const themeOpticsPlugin: ApogeePlugin = {
       return ancestors;
     };
 
-    const collectStraddlingTopFadeTargets = (
+    const collectStraddlingEdgeFadeTargets = (
       parent: HTMLElement,
-      vpTop: number,
-      fadeEnd: number,
+      bandStart: number,
+      bandEnd: number,
       glassAncestors: ReadonlySet<HTMLElement>,
       out: Array<{ el: HTMLElement; rectTop: number }>
     ): void => {
@@ -1765,24 +1776,26 @@ const themeOpticsPlugin: ApogeePlugin = {
         if (child.getAttribute('data-apogee-owned') === '1') continue;
         const r = child.getBoundingClientRect();
         if (r.height <= 0 || r.width <= 0) continue;
-        if (r.bottom <= vpTop || r.top >= fadeEnd) continue;
+        if (r.bottom <= bandStart || r.top >= bandEnd) continue;
 
         if (child.getAttribute('data-apogee-glass-host') === 'leaf-plate') {
           // NEVER mask a Soft Glass leaf-plate host (would create a Backdrop Root blinding
-          // its child glass plate). Forward the top fade strictly onto straddling direct children.
+          // its child glass plate). Forward the edge fade strictly onto straddling direct children.
           const hostKids = child.children;
           for (let j = 0; j < hostKids.length; j += 1) {
             const hk = hostKids[j];
             if (!(hk instanceof HTMLElement)) continue;
             const hr = hk.getBoundingClientRect();
-            if (hr.height <= 0 || hr.width <= 0 || hr.bottom <= vpTop || hr.top >= fadeEnd) continue;
+            if (hr.height <= 0 || hr.width <= 0 || hr.bottom <= bandStart || hr.top >= bandEnd) {
+              continue;
+            }
             out.push({ el: hk, rectTop: hr.top });
           }
           continue;
         }
 
         if (child.getAttribute('data-apogee-glass-attached') !== '1' && glassAncestors.has(child)) {
-          collectStraddlingTopFadeTargets(child, vpTop, fadeEnd, glassAncestors, out);
+          collectStraddlingEdgeFadeTargets(child, bandStart, bandEnd, glassAncestors, out);
         } else {
           out.push({ el: child, rectTop: r.top });
         }
@@ -1796,6 +1809,8 @@ const themeOpticsPlugin: ApogeePlugin = {
       if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) {
         for (const el of stampedTopFadeEls) clearTopFadeEl(el);
         stampedTopFadeEls.clear();
+        for (const el of stampedBottomFadeEls) clearBottomFadeEl(el);
+        stampedBottomFadeEls.clear();
         return;
       }
 
@@ -1803,45 +1818,102 @@ const themeOpticsPlugin: ApogeePlugin = {
         refreshCachedVpGlassHosts(viewports);
       }
 
-      const nextTargets = new Map<HTMLElement, { startVal: string; endVal: string }>();
+      const nextTopTargets = new Map<
+        HTMLElement,
+        { startVal: string; endVal: string; endPx: number }
+      >();
+      const nextBottomTargets = new Map<HTMLElement, { startVal: string; endVal: string }>();
       for (const vp of viewports) {
         if (!vp.isConnected) continue;
-        const scrollTop = vp.scrollTop || 0;
-        if (!Number.isFinite(scrollTop) || scrollTop <= 0.5) continue;
+        const rawScrollTop = vp.scrollTop || 0;
+        if (!Number.isFinite(rawScrollTop)) continue;
+        const scrollTop = Math.max(0, rawScrollTop);
         const vpRect = vp.getBoundingClientRect();
         if (vpRect.height <= 0 || vpRect.width <= 0) continue;
 
         const targetFadePx = parseTopFadeSpanPx(vp);
-        const effFadePx = Math.min(targetFadePx, scrollTop);
-        if (effFadePx <= 0.5) continue;
+        const rawTopFadePx = scrollTop > 0.5 ? Math.min(targetFadePx, scrollTop) : 0;
+
+        const scrollHeight = vp.scrollHeight || 0;
+        const clientHeight = vp.clientHeight > 0 ? vp.clientHeight : vpRect.height;
+        const maxScrollTop =
+          Number.isFinite(scrollHeight) &&
+          Number.isFinite(clientHeight) &&
+          scrollHeight > clientHeight
+            ? scrollHeight - clientHeight
+            : 0;
+        const remainingBottom = Math.max(0, maxScrollTop - scrollTop);
+        const rawBottomFadePx = remainingBottom > 0.5 ? Math.min(targetFadePx, remainingBottom) : 0;
+
+        if (rawTopFadePx <= 0.5 && rawBottomFadePx <= 0.5) continue;
+
+        const bothActive = rawTopFadePx > 0.5 && rawBottomFadePx > 0.5;
+        const maxSpan = bothActive ? vpRect.height * 0.5 : vpRect.height;
+        const effTopFadePx = rawTopFadePx > 0.5 ? Math.min(rawTopFadePx, maxSpan) : 0;
+        const effBottomFadePx = rawBottomFadePx > 0.5 ? Math.min(rawBottomFadePx, maxSpan) : 0;
 
         const glassAncestors = buildGlassAncestorSet(vp);
-        const straddling: Array<{ el: HTMLElement; rectTop: number }> = [];
-        collectStraddlingTopFadeTargets(
-          vp,
-          vpRect.top,
-          vpRect.top + effFadePx,
-          glassAncestors,
-          straddling
-        );
-        for (const item of straddling) {
-          const startPx = roundHalfPx(vpRect.top - item.rectTop);
-          const endPx = roundHalfPx(startPx + effFadePx);
-          nextTargets.set(item.el, {
-            startVal: `${startPx}px`,
-            endVal: `${endPx}px`,
-          });
+
+        if (effTopFadePx > 0.5) {
+          const straddlingTop: Array<{ el: HTMLElement; rectTop: number }> = [];
+          collectStraddlingEdgeFadeTargets(
+            vp,
+            vpRect.top,
+            vpRect.top + effTopFadePx,
+            glassAncestors,
+            straddlingTop
+          );
+          for (const item of straddlingTop) {
+            const startPx = roundHalfPx(vpRect.top - item.rectTop);
+            const endPx = roundHalfPx(startPx + effTopFadePx);
+            nextTopTargets.set(item.el, {
+              startVal: `${startPx}px`,
+              endVal: `${endPx}px`,
+              endPx,
+            });
+          }
+        }
+
+        if (effBottomFadePx > 0.5) {
+          const bottomBandStart = vpRect.bottom - effBottomFadePx;
+          const straddlingBottom: Array<{ el: HTMLElement; rectTop: number }> = [];
+          collectStraddlingEdgeFadeTargets(
+            vp,
+            bottomBandStart,
+            vpRect.bottom,
+            glassAncestors,
+            straddlingBottom
+          );
+          for (const item of straddlingBottom) {
+            const endPx = roundHalfPx(vpRect.bottom - item.rectTop);
+            let startPx = roundHalfPx(endPx - effBottomFadePx);
+            const topEntry = nextTopTargets.get(item.el);
+            if (topEntry && startPx < topEntry.endPx) {
+              startPx = Math.min(endPx, topEntry.endPx);
+            }
+            nextBottomTargets.set(item.el, {
+              startVal: `${startPx}px`,
+              endVal: `${endPx}px`,
+            });
+          }
         }
       }
 
       for (const prev of Array.from(stampedTopFadeEls)) {
-        if (!nextTargets.has(prev) || !prev.isConnected) {
+        if (!nextTopTargets.has(prev) || !prev.isConnected) {
           clearTopFadeEl(prev);
           stampedTopFadeEls.delete(prev);
         }
       }
 
-      for (const [el, vals] of nextTargets) {
+      for (const prev of Array.from(stampedBottomFadeEls)) {
+        if (!nextBottomTargets.has(prev) || !prev.isConnected) {
+          clearBottomFadeEl(prev);
+          stampedBottomFadeEls.delete(prev);
+        }
+      }
+
+      for (const [el, vals] of nextTopTargets) {
         if (el.getAttribute('data-apogee-top-fade') !== '1') {
           el.setAttribute('data-apogee-top-fade', '1');
         }
@@ -1852,6 +1924,19 @@ const themeOpticsPlugin: ApogeePlugin = {
           el.style.setProperty('--apogee-top-fade-end', vals.endVal);
         }
         stampedTopFadeEls.add(el);
+      }
+
+      for (const [el, vals] of nextBottomTargets) {
+        if (el.getAttribute('data-apogee-bottom-fade') !== '1') {
+          el.setAttribute('data-apogee-bottom-fade', '1');
+        }
+        if (el.style.getPropertyValue('--apogee-bottom-fade-start') !== vals.startVal) {
+          el.style.setProperty('--apogee-bottom-fade-start', vals.startVal);
+        }
+        if (el.style.getPropertyValue('--apogee-bottom-fade-end') !== vals.endVal) {
+          el.style.setProperty('--apogee-bottom-fade-end', vals.endVal);
+        }
+        stampedBottomFadeEls.add(el);
       }
     };
 
