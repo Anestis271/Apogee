@@ -329,6 +329,36 @@ export interface GpuGlassClipRect {
   bottom: number;
 }
 
+export interface GpuGlassEdgeAccent {
+  /** Primary optical color infused into the glass bevel & subsurface rim (CSS `#hex` / `rgb()`). */
+  color: string;
+  /**
+   * Normalized clockwise perimeter progress `[0..1]` (`1` = full continuous prism rim, `0` = off).
+   * Measured clockwise from `startAngleDeg` around the surface center.
+   */
+  progress: number;
+  /**
+   * Start angle in degrees in CSS screen coordinates (`0` = right, `-90` = top, `-120` = top-left
+   * flat-top hex vertex; default `-120`).
+   */
+  startAngleDeg?: number;
+  /**
+   * Optical rim energy scale `[0..1.5]` (default `1`). Callers can pass a calmer intensity for
+   * settled `100%` complete states vs brighter intensity while actively in progress.
+   */
+  intensity?: number;
+  /**
+   * Subtle interior subsurface wash opacity `[0..0.25]` blended smoothly inside the glass body
+   * before the Branch B bevel rim (default `0`).
+   */
+  washOpacity?: number;
+  /**
+   * Optional outward optical micro-bloom opacity `[0..1]` along the outer edge (e.g. selection
+   * focus halo without any hard SVG stroke; default `0`).
+   */
+  outerHaloOpacity?: number;
+}
+
 export interface GpuGlassSurfaceDescriptor {
   id: string;
   /** Optional owner group tag (e.g. `'primary'` or authenticated iframe id) for atomic pruning. */
@@ -362,6 +392,23 @@ export interface GpuGlassSurfaceDescriptor {
   zOrder?: number;
   /** Optional surface-local exclude rects (up to 4). */
   excludeRects?: SoftGlassExcludeRect[];
+  /**
+   * Optional edge-lit optical prism rim infusion (subsurface bevel color + clockwise progress arc
+   * + subtle interior wash + outward selection micro-bloom) rendered directly inside the WebGL2
+   * Soft Glass fragment shader with zero double-border clash.
+   */
+  edgeAccent?: GpuGlassEdgeAccent | null;
+  /**
+   * Optional in-flow `<canvas>` target owned by a scrolling host element (`position: absolute;
+   * inset: -6px; z-index: -1; pointer-events: none;`, zero `backdrop-filter`). When provided and
+   * connected within the 4096px texture cap, `GpuGlassCompositor` renders this surface at local
+   * origin using its true world coordinates for Plane-0 refraction & 3D cursor light, GPU-blits
+   * it via `drawImage` into `blitCanvas`, and skips double-drawing it onto the viewport-fixed
+   * `#apogee-gpu-glass-canvas`. This welds glass borders, specular rims, 6px micro-bloom, text,
+   * and native CSS `mask-image` fades onto the exact same Chromium Compositor scroll layer
+   * (`0.000px` jelly lag).
+   */
+  blitCanvas?: HTMLCanvasElement | null;
 }
 
 export interface GpuGlassStats {

@@ -573,6 +573,36 @@
 }
 
 /*
+ * Compositor-Locked In-Flow GPU Blit Hosts (Primary scrolling conversation cards:
+ * user-bubble, changed-files-card, artifact-card, step-plan):
+ * Establishes a non-Backdrop-Root local stacking context so the owned child
+ * `<canvas data-apogee-gpu-glass-plate="1">` (z-index: -1, zero backdrop-filter) scrolls
+ * and fades via native CSS mask-image in 0.000px lockstep with host DOM text.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-gpu-glass-host='1'][data-apogee-gpu-glass-blitted='1'] {
+  isolation: auto !important;
+  overflow: visible !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-gpu-glass-host='1'][data-apogee-gpu-glass-blitted='1'][data-apogee-gpu-host-static='1'] {
+  position: relative !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-gpu-glass-host='1'][data-apogee-gpu-glass-blitted='1'][data-apogee-gpu-host-auto-z='1'] {
+  z-index: 0 !important;
+}
+
+[data-apogee-gpu-glass-plate='1'] {
+  position: absolute;
+  inset: -6px;
+  z-index: -1;
+  pointer-events: none;
+}
+
+/*
  * Plane 2 Leaf Backing Plate Hosts (all Plane 2 surfaces across primary & sub-panel: composer,
  * context pill, user bubbles, overview, menus, popovers, floating buttons, bounded Swarm cards):
  * Host keeps zero clip-path / zero backdrop-filter / isolation: auto / overflow: visible so:
@@ -928,24 +958,38 @@
 
 [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-filament-glow='1'] {
   fill: none;
-  stroke: var(--o2-ok, #34d399);
-  stroke-width: 4.25;
+  stroke: #42d98e;
+  stroke-width: 4.5;
   stroke-linejoin: round;
   stroke-linecap: round;
-  opacity: 0.2;
+  opacity: 0.16;
 }
 
 [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-filament='1'] {
   fill: none;
-  stroke: var(--o2-ok, #34d399);
-  stroke-width: 1.75;
+  stroke: #42d98e;
+  stroke-width: 1.4;
   stroke-linejoin: round;
   stroke-linecap: round;
-  opacity: 0.94;
+  opacity: 0.72;
+}
+
+[data-apogee-hive-prog-overlay='1'] [data-apogee-hive-filament-glow='1'][data-apogee-hive-settled='1'] {
+  opacity: 0.1;
+}
+
+[data-apogee-hive-prog-overlay='1'] [data-apogee-hive-filament='1'][data-apogee-hive-settled='1'] {
+  stroke-width: 1.2;
+  opacity: 0.46;
 }
 
 :root[data-apogee-scheme='light'] [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-filament-glow='1'] {
-  opacity: 0.16;
+  stroke: #169c5b;
+  opacity: 0.13;
+}
+
+:root[data-apogee-scheme='light'] [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-filament='1'] {
+  stroke: #169c5b;
 }
 
 [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-sel-glow='1'] {
@@ -962,6 +1006,16 @@
   stroke-width: 2;
   stroke-linejoin: round;
   opacity: 0.92;
+}
+
+/*
+ * Swarm Hive detail panel (.hv-card): native Swarm's `.pane .o2 section { margin: 0 0 12px }`
+ * accidentally overrides `.pane .hv-card { margin-top: 12px }` down to 0px; restore balanced
+ * breathing room below the `.hv-key` legend (also clearing the 6px outward Soft Glass bloom).
+ */
+:root[data-apogee-active='1'][data-apogee-surface-role='sub-panel'][data-apogee-stage-passthrough='1']
+  [data-apogee-hive-detail-card='1'] {
+  margin-top: 16px !important;
 }
 
 /* SmoothHeight composer-flex clipping: keeps bottom footer anchored while editor glides smoothly */

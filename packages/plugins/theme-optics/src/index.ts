@@ -38,6 +38,7 @@ import {
   releaseSharedSoftGlassEngine,
   resolveColorTheme,
   type GpuGlassClipRect,
+  type GpuGlassEdgeAccent,
   type GpuGlassSurfaceDescriptor,
   type ResolvedColorTheme,
   type SmoothHeightHandle,
@@ -165,6 +166,9 @@ interface ManagedGpuCard {
   readonly id: string;
   readonly hostEl: HTMLElement;
   readonly role: SoftGlassTargetRole;
+  readonly blitCanvas: HTMLCanvasElement | null;
+  overflowUnlockEl: HTMLElement | null;
+  overflowUnlockMode: 'visible' | 'clip-x' | null;
   readonly smoothHeightAllowed: boolean;
   readonly smoothHeightKey?: string;
   radiusPx: number;
@@ -186,6 +190,7 @@ interface SubPanelPublishedSurface {
   shape?: SoftGlassShape;
   clipRect?: GpuGlassClipRect | null;
   zOrder?: number;
+  edgeAccent?: GpuGlassEdgeAccent | null;
 }
 
 interface ManagedHiveCell {
@@ -226,6 +231,111 @@ const FLOATING_BTN_SUSPEND_DELAY_MS = 130;
 const REGION_A_GPU_SURFACE_ID = 'primary:region-a';
 const INV_SQRT3_HALF = 2 / Math.sqrt(3);
 const SQRT3 = Math.sqrt(3);
+
+/**
+ * Resolves a Soft-Glass-proportioned hexagonal corner radius (`10..20px`, ~`19%` of circumradius)
+ * so rounded honeycomb vertices carry RGB dispersion and 3D cursor light smoothly without pinching
+ * while preserving flat parallel honeycomb seams and inner bee/label clearance.
+ */
+function resolveHiveHexCornerRadius(circumradius: number): number {
+  if (!Number.isFinite(circumradius) || circumradius <= 0) return 10;
+  return Number(Math.max(10, Math.min(20, circumradius * 0.19)).toFixed(2));
+}
+
+/**
+ * Maps a Swarm Hive cell's progress, status, and selection state into an optical Edge-Lit Prism
+ * Rim descriptor (`GpuGlassEdgeAccent`) rendered natively inside the WebGL2 glass bevel.
+ */
+function resolveHiveCellEdgeAccent(
+  cell: SwarmHiveCellDescriptor,
+  isLight: boolean,
+  accentHex: string
+): GpuGlassEdgeAccent | null {
+  const okColor = isLight ? '#169c5b' : '#42d98e';
+  const warnColor = isLight ? '#d97706' : '#f5b041';
+  const badColor = isLight ? '#dc2626' : '#f87171';
+  const selColor = accentHex || (isLight ? '#2563eb' : '#5b8cff');
+
+  if (cell.selected) {
+    return {
+      color: selColor,
+      progress: 1,
+      startAngleDeg: -120,
+      intensity: isLight ? 0.92 : 0.96,
+      washOpacity: isLight ? 0.07 : 0.055,
+      outerHaloOpacity: isLight ? 0.42 : 0.56,
+    };
+  }
+
+  const prog = Number.isFinite(cell.progress) ? Math.max(0, Math.min(1, cell.progress)) : 0;
+  if (prog > 0.001) {
+    const settled = prog >= 0.999;
+    return {
+      color: cell.status === 'bad' ? badColor : okColor,
+      progress: Number(prog.toFixed(3)),
+      startAngleDeg: -120,
+      intensity: settled ? (isLight ? 0.58 : 0.52) : isLight ? 0.88 : 0.94,
+      washOpacity: settled
+        ? isLight
+          ? 0.045
+          : 0.028
+        : cell.status === 'bad'
+          ? isLight
+            ? 0.07
+            : 0.05
+          : cell.status === 'warn'
+            ? isLight
+              ? 0.065
+              : 0.045
+            : isLight
+              ? 0.04
+              : 0.025,
+      outerHaloOpacity: settled ? 0 : 0.14,
+    };
+  }
+
+  if (cell.status === 'bad') {
+    return {
+      color: badColor,
+      progress: 1,
+      startAngleDeg: -120,
+      intensity: isLight ? 0.72 : 0.68,
+      washOpacity: isLight ? 0.075 : 0.055,
+      outerHaloOpacity: 0.1,
+    };
+  }
+  if (cell.status === 'warn') {
+    return {
+      color: warnColor,
+      progress: 1,
+      startAngleDeg: -120,
+      intensity: isLight ? 0.68 : 0.62,
+      washOpacity: isLight ? 0.07 : 0.05,
+      outerHaloOpacity: 0.08,
+    };
+  }
+  if (cell.status === 'busy') {
+    return {
+      color: selColor,
+      progress: 1,
+      startAngleDeg: -120,
+      intensity: isLight ? 0.5 : 0.45,
+      washOpacity: isLight ? 0.06 : 0.04,
+      outerHaloOpacity: 0.06,
+    };
+  }
+  if (cell.status === 'full') {
+    return {
+      color: okColor,
+      progress: 1,
+      startAngleDeg: -120,
+      intensity: isLight ? 0.58 : 0.52,
+      washOpacity: isLight ? 0.045 : 0.028,
+      outerHaloOpacity: 0,
+    };
+  }
+  return null;
+}
 
 type PopupFadeAppliedPhase = 'starting' | 'entering' | 'ending' | 'steady';
 
@@ -831,7 +941,8 @@ const themeOpticsPlugin: ApogeePlugin = {
 
     const projectSubPanelSurfacesToGpu = (
       target: SubPanelIframeTarget,
-      payload: { clipTopPx: number; surfaces: SubPanelPublishedSurface[] }
+      payload: { clipTopPx: number; surfaces: SubPanelPublishedSurface[] },
+      immediate = false
     ) => {
       if (!softGlassEngine || softGlassEngine.isDisposed() || !softGlassEngine.isGpuGlassActive()) {
         return;
@@ -874,9 +985,10 @@ const themeOpticsPlugin: ApogeePlugin = {
           clipRect,
           pointLight: true,
           zOrder: s.zOrder ?? 5,
+          edgeAccent: s.edgeAccent ?? null,
         });
       }
-      softGlassEngine.replaceGpuOwnerSurfaces(ownerId, projected, iframeBounds);
+      softGlassEngine.replaceGpuOwnerSurfaces(ownerId, projected, iframeBounds, immediate);
     };
 
     const syncAllSubPanelGpuModes = (enabled: boolean) => {
@@ -2214,7 +2326,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         const onVpLayoutResized = () => {
           if (signal.aborted || !stageEnabled()) return;
           meta.targetFadePx = parseTopFadeSpanPx(vp);
-          syncPrimaryGpuCardGeometry();
+          syncPrimaryGpuCardGeometry(true);
           syncConversationTopFades(observedTopFadeViewports);
         };
         ctx.domHub.observeResize(vp, onVpLayoutResized, ac.signal);
@@ -2524,7 +2636,7 @@ const themeOpticsPlugin: ApogeePlugin = {
                         outer.style.setProperty('--apogee-composer-card-offset-top', val);
                       }
                     }
-                    syncPrimaryGpuCardGeometry();
+                    syncPrimaryGpuCardGeometry(true);
                   });
                 } else {
                   if (activeComposerPairs.size === 0) {
@@ -2534,10 +2646,10 @@ const themeOpticsPlugin: ApogeePlugin = {
                       for (const item of latestList) {
                         updateComposerSnowOffset(item.outer, item.card);
                       }
-                      syncPrimaryGpuCardGeometry();
+                      syncPrimaryGpuCardGeometry(true);
                     });
                   } else {
-                    syncPrimaryGpuCardGeometry();
+                    syncPrimaryGpuCardGeometry(true);
                   }
                 }
               },
@@ -2852,13 +2964,19 @@ const themeOpticsPlugin: ApogeePlugin = {
           }
         }
 
+        const isLightScheme = doc.documentElement?.getAttribute('data-apogee-scheme') === 'light';
+        const accentHex = (
+          doc.documentElement?.style.getPropertyValue('--apogee-accent') ?? ''
+        ).trim();
+
         for (const cell of managed.lastCells) {
-          const outerCornerR = Number(Math.max(4, Math.min(7, cell.circumradius * 0.065)).toFixed(2));
+          const outerCornerR = resolveHiveHexCornerRadius(cell.circumradius);
           const left = Math.round((stageRect.left + cell.cx - cell.width * 0.5) * 2) / 2;
           const top = Math.round((stageRect.top + cell.cy - cell.height * 0.5) * 2) / 2;
           const width = Math.round(cell.width * 2) / 2;
           const height = Math.round(cell.height * 2) / 2;
           const id = `hive:${cell.cellKey}`;
+          const edgeAccent = resolveHiveCellEdgeAccent(cell, isLightScheme, accentHex);
           surfaces.push({
             id,
             left,
@@ -2870,9 +2988,13 @@ const themeOpticsPlugin: ApogeePlugin = {
             shape: { kind: 'hexagon', orientation: 'flat-top' },
             clipRect: viewClip,
             zOrder: 5,
+            edgeAccent,
           });
+          const eaSig = edgeAccent
+            ? `${edgeAccent.color}|${edgeAccent.progress}|${edgeAccent.intensity ?? 1}|${edgeAccent.washOpacity ?? 0}|${edgeAccent.outerHaloOpacity ?? 0}`
+            : '0';
           sigParts.push(
-            `${id}:${left},${top},${width},${height},${outerCornerR},${viewClip ? `${viewClip.left},${viewClip.top},${viewClip.right},${viewClip.bottom}` : 'n'}`
+            `${id}:${left},${top},${width},${height},${outerCornerR},${viewClip ? `${viewClip.left},${viewClip.top},${viewClip.right},${viewClip.bottom}` : 'n'},${eaSig}`
           );
         }
       }
@@ -2898,7 +3020,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
-    const syncPrimaryGpuCardGeometry = () => {
+    const syncPrimaryGpuCardGeometry = (immediate = false) => {
       if (signal.aborted || ctx.surfaceRole !== 'primary') return;
       if (!softGlassEngine || softGlassEngine.isDisposed() || !softGlassEngine.isGpuGlassActive()) {
         return;
@@ -3005,6 +3127,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             edgeFadeTopPx: enclosingVp.effTopPx,
             edgeFadeBottomPx: enclosingVp.effBottomPx,
             scrollGroupId: enclosingVp.meta.groupId,
+            blitCanvas: card.blitCanvas,
             pointLight: true,
             zOrder: 6,
           });
@@ -3019,6 +3142,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             shape: { kind: 'rect' },
             cornerRadius: card.radiusPx,
             squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
+            blitCanvas: card.blitCanvas,
             pointLight: true,
             zOrder: 10,
           });
@@ -3027,7 +3151,18 @@ const themeOpticsPlugin: ApogeePlugin = {
       for (const [groupId, g] of usedScrollGroups) {
         softGlassEngine.setGpuScrollGroupState(groupId, g.scrollTop, g.effTopPx, g.effBottomPx);
       }
-      softGlassEngine.replaceGpuOwnerSurfaces('primary-cards', next);
+      softGlassEngine.replaceGpuOwnerSurfaces('primary-cards', next, undefined, immediate);
+    };
+
+    const releaseGpuOverflowUnlock = (el: HTMLElement | null, excluding?: ManagedGpuCard) => {
+      if (!el) return;
+      for (const other of managedGpuCards.values()) {
+        if (other !== excluding && other.overflowUnlockEl === el) return;
+      }
+      for (const other of managedPlane2.values()) {
+        if (other.overflowUnlockEl === el) return;
+      }
+      el.removeAttribute('data-apogee-glass-overflow-unlock');
     };
 
     const detachManagedGpuCard = (entry: ManagedGpuCard) => {
@@ -3036,6 +3171,13 @@ const themeOpticsPlugin: ApogeePlugin = {
       } catch {
         // Ignore already-disposed SmoothHeight handle.
       }
+      releaseGpuOverflowUnlock(entry.overflowUnlockEl, entry);
+      if (entry.blitCanvas && entry.blitCanvas.parentElement) {
+        entry.blitCanvas.remove();
+      }
+      entry.hostEl.removeAttribute('data-apogee-gpu-glass-blitted');
+      entry.hostEl.removeAttribute('data-apogee-gpu-host-static');
+      entry.hostEl.removeAttribute('data-apogee-gpu-host-auto-z');
       entry.hostEl.removeAttribute('data-apogee-gpu-glass-host');
       entry.hostEl.removeAttribute('data-apogee-glass-role');
     };
@@ -3077,7 +3219,9 @@ const themeOpticsPlugin: ApogeePlugin = {
             if (signal.aborted || !stageEnabled()) return;
             softGlassEngine?.notifySurfacePositionChanged();
             if (subPanelGpuDelegated) {
-              scheduleSubPanelGlassPublish();
+              // Publish synchronously on scroll (0 extra sub-panel rAF hop before postMessage).
+              cancelSubPanelPublishRaf();
+              publishSubPanelGlassSurfaces(false);
             }
           },
           { passive: true, signal: ac.signal }
@@ -3133,6 +3277,11 @@ const themeOpticsPlugin: ApogeePlugin = {
       for (const other of managedPlane2.values()) {
         if (other !== excluding && other[field] === el) return;
       }
+      if (field === 'overflowUnlockEl') {
+        for (const other of managedGpuCards.values()) {
+          if (other.overflowUnlockEl === el) return;
+        }
+      }
       el.removeAttribute(attr);
     };
 
@@ -3176,8 +3325,10 @@ const themeOpticsPlugin: ApogeePlugin = {
         entry.hostEl.removeAttribute('data-apogee-glass-role');
         entry.hostEl.removeAttribute('data-apogee-leaf-host-static');
         entry.hostEl.removeAttribute('data-apogee-leaf-host-auto-z');
+        entry.hostEl.removeAttribute('data-apogee-hive-detail-card');
       } else {
         entry.hostEl.removeAttribute('data-apogee-glass-role');
+        entry.hostEl.removeAttribute('data-apogee-hive-detail-card');
       }
     };
 
@@ -3424,7 +3575,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         ];
 
         for (const cell of stage.cells) {
-          const outerCornerR = Number(Math.max(4, Math.min(7, cell.circumradius * 0.065)).toFixed(2));
+          const outerCornerR = resolveHiveHexCornerRadius(cell.circumradius);
           const left = cell.cx - cell.width * 0.5;
           const top = cell.cy - cell.height * 0.5;
           const width = cell.width;
@@ -3502,94 +3653,107 @@ const themeOpticsPlugin: ApogeePlugin = {
           }
         }
 
-        // Rebuild Option A inner-inset rounded-hex progress filaments, subtle semantic washes,
-        // and outer selection halo strictly when stage/cell geometry or progress changes.
-        const nextOverlayKey = overlayKeyParts.join(';');
-        if (managed.overlayKey !== nextOverlayKey) {
-          managed.overlayKey = nextOverlayKey;
-          const vbW = Math.max(1, stage.stageWidth);
-          const vbH = Math.max(1, stage.stageHeight);
-          managed.progOverlayEl.setAttribute('viewBox', `0 0 ${vbW} ${vbH}`);
-          managed.progOverlayEl.replaceChildren();
+        // On Tier-1 GPU delegation, `GpuGlassCompositor` infuses progress arcs, washes, and
+        // selection micro-blooms directly inside the WebGL2 glass prism bevel (`edgeAccent`), so
+        // keep the SVG overlay empty (zero double-border clash). On Tier-2 SVG fallback, render
+        // geometrically concentric rounded-hex optical filaments & subtle washes.
+        if (useGpuDelegation) {
+          if (managed.overlayKey !== 'gpu-delegated') {
+            managed.overlayKey = 'gpu-delegated';
+            managed.progOverlayEl.replaceChildren();
+          }
+        } else {
+          const nextOverlayKey = overlayKeyParts.join(';');
+          if (managed.overlayKey !== nextOverlayKey) {
+            managed.overlayKey = nextOverlayKey;
+            const vbW = Math.max(1, stage.stageWidth);
+            const vbH = Math.max(1, stage.stageHeight);
+            managed.progOverlayEl.setAttribute('viewBox', `0 0 ${vbW} ${vbH}`);
+            managed.progOverlayEl.replaceChildren();
 
-          const appendPath = (attrs: Record<string, string>) => {
-            const p = doc.createElementNS(SVG_NS, 'path');
-            for (const [k, v] of Object.entries(attrs)) {
-              p.setAttribute(k, v);
-            }
-            managed!.progOverlayEl.appendChild(p);
-          };
+            const appendPath = (attrs: Record<string, string>) => {
+              const p = doc.createElementNS(SVG_NS, 'path');
+              for (const [k, v] of Object.entries(attrs)) {
+                p.setAttribute(k, v);
+              }
+              managed!.progOverlayEl.appendChild(p);
+            };
 
-          for (const cell of stage.cells) {
-            const outerCornerR = Math.max(4, Math.min(7, cell.circumradius * 0.065));
+            for (const cell of stage.cells) {
+              const outerCornerR = resolveHiveHexCornerRadius(cell.circumradius);
 
-            // 1. Restrained ~5-8% inner semantic tint wash (inset 1.5px so outer glass bevel stays crisp)
-            if (cell.selected || cell.status !== 'default') {
-              const washR = Math.max(8, cell.circumradius - 1.5 * INV_SQRT3_HALF);
-              const washW = washR * 2;
-              const washH = washR * SQRT3;
-              const washCornerR = Math.max(2, outerCornerR - 0.7);
-              const washD = buildHexagonPathData(washW, washH, washCornerR, 'flat-top', 0);
-              appendPath({
-                d: washD,
-                transform: `translate(${(cell.cx - washW * 0.5).toFixed(2)} ${(cell.cy - washH * 0.5).toFixed(2)})`,
-                'data-apogee-hive-wash': cell.selected ? 'sel' : cell.status,
-              });
-            }
-
-            // 2. Option A inner-inset rounded-hex optical task-progress filament (inset ~4.5px)
-            if (cell.progress > 0.001) {
-              const insetPx = Math.max(4.0, Math.min(5.5, cell.circumradius * 0.075));
-              const innerR = Math.max(8, cell.circumradius - insetPx * INV_SQRT3_HALF);
-              const innerW = innerR * 2;
-              const innerH = innerR * SQRT3;
-              const innerCornerR = Math.max(2, outerCornerR - insetPx * 0.45);
-              const filamentD = buildHexagonPathData(innerW, innerH, innerCornerR, 'flat-top', -120);
-              const translate = `translate(${(cell.cx - innerW * 0.5).toFixed(2)} ${(cell.cy - innerH * 0.5).toFixed(2)})`;
-
-              if (cell.progress < 0.999) {
+              // 1. Restrained inner semantic tint wash (inset 1.5px so outer glass bevel stays crisp)
+              if (cell.selected || cell.status !== 'default') {
+                const washR = Math.max(8, cell.circumradius - 1.5 * INV_SQRT3_HALF);
+                const washW = washR * 2;
+                const washH = washR * SQRT3;
+                const washCornerR = Math.max(2, outerCornerR - 1.5);
+                const washD = buildHexagonPathData(washW, washH, washCornerR, 'flat-top', 0);
                 appendPath({
-                  d: filamentD,
-                  transform: translate,
-                  'data-apogee-hive-track': '1',
+                  d: washD,
+                  transform: `translate(${(cell.cx - washW * 0.5).toFixed(2)} ${(cell.cy - washH * 0.5).toFixed(2)})`,
+                  'data-apogee-hive-wash': cell.selected ? 'sel' : cell.status,
                 });
               }
 
-              const dash = `${Math.min(1, cell.progress).toFixed(3)} 1`;
-              appendPath({
-                d: filamentD,
-                transform: translate,
-                pathLength: '1',
-                'stroke-dasharray': dash,
-                'data-apogee-hive-filament-glow': '1',
-              });
-              appendPath({
-                d: filamentD,
-                transform: translate,
-                pathLength: '1',
-                'stroke-dasharray': dash,
-                'data-apogee-hive-filament': '1',
-              });
-            }
+              // 2. Concentric rounded-hex optical task-progress filament (exact 1:1 fillet offset)
+              if (cell.progress > 0.001) {
+                const insetPx = Math.max(4.0, Math.min(5.5, cell.circumradius * 0.075));
+                const innerR = Math.max(8, cell.circumradius - insetPx * INV_SQRT3_HALF);
+                const innerW = innerR * 2;
+                const innerH = innerR * SQRT3;
+                const innerCornerR = Math.max(2, outerCornerR - insetPx);
+                const filamentD = buildHexagonPathData(innerW, innerH, innerCornerR, 'flat-top', -120);
+                const translate = `translate(${(cell.cx - innerW * 0.5).toFixed(2)} ${(cell.cy - innerH * 0.5).toFixed(2)})`;
+                const settled = cell.progress >= 0.999;
 
-            // 3. Outer accent selection halo (fits cleanly inside the 7px inter-cell gap)
-            if (cell.selected) {
-              const selR = cell.circumradius + 1.75 * INV_SQRT3_HALF;
-              const selW = selR * 2;
-              const selH = selR * SQRT3;
-              const selCornerR = outerCornerR + 1.5;
-              const selD = buildHexagonPathData(selW, selH, selCornerR, 'flat-top', 0);
-              const selTranslate = `translate(${(cell.cx - selW * 0.5).toFixed(2)} ${(cell.cy - selH * 0.5).toFixed(2)})`;
-              appendPath({
-                d: selD,
-                transform: selTranslate,
-                'data-apogee-hive-sel-glow': '1',
-              });
-              appendPath({
-                d: selD,
-                transform: selTranslate,
-                'data-apogee-hive-sel-halo': '1',
-              });
+                if (!settled) {
+                  appendPath({
+                    d: filamentD,
+                    transform: translate,
+                    'data-apogee-hive-track': '1',
+                  });
+                }
+
+                const dash = `${Math.min(1, cell.progress).toFixed(3)} 1`;
+                appendPath({
+                  d: filamentD,
+                  transform: translate,
+                  pathLength: '1',
+                  'stroke-dasharray': dash,
+                  'data-apogee-hive-filament-glow': '1',
+                  ...(settled ? { 'data-apogee-hive-settled': '1' } : {}),
+                });
+                appendPath({
+                  d: filamentD,
+                  transform: translate,
+                  pathLength: '1',
+                  'stroke-dasharray': dash,
+                  'data-apogee-hive-filament': '1',
+                  ...(settled ? { 'data-apogee-hive-settled': '1' } : {}),
+                });
+              }
+
+              // 3. Outer accent selection halo (concentric offset inside the inter-cell gap)
+              if (cell.selected) {
+                const selOffset = 1.75;
+                const selR = cell.circumradius + selOffset * INV_SQRT3_HALF;
+                const selW = selR * 2;
+                const selH = selR * SQRT3;
+                const selCornerR = outerCornerR + selOffset;
+                const selD = buildHexagonPathData(selW, selH, selCornerR, 'flat-top', 0);
+                const selTranslate = `translate(${(cell.cx - selW * 0.5).toFixed(2)} ${(cell.cy - selH * 0.5).toFixed(2)})`;
+                appendPath({
+                  d: selD,
+                  transform: selTranslate,
+                  'data-apogee-hive-sel-glow': '1',
+                });
+                appendPath({
+                  d: selD,
+                  transform: selTranslate,
+                  'data-apogee-hive-sel-halo': '1',
+                });
+              }
             }
           }
         }
@@ -3923,10 +4087,44 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
 
       const attachOrUpdateGpuTarget = (target: SoftGlassTargetDescriptor) => {
+        const wantsInFlowBlit =
+          ctx.surfaceRole === 'primary' &&
+          (target.role === 'user-bubble' ||
+            target.role === 'changed-files-card' ||
+            target.role === 'artifact-card' ||
+            target.role === 'step-plan');
+
         const existing = managedGpuCards.get(target.element);
         if (existing) {
           if (Math.abs(existing.radiusPx - target.radiusPx) >= 0.5) {
             existing.radiusPx = target.radiusPx;
+          }
+          if (wantsInFlowBlit) {
+            const nextOverflowUnlock = target.overflowUnlockElement ?? null;
+            const nextOverflowMode = nextOverflowUnlock
+              ? (target.overflowUnlockMode ?? 'visible')
+              : null;
+            if (
+              existing.overflowUnlockEl !== nextOverflowUnlock ||
+              existing.overflowUnlockMode !== nextOverflowMode
+            ) {
+              if (existing.overflowUnlockEl !== nextOverflowUnlock) {
+                releaseGpuOverflowUnlock(existing.overflowUnlockEl, existing);
+              }
+              existing.overflowUnlockEl = nextOverflowUnlock;
+              existing.overflowUnlockMode = nextOverflowMode;
+              if (nextOverflowUnlock && nextOverflowMode) {
+                if (
+                  nextOverflowUnlock.getAttribute('data-apogee-glass-overflow-unlock') !==
+                  nextOverflowMode
+                ) {
+                  nextOverflowUnlock.setAttribute(
+                    'data-apogee-glass-overflow-unlock',
+                    nextOverflowMode
+                  );
+                }
+              }
+            }
           }
           if (existing.smoothHeightKey && !existing.smoothHeight?.isAnimating()) {
             const box = measureHostLayoutBox(existing.hostEl);
@@ -3949,6 +4147,41 @@ const themeOpticsPlugin: ApogeePlugin = {
 
         target.element.setAttribute('data-apogee-gpu-glass-host', '1');
         target.element.setAttribute('data-apogee-glass-role', target.role);
+
+        let blitCanvas: HTMLCanvasElement | null = null;
+        let overflowUnlockEl: HTMLElement | null = null;
+        let overflowUnlockMode: 'visible' | 'clip-x' | null = null;
+        if (wantsInFlowBlit) {
+          const cs = doc.defaultView?.getComputedStyle(target.element);
+          const isStatic = !cs || cs.position === '' || cs.position === 'static';
+          const isAutoZ = !cs || cs.zIndex === '' || cs.zIndex === 'auto';
+          target.element.setAttribute('data-apogee-gpu-glass-blitted', '1');
+          if (isStatic) {
+            target.element.setAttribute('data-apogee-gpu-host-static', '1');
+          } else {
+            target.element.removeAttribute('data-apogee-gpu-host-static');
+          }
+          if (isAutoZ) {
+            target.element.setAttribute('data-apogee-gpu-host-auto-z', '1');
+          } else {
+            target.element.removeAttribute('data-apogee-gpu-host-auto-z');
+          }
+          overflowUnlockEl = target.overflowUnlockElement ?? null;
+          overflowUnlockMode = overflowUnlockEl
+            ? (target.overflowUnlockMode ?? 'visible')
+            : null;
+          if (overflowUnlockEl && overflowUnlockMode) {
+            overflowUnlockEl.setAttribute('data-apogee-glass-overflow-unlock', overflowUnlockMode);
+          }
+          blitCanvas = doc.createElement('canvas');
+          blitCanvas.setAttribute('data-apogee-owned', '1');
+          blitCanvas.setAttribute('data-apogee-gpu-glass-plate', '1');
+          const bL = cs ? Number.parseFloat(cs.borderLeftWidth || '0') || 0 : 0;
+          const bT = cs ? Number.parseFloat(cs.borderTopWidth || '0') || 0 : 0;
+          if (bL > 0) blitCanvas.setAttribute('data-apogee-border-l', String(bL));
+          if (bT > 0) blitCanvas.setAttribute('data-apogee-border-t', String(bT));
+          target.element.prepend(blitCanvas);
+        }
 
         const smoothHeightAllowed = !target.disableSmoothHeight;
         const wantsSmoothHeight =
@@ -3992,15 +4225,17 @@ const themeOpticsPlugin: ApogeePlugin = {
             onAnimationFrame: () => {
               if (signal.aborted || !stageEnabled()) return;
               if (ctx.surfaceRole === 'sub-panel') {
-                scheduleSubPanelGlassPublish();
+                cancelSubPanelPublishRaf();
+                publishSubPanelGlassSurfaces(false);
               } else if (ctx.surfaceRole === 'primary') {
-                syncPrimaryGpuCardGeometry();
+                syncPrimaryGpuCardGeometry(true);
               }
             },
             onAnimationStateChange: (animating) => {
               if (signal.aborted || !stageEnabled()) return;
               if (ctx.surfaceRole === 'sub-panel') {
-                scheduleSubPanelGlassPublish();
+                cancelSubPanelPublishRaf();
+                publishSubPanelGlassSurfaces(false);
                 if (!animating) {
                   const settled = measureHostLayoutBox(target.element);
                   if (entryRef && settled.w >= 8 && settled.h >= 8) {
@@ -4013,7 +4248,7 @@ const themeOpticsPlugin: ApogeePlugin = {
                   scheduleSubPanelSync();
                 }
               } else if (ctx.surfaceRole === 'primary') {
-                syncPrimaryGpuCardGeometry();
+                syncPrimaryGpuCardGeometry(true);
                 if (!animating) {
                   const settled = measureHostLayoutBox(target.element);
                   if (entryRef && settled.w >= 8 && settled.h >= 8) {
@@ -4038,6 +4273,9 @@ const themeOpticsPlugin: ApogeePlugin = {
             : `card:${target.role}-${gpuCardSeq}`,
           hostEl: target.element,
           role: target.role,
+          blitCanvas,
+          overflowUnlockEl,
+          overflowUnlockMode,
           smoothHeightAllowed,
           smoothHeightKey: target.smoothHeightKey,
           radiusPx: target.radiusPx,
@@ -4173,6 +4411,9 @@ const themeOpticsPlugin: ApogeePlugin = {
           }
           if (target.role === 'floating-button') {
             toggleAttr(target.element, 'data-apogee-floating-btn-hidden', initialHidden);
+          }
+          if (target.role === 'swarm-card' && target.smoothHeightKey === 'hv-card') {
+            target.element.setAttribute('data-apogee-hive-detail-card', '1');
           }
           const innerClearEl = target.innerClearElement ?? null;
           if (innerClearEl) {
@@ -4464,7 +4705,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
 
       if (ctx.surfaceRole === 'primary') {
-        syncPrimaryGpuCardGeometry();
+        syncPrimaryGpuCardGeometry(true);
       } else if (ctx.surfaceRole === 'sub-panel' && subPanelGpuDelegated) {
         publishSubPanelGlassSurfaces(false);
       }
@@ -5677,6 +5918,41 @@ const themeOpticsPlugin: ApogeePlugin = {
                 bottom: raw.clipRect.bottom,
               };
             }
+            let edgeAccent: GpuGlassEdgeAccent | null = null;
+            if (raw.edgeAccent && typeof raw.edgeAccent === 'object') {
+              const ea = raw.edgeAccent as Partial<GpuGlassEdgeAccent>;
+              const color = typeof ea.color === 'string' ? ea.color.trim().slice(0, 64) : '';
+              const progress =
+                typeof ea.progress === 'number' && Number.isFinite(ea.progress)
+                  ? Math.max(0, Math.min(1, ea.progress))
+                  : 0;
+              const intensity =
+                typeof ea.intensity === 'number' && Number.isFinite(ea.intensity)
+                  ? Math.max(0, Math.min(1.5, ea.intensity))
+                  : 1;
+              const washOpacity =
+                typeof ea.washOpacity === 'number' && Number.isFinite(ea.washOpacity)
+                  ? Math.max(0, Math.min(0.25, ea.washOpacity))
+                  : 0;
+              const outerHaloOpacity =
+                typeof ea.outerHaloOpacity === 'number' && Number.isFinite(ea.outerHaloOpacity)
+                  ? Math.max(0, Math.min(1, ea.outerHaloOpacity))
+                  : 0;
+              const startAngleDeg =
+                typeof ea.startAngleDeg === 'number' && Number.isFinite(ea.startAngleDeg)
+                  ? ea.startAngleDeg
+                  : -120;
+              if (color.length > 0 && ((progress > 0.001 && intensity > 0.001) || washOpacity > 0.001)) {
+                edgeAccent = {
+                  color,
+                  progress,
+                  startAngleDeg,
+                  intensity,
+                  washOpacity,
+                  outerHaloOpacity,
+                };
+              }
+            }
             cleanSurfaces.push({
               id: raw.id,
               left: raw.left as number,
@@ -5695,12 +5971,13 @@ const themeOpticsPlugin: ApogeePlugin = {
               clipRect,
               zOrder:
                 typeof raw.zOrder === 'number' && Number.isFinite(raw.zOrder) ? raw.zOrder : 5,
+              edgeAccent,
             });
           }
 
           const payload = { clipTopPx, surfaces: cleanSurfaces };
           cachedSubPanelPayloads.set(matched.iframe, payload);
-          projectSubPanelSurfacesToGpu(matched, payload);
+          projectSubPanelSurfacesToGpu(matched, payload, true);
         },
         { signal }
       );

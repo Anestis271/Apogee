@@ -7,10 +7,13 @@ import {
   SdfMapCache,
   SvgGlassFilterEngine,
   clearSoftGlassModuleCaches,
+  clampGpuGlassSurfaceToBounds,
   createSoftGlassEngine,
   resolveLPanelGeometry,
   resolveParametricLayoutMode,
   resolveParametricRect,
+  type GpuGlassClipRect,
+  type GpuGlassEdgeAccent,
   type GpuGlassSurfaceDescriptor,
   type ParametricMaskPackResult,
   type SoftGlassLPanelOrientation,
@@ -4722,6 +4725,1971 @@ describe('Adversarial: Bipartite 2-Color Disjoint Parametric Mask-Tile Merge', (
       expect(recorder.getImageDataCalls()).toBe(0);
     } finally {
       engine.dispose();
+    }
+  });
+});
+
+// ============================================================================
+// SUITE 5: GpuGlassCompositor IN-FLOW BLIT PASS, OVERSCAN, TILING & SECURITY
+// ============================================================================
+
+describe('Adversarial: GpuGlassCompositor In-Flow Blit Pass, Overscan Culling, Tiling & Security', () => {
+  type BlitTimelineEvent =
+    | {
+        kind: 'gl-clear';
+        boundFbo: boolean;
+        scissorEnabled: boolean;
+        scissor: [number, number, number, number] | null;
+      }
+    | {
+        kind: 'gl-draw';
+        uDrawOffset: [number, number];
+        uQuadRect: [number, number, number, number];
+        uClipRect: [number, number, number, number];
+        uEdgeFade: [number, number];
+        uViewportSize: [number, number];
+        scissorEnabled: boolean;
+        scissor: [number, number, number, number] | null;
+      }
+    | {
+        kind: 'ctx2d-clearRect';
+        canvas: HTMLCanvasElement;
+        args: [number, number, number, number];
+      }
+    | {
+        kind: 'ctx2d-drawImage';
+        canvas: HTMLCanvasElement;
+        src: unknown;
+        sx: number;
+        sy: number;
+        sw: number;
+        sh: number;
+        dx: number;
+        dy: number;
+        dw: number;
+        dh: number;
+      };
+
+  interface BlitWebGL2Harness {
+    readonly timeline: BlitTimelineEvent[];
+    readonly nonFiniteUniforms: Array<{ name: string; value: unknown }>;
+    readonly get2dGetContextCalls: (canvas: HTMLCanvasElement) => number;
+    readonly getLastDrawOffset: () => [number, number];
+    readonly getImageDataCalls: () => number;
+    clearTimeline(): void;
+    restore(): void;
+  }
+
+  function installBlitWebGL2Harness(options?: {
+    null2dCanvases?: WeakSet<HTMLCanvasElement>;
+    throw2dCanvases?: WeakSet<HTMLCanvasElement>;
+  }): BlitWebGL2Harness {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+
+    const timeline: BlitTimelineEvent[] = [];
+    const nonFiniteUniforms: Array<{ name: string; value: unknown }> = [];
+    const ctx2dGetCounts = new WeakMap<HTMLCanvasElement, number>();
+    const ctx2dByCanvas = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+    let lastDrawOffset: [number, number] = [Number.NaN, Number.NaN];
+    let getImageDataCount = 0;
+
+    HTMLCanvasElement.prototype.toDataURL = vi.fn(() => 'data:image/png;base64,AA==');
+
+    HTMLCanvasElement.prototype.getContext = vi.fn(function (
+      this: HTMLCanvasElement,
+      type: string
+    ) {
+      if (type === '2d') {
+        ctx2dGetCounts.set(this, (ctx2dGetCounts.get(this) ?? 0) + 1);
+        if (options?.throw2dCanvases?.has(this)) {
+          throw new Error('Synthetic 2D context failure');
+        }
+        if (options?.null2dCanvases?.has(this)) {
+          return null;
+        }
+        const existing = ctx2dByCanvas.get(this);
+        if (existing) return existing;
+        const canvasRef = this;
+        const ctx2d = {
+          canvas: canvasRef,
+          clearRect: vi.fn((x: number, y: number, w: number, h: number) => {
+            timeline.push({ kind: 'ctx2d-clearRect', canvas: canvasRef, args: [x, y, w, h] });
+          }),
+          drawImage: vi.fn(
+            (
+              src: unknown,
+              sx: number,
+              sy: number,
+              sw: number,
+              sh: number,
+              dx: number,
+              dy: number,
+              dw: number,
+              dh: number
+            ) => {
+              timeline.push({
+                kind: 'ctx2d-drawImage',
+                canvas: canvasRef,
+                src,
+                sx,
+                sy,
+                sw,
+                sh,
+                dx,
+                dy,
+                dw,
+                dh,
+              });
+            }
+          ),
+          fillRect: vi.fn(),
+          createImageData: vi.fn((w: number, h: number) => ({
+            width: w,
+            height: h,
+            data: new Uint8ClampedArray(Math.max(0, w * h * 4)),
+          })),
+          putImageData: vi.fn(),
+          getImageData: vi.fn(() => {
+            getImageDataCount += 1;
+            throw new Error('getImageData is strictly forbidden on renderer main thread');
+          }),
+        } as unknown as CanvasRenderingContext2D;
+        ctx2dByCanvas.set(this, ctx2d);
+        return ctx2d;
+      }
+
+      if (type !== 'webgl2') return null;
+
+      const uniformLocNames = new Map<object, string>();
+      const uniformValues = new Map<string, unknown>();
+      const programKind = new WeakMap<object, 'stage' | 'glass' | 'kawase'>();
+      let boundFbo: object | null = null;
+      let currentProgram: object | null = null;
+      let scissorEnabled = false;
+      let currentScissor: [number, number, number, number] | null = null;
+      let nextSeq = 1;
+
+      const recordUniform = (name: string | undefined, value: unknown): void => {
+        if (!name) return;
+        uniformValues.set(name, value);
+        if (name === 'uDrawOffset' && Array.isArray(value) && value.length === 2) {
+          lastDrawOffset = [Number(value[0]), Number(value[1])];
+        }
+        if (typeof value === 'number') {
+          if (!Number.isFinite(value)) nonFiniteUniforms.push({ name, value });
+        } else if (Array.isArray(value)) {
+          for (const item of value) {
+            if (typeof item === 'number' && !Number.isFinite(item)) {
+              nonFiniteUniforms.push({ name, value });
+              break;
+            }
+          }
+        }
+      };
+
+      const gl: Record<string, unknown> = {
+        VERTEX_SHADER: 0x8b31,
+        FRAGMENT_SHADER: 0x8b30,
+        COMPILE_STATUS: 0x8b81,
+        LINK_STATUS: 0x8b82,
+        ARRAY_BUFFER: 0x8892,
+        STATIC_DRAW: 0x88e4,
+        FLOAT: 0x1406,
+        HALF_FLOAT: 0x140b,
+        UNSIGNED_BYTE: 0x1401,
+        RGBA: 0x1908,
+        RGBA8: 0x8058,
+        RGBA16F: 0x881a,
+        TEXTURE_2D: 0x0de1,
+        TEXTURE_MIN_FILTER: 0x2801,
+        TEXTURE_MAG_FILTER: 0x2800,
+        TEXTURE_WRAP_S: 0x2802,
+        TEXTURE_WRAP_T: 0x2803,
+        LINEAR: 0x2601,
+        REPEAT: 0x2901,
+        CLAMP_TO_EDGE: 0x812f,
+        UNPACK_FLIP_Y_WEBGL: 0x9240,
+        UNPACK_ALIGNMENT: 0x0cf5,
+        TEXTURE0: 0x84c0,
+        TEXTURE1: 0x84c1,
+        TEXTURE2: 0x84c2,
+        TEXTURE3: 0x84c3,
+        TEXTURE4: 0x84c4,
+        FRAMEBUFFER: 0x8d40,
+        COLOR_ATTACHMENT0: 0x8ce0,
+        FRAMEBUFFER_COMPLETE: 0x8cd5,
+        SCISSOR_TEST: 0x0c11,
+        COLOR_BUFFER_BIT: 0x4000,
+        BLEND: 0x0be2,
+        ZERO: 0,
+        ONE: 1,
+        ONE_MINUS_SRC_ALPHA: 0x0303,
+        TRIANGLE_STRIP: 0x0005,
+        TRIANGLES: 0x0004,
+
+        isContextLost: vi.fn(() => false),
+        getExtension: vi.fn((name: string) => {
+          if (name === 'WEBGL_lose_context') return { loseContext: vi.fn() };
+          return null;
+        }),
+        createShader: vi.fn(() => ({ id: nextSeq++, src: '' })),
+        shaderSource: vi.fn((shader: { src: string }, src: string) => {
+          shader.src = src;
+        }),
+        compileShader: vi.fn(),
+        getShaderParameter: vi.fn(() => true),
+        deleteShader: vi.fn(),
+        createProgram: vi.fn(() => ({ id: nextSeq++, shaders: [] as Array<{ src: string }> })),
+        attachShader: vi.fn((prog: { shaders: Array<{ src: string }> }, shader: { src: string }) => {
+          prog.shaders.push(shader);
+        }),
+        bindAttribLocation: vi.fn(),
+        linkProgram: vi.fn((prog: { shaders: Array<{ src: string }> }) => {
+          const joined = prog.shaders.map((s) => s.src).join('\n');
+          if (joined.includes('uZoneBColor')) {
+            programKind.set(prog, 'stage');
+          } else if (joined.includes('uBrowserHoleCount')) {
+            programKind.set(prog, 'glass');
+          } else {
+            programKind.set(prog, 'kawase');
+          }
+        }),
+        getProgramParameter: vi.fn(() => true),
+        deleteProgram: vi.fn(),
+        useProgram: vi.fn((prog: object | null) => {
+          currentProgram = prog;
+        }),
+        createVertexArray: vi.fn(() => ({ id: nextSeq++ })),
+        bindVertexArray: vi.fn(),
+        deleteVertexArray: vi.fn(),
+        createBuffer: vi.fn(() => ({ id: nextSeq++ })),
+        bindBuffer: vi.fn(),
+        bufferData: vi.fn(),
+        deleteBuffer: vi.fn(),
+        getAttribLocation: vi.fn(() => 0),
+        enableVertexAttribArray: vi.fn(),
+        vertexAttribPointer: vi.fn(),
+        createTexture: vi.fn(() => ({ id: nextSeq++ })),
+        bindTexture: vi.fn(),
+        deleteTexture: vi.fn(),
+        texParameteri: vi.fn(),
+        pixelStorei: vi.fn(),
+        activeTexture: vi.fn(),
+        texImage2D: vi.fn(),
+        createFramebuffer: vi.fn(() => ({ id: nextSeq++ })),
+        bindFramebuffer: vi.fn((_target: number, fbo: object | null) => {
+          boundFbo = fbo;
+        }),
+        framebufferTexture2D: vi.fn(),
+        checkFramebufferStatus: vi.fn(() => 0x8cd5),
+        deleteFramebuffer: vi.fn(),
+        getUniformLocation: vi.fn((_prog: object, name: string) => {
+          const loc = { id: nextSeq++, name };
+          uniformLocNames.set(loc, name);
+          return loc;
+        }),
+        uniform1i: vi.fn((loc: object | null, v: number) => {
+          recordUniform(loc ? uniformLocNames.get(loc) : undefined, v);
+        }),
+        uniform1f: vi.fn((loc: object | null, v: number) => {
+          recordUniform(loc ? uniformLocNames.get(loc) : undefined, v);
+        }),
+        uniform2f: vi.fn((loc: object | null, x: number, y: number) => {
+          recordUniform(loc ? uniformLocNames.get(loc) : undefined, [x, y]);
+        }),
+        uniform3f: vi.fn((loc: object | null, x: number, y: number, z: number) => {
+          recordUniform(loc ? uniformLocNames.get(loc) : undefined, [x, y, z]);
+        }),
+        uniform4f: vi.fn((loc: object | null, x: number, y: number, z: number, w: number) => {
+          recordUniform(loc ? uniformLocNames.get(loc) : undefined, [x, y, z, w]);
+        }),
+        uniform4fv: vi.fn((loc: object | null, arr: Float32Array | number[]) => {
+          recordUniform(loc ? uniformLocNames.get(loc) : undefined, Array.from(arr));
+        }),
+        uniform1fv: vi.fn((loc: object | null, arr: Float32Array | number[]) => {
+          recordUniform(loc ? uniformLocNames.get(loc) : undefined, Array.from(arr));
+        }),
+        viewport: vi.fn(),
+        enable: vi.fn((cap: number) => {
+          if (cap === 0x0c11) scissorEnabled = true;
+        }),
+        disable: vi.fn((cap: number) => {
+          if (cap === 0x0c11) {
+            scissorEnabled = false;
+            currentScissor = null;
+          }
+        }),
+        scissor: vi.fn((x: number, y: number, w: number, h: number) => {
+          currentScissor = [x, y, w, h];
+        }),
+        blendFunc: vi.fn(),
+        clearColor: vi.fn(),
+        clear: vi.fn(() => {
+          timeline.push({
+            kind: 'gl-clear',
+            boundFbo: boundFbo !== null,
+            scissorEnabled,
+            scissor: scissorEnabled && currentScissor ? [...currentScissor] : null,
+          });
+        }),
+        drawArrays: vi.fn(() => {
+          if (boundFbo !== null) return;
+          const kind = currentProgram ? programKind.get(currentProgram) : undefined;
+          if (kind === 'glass') {
+            const rawDrawOffset = uniformValues.get('uDrawOffset') as [number, number] | undefined;
+            const rawQuadRect = uniformValues.get('uQuadRect') as
+              | [number, number, number, number]
+              | undefined;
+            const rawClipRect = uniformValues.get('uClipRect') as
+              | [number, number, number, number]
+              | undefined;
+            const rawEdgeFade = uniformValues.get('uEdgeFade') as [number, number] | undefined;
+            const rawVp = uniformValues.get('uViewportSize') as [number, number] | undefined;
+            timeline.push({
+              kind: 'gl-draw',
+              uDrawOffset: rawDrawOffset ? [rawDrawOffset[0], rawDrawOffset[1]] : [0, 0],
+              uQuadRect: rawQuadRect
+                ? [rawQuadRect[0], rawQuadRect[1], rawQuadRect[2], rawQuadRect[3]]
+                : [0, 0, 0, 0],
+              uClipRect: rawClipRect
+                ? [rawClipRect[0], rawClipRect[1], rawClipRect[2], rawClipRect[3]]
+                : [0, 0, 0, 0],
+              uEdgeFade: rawEdgeFade ? [rawEdgeFade[0], rawEdgeFade[1]] : [0, 0],
+              uViewportSize: rawVp ? [rawVp[0], rawVp[1]] : [0, 0],
+              scissorEnabled,
+              scissor: scissorEnabled && currentScissor ? [...currentScissor] : null,
+            });
+          }
+        }),
+      };
+
+      return gl as unknown as WebGL2RenderingContext;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    return {
+      timeline,
+      nonFiniteUniforms,
+      get2dGetContextCalls: (c) => ctx2dGetCounts.get(c) ?? 0,
+      getLastDrawOffset: () => [...lastDrawOffset],
+      getImageDataCalls: () => getImageDataCount,
+      clearTimeline() {
+        timeline.length = 0;
+      },
+      restore() {
+        HTMLCanvasElement.prototype.getContext = origGetContext;
+        HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+      },
+    };
+  }
+
+  let blitHarness: BlitWebGL2Harness | null = null;
+  let rafHarness: ManualRafHarness | null = null;
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1440, 900, 1);
+  });
+
+  afterEach(() => {
+    rafHarness?.restore();
+    rafHarness = null;
+    blitHarness?.restore();
+    blitHarness = null;
+    clearSoftGlassModuleCaches();
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it('renders Pass 1 at local origin with GPU-to-GPU blit across DPR 1.0, 1.25, and 2.0 and ALWAYS clears Pass 2 scratch framebuffer with uDrawOffset=[0,0] even when fixedSurfaces is empty', () => {
+    blitHarness = installBlitWebGL2Harness();
+    rafHarness = installManualRaf();
+    mountStageAndRoot();
+
+    const compositor = new GpuGlassCompositor(document);
+    try {
+      expect(compositor.isActive()).toBe(true);
+      const glCanvas = compositor.getCanvas();
+      expect(glCanvas).not.toBeNull();
+      expect(glCanvas!.id).toBe(GPU_GLASS_CANVAS_ID);
+
+      const blitCanvas = document.createElement('canvas');
+      document.body.appendChild(blitCanvas);
+
+      const clipRect = { left: 316, top: 46, right: 1400, bottom: 846 };
+      const left = 460;
+      const unscrolledTop = 340;
+      const offsetY = 120;
+      const drawTop = unscrolledTop - offsetY; // 220
+      const w = 520;
+      const h = 84;
+
+      compositor.setScrollGroupState('conv-vp-1', offsetY, 28, 28);
+      compositor.upsertSurface({
+        id: 'card-blitted',
+        owner: 'primary-cards',
+        left,
+        top: unscrolledTop,
+        width: w,
+        height: h,
+        clipRect,
+        edgeFadeTopPx: 28,
+        edgeFadeBottomPx: 28,
+        scrollGroupId: 'conv-vp-1',
+        blitCanvas,
+      });
+
+      const dprCases: Array<{ vpW: number; vpH: number; dpr: number }> = [
+        { vpW: 1440, vpH: 900, dpr: 1.0 },
+        { vpW: 1440, vpH: 900, dpr: 1.25 },
+        { vpW: 1440, vpH: 900, dpr: 2.0 },
+        { vpW: 1441, vpH: 901, dpr: 1.25 },
+      ];
+
+      for (const tc of dprCases) {
+        setViewportSize(tc.vpW, tc.vpH, tc.dpr);
+        blitHarness.clearTimeline();
+        compositor.renderNow();
+
+        const physW = Math.round(tc.vpW * tc.dpr);
+        const physH = Math.round(tc.vpH * tc.dpr);
+        const scaleX = physW / tc.vpW;
+        const scaleY = physH / tc.vpH;
+        const expectedDstW = Math.round((w + 12) * scaleX);
+        const expectedDstH = Math.round((h + 12) * scaleY);
+        const label = `dpr=${tc.dpr} (${tc.vpW}x${tc.vpH})`;
+
+        // Blit canvas physical buffer & CSS positioning
+        expect(blitCanvas.width, `${label}: blitCanvas.width`).toBe(expectedDstW);
+        expect(blitCanvas.height, `${label}: blitCanvas.height`).toBe(expectedDstH);
+        expect(blitCanvas.style.left, `${label}: style.left`).toBe('-6px');
+        expect(blitCanvas.style.top, `${label}: style.top`).toBe('-6px');
+        expect(blitCanvas.style.display, `${label}: visible`).not.toBe('none');
+
+        const draws = blitHarness.timeline.filter(
+          (e): e is Extract<BlitTimelineEvent, { kind: 'gl-draw' }> => e.kind === 'gl-draw'
+        );
+        const clearRects = blitHarness.timeline.filter(
+          (e): e is Extract<BlitTimelineEvent, { kind: 'ctx2d-clearRect' }> =>
+            e.kind === 'ctx2d-clearRect' && e.canvas === blitCanvas
+        );
+        const drawImages = blitHarness.timeline.filter(
+          (e): e is Extract<BlitTimelineEvent, { kind: 'ctx2d-drawImage' }> =>
+            e.kind === 'ctx2d-drawImage' && e.canvas === blitCanvas
+        );
+
+        // Exactly 1 Pass-1 draw, 1 clearRect, 1 GPU-to-GPU drawImage (no Pass-2 double-draw)
+        expect(draws, `${label}: 1 Pass-1 draw`).toHaveLength(1);
+        expect(clearRects, `${label}: 1 clearRect`).toHaveLength(1);
+        expect(drawImages, `${label}: 1 drawImage`).toHaveLength(1);
+
+        // Local-origin render uniforms & true world coordinates
+        const d = draws[0];
+        expect(d.uDrawOffset[0], `${label}: uDrawOffset.x`).toBeCloseTo(6 - left, 4);
+        expect(d.uDrawOffset[1], `${label}: uDrawOffset.y`).toBeCloseTo(6 - drawTop, 4);
+        expect(d.uEdgeFade, `${label}: uEdgeFade suppressed on blitted card`).toEqual([0, 0]);
+        expect(d.uClipRect, `${label}: uClipRect full viewport`).toEqual([0, 0, tc.vpW, tc.vpH]);
+        expect(d.uQuadRect, `${label}: uQuadRect world coords`).toEqual([left, drawTop, w, h]);
+        expect(d.scissorEnabled, `${label}: Pass-1 scissor enabled`).toBe(true);
+        expect(d.scissor, `${label}: Pass-1 scissor rect`).toEqual([
+          0,
+          Math.max(0, physH - expectedDstH),
+          expectedDstW,
+          expectedDstH,
+        ]);
+
+        // ctx2d clearRect + drawImage(glCanvas, ...) exact bounds
+        expect(clearRects[0].args, `${label}: clearRect args`).toEqual([
+          0,
+          0,
+          expectedDstW,
+          expectedDstH,
+        ]);
+        expect(drawImages[0].src, `${label}: drawImage src is glCanvas`).toBe(glCanvas);
+        expect(
+          [
+            drawImages[0].sx,
+            drawImages[0].sy,
+            drawImages[0].sw,
+            drawImages[0].sh,
+            drawImages[0].dx,
+            drawImages[0].dy,
+            drawImages[0].dw,
+            drawImages[0].dh,
+          ],
+          `${label}: drawImage rects`
+        ).toEqual([0, 0, expectedDstW, expectedDstH, 0, 0, expectedDstW, expectedDstH]);
+
+        // Pass 2 scratch clear MUST run AFTER Pass 1 drawImage with SCISSOR_TEST disabled and uDrawOffset=[0,0]
+        const lastBlitIdx = blitHarness.timeline.findLastIndex(
+          (e) => e.kind === 'ctx2d-drawImage' && e.canvas === blitCanvas
+        );
+        const postBlitClears = blitHarness.timeline
+          .slice(lastBlitIdx + 1)
+          .filter(
+            (e): e is Extract<BlitTimelineEvent, { kind: 'gl-clear' }> =>
+              e.kind === 'gl-clear' && !e.boundFbo
+          );
+        expect(
+          postBlitClears.length,
+          `${label}: Pass 2 MUST clear default framebuffer even when fixedSurfaces is empty`
+        ).toBeGreaterThanOrEqual(1);
+        expect(
+          postBlitClears.at(-1)!.scissorEnabled,
+          `${label}: Pass 2 scratch clear MUST disable SCISSOR_TEST`
+        ).toBe(false);
+        expect(
+          blitHarness.getLastDrawOffset(),
+          `${label}: Pass 2 MUST reset uDrawOffset to [0, 0]`
+        ).toEqual([0, 0]);
+      }
+
+      // Now add a stationary fixed surface alongside the blitted card: Pass 1 blits card,
+      // Pass 2 clears scratch FB, resets uDrawOffset=[0,0], and draws ONLY fixed surface.
+      setViewportSize(1440, 900, 1);
+      compositor.upsertSurface({
+        id: 'fixed-context-pill',
+        owner: 'primary-cards',
+        left: 480,
+        top: 820,
+        width: 240,
+        height: 32,
+        clipRect,
+        edgeFadeTopPx: 14,
+        edgeFadeBottomPx: 20,
+        blitCanvas: null,
+        zOrder: 10,
+      });
+
+      blitHarness.clearTimeline();
+      compositor.renderNow();
+
+      const mixedDraws = blitHarness.timeline.filter(
+        (e): e is Extract<BlitTimelineEvent, { kind: 'gl-draw' }> => e.kind === 'gl-draw'
+      );
+      expect(mixedDraws).toHaveLength(2);
+      // Draw 0: Pass 1 blitted card at local origin
+      expect(mixedDraws[0].uDrawOffset).toEqual([6 - left, 6 - drawTop]);
+      expect(mixedDraws[0].uEdgeFade).toEqual([0, 0]);
+      // Draw 1: Pass 2 fixed surface at uDrawOffset=[0,0] with its own clipRect & edgeFade
+      expect(mixedDraws[1].uDrawOffset).toEqual([0, 0]);
+      expect(mixedDraws[1].uQuadRect).toEqual([480, 820, 240, 32]);
+      expect(mixedDraws[1].uClipRect).toEqual([
+        clipRect.left,
+        clipRect.top,
+        clipRect.right,
+        clipRect.bottom,
+      ]);
+      expect(mixedDraws[1].uEdgeFade).toEqual([14, 20]);
+
+      // Scratch clear sits strictly between Pass-1 drawImage and Pass-2 gl-draw
+      const drawImageIdx = blitHarness.timeline.findIndex((e) => e.kind === 'ctx2d-drawImage');
+      const fixedDrawIdx = blitHarness.timeline.findLastIndex((e) => e.kind === 'gl-draw');
+      const betweenClears = blitHarness.timeline
+        .slice(drawImageIdx + 1, fixedDrawIdx)
+        .filter((e) => e.kind === 'gl-clear' && !e.boundFbo && !e.scissorEnabled);
+      expect(betweenClears.length).toBeGreaterThanOrEqual(1);
+
+      expect(blitHarness.nonFiniteUniforms).toEqual([]);
+      expect(blitHarness.getImageDataCalls()).toBe(0);
+    } finally {
+      compositor.dispose();
+    }
+  });
+
+  it('pre-blits cards within ±240px overscan (180px outside clipRect), culls cards 350px outside with display="none" & 0 draws, and automatically un-hides when scrolled back', () => {
+    blitHarness = installBlitWebGL2Harness();
+    rafHarness = installManualRaf();
+    mountStageAndRoot();
+    setViewportSize(1440, 900, 1);
+
+    const compositor = new GpuGlassCompositor(document);
+    try {
+      const blitCanvas = document.createElement('canvas');
+      document.body.appendChild(blitCanvas);
+
+      const clipRect = { left: 316, top: 100, right: 1400, bottom: 760 };
+      const left = 460;
+      const unscrolledTop = 400;
+      const w = 500;
+      const h = 80;
+
+      compositor.upsertSurface({
+        id: 'overscan-card',
+        owner: 'primary-cards',
+        left,
+        top: unscrolledTop,
+        width: w,
+        height: h,
+        clipRect,
+        scrollGroupId: 'conv-vp-overscan',
+        blitCanvas,
+      });
+
+      const scrollToDrawTop = (targetDrawTop: number) => {
+        blitHarness!.clearTimeline();
+        const nextOffsetY = unscrolledTop - targetDrawTop;
+        compositor.setScrollGroupState('conv-vp-overscan', nextOffsetY, 28, 28);
+      };
+
+      const countDrawsAndBlits = () => ({
+        draws: blitHarness!.timeline.filter((e) => e.kind === 'gl-draw').length,
+        clearRects: blitHarness!.timeline.filter(
+          (e) => e.kind === 'ctx2d-clearRect' && e.canvas === blitCanvas
+        ).length,
+        drawImages: blitHarness!.timeline.filter(
+          (e) => e.kind === 'ctx2d-drawImage' && e.canvas === blitCanvas
+        ).length,
+      });
+
+      // 1. Scrolled 180px ABOVE clipRect.top (bottom edge at 100 - 180 = -80 -> drawTop = -160):
+      //    Within ±240px overscan -> MUST still pre-blit!
+      scrollToDrawTop(-160);
+      expect(blitCanvas.style.display).not.toBe('none');
+      expect(countDrawsAndBlits()).toEqual({ draws: 1, clearRects: 1, drawImages: 1 });
+      const aboveDraw = blitHarness.timeline.find(
+        (e): e is Extract<BlitTimelineEvent, { kind: 'gl-draw' }> => e.kind === 'gl-draw'
+      )!;
+      expect(aboveDraw.uQuadRect).toEqual([left, -160, w, h]);
+      expect(aboveDraw.uDrawOffset).toEqual([6 - left, 6 - -160]);
+
+      // 2. Scrolled 180px BELOW clipRect.bottom (top edge at 760 + 180 = 940):
+      //    Within ±240px overscan -> MUST still pre-blit!
+      scrollToDrawTop(940);
+      expect(blitCanvas.style.display).not.toBe('none');
+      expect(countDrawsAndBlits()).toEqual({ draws: 1, clearRects: 1, drawImages: 1 });
+
+      // 3. Scrolled 350px ABOVE clipRect.top (bottom edge at 100 - 350 = -250 -> drawTop = -330):
+      //    Beyond ±240px -> MUST be culled with display === 'none' and 0 draws/drawImages!
+      scrollToDrawTop(-330);
+      expect(blitCanvas.style.display).toBe('none');
+      expect(countDrawsAndBlits()).toEqual({ draws: 0, clearRects: 0, drawImages: 0 });
+
+      // 4. Scrolled 350px BELOW clipRect.bottom (top edge at 760 + 350 = 1110):
+      //    Beyond ±240px -> MUST remain culled with display === 'none' and 0 draws/drawImages!
+      scrollToDrawTop(1110);
+      expect(blitCanvas.style.display).toBe('none');
+      expect(countDrawsAndBlits()).toEqual({ draws: 0, clearRects: 0, drawImages: 0 });
+
+      // 5. Scrolled back into ±240px overscan band (180px above clipRect.top -> drawTop = -160):
+      //    MUST automatically un-hide and blit immediately!
+      scrollToDrawTop(-160);
+      expect(blitCanvas.style.display).not.toBe('none');
+      expect(countDrawsAndBlits()).toEqual({ draws: 1, clearRects: 1, drawImages: 1 });
+
+      // 6. Scrolled fully into viewport (drawTop = 240): visible & blitted
+      scrollToDrawTop(240);
+      expect(blitCanvas.style.display).not.toBe('none');
+      expect(countDrawsAndBlits()).toEqual({ draws: 1, clearRects: 1, drawImages: 1 });
+
+      // 7. Zero-opacity descriptor hides blitCanvas cleanly
+      blitHarness.clearTimeline();
+      compositor.upsertSurface({
+        id: 'overscan-card',
+        owner: 'primary-cards',
+        left,
+        top: unscrolledTop,
+        width: w,
+        height: h,
+        clipRect,
+        scrollGroupId: 'conv-vp-overscan',
+        opacity: 0,
+        blitCanvas,
+      });
+      compositor.renderNow();
+      expect(blitCanvas.style.display).toBe('none');
+      expect(countDrawsAndBlits()).toEqual({ draws: 0, clearRects: 0, drawImages: 0 });
+
+      expect(blitHarness.nonFiniteUniforms).toEqual([]);
+      expect(blitHarness.getImageDataCalls()).toBe(0);
+    } finally {
+      compositor.dispose();
+    }
+  });
+
+  it('tiles oversized cards taller (and wider) than viewport across multiple Pass-1 draws with distinct uDrawOffset/dstY and full zero-clip coverage', () => {
+    blitHarness = installBlitWebGL2Harness();
+    rafHarness = installManualRaf();
+    mountStageAndRoot();
+
+    const compositor = new GpuGlassCompositor(document);
+    try {
+      const tallCanvas = document.createElement('canvas');
+      document.body.appendChild(tallCanvas);
+
+      // --- Case A: Tall card h=1500 on vpH=900 at dpr=1.0 AND fractional dpr=1.25 ---
+      const left = 400;
+      const top = 120;
+      const w = 600;
+      const h = 1500;
+      const boxW = w + 12; // 612
+      const boxH = h + 12; // 1512
+
+      compositor.upsertSurface({
+        id: 'tall-card',
+        owner: 'primary-cards',
+        left,
+        top,
+        width: w,
+        height: h,
+        blitCanvas: tallCanvas,
+      });
+
+      for (const dpr of [1.0, 1.25]) {
+        setViewportSize(1440, 900, dpr);
+        blitHarness.clearTimeline();
+        compositor.renderNow();
+
+        const physH = Math.round(900 * dpr);
+        const dstW = Math.round(boxW * dpr);
+        const dstH = Math.round(boxH * dpr);
+
+        expect(tallCanvas.width, `dpr=${dpr}: width`).toBe(dstW);
+        expect(tallCanvas.height, `dpr=${dpr}: height`).toBe(dstH);
+        expect(tallCanvas.style.display).not.toBe('none');
+
+        const clearRects = blitHarness.timeline.filter(
+          (e): e is Extract<BlitTimelineEvent, { kind: 'ctx2d-clearRect' }> =>
+            e.kind === 'ctx2d-clearRect' && e.canvas === tallCanvas
+        );
+        const draws = blitHarness.timeline.filter(
+          (e): e is Extract<BlitTimelineEvent, { kind: 'gl-draw' }> => e.kind === 'gl-draw'
+        );
+        const drawImages = blitHarness.timeline.filter(
+          (e): e is Extract<BlitTimelineEvent, { kind: 'ctx2d-drawImage' }> =>
+            e.kind === 'ctx2d-drawImage' && e.canvas === tallCanvas
+        );
+
+        expect(clearRects, `dpr=${dpr}: single clearRect before tiles`).toHaveLength(1);
+        expect(draws, `dpr=${dpr}: 2 vertical tiles (tileY=0 and tileY=900)`).toHaveLength(2);
+        expect(drawImages, `dpr=${dpr}: 2 tiled drawImage calls`).toHaveLength(2);
+
+        // Tile 0 (tileY = 0)
+        expect(draws[0].uDrawOffset[0]).toBeCloseTo(6 - left + drawImages[0].sx / dpr, 4);
+        expect(draws[0].uDrawOffset[1]).toBeCloseTo(6 - top + drawImages[0].sy / dpr, 4);
+        expect(drawImages[0].dx).toBe(0);
+        expect(drawImages[0].dy).toBe(0);
+        expect(drawImages[0].dw).toBe(dstW);
+        expect(drawImages[0].dh).toBe(physH);
+
+        // Tile 1 (tileY = 900, packed into a disjoint shelf slot inside the same atlas batch)
+        const expectedTile1H = Math.round((boxH - 900) * dpr);
+        expect(draws[1].uDrawOffset[0]).toBeCloseTo(6 - left + drawImages[1].sx / dpr, 4);
+        expect(draws[1].uDrawOffset[1]).toBeCloseTo(6 - top - 900 + drawImages[1].sy / dpr, 4);
+        expect(draws[1].uDrawOffset[1]).not.toBe(draws[0].uDrawOffset[1]);
+        expect(drawImages[1].dx).toBe(0);
+        expect(drawImages[1].dy).toBe(physH);
+        expect(drawImages[1].dy).not.toBe(drawImages[0].dy);
+        expect(drawImages[1].dw).toBe(dstW);
+        expect(drawImages[1].dh).toBe(expectedTile1H);
+
+        // Contiguous full coverage with zero gaps or clipping
+        expect(drawImages[0].dy + drawImages[0].dh).toBe(drawImages[1].dy);
+        expect(drawImages[1].dy + drawImages[1].dh).toBe(dstH);
+
+        // Pass 2 scratch clear still executes after final tile
+        const lastImgIdx = blitHarness.timeline.findLastIndex((e) => e.kind === 'ctx2d-drawImage');
+        const finalClears = blitHarness.timeline
+          .slice(lastImgIdx + 1)
+          .filter((e) => e.kind === 'gl-clear' && !e.boundFbo && !e.scissorEnabled);
+        expect(finalClears.length).toBeGreaterThanOrEqual(1);
+        expect(blitHarness.getLastDrawOffset()).toEqual([0, 0]);
+      }
+
+      // --- Case B: 2x2 tiled card (wider AND taller than 1440x900 viewport: 1800x1500 at dpr=1) ---
+      setViewportSize(1440, 900, 1);
+      compositor.upsertSurface({
+        id: 'tall-card',
+        owner: 'primary-cards',
+        left: 20,
+        top: 20,
+        width: 1800,
+        height: 1500,
+        blitCanvas: tallCanvas,
+      });
+      blitHarness.clearTimeline();
+      compositor.renderNow();
+
+      const draws2x2 = blitHarness.timeline.filter(
+        (e): e is Extract<BlitTimelineEvent, { kind: 'gl-draw' }> => e.kind === 'gl-draw'
+      );
+      const imgs2x2 = blitHarness.timeline.filter(
+        (e): e is Extract<BlitTimelineEvent, { kind: 'ctx2d-drawImage' }> =>
+          e.kind === 'ctx2d-drawImage' && e.canvas === tallCanvas
+      );
+      expect(draws2x2).toHaveLength(4);
+      expect(imgs2x2).toHaveLength(4);
+      expect(tallCanvas.width).toBe(1812);
+      expect(tallCanvas.height).toBe(1512);
+      expect(imgs2x2.map((img) => [img.dx, img.dy, img.dw, img.dh])).toEqual([
+        [0, 0, 1440, 900],
+        [1440, 0, 372, 900],
+        [0, 900, 1440, 612],
+        [1440, 900, 372, 612],
+      ]);
+      expect(draws2x2.map((d) => d.uDrawOffset)).toEqual([
+        [6 - 20, 6 - 20],
+        [6 - 20 - 1440, 6 - 20],
+        [6 - 20, 6 - 20 - 900],
+        [6 - 20 - 1440, 6 - 20 - 900],
+      ]);
+
+      expect(blitHarness.nonFiniteUniforms).toEqual([]);
+      expect(blitHarness.getImageDataCalls()).toBe(0);
+    } finally {
+      compositor.dispose();
+    }
+  });
+
+  it('hides blitCanvas and transparently falls back to Pass 2 viewport-fixed rendering when exceeding 4096px physical cap (dpr=1 & dpr=2), disconnected, or when getContext("2d") returns null/throws', () => {
+    const null2dCanvases = new WeakSet<HTMLCanvasElement>();
+    const throw2dCanvases = new WeakSet<HTMLCanvasElement>();
+    blitHarness = installBlitWebGL2Harness({ null2dCanvases, throw2dCanvases });
+    rafHarness = installManualRaf();
+    mountStageAndRoot();
+
+    const compositor = new GpuGlassCompositor(document);
+    try {
+      const clipRect = { left: 316, top: 46, right: 1400, bottom: 846 };
+
+      // 1. Exceeds 4096px physical texture cap at dpr=1 (h=4200 -> dstH=4212 > 4096)
+      const capCanvas = document.createElement('canvas');
+      document.body.appendChild(capCanvas);
+
+      setViewportSize(1440, 900, 1);
+      compositor.upsertSurface({
+        id: 'cap-card',
+        owner: 'primary-cards',
+        left: 420,
+        top: 100,
+        width: 500,
+        height: 4200,
+        clipRect,
+        edgeFadeTopPx: 20,
+        edgeFadeBottomPx: 24,
+        blitCanvas: capCanvas,
+      });
+      blitHarness.clearTimeline();
+      compositor.renderNow();
+
+      expect(capCanvas.style.display).toBe('none');
+      expect(
+        blitHarness.timeline.filter((e) => e.kind === 'ctx2d-drawImage' && e.canvas === capCanvas)
+      ).toHaveLength(0);
+      const cap1Draws = blitHarness.timeline.filter(
+        (e): e is Extract<BlitTimelineEvent, { kind: 'gl-draw' }> => e.kind === 'gl-draw'
+      );
+      expect(cap1Draws).toHaveLength(1);
+      expect(cap1Draws[0].uDrawOffset).toEqual([0, 0]);
+      expect(cap1Draws[0].uQuadRect).toEqual([420, 100, 500, 4200]);
+      expect(cap1Draws[0].uClipRect).toEqual([
+        clipRect.left,
+        clipRect.top,
+        clipRect.right,
+        clipRect.bottom,
+      ]);
+      expect(cap1Draws[0].uEdgeFade).toEqual([20, 24]);
+
+      // 2. Exceeds 4096px physical texture cap at dpr=2 (h=2200 -> dstH=4424 > 4096)
+      setViewportSize(1440, 900, 2);
+      compositor.upsertSurface({
+        id: 'cap-card',
+        owner: 'primary-cards',
+        left: 420,
+        top: 100,
+        width: 500,
+        height: 2200,
+        clipRect,
+        edgeFadeTopPx: 16,
+        edgeFadeBottomPx: 18,
+        blitCanvas: capCanvas,
+      });
+      blitHarness.clearTimeline();
+      compositor.renderNow();
+
+      expect(capCanvas.style.display).toBe('none');
+      expect(
+        blitHarness.timeline.filter((e) => e.kind === 'ctx2d-drawImage' && e.canvas === capCanvas)
+      ).toHaveLength(0);
+      const cap2Draws = blitHarness.timeline.filter(
+        (e): e is Extract<BlitTimelineEvent, { kind: 'gl-draw' }> => e.kind === 'gl-draw'
+      );
+      expect(cap2Draws).toHaveLength(1);
+      expect(cap2Draws[0].uDrawOffset).toEqual([0, 0]);
+      expect(cap2Draws[0].uQuadRect).toEqual([420, 100, 500, 2200]);
+      expect(cap2Draws[0].uEdgeFade).toEqual([16, 18]);
+
+      // Recovery: shrinking back under 4096px (h=200 at dpr=2 -> dstH=424) resumes Pass 1 blitting!
+      compositor.upsertSurface({
+        id: 'cap-card',
+        owner: 'primary-cards',
+        left: 420,
+        top: 100,
+        width: 500,
+        height: 200,
+        clipRect,
+        blitCanvas: capCanvas,
+      });
+      blitHarness.clearTimeline();
+      compositor.renderNow();
+      expect(capCanvas.style.display).not.toBe('none');
+      expect(
+        blitHarness.timeline.filter((e) => e.kind === 'ctx2d-drawImage' && e.canvas === capCanvas)
+      ).toHaveLength(1);
+      compositor.removeSurface('cap-card');
+
+      // 3. Disconnected blitCanvas -> graceful Pass-2 fallback without throwing
+      setViewportSize(1440, 900, 1);
+      const detachedCanvas = document.createElement('canvas');
+      expect(detachedCanvas.isConnected).toBe(false);
+      compositor.upsertSurface({
+        id: 'detached-card',
+        owner: 'primary-cards',
+        left: 420,
+        top: 160,
+        width: 480,
+        height: 90,
+        clipRect,
+        blitCanvas: detachedCanvas,
+      });
+      blitHarness.clearTimeline();
+      expect(() => compositor.renderNow()).not.toThrow();
+      expect(blitHarness.get2dGetContextCalls(detachedCanvas)).toBe(0);
+      const detachedDraws = blitHarness.timeline.filter(
+        (e): e is Extract<BlitTimelineEvent, { kind: 'gl-draw' }> => e.kind === 'gl-draw'
+      );
+      expect(detachedDraws).toHaveLength(1);
+      expect(detachedDraws[0].uDrawOffset).toEqual([0, 0]);
+      expect(detachedDraws[0].uQuadRect).toEqual([420, 160, 480, 90]);
+      compositor.removeSurface('detached-card');
+
+      // 4. Connected blitCanvas with getContext('2d') === null -> hides canvas & falls back to Pass 2
+      const nullCtxCanvas = document.createElement('canvas');
+      null2dCanvases.add(nullCtxCanvas);
+      document.body.appendChild(nullCtxCanvas);
+      compositor.upsertSurface({
+        id: 'null2d-card',
+        owner: 'primary-cards',
+        left: 430,
+        top: 200,
+        width: 460,
+        height: 80,
+        clipRect,
+        blitCanvas: nullCtxCanvas,
+      });
+      blitHarness.clearTimeline();
+      expect(() => compositor.renderNow()).not.toThrow();
+      expect(nullCtxCanvas.style.display).toBe('none');
+      const nullDraws = blitHarness.timeline.filter(
+        (e): e is Extract<BlitTimelineEvent, { kind: 'gl-draw' }> => e.kind === 'gl-draw'
+      );
+      expect(nullDraws).toHaveLength(1);
+      expect(nullDraws[0].uDrawOffset).toEqual([0, 0]);
+      expect(nullDraws[0].uQuadRect).toEqual([430, 200, 460, 80]);
+      compositor.removeSurface('null2d-card');
+
+      // 5. Connected blitCanvas whose getContext('2d') throws -> hides canvas & falls back to Pass 2
+      const throwCtxCanvas = document.createElement('canvas');
+      throw2dCanvases.add(throwCtxCanvas);
+      document.body.appendChild(throwCtxCanvas);
+      compositor.upsertSurface({
+        id: 'throw2d-card',
+        owner: 'primary-cards',
+        left: 440,
+        top: 240,
+        width: 450,
+        height: 76,
+        clipRect,
+        blitCanvas: throwCtxCanvas,
+      });
+      blitHarness.clearTimeline();
+      expect(() => compositor.renderNow()).not.toThrow();
+      expect(throwCtxCanvas.style.display).toBe('none');
+      const throwDraws = blitHarness.timeline.filter(
+        (e): e is Extract<BlitTimelineEvent, { kind: 'gl-draw' }> => e.kind === 'gl-draw'
+      );
+      expect(throwDraws).toHaveLength(1);
+      expect(throwDraws[0].uDrawOffset).toEqual([0, 0]);
+      expect(throwDraws[0].uQuadRect).toEqual([440, 240, 450, 76]);
+
+      expect(blitHarness.nonFiniteUniforms).toEqual([]);
+      expect(blitHarness.getImageDataCalls()).toBe(0);
+    } finally {
+      compositor.dispose();
+    }
+  });
+
+  it('strips blitCanvas for cross-process clamped replaceOwnerSurfaces(owner, surfaces, boundsRect) and executes synchronous draw when immediate=true without waiting for rAF', () => {
+    blitHarness = installBlitWebGL2Harness();
+    rafHarness = installManualRaf();
+    mountStageAndRoot();
+    setViewportSize(1440, 900, 1);
+
+    const compositor = new GpuGlassCompositor(document);
+    try {
+      // --- 1. Security invariant: clamped cross-process owner MUST NEVER blit into supplied blitCanvas ---
+      const hostileBlitCanvas = document.createElement('canvas');
+      document.body.appendChild(hostileBlitCanvas);
+      const iframeBounds = { left: 1000, top: 80, right: 1420, bottom: 860 };
+
+      blitHarness.clearTimeline();
+      const rendersBefore = compositor.getStats().frameRenders;
+
+      // immediate = true -> synchronous draw with 0 rAF flushes!
+      compositor.replaceOwnerSurfaces(
+        'subpanel-1',
+        [
+          {
+            id: 'subpanel-1:card-1',
+            left: 1020,
+            top: 140,
+            width: 340,
+            height: 120,
+            blitCanvas: hostileBlitCanvas,
+          },
+        ],
+        iframeBounds,
+        true
+      );
+
+      // Strictly 0 rAFs flushed, yet frame already rendered synchronously!
+      expect(compositor.getStats().frameRenders).toBe(rendersBefore + 1);
+      expect(blitHarness.get2dGetContextCalls(hostileBlitCanvas)).toBe(0);
+      expect(
+        blitHarness.timeline.filter(
+          (e) =>
+            (e.kind === 'ctx2d-clearRect' || e.kind === 'ctx2d-drawImage') &&
+            e.canvas === hostileBlitCanvas
+        )
+      ).toHaveLength(0);
+
+      const clampedDraws = blitHarness.timeline.filter(
+        (e): e is Extract<BlitTimelineEvent, { kind: 'gl-draw' }> => e.kind === 'gl-draw'
+      );
+      expect(clampedDraws).toHaveLength(1);
+      expect(clampedDraws[0].uDrawOffset).toEqual([0, 0]);
+      expect(clampedDraws[0].uQuadRect).toEqual([1020, 140, 340, 120]);
+      expect(clampedDraws[0].uClipRect).toEqual([1000, 80, 1420, 860]);
+
+      // --- 2. immediate=false defers draw to rAF; immediate=true draws synchronously for Primary blitted cards too ---
+      const primaryBlitCanvas = document.createElement('canvas');
+      document.body.appendChild(primaryBlitCanvas);
+
+      blitHarness.clearTimeline();
+      const rendersBeforeDeferred = compositor.getStats().frameRenders;
+      compositor.replaceOwnerSurfaces(
+        'primary-cards',
+        [
+          {
+            id: 'primary-card-deferred',
+            left: 420,
+            top: 180,
+            width: 500,
+            height: 80,
+            blitCanvas: primaryBlitCanvas,
+          },
+        ],
+        undefined,
+        false
+      );
+      // Deferred: 0 synchronous draws before rAF flush
+      expect(compositor.getStats().frameRenders).toBe(rendersBeforeDeferred);
+      expect(blitHarness.timeline.filter((e) => e.kind === 'gl-draw')).toHaveLength(0);
+      expect(rafHarness.pendingCount()).toBeGreaterThan(0);
+
+      // Flush rAF -> now deferred draw executes
+      rafHarness.flushAll();
+      expect(compositor.getStats().frameRenders).toBe(rendersBeforeDeferred + 1);
+      expect(
+        blitHarness.timeline.filter(
+          (e) => e.kind === 'ctx2d-drawImage' && e.canvas === primaryBlitCanvas
+        )
+      ).toHaveLength(1);
+
+      // Now update with immediate=true -> synchronous blit with 0 rAF flushes!
+      blitHarness.clearTimeline();
+      const rendersBeforeImm = compositor.getStats().frameRenders;
+      compositor.replaceOwnerSurfaces(
+        'primary-cards',
+        [
+          {
+            id: 'primary-card-deferred',
+            left: 420,
+            top: 260,
+            width: 500,
+            height: 92,
+            blitCanvas: primaryBlitCanvas,
+          },
+        ],
+        undefined,
+        true
+      );
+      expect(compositor.getStats().frameRenders).toBe(rendersBeforeImm + 1);
+      expect(
+        blitHarness.timeline.filter(
+          (e) => e.kind === 'ctx2d-drawImage' && e.canvas === primaryBlitCanvas
+        )
+      ).toHaveLength(1);
+
+      // Suspended compositor must NOT synchronously render even when immediate=true
+      compositor.setSuspended(true);
+      blitHarness.clearTimeline();
+      const rendersWhileSuspended = compositor.getStats().frameRenders;
+      compositor.replaceOwnerSurfaces(
+        'primary-cards',
+        [
+          {
+            id: 'primary-card-deferred',
+            left: 420,
+            top: 300,
+            width: 500,
+            height: 96,
+            blitCanvas: primaryBlitCanvas,
+          },
+        ],
+        undefined,
+        true
+      );
+      expect(compositor.getStats().frameRenders).toBe(rendersWhileSuspended);
+      expect(blitHarness.timeline.filter((e) => e.kind === 'gl-draw')).toHaveLength(0);
+
+      expect(blitHarness.nonFiniteUniforms).toEqual([]);
+      expect(blitHarness.getImageDataCalls()).toBe(0);
+    } finally {
+      compositor.dispose();
+    }
+  });
+});
+
+// ============================================================================
+// SUITE 6: GpuGlassEdgeAccent SANITIZATION, CLAMPING & UNIFORM ISOLATION
+// ============================================================================
+
+describe('Adversarial: GpuGlassEdgeAccent Sanitization, Clamping & GpuGlassCompositor Uniform Isolation', () => {
+  interface EdgeAccentDrawRecord {
+    quadRect: [number, number, number, number];
+    drawOffset: [number, number];
+    shapeKind: number;
+    shapeParams0: [number, number, number, number];
+    edgeAccentColor: [number, number, number, number];
+    edgeAccentParams: [number, number, number, number];
+    /** True iff `uEdgeAccentColor` was explicitly uploaded via `gl.uniform4f` since the prior draw. */
+    colorUploadedThisDraw: boolean;
+    /** True iff `uEdgeAccentParams` was explicitly uploaded via `gl.uniform4f` since the prior draw. */
+    paramsUploadedThisDraw: boolean;
+  }
+
+  interface EdgeAccentWebGL2Harness {
+    readonly draws: EdgeAccentDrawRecord[];
+    readonly nonFiniteUniforms: Array<{ name: string; value: unknown }>;
+    readonly getImageDataCalls: () => number;
+    clearDraws(): void;
+    restore(): void;
+  }
+
+  function installEdgeAccentWebGL2Harness(): EdgeAccentWebGL2Harness {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+
+    const draws: EdgeAccentDrawRecord[] = [];
+    const nonFiniteUniforms: Array<{ name: string; value: unknown }> = [];
+    let getImageDataCount = 0;
+
+    HTMLCanvasElement.prototype.toDataURL = vi.fn(() => 'data:image/png;base64,AA==');
+
+    HTMLCanvasElement.prototype.getContext = vi.fn(function (
+      this: HTMLCanvasElement,
+      type: string
+    ) {
+      if (type === '2d') {
+        return {
+          canvas: this,
+          clearRect: vi.fn(),
+          drawImage: vi.fn(),
+          fillRect: vi.fn(),
+          createImageData: vi.fn((w: number, h: number) => ({
+            width: w,
+            height: h,
+            data: new Uint8ClampedArray(Math.max(0, w * h * 4)),
+          })),
+          putImageData: vi.fn(),
+          getImageData: vi.fn(() => {
+            getImageDataCount += 1;
+            throw new Error('getImageData is strictly forbidden on renderer main thread');
+          }),
+        } as unknown as CanvasRenderingContext2D;
+      }
+
+      if (type !== 'webgl2') return null;
+
+      const uniformLocNames = new Map<object, string>();
+      const uniformValues = new Map<string, unknown>();
+      const programKind = new WeakMap<object, 'stage' | 'glass' | 'kawase'>();
+      let boundFbo: object | null = null;
+      let currentProgram: object | null = null;
+      let colorUploadedSinceLastDraw = false;
+      let paramsUploadedSinceLastDraw = false;
+      let nextSeq = 1;
+
+      const recordUniform = (name: string | undefined, value: unknown): void => {
+        if (!name) return;
+        uniformValues.set(name, value);
+        if (name === 'uEdgeAccentColor') colorUploadedSinceLastDraw = true;
+        if (name === 'uEdgeAccentParams') paramsUploadedSinceLastDraw = true;
+        if (typeof value === 'number') {
+          if (!Number.isFinite(value)) nonFiniteUniforms.push({ name, value });
+        } else if (Array.isArray(value)) {
+          for (const item of value) {
+            if (typeof item === 'number' && !Number.isFinite(item)) {
+              nonFiniteUniforms.push({ name, value });
+              break;
+            }
+          }
+        }
+      };
+
+      const gl: Record<string, unknown> = {
+        VERTEX_SHADER: 0x8b31,
+        FRAGMENT_SHADER: 0x8b30,
+        COMPILE_STATUS: 0x8b81,
+        LINK_STATUS: 0x8b82,
+        ARRAY_BUFFER: 0x8892,
+        STATIC_DRAW: 0x88e4,
+        FLOAT: 0x1406,
+        HALF_FLOAT: 0x140b,
+        UNSIGNED_BYTE: 0x1401,
+        RGBA: 0x1908,
+        RGBA8: 0x8058,
+        RGBA16F: 0x881a,
+        TEXTURE_2D: 0x0de1,
+        TEXTURE_MIN_FILTER: 0x2801,
+        TEXTURE_MAG_FILTER: 0x2800,
+        TEXTURE_WRAP_S: 0x2802,
+        TEXTURE_WRAP_T: 0x2803,
+        LINEAR: 0x2601,
+        REPEAT: 0x2901,
+        CLAMP_TO_EDGE: 0x812f,
+        UNPACK_FLIP_Y_WEBGL: 0x9240,
+        UNPACK_ALIGNMENT: 0x0cf5,
+        TEXTURE0: 0x84c0,
+        TEXTURE1: 0x84c1,
+        TEXTURE2: 0x84c2,
+        TEXTURE3: 0x84c3,
+        TEXTURE4: 0x84c4,
+        FRAMEBUFFER: 0x8d40,
+        COLOR_ATTACHMENT0: 0x8ce0,
+        FRAMEBUFFER_COMPLETE: 0x8cd5,
+        SCISSOR_TEST: 0x0c11,
+        COLOR_BUFFER_BIT: 0x4000,
+        BLEND: 0x0be2,
+        ZERO: 0,
+        ONE: 1,
+        ONE_MINUS_SRC_ALPHA: 0x0303,
+        TRIANGLE_STRIP: 0x0005,
+        TRIANGLES: 0x0004,
+
+        isContextLost: vi.fn(() => false),
+        getExtension: vi.fn((name: string) => {
+          if (name === 'WEBGL_lose_context') return { loseContext: vi.fn() };
+          return null;
+        }),
+        createShader: vi.fn(() => ({ id: nextSeq++, src: '' })),
+        shaderSource: vi.fn((shader: { src: string }, src: string) => {
+          shader.src = src;
+        }),
+        compileShader: vi.fn(),
+        getShaderParameter: vi.fn(() => true),
+        deleteShader: vi.fn(),
+        createProgram: vi.fn(() => ({ id: nextSeq++, shaders: [] as Array<{ src: string }> })),
+        attachShader: vi.fn((prog: { shaders: Array<{ src: string }> }, shader: { src: string }) => {
+          prog.shaders.push(shader);
+        }),
+        bindAttribLocation: vi.fn(),
+        linkProgram: vi.fn((prog: { shaders: Array<{ src: string }> }) => {
+          const joined = prog.shaders.map((s) => s.src).join('\n');
+          if (joined.includes('uZoneBColor')) {
+            programKind.set(prog, 'stage');
+          } else if (joined.includes('uBrowserHoleCount')) {
+            programKind.set(prog, 'glass');
+          } else {
+            programKind.set(prog, 'kawase');
+          }
+        }),
+        getProgramParameter: vi.fn(() => true),
+        deleteProgram: vi.fn(),
+        useProgram: vi.fn((prog: object | null) => {
+          currentProgram = prog;
+        }),
+        createVertexArray: vi.fn(() => ({ id: nextSeq++ })),
+        bindVertexArray: vi.fn(),
+        deleteVertexArray: vi.fn(),
+        createBuffer: vi.fn(() => ({ id: nextSeq++ })),
+        bindBuffer: vi.fn(),
+        bufferData: vi.fn(),
+        deleteBuffer: vi.fn(),
+        getAttribLocation: vi.fn(() => 0),
+        enableVertexAttribArray: vi.fn(),
+        vertexAttribPointer: vi.fn(),
+        createTexture: vi.fn(() => ({ id: nextSeq++ })),
+        bindTexture: vi.fn(),
+        deleteTexture: vi.fn(),
+        texParameteri: vi.fn(),
+        pixelStorei: vi.fn(),
+        activeTexture: vi.fn(),
+        texImage2D: vi.fn(),
+        createFramebuffer: vi.fn(() => ({ id: nextSeq++ })),
+        bindFramebuffer: vi.fn((_target: number, fbo: object | null) => {
+          boundFbo = fbo;
+        }),
+        framebufferTexture2D: vi.fn(),
+        checkFramebufferStatus: vi.fn(() => 0x8cd5),
+        deleteFramebuffer: vi.fn(),
+        getUniformLocation: vi.fn((_prog: object, name: string) => {
+          const loc = { id: nextSeq++, name };
+          uniformLocNames.set(loc, name);
+          return loc;
+        }),
+        uniform1i: vi.fn((loc: object | null, v: number) => {
+          recordUniform(loc ? uniformLocNames.get(loc) : undefined, v);
+        }),
+        uniform1f: vi.fn((loc: object | null, v: number) => {
+          recordUniform(loc ? uniformLocNames.get(loc) : undefined, v);
+        }),
+        uniform2f: vi.fn((loc: object | null, x: number, y: number) => {
+          recordUniform(loc ? uniformLocNames.get(loc) : undefined, [x, y]);
+        }),
+        uniform3f: vi.fn((loc: object | null, x: number, y: number, z: number) => {
+          recordUniform(loc ? uniformLocNames.get(loc) : undefined, [x, y, z]);
+        }),
+        uniform4f: vi.fn((loc: object | null, x: number, y: number, z: number, w: number) => {
+          recordUniform(loc ? uniformLocNames.get(loc) : undefined, [x, y, z, w]);
+        }),
+        uniform4fv: vi.fn((loc: object | null, arr: Float32Array | number[]) => {
+          recordUniform(loc ? uniformLocNames.get(loc) : undefined, Array.from(arr));
+        }),
+        uniform1fv: vi.fn((loc: object | null, arr: Float32Array | number[]) => {
+          recordUniform(loc ? uniformLocNames.get(loc) : undefined, Array.from(arr));
+        }),
+        viewport: vi.fn(),
+        enable: vi.fn(),
+        disable: vi.fn(),
+        scissor: vi.fn(),
+        blendFunc: vi.fn(),
+        clearColor: vi.fn(),
+        clear: vi.fn(),
+        drawArrays: vi.fn(() => {
+          if (boundFbo !== null) return;
+          const kind = currentProgram ? programKind.get(currentProgram) : undefined;
+          if (kind === 'glass') {
+            const rawQuad = uniformValues.get('uQuadRect') as
+              | [number, number, number, number]
+              | undefined;
+            const rawOffset = uniformValues.get('uDrawOffset') as [number, number] | undefined;
+            const rawShape0 = uniformValues.get('uShapeParams0') as
+              | [number, number, number, number]
+              | undefined;
+            const rawEaCol = uniformValues.get('uEdgeAccentColor') as
+              | [number, number, number, number]
+              | undefined;
+            const rawEaParams = uniformValues.get('uEdgeAccentParams') as
+              | [number, number, number, number]
+              | undefined;
+            draws.push({
+              quadRect: rawQuad ? [rawQuad[0], rawQuad[1], rawQuad[2], rawQuad[3]] : [0, 0, 0, 0],
+              drawOffset: rawOffset ? [rawOffset[0], rawOffset[1]] : [0, 0],
+              shapeKind: Number(uniformValues.get('uShapeKind') ?? 0),
+              shapeParams0: rawShape0
+                ? [rawShape0[0], rawShape0[1], rawShape0[2], rawShape0[3]]
+                : [0, 0, 0, 0],
+              edgeAccentColor: rawEaCol
+                ? [rawEaCol[0], rawEaCol[1], rawEaCol[2], rawEaCol[3]]
+                : [Number.NaN, Number.NaN, Number.NaN, Number.NaN],
+              edgeAccentParams: rawEaParams
+                ? [rawEaParams[0], rawEaParams[1], rawEaParams[2], rawEaParams[3]]
+                : [Number.NaN, Number.NaN, Number.NaN, Number.NaN],
+              colorUploadedThisDraw: colorUploadedSinceLastDraw,
+              paramsUploadedThisDraw: paramsUploadedSinceLastDraw,
+            });
+            colorUploadedSinceLastDraw = false;
+            paramsUploadedSinceLastDraw = false;
+          }
+        }),
+      };
+
+      return gl as unknown as WebGL2RenderingContext;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    return {
+      draws,
+      nonFiniteUniforms,
+      getImageDataCalls: () => getImageDataCount,
+      clearDraws() {
+        draws.length = 0;
+      },
+      restore() {
+        HTMLCanvasElement.prototype.getContext = origGetContext;
+        HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+      },
+    };
+  }
+
+  let glHarness: EdgeAccentWebGL2Harness | null = null;
+  let rafHarness: ManualRafHarness | null = null;
+
+  beforeEach(() => {
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1440, 900, 1);
+  });
+
+  afterEach(() => {
+    rafHarness?.restore();
+    rafHarness = null;
+    glHarness?.restore();
+    glHarness = null;
+    clearSoftGlassModuleCaches();
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it('clampGpuGlassSurfaceToBounds strictly sanitizes malformed edgeAccent payloads, clamps all bounds, caps >64-char colors, and drops inactive accents to null', () => {
+    const bounds: GpuGlassClipRect = { left: 100, top: 60, right: 900, bottom: 760 };
+    const makeSurface = (edgeAccent: unknown): GpuGlassSurfaceDescriptor => ({
+      id: 'hex:test',
+      left: 200,
+      top: 140,
+      width: 140,
+      height: 121.24,
+      shape: { kind: 'hexagon', orientation: 'flat-top' },
+      cornerRadius: 13.3,
+      edgeAccent: edgeAccent as GpuGlassEdgeAccent | null | undefined,
+    });
+
+    // 1. Non-object, null, undefined, empty/whitespace/non-string color -> strictly null
+    const invalidAccents: Array<[string, unknown]> = [
+      ['undefined', undefined],
+      ['null', null],
+      ['string primitive', '#3cd49a'],
+      ['number primitive', 42],
+      ['boolean primitive', true],
+      ['array', ['#3cd49a', 1]],
+      ['empty color', { color: '', progress: 0.75, intensity: 1, washOpacity: 0.1 }],
+      ['whitespace color', { color: '   \t\r\n  ', progress: 1, intensity: 1.2, washOpacity: 0.2 }],
+      ['numeric color', { color: 0x3cd49a, progress: 1, intensity: 1 }],
+      ['object color', { color: { hex: '#3cd49a' }, progress: 1, intensity: 1 }],
+    ];
+    for (const [label, candidate] of invalidAccents) {
+      const clamped = clampGpuGlassSurfaceToBounds(makeSurface(candidate), bounds);
+      expect(clamped, `${label}: surface itself remains valid`).not.toBeNull();
+      expect(clamped!.edgeAccent, `${label}: edgeAccent must normalize to null`).toBeNull();
+    }
+
+    // 2. Oversized >64-char color string: trimmed first, strictly capped to <= 64 chars
+    const paddedValid = clampGpuGlassSurfaceToBounds(
+      makeSurface({
+        color: `${' '.repeat(40)}#3cd49a${' '.repeat(80)}`,
+        progress: 0.5,
+        intensity: 0.9,
+      }),
+      bounds
+    );
+    expect(paddedValid?.edgeAccent).toEqual({
+      color: '#3cd49a',
+      progress: 0.5,
+      startAngleDeg: -120,
+      intensity: 0.9,
+      washOpacity: 0,
+      outerHaloOpacity: 0,
+    });
+
+    const oversizedRaw = `rgb(60, 212, 154)${'X'.repeat(200)}`;
+    const oversizedInput: GpuGlassEdgeAccent = {
+      color: oversizedRaw,
+      progress: 0.75,
+      intensity: 1,
+      washOpacity: 0.05,
+      outerHaloOpacity: 0.2,
+      startAngleDeg: -90,
+    };
+    const oversizedRes = clampGpuGlassSurfaceToBounds(makeSurface(oversizedInput), bounds);
+    expect(oversizedRes?.edgeAccent).not.toBeNull();
+    expect(oversizedRes!.edgeAccent!.color.length).toBeLessThanOrEqual(64);
+    expect(oversizedRes!.edgeAccent!.color).toBe(oversizedRaw.slice(0, 64));
+    // Caller object must never be mutated in place
+    expect(oversizedInput.color).toBe(oversizedRaw);
+
+    // 3. Out-of-range positive & negative clamping on every numeric field
+    const hiClamped = clampGpuGlassSurfaceToBounds(
+      makeSurface({
+        color: '#5b8cff',
+        progress: 99.9,
+        intensity: 12.5,
+        washOpacity: 3.4,
+        outerHaloOpacity: 8.2,
+        startAngleDeg: 540,
+      }),
+      bounds
+    );
+    expect(hiClamped?.edgeAccent).toEqual({
+      color: '#5b8cff',
+      progress: 1,
+      startAngleDeg: 540,
+      intensity: 1.5,
+      washOpacity: 0.25,
+      outerHaloOpacity: 1,
+    });
+
+    // Negative progress/intensity/outerHalo with active washOpacity -> clamped to 0, wash preserved
+    const negWithWash = clampGpuGlassSurfaceToBounds(
+      makeSurface({
+        color: '#f87171',
+        progress: -4.2,
+        intensity: -1.5,
+        washOpacity: 0.12,
+        outerHaloOpacity: -0.5,
+        startAngleDeg: -45,
+      }),
+      bounds
+    );
+    expect(negWithWash?.edgeAccent).toEqual({
+      color: '#f87171',
+      progress: 0,
+      startAngleDeg: -45,
+      intensity: 0,
+      washOpacity: 0.12,
+      outerHaloOpacity: 0,
+    });
+
+    // Negative washOpacity with active progress -> wash clamped to 0
+    const negWashActiveProg = clampGpuGlassSurfaceToBounds(
+      makeSurface({
+        color: '#f5b041',
+        progress: 0.4,
+        intensity: 0.8,
+        washOpacity: -0.2,
+        outerHaloOpacity: 0.35,
+      }),
+      bounds
+    );
+    expect(negWashActiveProg?.edgeAccent).toEqual({
+      color: '#f5b041',
+      progress: 0.4,
+      startAngleDeg: -120,
+      intensity: 0.8,
+      washOpacity: 0,
+      outerHaloOpacity: 0.35,
+    });
+
+    // 4. NaN / Infinity / -Infinity sanitization (every numeric field)
+    for (const nonFinite of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      // Non-finite progress with no wash -> progress falls back to 0 -> inactive -> null!
+      const nfProgNoWash = clampGpuGlassSurfaceToBounds(
+        makeSurface({
+          color: '#3cd49a',
+          progress: nonFinite,
+          intensity: 1,
+          washOpacity: 0,
+          outerHaloOpacity: 0.9,
+        }),
+        bounds
+      );
+      expect(nfProgNoWash?.edgeAccent, `nonFinite=${nonFinite} progress without wash`).toBeNull();
+
+      // Non-finite progress WITH active wash -> kept with progress=0
+      const nfProgWithWash = clampGpuGlassSurfaceToBounds(
+        makeSurface({
+          color: '#3cd49a',
+          progress: nonFinite,
+          intensity: nonFinite,
+          washOpacity: 0.1,
+          outerHaloOpacity: nonFinite,
+          startAngleDeg: nonFinite,
+        }),
+        bounds
+      );
+      expect(nfProgWithWash?.edgeAccent, `nonFinite=${nonFinite} with active wash`).toEqual({
+        color: '#3cd49a',
+        progress: 0,
+        startAngleDeg: -120,
+        intensity: 1,
+        washOpacity: 0.1,
+        outerHaloOpacity: 0,
+      });
+
+      // Valid progress with non-finite intensity/wash/halo/startAngleDeg -> safe defaults
+      const nfOthers = clampGpuGlassSurfaceToBounds(
+        makeSurface({
+          color: '#3cd49a',
+          progress: 0.65,
+          intensity: nonFinite,
+          washOpacity: nonFinite,
+          outerHaloOpacity: nonFinite,
+          startAngleDeg: nonFinite,
+        }),
+        bounds
+      );
+      expect(nfOthers?.edgeAccent, `nonFinite=${nonFinite} auxiliary fields`).toEqual({
+        color: '#3cd49a',
+        progress: 0.65,
+        startAngleDeg: -120,
+        intensity: 1,
+        washOpacity: 0,
+        outerHaloOpacity: 0,
+      });
+    }
+
+    // 5. Inactive accent dropping boundary: (progress <= 0.001 || intensity <= 0.001) && washOpacity <= 0.001
+    const inactiveBoundaryCases: Array<[string, GpuGlassEdgeAccent]> = [
+      ['all zero', { color: '#3cd49a', progress: 0, intensity: 0, washOpacity: 0, outerHaloOpacity: 0 }],
+      [
+        'zero progress + high halo, no wash',
+        { color: '#3cd49a', progress: 0, intensity: 1.5, washOpacity: 0, outerHaloOpacity: 1 },
+      ],
+      [
+        'exact 0.001 progress & 0.001 wash',
+        { color: '#3cd49a', progress: 0.001, intensity: 1.5, washOpacity: 0.001, outerHaloOpacity: 0.9 },
+      ],
+      [
+        'full progress but exact 0.001 intensity & 0.001 wash',
+        { color: '#3cd49a', progress: 1, intensity: 0.001, washOpacity: 0.001, outerHaloOpacity: 0.8 },
+      ],
+      [
+        'full progress with negative intensity & negative wash',
+        { color: '#3cd49a', progress: 1, intensity: -0.5, washOpacity: -0.1, outerHaloOpacity: 0.5 },
+      ],
+    ];
+    for (const [label, ea] of inactiveBoundaryCases) {
+      const res = clampGpuGlassSurfaceToBounds(makeSurface(ea), bounds);
+      expect(res, `${label}: surface valid`).not.toBeNull();
+      expect(res!.edgeAccent, `${label}: inactive accent must be dropped to null`).toBeNull();
+    }
+
+    // Contrast: just above the 0.001 threshold MUST be preserved
+    const activeRimThreshold = clampGpuGlassSurfaceToBounds(
+      makeSurface({ color: '#3cd49a', progress: 0.002, intensity: 0.002, washOpacity: 0 }),
+      bounds
+    );
+    expect(activeRimThreshold?.edgeAccent).not.toBeNull();
+    expect(activeRimThreshold!.edgeAccent!.progress).toBeCloseTo(0.002, 6);
+    expect(activeRimThreshold!.edgeAccent!.intensity).toBeCloseTo(0.002, 6);
+
+    const activeWashThreshold = clampGpuGlassSurfaceToBounds(
+      makeSurface({ color: '#3cd49a', progress: 0, intensity: 0, washOpacity: 0.002 }),
+      bounds
+    );
+    expect(activeWashThreshold?.edgeAccent).not.toBeNull();
+    expect(activeWashThreshold!.edgeAccent!.washOpacity).toBeCloseTo(0.002, 6);
+  });
+
+  it('uploads clamped uEdgeAccentColor & radian uEdgeAccentParams on accented/wash-only surfaces and strictly resets both uniforms to (0,0,0,0) on subsequent unaccented surfaces (zero state bleed across draws & passes)', () => {
+    glHarness = installEdgeAccentWebGL2Harness();
+    rafHarness = installManualRaf();
+    mountStageAndRoot();
+
+    const compositor = new GpuGlassCompositor(document);
+    try {
+      expect(compositor.isActive()).toBe(true);
+
+      // Include a Pass-1 blitted surface WITH active edgeAccent to prove zero bleed into Pass 2 as well
+      const blitCanvas = document.createElement('canvas');
+      document.body.appendChild(blitCanvas);
+
+      compositor.upsertSurface({
+        id: 'p1-blitted-accented',
+        owner: 'batch',
+        left: 60,
+        top: 60,
+        width: 240,
+        height: 60,
+        zOrder: 0,
+        blitCanvas,
+        edgeAccent: {
+          color: '#ff0000',
+          progress: 0.9,
+          intensity: 1.2,
+          startAngleDeg: 0,
+          washOpacity: 0.1,
+          outerHaloOpacity: 0.5,
+        },
+      });
+
+      // Pass-2 Draw 0 (zOrder 1): unaccented surface IMMEDIATELY after Pass-1 accented surface -> MUST reset to 0!
+      compositor.upsertSurface({
+        id: 'p2-unaccented-after-pass1',
+        owner: 'batch',
+        left: 100,
+        top: 180,
+        width: 120,
+        height: 104,
+        shape: { kind: 'hexagon', orientation: 'flat-top' },
+        cornerRadius: 12,
+        zOrder: 1,
+        edgeAccent: null,
+      });
+
+      // Pass-2 Draw 1 (zOrder 2): active accented hex with out-of-range values -> strictly clamped + radians
+      compositor.upsertSurface({
+        id: 'p2-accented-clamped',
+        owner: 'batch',
+        left: 260,
+        top: 180,
+        width: 140,
+        height: 121,
+        shape: { kind: 'hexagon', orientation: 'flat-top' },
+        cornerRadius: 13.3,
+        zOrder: 2,
+        edgeAccent: {
+          color: '#3cd49a',
+          progress: 1.8, // -> 1
+          intensity: 4.0, // -> 1.5
+          startAngleDeg: -90, // -> -PI/2
+          washOpacity: 0.9, // -> 0.25
+          outerHaloOpacity: 2.5, // -> 1
+        },
+      });
+
+      // Pass-2 Draw 2 (zOrder 3): omitted edgeAccent IMMEDIATELY after Draw 1 -> MUST reset to (0,0,0,0)!
+      compositor.upsertSurface({
+        id: 'p2-omitted-after-accented',
+        owner: 'batch',
+        left: 440,
+        top: 180,
+        width: 140,
+        height: 121,
+        shape: { kind: 'hexagon', orientation: 'flat-top' },
+        cornerRadius: 13.3,
+        zOrder: 3,
+      });
+
+      // Pass-2 Draw 3 (zOrder 4): washOpacity-only surface (progress=0, intensity=0, washOpacity=0.14)
+      compositor.upsertSurface({
+        id: 'p2-wash-only',
+        owner: 'batch',
+        left: 620,
+        top: 180,
+        width: 140,
+        height: 121,
+        shape: { kind: 'hexagon', orientation: 'flat-top' },
+        cornerRadius: 13.3,
+        zOrder: 4,
+        edgeAccent: {
+          color: 'rgb(255, 128, 0)',
+          progress: 0,
+          intensity: 0,
+          startAngleDeg: 60,
+          washOpacity: 0.14,
+          outerHaloOpacity: 0,
+        },
+      });
+
+      // Pass-2 Draw 4 (zOrder 5): explicit null IMMEDIATELY after wash-only -> MUST reset to (0,0,0,0)!
+      compositor.upsertSurface({
+        id: 'p2-null-after-wash',
+        owner: 'batch',
+        left: 800,
+        top: 180,
+        width: 140,
+        height: 121,
+        shape: { kind: 'hexagon', orientation: 'flat-top' },
+        cornerRadius: 13.3,
+        zOrder: 5,
+        edgeAccent: null,
+      });
+
+      // Pass-2 Draw 5 (zOrder 6): malformed non-finite fields in direct upsert -> sanitized, default -120 deg in rad
+      compositor.upsertSurface({
+        id: 'p2-nonfinite-direct',
+        owner: 'batch',
+        left: 980,
+        top: 180,
+        width: 140,
+        height: 121,
+        shape: { kind: 'hexagon', orientation: 'flat-top' },
+        cornerRadius: 13.3,
+        zOrder: 6,
+        edgeAccent: {
+          color: '#5b8cff',
+          progress: 0.62,
+          intensity: Number.NaN, // -> fallback 1
+          startAngleDeg: Number.POSITIVE_INFINITY, // -> fallback -120 deg
+          washOpacity: -0.3, // -> 0
+          outerHaloOpacity: Number.NEGATIVE_INFINITY, // -> 0
+        },
+      });
+
+      // Pass-2 Draw 6 (zOrder 7): whitespace-only color -> treated as unaccented, reset to (0,0,0,0)
+      compositor.upsertSurface({
+        id: 'p2-whitespace-color',
+        owner: 'batch',
+        left: 1160,
+        top: 180,
+        width: 140,
+        height: 121,
+        shape: { kind: 'hexagon', orientation: 'flat-top' },
+        cornerRadius: 13.3,
+        zOrder: 7,
+        edgeAccent: {
+          color: '   ',
+          progress: 1,
+          intensity: 1,
+          washOpacity: 0.2,
+          outerHaloOpacity: 1,
+        },
+      });
+
+      // Pass-2 Draw 7 (zOrder 8): unparseable/garbage color string -> finite fallback RGB, zero NaN
+      compositor.upsertSurface({
+        id: 'p2-unparseable-color',
+        owner: 'batch',
+        left: 100,
+        top: 340,
+        width: 140,
+        height: 121,
+        shape: { kind: 'hexagon', orientation: 'flat-top' },
+        cornerRadius: 13.3,
+        zOrder: 8,
+        edgeAccent: {
+          color: 'not-a-valid-css-color',
+          progress: 0.5,
+          intensity: 0.8,
+          startAngleDeg: 180,
+          washOpacity: 0.05,
+          outerHaloOpacity: 0.2,
+        },
+      });
+
+      glHarness.clearDraws();
+      compositor.renderNow();
+
+      // 1 Pass-1 blitted draw + 8 Pass-2 fixed draws = 9 total draws
+      expect(glHarness.draws).toHaveLength(9);
+
+      const drawAt = (left: number, top?: number) => {
+        const hit = glHarness!.draws.find(
+          (d) =>
+            Math.abs(d.quadRect[0] - left) < 0.5 &&
+            (top === undefined || Math.abs(d.quadRect[1] - top) < 0.5)
+        );
+        expect(hit, `missing draw for surface at left=${left}${top !== undefined ? `,top=${top}` : ''}`).toBeDefined();
+        return hit!;
+      };
+
+      // Every single draw MUST have explicitly uploaded both uniforms (no reliance on prior GL state)
+      for (const d of glHarness.draws) {
+        expect(d.colorUploadedThisDraw).toBe(true);
+        expect(d.paramsUploadedThisDraw).toBe(true);
+      }
+
+      // Pass-1 blitted accented surface
+      const dP1 = drawAt(60, 60);
+      expect(dP1.edgeAccentColor[0]).toBeCloseTo(1, 5);
+      expect(dP1.edgeAccentColor[1]).toBeCloseTo(0, 5);
+      expect(dP1.edgeAccentColor[2]).toBeCloseTo(0, 5);
+      expect(dP1.edgeAccentColor[3]).toBeCloseTo(1.2, 5);
+      expect(dP1.edgeAccentParams).toEqual([0.9, 0, 0.1, 0.5]);
+
+      // Pass-2 Draw 0: unaccented right after Pass-1 accented -> strictly zeroed
+      const dAfterP1 = drawAt(100, 180);
+      expect(dAfterP1.edgeAccentColor).toEqual([0, 0, 0, 0]);
+      expect(dAfterP1.edgeAccentParams).toEqual([0, 0, 0, 0]);
+
+      // Pass-2 Draw 1: clamped active accent + radian conversion (-90 deg = -PI/2)
+      const dClamped = drawAt(260, 180);
+      expect(dClamped.shapeKind).toBe(4);
+      expect(dClamped.edgeAccentColor[0]).toBeCloseTo(0x3c / 255, 5);
+      expect(dClamped.edgeAccentColor[1]).toBeCloseTo(0xd4 / 255, 5);
+      expect(dClamped.edgeAccentColor[2]).toBeCloseTo(0x9a / 255, 5);
+      expect(dClamped.edgeAccentColor[3]).toBeCloseTo(1.5, 5);
+      expect(dClamped.edgeAccentParams[0]).toBeCloseTo(1, 5);
+      expect(dClamped.edgeAccentParams[1]).toBeCloseTo(-Math.PI / 2, 5);
+      expect(dClamped.edgeAccentParams[2]).toBeCloseTo(0.25, 5);
+      expect(dClamped.edgeAccentParams[3]).toBeCloseTo(1, 5);
+
+      // Pass-2 Draw 2: omitted edgeAccent after Draw 1 -> strictly zeroed (zero bleed)
+      const dOmitted = drawAt(440, 180);
+      expect(dOmitted.edgeAccentColor).toEqual([0, 0, 0, 0]);
+      expect(dOmitted.edgeAccentParams).toEqual([0, 0, 0, 0]);
+
+      // Pass-2 Draw 3: washOpacity-only
+      const dWash = drawAt(620, 180);
+      expect(dWash.edgeAccentColor[0]).toBeCloseTo(1, 5);
+      expect(dWash.edgeAccentColor[1]).toBeCloseTo(128 / 255, 5);
+      expect(dWash.edgeAccentColor[2]).toBeCloseTo(0, 5);
+      expect(dWash.edgeAccentColor[3]).toBeCloseTo(0, 5);
+      expect(dWash.edgeAccentParams[0]).toBeCloseTo(0, 5);
+      expect(dWash.edgeAccentParams[1]).toBeCloseTo((60 * Math.PI) / 180, 5);
+      expect(dWash.edgeAccentParams[2]).toBeCloseTo(0.14, 5);
+      expect(dWash.edgeAccentParams[3]).toBeCloseTo(0, 5);
+
+      // Pass-2 Draw 4: explicit null after wash-only -> strictly zeroed
+      const dNullAfterWash = drawAt(800, 180);
+      expect(dNullAfterWash.edgeAccentColor).toEqual([0, 0, 0, 0]);
+      expect(dNullAfterWash.edgeAccentParams).toEqual([0, 0, 0, 0]);
+
+      // Pass-2 Draw 5: direct non-finite fallback sanitization
+      const dNonFinite = drawAt(980, 180);
+      expect(dNonFinite.edgeAccentColor[0]).toBeCloseTo(0x5b / 255, 5);
+      expect(dNonFinite.edgeAccentColor[1]).toBeCloseTo(0x8c / 255, 5);
+      expect(dNonFinite.edgeAccentColor[2]).toBeCloseTo(0xff / 255, 5);
+      expect(dNonFinite.edgeAccentColor[3]).toBeCloseTo(1, 5);
+      expect(dNonFinite.edgeAccentParams[0]).toBeCloseTo(0.62, 5);
+      expect(dNonFinite.edgeAccentParams[1]).toBeCloseTo((-120 * Math.PI) / 180, 5);
+      expect(dNonFinite.edgeAccentParams[2]).toBeCloseTo(0, 5);
+      expect(dNonFinite.edgeAccentParams[3]).toBeCloseTo(0, 5);
+
+      // Pass-2 Draw 6: whitespace-only color -> strictly zeroed
+      const dWsColor = drawAt(1160, 180);
+      expect(dWsColor.edgeAccentColor).toEqual([0, 0, 0, 0]);
+      expect(dWsColor.edgeAccentParams).toEqual([0, 0, 0, 0]);
+
+      // Pass-2 Draw 7: unparseable color -> safe finite fallback RGB, exact radian angle (180 deg = PI)
+      const dFallbackCol = drawAt(100, 340);
+      expect(dFallbackCol.edgeAccentColor[0]).toBeCloseTo(0.24, 5);
+      expect(dFallbackCol.edgeAccentColor[1]).toBeCloseTo(0.84, 5);
+      expect(dFallbackCol.edgeAccentColor[2]).toBeCloseTo(0.6, 5);
+      expect(dFallbackCol.edgeAccentColor[3]).toBeCloseTo(0.8, 5);
+      expect(dFallbackCol.edgeAccentParams[0]).toBeCloseTo(0.5, 5);
+      expect(dFallbackCol.edgeAccentParams[1]).toBeCloseTo(Math.PI, 5);
+      expect(dFallbackCol.edgeAccentParams[2]).toBeCloseTo(0.05, 5);
+      expect(dFallbackCol.edgeAccentParams[3]).toBeCloseTo(0.2, 5);
+
+      // Also verify bounded replaceOwnerSurfaces drops inactive accents before draw
+      compositor.clearOwnerSurfaces('batch');
+      glHarness.clearDraws();
+      compositor.replaceOwnerSurfaces(
+        'subpanel-edge',
+        [
+          {
+            id: 'subpanel-edge:inactive',
+            left: 200,
+            top: 200,
+            width: 140,
+            height: 121,
+            shape: { kind: 'hexagon', orientation: 'flat-top' },
+            cornerRadius: 13.3,
+            edgeAccent: {
+              color: '#3cd49a',
+              progress: 0.001,
+              intensity: 1,
+              washOpacity: 0.001,
+              outerHaloOpacity: 1,
+            },
+          },
+        ],
+        { left: 100, top: 100, right: 800, bottom: 700 },
+        true
+      );
+      expect(glHarness.draws).toHaveLength(1);
+      expect(glHarness.draws[0].edgeAccentColor).toEqual([0, 0, 0, 0]);
+      expect(glHarness.draws[0].edgeAccentParams).toEqual([0, 0, 0, 0]);
+
+      expect(glHarness.nonFiniteUniforms).toEqual([]);
+      expect(glHarness.getImageDataCalls()).toBe(0);
+    } finally {
+      compositor.dispose();
     }
   });
 });

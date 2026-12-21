@@ -322,12 +322,13 @@ export class SoftGlassEngine {
   public replaceGpuOwnerSurfaces(
     owner: string,
     surfaces: readonly GpuGlassSurfaceDescriptor[],
-    boundsRect?: GpuGlassClipRect
+    boundsRect?: GpuGlassClipRect,
+    immediate = false
   ): void {
     if (this.disposed || !this.gpuGlass) {
       return;
     }
-    this.gpuGlass.replaceOwnerSurfaces(owner, surfaces, boundsRect);
+    this.gpuGlass.replaceOwnerSurfaces(owner, surfaces, boundsRect, immediate);
   }
 
   public clearGpuOwnerSurfaces(owner: string): void {

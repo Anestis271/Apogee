@@ -16559,7 +16559,7 @@ describe('Floating scroll buttons, Swarm bounded cards & cross-re-render SmoothH
         expect(bounds.width).toBeLessThan(108);
       }
 
-      // Outer selection halo strictly on selected cell c1 (240, 120)
+      // Outer selection halo strictly on selected cell c1 (240, 120), strictly enclosing the rounded cell
       const selHalos = Array.from(
         progOverlay!.querySelectorAll<SVGElement>('[data-apogee-hive-sel-halo="1"]')
       );
@@ -16567,7 +16567,10 @@ describe('Floating scroll buttons, Swarm bounded cards & cross-re-render SmoothH
       const haloBounds = parseSvgElementWorldBounds(selHalos[0]);
       expect(haloBounds.cx).toBeCloseTo(240, 1);
       expect(haloBounds.cy).toBeCloseTo(120, 1);
-      expect(haloBounds.width).toBeGreaterThanOrEqual(108);
+      // Flat top/bottom edges sit strictly outside cell height (2 * 54 * sqrt(3)/2 = 93.53px)
+      expect(haloBounds.height).toBeGreaterThan(54 * Math.sqrt(3) + 2);
+      const selWash = washes.find((w) => w.getAttribute('data-apogee-hive-wash') === 'sel')!;
+      expect(haloBounds.width).toBeGreaterThan(parseSvgElementWorldBounds(selWash).width + 4);
 
       // 5. Survives svg.hv-svg child replacement without leaking duplicate layers or MO loops
       const updatedCells: HiveCellSpec[] = [
@@ -18481,13 +18484,16 @@ describe('Tier-1 Unified WebGL2 GPU Glass, Authenticated Swarm Bridge & Floating
       expect(contextPill.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
 
       expect(dom.bubble.getAttribute('data-apogee-gpu-glass-host')).toBe('1');
+      expect(dom.bubble.getAttribute('data-apogee-gpu-glass-blitted')).toBe('1');
       expect(dom.bubble.getAttribute('data-apogee-glass-role')).toBe('user-bubble');
       expect(dom.bubble.getAttribute('data-apogee-glass-host')).toBeNull();
       expect(dom.bubble.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+      expect(dom.bubble.querySelector(':scope > canvas[data-apogee-gpu-glass-plate="1"]')).not.toBeNull();
 
-      // Latest GPU frame draws Region A (shapeKind=2 l-panel) + Context Pill + User Bubble (shapeKind=3 rect)
+      // Latest Pass-2 viewport-fixed GPU frame draws Region A (shapeKind=2 l-panel) + Context Pill
+      // (user-bubble renders in Pass 1 and blits into its own in-flow <canvas>, skipping double-draw).
       const initialFrame = gpu.getLatestFrameDraws();
-      expect(initialFrame.length).toBe(3);
+      expect(initialFrame.length).toBe(2);
       const regionADraw = initialFrame.find((d) => d.shapeKind === 2);
       expect(regionADraw).toBeDefined();
       expect(regionADraw!.quadRect).toEqual([0, 0, 1911, 1002]);
@@ -19100,11 +19106,12 @@ describe('Tier-1 Unified WebGL2 GPU Glass, Authenticated Swarm Bridge & Floating
         );
         raf!.flushAll(6);
 
-        // Region A (1) + dom.bubble (1) + 5 valid/sanitized Swarm surfaces = 7 total
+        // Region A (1) + dom.bubble (1, Pass-1 blitted) + 5 valid/sanitized Swarm surfaces = 7 total;
+        // Pass-2 viewport-fixed frame draws Region A (1) + 5 Swarm surfaces = 6.
         expect(engine.getGpuGlassStats()?.surfaceCount).toBe(7);
 
         const frameDraws = gpu.getLatestFrameDraws();
-        expect(frameDraws).toHaveLength(7);
+        expect(frameDraws).toHaveLength(6);
         const swarmDraws = frameDraws.filter(
           (d) =>
             !(d.shapeKind === 2 && d.quadRect[0] === 0 && d.quadRect[1] === 0) &&

@@ -35,6 +35,7 @@ import {
   mergePointLightConfig,
   mergeSoftGlassParams,
   type GpuGlassClipRect,
+  type GpuGlassEdgeAccent,
   type GpuGlassStats,
   type GpuGlassSurfaceDescriptor,
   type PointLightOccluderRect,
@@ -231,9 +232,52 @@ export function clampGpuGlassSurfaceToBounds(
     return null;
   }
 
+  let cleanEdgeAccent: GpuGlassEdgeAccent | null | undefined = surface.edgeAccent;
+  if (cleanEdgeAccent && typeof cleanEdgeAccent === 'object') {
+    const rawColor =
+      typeof cleanEdgeAccent.color === 'string' ? cleanEdgeAccent.color.trim().slice(0, 64) : '';
+    const rawProg =
+      typeof cleanEdgeAccent.progress === 'number' && Number.isFinite(cleanEdgeAccent.progress)
+        ? clamp(cleanEdgeAccent.progress, 0, 1)
+        : 0;
+    const rawStart =
+      typeof cleanEdgeAccent.startAngleDeg === 'number' &&
+      Number.isFinite(cleanEdgeAccent.startAngleDeg)
+        ? cleanEdgeAccent.startAngleDeg
+        : -120;
+    const rawInt =
+      typeof cleanEdgeAccent.intensity === 'number' && Number.isFinite(cleanEdgeAccent.intensity)
+        ? clamp(cleanEdgeAccent.intensity, 0, 1.5)
+        : 1;
+    const rawWash =
+      typeof cleanEdgeAccent.washOpacity === 'number' &&
+      Number.isFinite(cleanEdgeAccent.washOpacity)
+        ? clamp(cleanEdgeAccent.washOpacity, 0, 0.25)
+        : 0;
+    const rawHalo =
+      typeof cleanEdgeAccent.outerHaloOpacity === 'number' &&
+      Number.isFinite(cleanEdgeAccent.outerHaloOpacity)
+        ? clamp(cleanEdgeAccent.outerHaloOpacity, 0, 1)
+        : 0;
+    cleanEdgeAccent =
+      rawColor.length > 0 && ((rawProg > 0.001 && rawInt > 0.001) || rawWash > 0.001)
+        ? {
+            color: rawColor,
+            progress: rawProg,
+            startAngleDeg: rawStart,
+            intensity: rawInt,
+            washOpacity: rawWash,
+            outerHaloOpacity: rawHalo,
+          }
+        : null;
+  } else {
+    cleanEdgeAccent = null;
+  }
+
   return {
     ...surface,
     opacity,
+    edgeAccent: cleanEdgeAccent,
     clipRect: {
       left: clipLeft,
       top: clipTop,
@@ -397,15 +441,17 @@ out vec2 vWorldPos;
 uniform vec4 uQuadRect;
 uniform vec2 uViewportSize;
 uniform float uQuadPad;
+uniform vec2 uDrawOffset;
 
 void main() {
   vec2 pad = vec2(uQuadPad);
   vec2 drawOrigin = uQuadRect.xy - pad;
   vec2 drawSize = uQuadRect.zw + pad * 2.0;
   vec2 worldPos = drawOrigin + aUv * drawSize;
+  vec2 screenPos = worldPos + uDrawOffset;
   vec2 ndc = vec2(
-    (worldPos.x / max(1.0, uViewportSize.x)) * 2.0 - 1.0,
-    1.0 - (worldPos.y / max(1.0, uViewportSize.y)) * 2.0
+    (screenPos.x / max(1.0, uViewportSize.x)) * 2.0 - 1.0,
+    1.0 - (screenPos.y / max(1.0, uViewportSize.y)) * 2.0
   );
   vCssUv = (worldPos - uQuadRect.xy) / max(vec2(1.0), uQuadRect.zw);
   vWorldPos = worldPos;
@@ -498,6 +544,10 @@ uniform float uLightInside;
 uniform float uOrthogonalDim;
 uniform float uVolumetricDodge;
 uniform float uSectorRotRad;
+
+// Optical Edge-Lit Prism Rim Uniforms (semantic progress arc + subsurface scatter + selection bloom)
+uniform vec4 uEdgeAccentColor;  // rgb = optical accent color, a = rim intensity [0..1.5]
+uniform vec4 uEdgeAccentParams; // x = progress [0..1], y = startAngleRad, z = washOpacity [0..0.25], w = outerHaloOpacity [0..1]
 
 struct SdfRes {
   float dist;
@@ -1056,6 +1106,11 @@ void main() {
       branchA = mix(branchA, uTintColor, uTintOpacity);
     }
 
+    // A6.5. Optional restrained interior semantic subsurface wash (below Branch B prism rim)
+    if (uEdgeAccentParams.z > 0.001) {
+      branchA = mix(branchA, uEdgeAccentColor.rgb, clamp(uEdgeAccentParams.z, 0.0, 0.25));
+    }
+
     glassRgb = branchA;
 
     // BRANCH B: Background-adaptive grazing-angle caustic lensed luminous rim + directional specular
@@ -1142,6 +1197,68 @@ void main() {
             glassRgb = mix(glassRgb, vec3(min(1.0, specBoost)), specAlpha);
           }
         }
+      }
+    }
+
+    // Optical Edge-Lit Prism Rim Infusion (integrates semantic progress directly into the glass bevel
+    // and subsurface scattering band — zero separate SVG wire border clash)
+    if (uEdgeAccentColor.a > 0.001 && uEdgeAccentParams.x > 0.001 && edgeMask > 0.5) {
+      vec2 relC = localPos - localSize * 0.5;
+      float radC = max(1.0, length(relC));
+      float ang = atan(relC.y, relC.x);
+      float rawFrac = fract((ang - uEdgeAccentParams.y) * 0.15915494309);
+      float prog = clamp(uEdgeAccentParams.x, 0.0, 1.0);
+      float fullWrap = smoothstep(0.985, 0.999, prog);
+      float angFeather = clamp(6.0 / max(32.0, 6.283185 * radC), 0.008, 0.04);
+      float startMask = mix(smoothstep(0.0, angFeather * 0.65, rawFrac), 1.0, fullWrap);
+      float endMask = mix(
+        smoothstep(-angFeather * 0.65, angFeather * 0.65, prog - rawFrac),
+        1.0,
+        fullWrap
+      );
+      float arcMask = clamp(startMask * endMask, 0.0, 1.0);
+      // Isotropic frosted subsurface diffusion widens angular feather smoothly with inward depth,
+      // avoiding any hard radial cut-line inside the frosted glass body at partial progress tips.
+      float sssFeather = clamp(angFeather * (1.25 + max(0.0, depth) * 0.28), 0.012, 0.14);
+      float sssStartMask = mix(smoothstep(-sssFeather * 0.35, sssFeather * 0.9, rawFrac), 1.0, fullWrap);
+      float sssEndMask = mix(
+        smoothstep(-sssFeather, sssFeather, prog - rawFrac),
+        1.0,
+        fullWrap
+      );
+      float sssArcMask = clamp(sssStartMask * sssEndMask, 0.0, 1.0);
+      if (arcMask > 0.001 || sssArcMask > 0.001) {
+        float dHead = (rawFrac - prog) / max(0.022, angFeather * 2.5);
+        float headGlow =
+          exp(-0.5 * dHead * dHead) * smoothstep(0.015, 0.06, prog) * (1.0 - fullWrap);
+        float eaInt = uEdgeAccentColor.a;
+        float glassIsLight = smoothstep(
+          0.45,
+          0.72,
+          dot(uTintColor, vec3(0.299, 0.587, 0.114))
+        );
+        vec3 accentCol = uEdgeAccentColor.rgb;
+        vec3 rimHighlightCol = mix(
+          mix(accentCol, vec3(0.92, 1.0, 0.96), 0.30),
+          accentCol * 0.88,
+          glassIsLight
+        );
+
+        float rimMix = clamp(plRimHairline * arcMask * (0.48 + 0.30 * headGlow) * eaInt, 0.0, 0.88);
+        float sssDecay = max(6.0, uBevelWidth * 0.68);
+        float sssEnv = exp(-max(0.0, depth) / sssDecay) * cleanMask * edgeMask * sssArcMask;
+        float sssMix = clamp(sssEnv * (0.15 + 0.10 * headGlow) * eaInt, 0.0, 0.42);
+
+        glassRgb = mix(glassRgb, accentCol, sssMix * mix(0.65, 0.85, glassIsLight));
+        glassRgb = mix(glassRgb, rimHighlightCol, rimMix);
+        glassRgb = clamp(
+          glassRgb +
+            (rimHighlightCol * (plRimHairline * (0.24 + 0.24 * headGlow) * arcMask * eaInt) +
+              accentCol * (sssEnv * (0.11 + 0.10 * headGlow) * eaInt)) *
+              (1.0 - glassIsLight * 0.82),
+          0.0,
+          1.0
+        );
       }
     }
 
@@ -1253,6 +1370,39 @@ void main() {
     }
   }
 
+  // Optional outward optical micro-bloom from Edge-Lit Prism Rim (strictly additive outside cleanMask)
+  if (uEdgeAccentColor.a > 0.001 && uEdgeAccentParams.x > 0.001 && plOuterHalo > 0.001) {
+    vec2 relCOut = localPos - localSize * 0.5;
+    float radCOut = max(1.0, length(relCOut));
+    float angOut = atan(relCOut.y, relCOut.x);
+    float rawFracOut = fract((angOut - uEdgeAccentParams.y) * 0.15915494309);
+    float progOut = clamp(uEdgeAccentParams.x, 0.0, 1.0);
+    float fullWrapOut = smoothstep(0.985, 0.999, progOut);
+    float angFeatherOut = clamp(6.0 / max(32.0, 6.283185 * radCOut), 0.008, 0.04);
+    float startMaskOut = mix(smoothstep(0.0, angFeatherOut * 0.65, rawFracOut), 1.0, fullWrapOut);
+    float endMaskOut = mix(
+      smoothstep(-angFeatherOut * 0.65, angFeatherOut * 0.65, progOut - rawFracOut),
+      1.0,
+      fullWrapOut
+    );
+    float arcMaskOut = clamp(startMaskOut * endMaskOut, 0.0, 1.0);
+    if (arcMaskOut > 0.001) {
+      float dHeadOut = (rawFracOut - progOut) / max(0.02, angFeatherOut * 2.2);
+      float headGlowOut =
+        exp(-0.5 * dHeadOut * dHeadOut) * smoothstep(0.015, 0.06, progOut) * (1.0 - fullWrapOut);
+      float glassIsLightOut = smoothstep(
+        0.45,
+        0.72,
+        dot(uTintColor, vec3(0.299, 0.587, 0.114))
+      );
+      float baseOut = mix(0.09, 0.02, glassIsLightOut) * uEdgeAccentColor.a;
+      float selOut = uEdgeAccentParams.w * mix(0.46, 0.22, glassIsLightOut);
+      float outEnergy =
+        plOuterHalo * arcMaskOut * (baseOut + selOut + 0.14 * headGlowOut * uEdgeAccentColor.a);
+      addRgb = clamp(addRgb + uEdgeAccentColor.rgb * clamp(outEnergy, 0.0, 0.65), 0.0, 1.0);
+    }
+  }
+
   // Analytical linear edge fade matching CSS mask-image top/bottom conversation fade bands.
   // Uses strictly monotonic clamp ratios (never descending smoothstep edges).
   float edgeFadeAlpha = 1.0;
@@ -1329,6 +1479,7 @@ interface GlassUniforms {
   uSurfaceOpacity: WebGLUniformLocation | null;
   uClipRect: WebGLUniformLocation | null;
   uEdgeFade: WebGLUniformLocation | null;
+  uDrawOffset: WebGLUniformLocation | null;
   uBrowserHoleCount: WebGLUniformLocation | null;
   uBrowserHoles: WebGLUniformLocation | null;
   uShapeKind: WebGLUniformLocation | null;
@@ -1385,6 +1536,8 @@ interface GlassUniforms {
   uOrthogonalDim: WebGLUniformLocation | null;
   uVolumetricDodge: WebGLUniformLocation | null;
   uSectorRotRad: WebGLUniformLocation | null;
+  uEdgeAccentColor: WebGLUniformLocation | null;
+  uEdgeAccentParams: WebGLUniformLocation | null;
 }
 
 function compileShader(
@@ -1604,6 +1757,10 @@ export class GpuGlassCompositor {
     string,
     { offsetY: number; edgeFadeTopPx?: number; edgeFadeBottomPx?: number }
   >();
+  private readonly blitCtxCache = new WeakMap<
+    HTMLCanvasElement,
+    CanvasRenderingContext2D | null
+  >();
   private browserHoles: PointLightOccluderRect[] = [];
   private browserHoleClipPath = '';
   private zoneBRgb: [number, number, number] = [0.071, 0.078, 0.102];
@@ -1794,7 +1951,8 @@ export class GpuGlassCompositor {
   public replaceOwnerSurfaces(
     owner: string,
     nextSurfaces: readonly GpuGlassSurfaceDescriptor[],
-    boundsRect?: GpuGlassClipRect
+    boundsRect?: GpuGlassClipRect,
+    immediate = false
   ): void {
     if (this.disposed) return;
     let changed = false;
@@ -1833,6 +1991,7 @@ export class GpuGlassCompositor {
       const stamped: GpuGlassSurfaceDescriptor = {
         ...validated,
         owner,
+        blitCanvas: boundsRect ? undefined : validated.blitCanvas ?? null,
         clipRect: validated.clipRect ? { ...validated.clipRect } : null,
         excludeRects: validated.excludeRects
           ? validated.excludeRects.map((e) => ({ ...e }))
@@ -1855,7 +2014,11 @@ export class GpuGlassCompositor {
         this.ensureCanvasMounted();
       }
       this.glassDirty = true;
-      this.scheduleRender();
+      if (immediate && this.isActive() && !this.suspended && this.surfaces.size > 0) {
+        this.renderFrame(this.nowMs(), false);
+      } else {
+        this.scheduleRender();
+      }
     }
   }
 
@@ -2148,6 +2311,7 @@ export class GpuGlassCompositor {
       uQuadRect: gl.getUniformLocation(glassProg, 'uQuadRect'),
       uViewportSize: gl.getUniformLocation(glassProg, 'uViewportSize'),
       uQuadPad: gl.getUniformLocation(glassProg, 'uQuadPad'),
+      uDrawOffset: gl.getUniformLocation(glassProg, 'uDrawOffset'),
       uSurfaceOpacity: gl.getUniformLocation(glassProg, 'uSurfaceOpacity'),
       uClipRect: gl.getUniformLocation(glassProg, 'uClipRect'),
       uEdgeFade: gl.getUniformLocation(glassProg, 'uEdgeFade'),
@@ -2207,6 +2371,8 @@ export class GpuGlassCompositor {
       uOrthogonalDim: gl.getUniformLocation(glassProg, 'uOrthogonalDim'),
       uVolumetricDodge: gl.getUniformLocation(glassProg, 'uVolumetricDodge'),
       uSectorRotRad: gl.getUniformLocation(glassProg, 'uSectorRotRad'),
+      uEdgeAccentColor: gl.getUniformLocation(glassProg, 'uEdgeAccentColor'),
+      uEdgeAccentParams: gl.getUniformLocation(glassProg, 'uEdgeAccentParams'),
     };
 
     this.lutDirty = true;
@@ -2781,15 +2947,421 @@ export class GpuGlassCompositor {
       ordered.sort((a, b) => (a.zOrder ?? 0) - (b.zOrder ?? 0));
     }
 
-    let rendered = 0;
+    const scaleX = physW / Math.max(1, vpW);
+    const scaleY = physH / Math.max(1, vpH);
+    const MAX_BLIT_CANVAS_DIM = 4096;
+    const BLIT_OVERSCAN_PX = 240;
+
+    const getBlitContext = (target: HTMLCanvasElement): CanvasRenderingContext2D | null => {
+      if (this.blitCtxCache.has(target)) {
+        return this.blitCtxCache.get(target) ?? null;
+      }
+      let ctx2d: CanvasRenderingContext2D | null = null;
+      try {
+        ctx2d = target.getContext('2d');
+      } catch {
+        ctx2d = null;
+      }
+      this.blitCtxCache.set(target, ctx2d);
+      return ctx2d;
+    };
+
     const exRectBuf = new Float32Array(16);
     const exRadBuf = new Float32Array(4);
+
+    const uploadSurfaceUniforms = (
+      s: GpuGlassSurfaceDescriptor,
+      drawTop: number,
+      opacity: number,
+      clipLeft: number,
+      clipTop: number,
+      clipRight: number,
+      clipBottom: number,
+      fadeTop: number,
+      fadeBottom: number
+    ): void => {
+      const w = s.width;
+      const h = s.height;
+      const cornerR = s.cornerRadius ?? p.cornerRadius;
+      const squircle = s.squircleExponent ?? p.squircleExponent;
+      const shape = s.shape;
+      const oe = resolveOpenEdges(shape);
+
+      const bevel = computeEffectiveBevelWidth(w, h, p.bevelWidth, shape);
+      const effScale = computeMaxSafeRefractionScale(
+        w,
+        h,
+        p.refractionStrength,
+        p.chromaticDispersion,
+        shape
+      );
+      const isSimpleRect = (!shape || shape.kind === 'rect') && !oe.any;
+      const rawBaseShift =
+        Math.max(0, effScale * 0.5) + Math.max(0, p.chromaticDispersion) * 0.75;
+      const maxShift = isSimpleRect
+        ? Math.min(Math.min(w, h) * 0.47, rawBaseShift * 1.24)
+        : rawBaseShift * 1.24;
+
+      const rimLensGeom = computeEffectiveRimLensing(
+        w,
+        h,
+        p.rimInwardShift,
+        p.rimLensingBlur,
+        shape
+      );
+      let wIn =
+        rimActive && p.rimLensingMix > 0.005 && rimLensGeom.effectiveShift > 0.5
+          ? clamp(p.rimLensingMix, 0, 1)
+          : 0;
+      let wWide =
+        ambientActive || (rimActive && p.rimAmbientMix > 0.005)
+          ? clamp(p.rimAmbientMix, 0, 1)
+          : 0;
+      if (wIn + wWide > 1) {
+        const inv = 1 / (wIn + wWide);
+        wIn *= inv;
+        wWide *= inv;
+      }
+      const wLoc = Math.max(0, 1 - wIn - wWide);
+
+      gl.uniform4f(u.uQuadRect, s.left, drawTop, w, h);
+      gl.uniform1f(u.uSurfaceOpacity, opacity);
+      gl.uniform4f(u.uClipRect, clipLeft, clipTop, clipRight, clipBottom);
+      gl.uniform2f(u.uEdgeFade, fadeTop, fadeBottom);
+      gl.uniform1f(u.uBevelWidth, bevel);
+      gl.uniform1f(u.uRefractMaxShift, maxShift);
+      gl.uniform1f(u.uRimInwardShift, rimLensGeom.effectiveShift);
+      gl.uniform1f(u.uRimWeightLoc, wLoc);
+      gl.uniform1f(u.uRimWeightIn, wIn);
+      gl.uniform1f(u.uRimWeightWide, wWide);
+
+      gl.uniform4f(
+        u.uOpenEdges,
+        oe.top ? 1 : 0,
+        oe.right ? 1 : 0,
+        oe.bottom ? 1 : 0,
+        oe.left ? 1 : 0
+      );
+
+      if (shape?.kind === 'hollow-rect') {
+        const g = resolveHollowGeometry(w, h, cornerR, shape.inset, shape.innerCornerRadius);
+        const outSpan = computeSquircleCornerSpan(w, h, cornerR, squircle);
+        const inSpan = computeSquircleCornerSpan(g.holeW, g.holeH, g.innerCornerRadius, squircle);
+        gl.uniform1i(u.uShapeKind, 1);
+        gl.uniform4f(u.uShapeParams0, g.holeX, g.holeY, g.holeW, g.holeH);
+        gl.uniform4f(u.uShapeParams1, outSpan, inSpan, squircle, bevel);
+        gl.uniform2f(u.uShapeFlip, 0, 0);
+      } else if (shape?.kind === 'l-panel') {
+        const g = resolveLPanelGeometry(
+          w,
+          h,
+          cornerR,
+          squircle,
+          shape.orientation,
+          shape.armWidth,
+          shape.armHeight,
+          shape.innerCornerRadius,
+          shape.openEdges,
+          shape.armWidthPx
+        );
+        gl.uniform1i(u.uShapeKind, 2);
+        gl.uniform4f(u.uShapeParams0, g.armW, g.armH, g.notchH, g.innerFilletSpan);
+        gl.uniform4f(u.uShapeParams1, g.armCornerSpan, 0, squircle, bevel);
+        gl.uniform2f(u.uShapeFlip, g.flipX ? 1 : 0, g.flipY ? 1 : 0);
+      } else if (shape?.kind === 'hexagon') {
+        const g = resolveHexagonGeometry(w, h, cornerR, shape.orientation);
+        gl.uniform1i(u.uShapeKind, 4);
+        gl.uniform4f(u.uShapeParams0, g.cx, g.cy, g.inradius, g.cornerRadius);
+        gl.uniform4f(u.uShapeParams1, g.orientation === 'pointy-top' ? 1 : 0, 0, 2, bevel);
+        gl.uniform2f(u.uShapeFlip, 0, 0);
+      } else {
+        const outSpan = computeSquircleCornerSpan(w, h, cornerR, squircle);
+        gl.uniform1i(u.uShapeKind, 3);
+        gl.uniform4f(u.uShapeParams0, 0, 0, 0, 0);
+        gl.uniform4f(u.uShapeParams1, outSpan, 0, squircle, bevel);
+        gl.uniform2f(u.uShapeFlip, 0, 0);
+      }
+
+      const exList = s.excludeRects;
+      const exCount = exList ? Math.min(4, exList.length) : 0;
+      gl.uniform1i(u.uExcludeCount, exCount);
+      if (exCount > 0 && exList && u.uExcludeRects && u.uExcludeRadii) {
+        for (let k = 0; k < exCount; k += 1) {
+          const ex = exList[k];
+          exRectBuf[k * 4] = ex.x;
+          exRectBuf[k * 4 + 1] = ex.y;
+          exRectBuf[k * 4 + 2] = ex.width;
+          exRectBuf[k * 4 + 3] = ex.height;
+          exRadBuf[k] = ex.radius ?? 0;
+        }
+        gl.uniform4fv(u.uExcludeRects, exRectBuf);
+        gl.uniform1fv(u.uExcludeRadii, exRadBuf);
+      }
+
+      const surfacePlOn = s.pointLight !== false && effPlIntensity > 0.0005;
+      gl.uniform1f(u.uPointLightEnabled, surfacePlOn ? 1 : 0);
+      if (surfacePlOn) {
+        const inside = computeLightInsideForDescriptor(
+          this.curCursorX,
+          this.curCursorY,
+          s,
+          p,
+          drawTop
+        );
+        gl.uniform1f(u.uLightInside, inside);
+      } else {
+        gl.uniform1f(u.uLightInside, 0);
+      }
+
+      const ea = s.edgeAccent;
+      if (ea && typeof ea.color === 'string' && ea.color.trim().length > 0) {
+        const eaRgb = parseCssColorToRgb01(ea.color, [0.24, 0.84, 0.6]);
+        const eaProg =
+          typeof ea.progress === 'number' && Number.isFinite(ea.progress)
+            ? clamp(ea.progress, 0, 1)
+            : 0;
+        const eaInt =
+          typeof ea.intensity === 'number' && Number.isFinite(ea.intensity)
+            ? clamp(ea.intensity, 0, 1.5)
+            : 1;
+        const eaStartRad =
+          ((typeof ea.startAngleDeg === 'number' && Number.isFinite(ea.startAngleDeg)
+            ? ea.startAngleDeg
+            : -120) *
+            Math.PI) /
+          180;
+        const eaWash =
+          typeof ea.washOpacity === 'number' && Number.isFinite(ea.washOpacity)
+            ? clamp(ea.washOpacity, 0, 0.25)
+            : 0;
+        const eaHalo =
+          typeof ea.outerHaloOpacity === 'number' && Number.isFinite(ea.outerHaloOpacity)
+            ? clamp(ea.outerHaloOpacity, 0, 1)
+            : 0;
+        gl.uniform4f(u.uEdgeAccentColor, eaRgb[0], eaRgb[1], eaRgb[2], eaInt);
+        gl.uniform4f(u.uEdgeAccentParams, eaProg, eaStartRad, eaWash, eaHalo);
+      } else {
+        gl.uniform4f(u.uEdgeAccentColor, 0, 0, 0, 0);
+        gl.uniform4f(u.uEdgeAccentParams, 0, 0, 0, 0);
+      }
+    };
+
+    // Partition into Pass 1 (in-flow blitted canvases locked to Compositor scroll) and Pass 2 (viewport-fixed)
+    const blittedEntries: Array<{
+      s: GpuGlassSurfaceDescriptor;
+      target: HTMLCanvasElement;
+      ctx2d: CanvasRenderingContext2D;
+      boxW: number;
+      boxH: number;
+      dstW: number;
+      dstH: number;
+    }> = [];
+    const fixedEntries: GpuGlassSurfaceDescriptor[] = [];
 
     for (let i = 0; i < ordered.length; i += 1) {
       const s = ordered[i];
       const opacity = s.opacity ?? 1;
-      if (opacity <= 0.002 || s.width < 1 || s.height < 1) continue;
+      if (opacity <= 0.002 || s.width < 1 || s.height < 1) {
+        if (s.blitCanvas && s.blitCanvas.style.display !== 'none') {
+          s.blitCanvas.style.display = 'none';
+        }
+        continue;
+      }
+      const target = s.blitCanvas;
+      if (target && target.isConnected) {
+        const boxW = s.width + QUAD_PAD_PX * 2;
+        const boxH = s.height + QUAD_PAD_PX * 2;
+        const dstW = Math.max(1, Math.round(boxW * scaleX));
+        const dstH = Math.max(1, Math.round(boxH * scaleY));
+        const ctx2d =
+          dstW <= MAX_BLIT_CANVAS_DIM && dstH <= MAX_BLIT_CANVAS_DIM
+            ? getBlitContext(target)
+            : null;
+        if (ctx2d) {
+          blittedEntries.push({ s, target, ctx2d, boxW, boxH, dstW, dstH });
+          continue;
+        }
+        if (target.style.display !== 'none') {
+          target.style.display = 'none';
+        }
+      }
+      fixedEntries.push(s);
+    }
 
+    let rendered = 0;
+
+    // Pass 1: Single-batch 2D shelf atlas render + GPU-to-GPU blit into each visible card's `<canvas>`.
+    //         Packing all visible blitted cards into ONE contiguous WebGL2 draw burst before invoking
+    //         `ctx2d.drawImage` collapses N interleaved ANGLE D3D11 mailbox syncs into a single flush.
+    interface PendingBlitJob {
+      ctx2d: CanvasRenderingContext2D;
+      clearFirst: boolean;
+      dstW: number;
+      dstH: number;
+      srcX: number;
+      srcY: number;
+      srcW: number;
+      srcH: number;
+      dstX: number;
+      dstY: number;
+    }
+
+    const pendingBlits: PendingBlitJob[] = [];
+    let atlasDirty = false;
+    let shelfX = 0;
+    let shelfY = 0;
+    let shelfRowH = 0;
+    let didBlitPass = false;
+
+    const flushPendingBlits = (): void => {
+      if (pendingBlits.length === 0) return;
+      for (let j = 0; j < pendingBlits.length; j += 1) {
+        const job = pendingBlits[j];
+        if (job.clearFirst) {
+          job.ctx2d.clearRect(0, 0, job.dstW, job.dstH);
+        }
+        job.ctx2d.drawImage(
+          this.canvas!,
+          job.srcX,
+          job.srcY,
+          job.srcW,
+          job.srcH,
+          job.dstX,
+          job.dstY,
+          job.srcW,
+          job.srcH
+        );
+      }
+      pendingBlits.length = 0;
+      shelfX = 0;
+      shelfY = 0;
+      shelfRowH = 0;
+    };
+
+    for (let i = 0; i < blittedEntries.length; i += 1) {
+      const entry = blittedEntries[i];
+      const { s, target, ctx2d, boxW, boxH, dstW, dstH } = entry;
+      const opacity = s.opacity ?? 1;
+      const scrollGroup = s.scrollGroupId ? this.scrollGroups.get(s.scrollGroupId) : undefined;
+      const drawTop = scrollGroup ? s.top - scrollGroup.offsetY : s.top;
+
+      const visLeft = s.clipRect ? Math.max(0, s.clipRect.left) : 0;
+      const visTop = s.clipRect ? Math.max(0, s.clipRect.top) : 0;
+      const visRight = s.clipRect ? Math.min(vpW, s.clipRect.right) : vpW;
+      const visBottom = s.clipRect ? Math.min(vpH, s.clipRect.bottom) : vpH;
+
+      // Overscanned culling (+/-240px) ensures incoming cards are already pre-blitted before entering
+      // view on fast wheel flings while skipping far-offscreen cards at O(1).
+      if (
+        s.left + s.width + QUAD_PAD_PX <= visLeft - BLIT_OVERSCAN_PX ||
+        s.left - QUAD_PAD_PX >= visRight + BLIT_OVERSCAN_PX ||
+        drawTop + s.height + QUAD_PAD_PX <= visTop - BLIT_OVERSCAN_PX ||
+        drawTop - QUAD_PAD_PX >= visBottom + BLIT_OVERSCAN_PX
+      ) {
+        if (target.style.display !== 'none') {
+          target.style.display = 'none';
+        }
+        continue;
+      }
+
+      if (target.style.display === 'none') {
+        target.style.display = '';
+      }
+      if (target.width !== dstW || target.height !== dstH) {
+        target.width = dstW;
+        target.height = dstH;
+      }
+      const bL = Number.parseFloat(target.getAttribute('data-apogee-border-l') || '0') || 0;
+      const bT = Number.parseFloat(target.getAttribute('data-apogee-border-t') || '0') || 0;
+      const cssLeft = `${-(QUAD_PAD_PX + bL)}px`;
+      const cssTop = `${-(QUAD_PAD_PX + bT)}px`;
+      const cssW = `${dstW / scaleX}px`;
+      const cssH = `${dstH / scaleY}px`;
+      if (target.style.left !== cssLeft) target.style.left = cssLeft;
+      if (target.style.top !== cssTop) target.style.top = cssTop;
+      if (target.style.width !== cssW) target.style.width = cssW;
+      if (target.style.height !== cssH) target.style.height = cssH;
+
+      // In-flow blitted canvases inherit native CSS mask-image & overflow clipping from the scroll
+      // container itself — render full unclipped glass with fade=(0, 0) to prevent double-fading.
+      uploadSurfaceUniforms(s, drawTop, opacity, 0, 0, vpW, vpH, 0, 0);
+
+      let firstTileOfCard = true;
+      for (let tileY = 0; tileY < boxH; tileY += vpH) {
+        const chunkCssH = Math.min(vpH, boxH - tileY);
+        const srcH = Math.min(physH, Math.max(1, Math.round(chunkCssH * scaleY)));
+        const dstY = Math.round(tileY * scaleY);
+        for (let tileX = 0; tileX < boxW; tileX += vpW) {
+          const chunkCssW = Math.min(vpW, boxW - tileX);
+          const srcW = Math.min(physW, Math.max(1, Math.round(chunkCssW * scaleX)));
+          const dstX = Math.round(tileX * scaleX);
+
+          // Wrap shelf or flush full atlas batch before drawing next tile
+          if (shelfX > 0 && shelfX + srcW > physW) {
+            shelfX = 0;
+            shelfY += shelfRowH;
+            shelfRowH = 0;
+          }
+          if (shelfY > 0 && shelfY + srcH > physH) {
+            flushPendingBlits();
+            atlasDirty = true;
+          }
+          if (atlasDirty) {
+            gl.disable(gl.SCISSOR_TEST);
+            gl.clearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            atlasDirty = false;
+          }
+
+          const slotPhysX = shelfX;
+          const slotPhysY = shelfY;
+          const slotCssX = slotPhysX / scaleX;
+          const slotCssY = slotPhysY / scaleY;
+
+          gl.uniform2f(
+            u.uDrawOffset,
+            QUAD_PAD_PX - s.left - tileX + slotCssX,
+            QUAD_PAD_PX - drawTop - tileY + slotCssY
+          );
+          gl.enable(gl.SCISSOR_TEST);
+          gl.scissor(slotPhysX, Math.max(0, physH - slotPhysY - srcH), srcW, srcH);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+          pendingBlits.push({
+            ctx2d,
+            clearFirst: firstTileOfCard,
+            dstW,
+            dstH,
+            srcX: slotPhysX,
+            srcY: slotPhysY,
+            srcW,
+            srcH,
+            dstX,
+            dstY,
+          });
+          firstTileOfCard = false;
+          shelfX += srcW;
+          if (srcH > shelfRowH) {
+            shelfRowH = srcH;
+          }
+          didBlitPass = true;
+        }
+      }
+      rendered += 1;
+    }
+    flushPendingBlits();
+
+    // Pass 2: Clear scratch default framebuffer (if Pass 1 drew into it) and render viewport-fixed surfaces
+    if (didBlitPass) {
+      gl.disable(gl.SCISSOR_TEST);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    gl.uniform2f(u.uDrawOffset, 0, 0);
+
+    for (let i = 0; i < fixedEntries.length; i += 1) {
+      const s = fixedEntries[i];
+      const opacity = s.opacity ?? 1;
       const w = s.width;
       const h = s.height;
       const scrollGroup = s.scrollGroupId ? this.scrollGroups.get(s.scrollGroupId) : undefined;
@@ -2845,138 +3417,17 @@ export class GpuGlassCompositor {
         ? Math.max(0, Math.min(256, rawFadeBottom))
         : 0;
 
-      const cornerR = s.cornerRadius ?? p.cornerRadius;
-      const squircle = s.squircleExponent ?? p.squircleExponent;
-      const shape = s.shape;
-      const oe = resolveOpenEdges(shape);
-
-      const bevel = computeEffectiveBevelWidth(w, h, p.bevelWidth, shape);
-      const effScale = computeMaxSafeRefractionScale(
-        w,
-        h,
-        p.refractionStrength,
-        p.chromaticDispersion,
-        shape
+      uploadSurfaceUniforms(
+        s,
+        drawTop,
+        opacity,
+        clipLeft,
+        clipTop,
+        clipRight,
+        clipBottom,
+        fadeTop,
+        fadeBottom
       );
-      const isSimpleRect = (!shape || shape.kind === 'rect') && !oe.any;
-      const rawBaseShift =
-        Math.max(0, effScale * 0.5) + Math.max(0, p.chromaticDispersion) * 0.75;
-      const maxShift = isSimpleRect
-        ? Math.min(Math.min(w, h) * 0.47, rawBaseShift * 1.24)
-        : rawBaseShift * 1.24;
-
-      const rimLensGeom = computeEffectiveRimLensing(
-        w,
-        h,
-        p.rimInwardShift,
-        p.rimLensingBlur,
-        shape
-      );
-      let wIn =
-        rimActive && p.rimLensingMix > 0.005 && rimLensGeom.effectiveShift > 0.5
-          ? clamp(p.rimLensingMix, 0, 1)
-          : 0;
-      let wWide = ambientActive || (rimActive && p.rimAmbientMix > 0.005)
-        ? clamp(p.rimAmbientMix, 0, 1)
-        : 0;
-      if (wIn + wWide > 1) {
-        const inv = 1 / (wIn + wWide);
-        wIn *= inv;
-        wWide *= inv;
-      }
-      const wLoc = Math.max(0, 1 - wIn - wWide);
-
-      gl.uniform4f(u.uQuadRect, s.left, drawTop, w, h);
-      gl.uniform1f(u.uSurfaceOpacity, opacity);
-      gl.uniform4f(u.uClipRect, clipLeft, clipTop, clipRight, clipBottom);
-      gl.uniform2f(u.uEdgeFade, fadeTop, fadeBottom);
-      gl.uniform1f(u.uBevelWidth, bevel);
-      gl.uniform1f(u.uRefractMaxShift, maxShift);
-      gl.uniform1f(u.uRimInwardShift, rimLensGeom.effectiveShift);
-      gl.uniform1f(u.uRimWeightLoc, wLoc);
-      gl.uniform1f(u.uRimWeightIn, wIn);
-      gl.uniform1f(u.uRimWeightWide, wWide);
-
-      // Shape SDF parameters (exact point-light.ts uniform packing)
-      gl.uniform4f(
-        u.uOpenEdges,
-        oe.top ? 1 : 0,
-        oe.right ? 1 : 0,
-        oe.bottom ? 1 : 0,
-        oe.left ? 1 : 0
-      );
-
-      if (shape?.kind === 'hollow-rect') {
-        const g = resolveHollowGeometry(w, h, cornerR, shape.inset, shape.innerCornerRadius);
-        const outSpan = computeSquircleCornerSpan(w, h, cornerR, squircle);
-        const inSpan = computeSquircleCornerSpan(g.holeW, g.holeH, g.innerCornerRadius, squircle);
-        gl.uniform1i(u.uShapeKind, 1);
-        gl.uniform4f(u.uShapeParams0, g.holeX, g.holeY, g.holeW, g.holeH);
-        gl.uniform4f(u.uShapeParams1, outSpan, inSpan, squircle, bevel);
-        gl.uniform2f(u.uShapeFlip, 0, 0);
-      } else if (shape?.kind === 'l-panel') {
-        const g = resolveLPanelGeometry(
-          w,
-          h,
-          cornerR,
-          squircle,
-          shape.orientation,
-          shape.armWidth,
-          shape.armHeight,
-          shape.innerCornerRadius,
-          shape.openEdges,
-          shape.armWidthPx
-        );
-        gl.uniform1i(u.uShapeKind, 2);
-        gl.uniform4f(u.uShapeParams0, g.armW, g.armH, g.notchH, g.innerFilletSpan);
-        gl.uniform4f(u.uShapeParams1, g.armCornerSpan, 0, squircle, bevel);
-        gl.uniform2f(u.uShapeFlip, g.flipX ? 1 : 0, g.flipY ? 1 : 0);
-      } else if (shape?.kind === 'hexagon') {
-        const g = resolveHexagonGeometry(w, h, cornerR, shape.orientation);
-        gl.uniform1i(u.uShapeKind, 4);
-        gl.uniform4f(u.uShapeParams0, g.cx, g.cy, g.inradius, g.cornerRadius);
-        gl.uniform4f(u.uShapeParams1, g.orientation === 'pointy-top' ? 1 : 0, 0, 2, bevel);
-        gl.uniform2f(u.uShapeFlip, 0, 0);
-      } else {
-        const outSpan = computeSquircleCornerSpan(w, h, cornerR, squircle);
-        gl.uniform1i(u.uShapeKind, 3);
-        gl.uniform4f(u.uShapeParams0, 0, 0, 0, 0);
-        gl.uniform4f(u.uShapeParams1, outSpan, 0, squircle, bevel);
-        gl.uniform2f(u.uShapeFlip, 0, 0);
-      }
-
-      // Per-surface exclude rects (up to 4)
-      const exList = s.excludeRects;
-      const exCount = exList ? Math.min(4, exList.length) : 0;
-      gl.uniform1i(u.uExcludeCount, exCount);
-      if (exCount > 0 && exList && u.uExcludeRects && u.uExcludeRadii) {
-        for (let k = 0; k < exCount; k += 1) {
-          const ex = exList[k];
-          exRectBuf[k * 4] = ex.x;
-          exRectBuf[k * 4 + 1] = ex.y;
-          exRectBuf[k * 4 + 2] = ex.width;
-          exRectBuf[k * 4 + 3] = ex.height;
-          exRadBuf[k] = ex.radius ?? 0;
-        }
-        gl.uniform4fv(u.uExcludeRects, exRectBuf);
-        gl.uniform1fv(u.uExcludeRadii, exRadBuf);
-      }
-
-      // Per-surface Point-Light enable + lightInside factor
-      const surfacePlOn = s.pointLight !== false && effPlIntensity > 0.0005;
-      gl.uniform1f(u.uPointLightEnabled, surfacePlOn ? 1 : 0);
-      if (surfacePlOn) {
-        const inside = computeLightInsideForDescriptor(
-          this.curCursorX,
-          this.curCursorY,
-          s,
-          p,
-          drawTop
-        );
-        gl.uniform1f(u.uLightInside, inside);
-      } else {
-        gl.uniform1f(u.uLightInside, 0);
-      }
 
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       rendered += 1;
