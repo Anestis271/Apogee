@@ -175,10 +175,14 @@ export interface SubPanelIframeTarget {
 export type SoftGlassTargetRole =
   | 'composer'
   | 'composer-context-bar'
+  | 'takeover-card'
   | 'user-bubble'
+  | 'changed-files-card'
+  | 'artifact-card'
   | 'overview'
   | 'menu'
   | 'popover'
+  | 'dialog'
   | 'floating-button'
   | 'swarm-card';
 
@@ -200,6 +204,16 @@ export interface SoftGlassTargetDescriptor {
    * `backdrop-filter`: e.g. New Conversation Context Pill and Swarm Overview cards).
    */
   readonly gpuGlassEligible?: boolean;
+  /**
+   * Optional direct inner surface element (e.g. `.agy-takeover-card` inside `.agy-takeover-frame`)
+   * whose native opaque background/border/shadow must clear while preserving inner scrolling.
+   */
+  readonly innerClearElement?: HTMLElement | null;
+  /**
+   * Optional modal centering wrapper (e.g. `.animate-modalFadeIn` parent of `.agy-dialog`)
+   * whose opacity keyframe must be neutralized so no Chromium Backdrop Root blinds the dialog.
+   */
+  readonly modalWrapper?: HTMLElement | null;
 }
 
 export type PopupFadeTiming = 'overview' | 'overlay';
@@ -293,7 +307,13 @@ const COMPOSER_FLOATING_PILL_SEL = '.agy-floating-composer-pill';
 const COMPOSER_CONTEXT_BAR_SEL = tid('input-box-bottom-toolbar');
 const COMPOSER_SNOW_SEL = tid('holiday-snow-overlay');
 const COMPOSER_FROST_SEL = tid('holiday-frost-overlay');
-const USER_BUBBLE_SEL = tid('user-message-bubble');
+const TAKEOVER_FRAME_SEL = '.agy-takeover-frame';
+const TAKEOVER_CARD_SEL = '.agy-takeover-card';
+const ARCHIVED_CHAT_BANNER_SEL = tid('archived-chat-banner');
+const USER_BUBBLE_SEL = `${tid('user-message-bubble')},.agy-user-bubble`;
+const CHANGED_FILES_CARD_SEL = tid('changed-files-card');
+const CHANGED_FILES_CARD_HEADER_SEL = tid('changed-files-card-header');
+const ARTIFACT_CARD_SEL = `${tid('artifact-card')},${tid('bubble-artifact-card')}`;
 const OVERVIEW_HOST_SEL = [
   tid('overview-panel-host-sibling'),
   tid('overview-panel-host-gutter'),
@@ -309,9 +329,26 @@ const MENU_POPUP_SEL = [
   '[data-floating-ui-portal] [role="menu"]',
 ].join(',');
 const POPOVER_POPUP_SEL = '[data-popover-popup].agy-overlay,[data-popover-popup]';
+const DIALOG_POPUP_SEL = [
+  '[role="dialog"].agy-dialog:not(.settings-modal-container):not([class*="rounded-none"])',
+  '[role="alertdialog"].agy-dialog:not(.settings-modal-container):not([class*="rounded-none"])',
+  '[data-modal-shell].agy-dialog:not(.settings-modal-container):not([class*="rounded-none"])',
+].join(',');
 const PORTAL_ROOT_SEL = `[data-base-ui-portal],[data-radix-portal],[data-floating-ui-portal],${tid('modal-root')}`;
-const POPUP_ANY_SEL = `${OVERVIEW_HOST_SEL},${OVERVIEW_CARD_SEL},${MENU_POPUP_SEL},${POPOVER_POPUP_SEL}`;
-const DETACHED_POPUP_SEL = `${OVERVIEW_HOST_SEL},${OVERVIEW_CARD_SEL},[role="menu"],${POPOVER_POPUP_SEL},[data-apogee-popup-fade-host],[data-apogee-glass-host="leaf-plate"]`;
+const POPUP_ANY_SEL = `${OVERVIEW_HOST_SEL},${OVERVIEW_CARD_SEL},${MENU_POPUP_SEL},${POPOVER_POPUP_SEL},${DIALOG_POPUP_SEL}`;
+const DETACHED_POPUP_SEL = `${OVERVIEW_HOST_SEL},${OVERVIEW_CARD_SEL},[role="menu"],${POPOVER_POPUP_SEL},${DIALOG_POPUP_SEL},[data-apogee-popup-fade-host],[data-apogee-glass-host="leaf-plate"]`;
+const GLASS_PROTECTED_SURFACE_SEL = [
+  COMPOSER_OUTER_SEL,
+  COMPOSER_CARD_SEL,
+  TAKEOVER_FRAME_SEL,
+  TAKEOVER_CARD_SEL,
+  ARCHIVED_CHAT_BANNER_SEL,
+  USER_BUBBLE_SEL,
+  CHANGED_FILES_CARD_SEL,
+  ARTIFACT_CARD_SEL,
+  OVERVIEW_HOST_SEL,
+  DIALOG_POPUP_SEL,
+].join(',');
 const POPUP_ANIM_WRAPPER_SEL =
   '[data-starting-style],[data-ending-style],[data-apogee-popup-fade-host="ancestor"],.animate-slideIn,.animate-overview-panel';
 const PORTAL_CHILD_POPUP_SEL = `[role="menu"],[data-popover-popup],[role="dialog"],[role="alertdialog"],${OVERVIEW_HOST_SEL}`;
@@ -1099,6 +1136,8 @@ export class HostAdapter {
             (cur.hasAttribute('data-ending-style') &&
               cur.getAttribute('data-ending-style') !== 'false') ||
             cur.hasAttribute('data-apogee-popup-fade-host') ||
+            cur.hasAttribute('data-apogee-modal-wrapper') ||
+            cur.classList.contains('animate-modalFadeIn') ||
             (cur.classList.contains('active') && cur.classList.contains('tab-body')) ||
             (cur.getAttribute('role') === 'presentation' &&
               cur.hasAttribute('data-open') &&
@@ -1609,7 +1648,7 @@ export class HostAdapter {
         if (el.closest(STAGE_PROTECTED_OVERLAY_SEL) !== null) {
           return true;
         }
-        if (el.closest(`${COMPOSER_OUTER_SEL},${COMPOSER_CARD_SEL},${USER_BUBBLE_SEL},${OVERVIEW_HOST_SEL}`) !== null) {
+        if (el.closest(GLASS_PROTECTED_SURFACE_SEL) !== null) {
           return true;
         }
         return false;
@@ -1854,11 +1893,7 @@ export class HostAdapter {
       if (el.closest(OWNED) !== null) return true;
       if (el.closest(BROWSER_HOLE_ACTIVE_SEL) !== null) return true;
       if (el.closest(STAGE_PROTECTED_OVERLAY_SEL) !== null) return true;
-      if (
-        el.closest(
-          `${COMPOSER_OUTER_SEL},${COMPOSER_CARD_SEL},${USER_BUBBLE_SEL},${OVERVIEW_HOST_SEL}`
-        ) !== null
-      ) {
+      if (el.closest(GLASS_PROTECTED_SURFACE_SEL) !== null) {
         return true;
       }
       if (el.matches(SIDEBAR_ACCENT_SEL) || el.closest(SIDEBAR_ACCENT_SEL) !== null) return true;
@@ -1913,11 +1948,7 @@ export class HostAdapter {
       if (el.closest(OWNED) !== null) return true;
       if (el.closest(BROWSER_HOLE_ACTIVE_SEL) !== null) return true;
       if (el.closest(STAGE_PROTECTED_OVERLAY_SEL) !== null) return true;
-      if (
-        el.closest(
-          `${COMPOSER_OUTER_SEL},${COMPOSER_CARD_SEL},${USER_BUBBLE_SEL},${OVERVIEW_HOST_SEL}`
-        ) !== null
-      ) {
+      if (el.closest(GLASS_PROTECTED_SURFACE_SEL) !== null) {
         return true;
       }
       return false;
@@ -2066,7 +2097,7 @@ export class HostAdapter {
           if (el.closest(SCRIM_PROTECTED_ANCESTOR_SEL) !== null || el.closest(PROTECTED_SEL) !== null) {
             continue;
           }
-          if (el.closest(`${USER_BUBBLE_SEL},${OVERVIEW_HOST_SEL}`) !== null) continue;
+          if (el.closest(GLASS_PROTECTED_SURFACE_SEL) !== null) continue;
 
           const style = this.safeComputedStyle(el);
           if (!isElementVisible(el, style) || !style) continue;
@@ -2247,7 +2278,7 @@ export class HostAdapter {
       allowSelfZeroOpacity = false,
       allowAnimatingAncestorZeroOpacity = false
     ): BoxRect | null | false => {
-      if (seen.has(el) || el.closest(OWNED)) return false;
+      if (seen.has(el) || el.closest(OWNED) || el.closest(BROWSER_HOLE_ACTIVE_SEL)) return false;
       if (!this.isVisibleInTree(el, 5, allowSelfZeroOpacity, allowAnimatingAncestorZeroOpacity)) {
         return false;
       }
@@ -2452,8 +2483,64 @@ export class HostAdapter {
         }
       }
 
-      // 2. User Message Bubbles
+      // 1b. Composer Takeover & Status Banners (terminated subagent banner, interaction takeover cards, archived chat banner)
+      for (const frame of this.doc.querySelectorAll<HTMLElement>(TAKEOVER_FRAME_SEL)) {
+        if (frame.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
+        const rect = canAccept(frame, false);
+        if (rect === false) continue;
+        let innerCard: HTMLElement | null = null;
+        for (const child of Array.from(frame.children)) {
+          if (child instanceof HTMLElement && child.matches(TAKEOVER_CARD_SEL) && !child.closest(OWNED)) {
+            innerCard = child;
+            break;
+          }
+        }
+        seen.add(frame);
+        out.push({
+          element: frame,
+          role: 'takeover-card',
+          mountMode: 'leaf-plate',
+          radiusPx: this.sampleNativeRadiusPx(innerCard ?? frame, 20, rect),
+          innerClearElement: innerCard,
+        });
+      }
+
+      for (const banner of this.doc.querySelectorAll<HTMLElement>(ARCHIVED_CHAT_BANNER_SEL)) {
+        const enclosingFrame = banner.closest<HTMLElement>(TAKEOVER_FRAME_SEL);
+        if (enclosingFrame && seen.has(enclosingFrame)) continue;
+        const rect = canAccept(banner, false);
+        if (rect === false) continue;
+        seen.add(banner);
+        out.push({
+          element: banner,
+          role: 'takeover-card',
+          mountMode: 'leaf-plate',
+          radiusPx: this.sampleNativeRadiusPx(banner, 16, rect),
+          disableSmoothHeight: true,
+        });
+      }
+
+      const hasNonOwnedContent = (el: HTMLElement): boolean => {
+        for (let node = el.firstChild; node; node = node.nextSibling) {
+          if (node.nodeType === 1) {
+            if ((node as Element).getAttribute('data-apogee-owned') !== '1') return true;
+          } else if (node.nodeType === 3 && (node.nodeValue?.trim().length ?? 0) > 0) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      // 2. User Message Bubbles (regular user messages, Proceeded/Auto-Proceeded pills, Rewind request bubbles)
       for (const bubble of this.doc.querySelectorAll<HTMLElement>(USER_BUBBLE_SEL)) {
+        // Never inject a leaf-plate into Antigravity's empty `.agy-user-bubble` placeholder
+        // inside `.agy-user-bubble-frame` (which Tailwind hides via `&:has(>.agy-user-bubble-frame>:empty)`).
+        if (
+          bubble.parentElement?.classList.contains('agy-user-bubble-frame') &&
+          !hasNonOwnedContent(bubble)
+        ) {
+          continue;
+        }
         const rect = canAccept(bubble, false);
         if (rect === false) continue;
         seen.add(bubble);
@@ -2462,6 +2549,36 @@ export class HostAdapter {
           role: 'user-bubble',
           mountMode: 'leaf-plate',
           radiusPx: this.sampleNativeRadiusPx(bubble, 20, rect),
+        });
+      }
+
+      // 2b. Inline Changed Files Cards (collapsed summary bar & expanded file list)
+      for (const card of this.doc.querySelectorAll<HTMLElement>(CHANGED_FILES_CARD_SEL)) {
+        if (card.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
+        const rect = canAccept(card, false);
+        if (rect === false) continue;
+        const header = card.querySelector<HTMLElement>(CHANGED_FILES_CARD_HEADER_SEL);
+        const radiusSource = header && !header.closest(OWNED) ? header : card;
+        seen.add(card);
+        out.push({
+          element: card,
+          role: 'changed-files-card',
+          mountMode: 'leaf-plate',
+          radiusPx: this.sampleNativeRadiusPx(radiusSource, 12, rect),
+        });
+      }
+
+      // 2c. Inline Artifact / Implementation Plan Cards (with or without Proceed action button)
+      for (const card of this.doc.querySelectorAll<HTMLElement>(ARTIFACT_CARD_SEL)) {
+        if (card.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
+        const rect = canAccept(card, false);
+        if (rect === false) continue;
+        seen.add(card);
+        out.push({
+          element: card,
+          role: 'artifact-card',
+          mountMode: 'leaf-plate',
+          radiusPx: this.sampleNativeRadiusPx(card, 16, rect),
         });
       }
 
@@ -2529,6 +2646,42 @@ export class HostAdapter {
           role: 'popover',
           mountMode: 'leaf-plate',
           radiusPx: this.sampleNativeRadiusPx(popover, 8, rect),
+        });
+      }
+
+      // 5b. Floating Modal Dialogs (Confirm Undo, comments, MCP config, markdown table, etc.; excludes fullscreen Settings)
+      for (const dialog of this.doc.querySelectorAll<HTMLElement>(DIALOG_POPUP_SEL)) {
+        if (
+          dialog.hidden ||
+          hasTruthyAttr(dialog, 'data-closed') ||
+          dialog.getAttribute('data-state') === 'closed'
+        ) {
+          continue;
+        }
+        const rect = canAccept(dialog, false, true, true);
+        if (rect === false) continue;
+        let modalWrapper: HTMLElement | null = null;
+        let anc = dialog.parentElement;
+        for (let depth = 0; depth < 2 && anc; depth += 1) {
+          if (anc === this.doc.body || anc === this.doc.documentElement || anc.closest(OWNED)) {
+            break;
+          }
+          if (
+            anc.classList.contains('animate-modalFadeIn') ||
+            anc.hasAttribute('data-apogee-modal-wrapper')
+          ) {
+            modalWrapper = anc;
+            break;
+          }
+          anc = anc.parentElement;
+        }
+        seen.add(dialog);
+        out.push({
+          element: dialog,
+          role: 'dialog',
+          mountMode: 'leaf-plate',
+          radiusPx: this.sampleNativeRadiusPx(dialog, 24, rect),
+          modalWrapper,
         });
       }
 
@@ -3375,6 +3528,7 @@ export class HostAdapter {
       for (const el of this.doc.querySelectorAll<HTMLElement>(MODAL_OCCLUDER_SEL)) {
         if (el.closest(OWNED)) continue;
         if (
+          el.matches(DIALOG_POPUP_SEL) ||
           el.getAttribute('data-apogee-glass-attached') === '1' ||
           el.hasAttribute('data-apogee-glass-host') ||
           el.hasAttribute('data-apogee-glass-role') ||

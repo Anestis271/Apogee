@@ -132,6 +132,11 @@ interface ManagedPlane2Surface {
   radiusPx: number;
   hiddenByOpacity: boolean;
   suspendTimerId: ReturnType<typeof setTimeout> | null;
+  innerClearEl: HTMLElement | null;
+  modalWrapperEl: HTMLElement | null;
+  dialogEnterRafId: number | null;
+  dialogEnterTimerId: ReturnType<typeof setTimeout> | null;
+  dialogEnterAc: AbortController | null;
   lastLayoutW: number;
   lastLayoutH: number;
   lastViewportInnerW: number;
@@ -392,8 +397,12 @@ function buildSwarmTransformKeyframes(maxScroll: number, gap: number): Keyframe[
  * (strictly permitting DOM-child submenus inside `'menu'` / `'popover'` leaf-plate hosts,
  * whose glass lives on a non-enclosing sibling plate).
  */
+function isFloatingOverlayRole(role: string | null | undefined): boolean {
+  return role === 'menu' || role === 'popover' || role === 'dialog';
+}
+
 function hasSoftGlassAncestor(el: HTMLElement, candidateRole?: SoftGlassTargetRole): boolean {
-  const isSubmenuCandidate = candidateRole === 'menu' || candidateRole === 'popover';
+  const isFloatingOverlayCandidate = isFloatingOverlayRole(candidateRole);
   let cur: Node | null = el.parentNode;
   while (cur) {
     if (cur instanceof HTMLElement) {
@@ -402,7 +411,7 @@ function hasSoftGlassAncestor(el: HTMLElement, candidateRole?: SoftGlassTargetRo
       }
       if (cur.getAttribute('data-apogee-glass-host') === 'leaf-plate') {
         const hostRole = cur.getAttribute('data-apogee-glass-role');
-        if (!isSubmenuCandidate || (hostRole !== 'menu' && hostRole !== 'popover')) {
+        if (!isFloatingOverlayCandidate || !isFloatingOverlayRole(hostRole)) {
           return true;
         }
       }
@@ -421,10 +430,47 @@ function hasSoftGlassAncestor(el: HTMLElement, candidateRole?: SoftGlassTargetRo
   return false;
 }
 
-function hasSoftGlassDescendant(el: HTMLElement): boolean {
-  return (
-    el.querySelector('[data-apogee-glass-attached="1"], [data-apogee-gpu-glass-host="1"]') !== null
+function hasSoftGlassDescendant(el: HTMLElement, allowFloatingOverlays = false): boolean {
+  const nodes = el.querySelectorAll<HTMLElement>(
+    '[data-apogee-glass-attached="1"], [data-apogee-gpu-glass-host="1"]'
   );
+  if (nodes.length === 0) return false;
+  if (!allowFloatingOverlays) return true;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    const hostEl =
+      node.getAttribute('data-apogee-glass-plate') === '1' ? node.parentElement : node;
+    const role = hostEl?.getAttribute('data-apogee-glass-role');
+    if (!isFloatingOverlayRole(role)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sortTargetsAncestorsFirst(
+  targets: readonly SoftGlassTargetDescriptor[]
+): SoftGlassTargetDescriptor[] {
+  if (targets.length <= 1) return [...targets];
+  const computeDepth = (el: HTMLElement): number => {
+    let depth = 0;
+    let cur: Node | null = el.parentNode;
+    while (cur) {
+      depth += 1;
+      if (cur.parentNode) {
+        cur = cur.parentNode;
+      } else if (cur.nodeType === 11 && 'host' in cur) {
+        cur = (cur as ShadowRoot).host;
+      } else {
+        cur = null;
+      }
+    }
+    return depth;
+  };
+  return targets
+    .map((target, index) => ({ target, depth: computeDepth(target.element), index }))
+    .sort((a, b) => a.depth - b.depth || a.index - b.index)
+    .map((item) => item.target);
 }
 
 function isOwnedOnlyChildListMutation(rec: MutationRecord): boolean {
@@ -2548,8 +2594,46 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const clearDialogEnterState = (entry: ManagedPlane2Surface) => {
+      if (entry.dialogEnterRafId !== null) {
+        const view = doc.defaultView ?? window;
+        const caf = view.cancelAnimationFrame ?? cancelAnimationFrame;
+        if (typeof caf === 'function') {
+          caf.call(view, entry.dialogEnterRafId);
+        }
+        entry.dialogEnterRafId = null;
+      }
+      if (entry.dialogEnterTimerId !== null) {
+        clearTimeout(entry.dialogEnterTimerId);
+        entry.dialogEnterTimerId = null;
+      }
+      if (entry.dialogEnterAc) {
+        entry.dialogEnterAc.abort();
+        entry.dialogEnterAc = null;
+      }
+      entry.hostEl.removeAttribute('data-apogee-dialog-phase');
+    };
+
+    const releaseSurfaceAuxAttr = (
+      el: HTMLElement | null,
+      attr: 'data-apogee-glass-inner-clear' | 'data-apogee-modal-wrapper',
+      field: 'innerClearEl' | 'modalWrapperEl',
+      excluding: ManagedPlane2Surface
+    ) => {
+      if (!el) return;
+      for (const other of managedPlane2.values()) {
+        if (other !== excluding && other[field] === el) return;
+      }
+      el.removeAttribute(attr);
+    };
+
     const detachManagedSurface = (entry: ManagedPlane2Surface) => {
       clearFloatingButtonSuspendTimer(entry);
+      clearDialogEnterState(entry);
+      releaseSurfaceAuxAttr(entry.innerClearEl, 'data-apogee-glass-inner-clear', 'innerClearEl', entry);
+      releaseSurfaceAuxAttr(entry.modalWrapperEl, 'data-apogee-modal-wrapper', 'modalWrapperEl', entry);
+      entry.innerClearEl = null;
+      entry.modalWrapperEl = null;
       try {
         entry.smoothHeight?.dispose();
       } catch {
@@ -3194,15 +3278,19 @@ const themeOpticsPlugin: ApogeePlugin = {
         return false;
       };
 
-      const gpuTargets: SoftGlassTargetDescriptor[] = [];
-      const svgTargets: SoftGlassTargetDescriptor[] = [];
+      const gpuTargetsRaw: SoftGlassTargetDescriptor[] = [];
+      const svgTargetsRaw: SoftGlassTargetDescriptor[] = [];
       for (const target of targets) {
         if (canUseGpuForTarget(target)) {
-          gpuTargets.push(target);
+          gpuTargetsRaw.push(target);
         } else {
-          svgTargets.push(target);
+          svgTargetsRaw.push(target);
         }
       }
+      // Always attach outer DOM ancestors before deeper descendants so nested inline cards
+      // can never invert priority over an enclosing host or slip past anti-nesting checks.
+      const gpuTargets = sortTargetsAncestorsFirst(gpuTargetsRaw);
+      const svgTargets = sortTargetsAncestorsFirst(svgTargetsRaw);
 
       const vpW = currentViewportWidths();
       const replacedCardDims = new Map<
@@ -3433,6 +3521,32 @@ const themeOpticsPlugin: ApogeePlugin = {
           if (existing.role === 'floating-button') {
             syncFloatingButtonHiddenAttr(existing, Boolean(target.hiddenByOpacity));
           }
+          const nextInnerClear = target.innerClearElement ?? null;
+          if (existing.innerClearEl !== nextInnerClear) {
+            releaseSurfaceAuxAttr(
+              existing.innerClearEl,
+              'data-apogee-glass-inner-clear',
+              'innerClearEl',
+              existing
+            );
+            existing.innerClearEl = nextInnerClear;
+            if (nextInnerClear) {
+              nextInnerClear.setAttribute('data-apogee-glass-inner-clear', '1');
+            }
+          }
+          const nextModalWrapper = target.modalWrapper ?? null;
+          if (existing.modalWrapperEl !== nextModalWrapper) {
+            releaseSurfaceAuxAttr(
+              existing.modalWrapperEl,
+              'data-apogee-modal-wrapper',
+              'modalWrapperEl',
+              existing
+            );
+            existing.modalWrapperEl = nextModalWrapper;
+            if (nextModalWrapper) {
+              nextModalWrapper.setAttribute('data-apogee-modal-wrapper', '1');
+            }
+          }
           if (existing.smoothHeightKey && !existing.smoothHeight?.isAnimating()) {
             const box = measureHostLayoutBox(existing.hostEl);
             if (box.w >= 8 && box.h >= 8) {
@@ -3446,10 +3560,10 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
 
         if (target.mountMode === 'leaf-plate') {
-          const allowsChildSubmenus = target.role === 'menu' || target.role === 'popover';
+          const allowsChildSubmenus = isFloatingOverlayRole(target.role);
           if (
             hasSoftGlassAncestor(target.element, target.role) ||
-            (!allowsChildSubmenus && hasSoftGlassDescendant(target.element))
+            hasSoftGlassDescendant(target.element, allowsChildSubmenus)
           ) {
             continue;
           }
@@ -3474,6 +3588,14 @@ const themeOpticsPlugin: ApogeePlugin = {
           if (target.role === 'floating-button') {
             toggleAttr(target.element, 'data-apogee-floating-btn-hidden', initialHidden);
           }
+          const innerClearEl = target.innerClearElement ?? null;
+          if (innerClearEl) {
+            innerClearEl.setAttribute('data-apogee-glass-inner-clear', '1');
+          }
+          const modalWrapperEl = target.modalWrapper ?? null;
+          if (modalWrapperEl) {
+            modalWrapperEl.setAttribute('data-apogee-modal-wrapper', '1');
+          }
 
           const plate = doc.createElement('div');
           plate.setAttribute('data-apogee-owned', '1');
@@ -3486,6 +3608,10 @@ const themeOpticsPlugin: ApogeePlugin = {
           const wantsSmoothHeight =
             smoothHeightAllowed &&
             (target.role === 'composer' ||
+              target.role === 'takeover-card' ||
+              target.role === 'changed-files-card' ||
+              target.role === 'artifact-card' ||
+              target.role === 'dialog' ||
               target.role === 'menu' ||
               target.role === 'popover' ||
               target.role === 'overview' ||
@@ -3494,12 +3620,12 @@ const themeOpticsPlugin: ApogeePlugin = {
           let handle: SurfaceHandle | null = null;
           let entryRef: ManagedPlane2Surface | null = null;
           let smoothHeight: SmoothHeightHandle | null = null;
+          const effectiveTier: MotionTier = resolveEffectiveMotionTier(
+            latestCfg.theme.motion,
+            doc.defaultView
+          );
 
           if (wantsSmoothHeight) {
-            const effectiveTier: MotionTier = resolveEffectiveMotionTier(
-              latestCfg.theme.motion,
-              doc.defaultView
-            );
             const prevDims = target.smoothHeightKey
               ? replacedCardDims.get(target.smoothHeightKey)
               : undefined;
@@ -3554,7 +3680,10 @@ const themeOpticsPlugin: ApogeePlugin = {
           }
 
           const useViewportCulling =
-            target.role === 'user-bubble' || target.role === 'swarm-card';
+            target.role === 'user-bubble' ||
+            target.role === 'changed-files-card' ||
+            target.role === 'artifact-card' ||
+            target.role === 'swarm-card';
           const allowParametric = target.role !== 'floating-button';
           handle = engine.attachSurface(plate, {
             shape: { kind: 'rect' },
@@ -3585,6 +3714,11 @@ const themeOpticsPlugin: ApogeePlugin = {
             radiusPx: target.radiusPx,
             hiddenByOpacity: initialHidden,
             suspendTimerId: null,
+            innerClearEl,
+            modalWrapperEl,
+            dialogEnterRafId: null,
+            dialogEnterTimerId: null,
+            dialogEnterAc: null,
             lastLayoutW: initBox.w,
             lastLayoutH: initBox.h,
             lastViewportInnerW: vpW.innerW,
@@ -3594,6 +3728,68 @@ const themeOpticsPlugin: ApogeePlugin = {
           };
           entryRef = entry;
           managedPlane2.set(target.element, entry);
+          if (
+            target.role === 'dialog' &&
+            effectiveTier !== 'off' &&
+            !target.element.hasAttribute('data-closed')
+          ) {
+            const view = doc.defaultView ?? window;
+            const raf = view.requestAnimationFrame ?? requestAnimationFrame;
+            if (typeof raf === 'function') {
+              target.element.setAttribute('data-apogee-dialog-phase', 'starting');
+              const settleDialogEnter = () => {
+                if (managedPlane2.get(target.element) !== entry) return;
+                clearDialogEnterState(entry);
+                if (!signal.aborted && stageEnabled()) {
+                  softGlassEngine?.notifySurfacePositionChanged();
+                }
+              };
+              entry.dialogEnterRafId = raf.call(view, () => {
+                entry.dialogEnterRafId = null;
+                if (
+                  signal.aborted ||
+                  !stageEnabled() ||
+                  managedPlane2.get(target.element) !== entry ||
+                  !target.element.isConnected ||
+                  target.element.hasAttribute('data-closed')
+                ) {
+                  clearDialogEnterState(entry);
+                  return;
+                }
+                const liveTier = resolveEffectiveMotionTier(
+                  latestCfg.theme.motion,
+                  doc.defaultView
+                );
+                if (liveTier === 'off') {
+                  clearDialogEnterState(entry);
+                  return;
+                }
+                // Force starting pose style commit before transitioning to `entering`.
+                void target.element.offsetWidth;
+                target.element.setAttribute('data-apogee-dialog-phase', 'entering');
+                const enterAc = new AbortController();
+                entry.dialogEnterAc = enterAc;
+                target.element.addEventListener(
+                  'transitionend',
+                  (ev: Event) => {
+                    const prop = (ev as TransitionEvent).propertyName;
+                    const isHostTransform =
+                      ev.target === target.element && (!prop || prop === 'transform');
+                    const isPlateOpacity =
+                      ev.target === plate && (!prop || prop === 'opacity');
+                    if (isHostTransform || isPlateOpacity) {
+                      settleDialogEnter();
+                    }
+                  },
+                  { passive: true, signal: enterAc.signal }
+                );
+                const fallbackMs =
+                  liveTier === 'reduced' ? 160 : SPRING_PRESETS.smooth.durationMs + 40;
+                entry.dialogEnterTimerId = setTimeout(settleDialogEnter, fallbackMs);
+                softGlassEngine?.notifySurfacePositionChanged();
+              });
+            }
+          }
           topologyChanged = true;
         } else {
           // Runtime ancestor + descendant anti-nesting guard for direct surfaces
@@ -3607,7 +3803,10 @@ const themeOpticsPlugin: ApogeePlugin = {
           target.element.setAttribute('data-apogee-glass-attached', '1');
 
           const useViewportCulling =
-            target.role === 'user-bubble' || target.role === 'swarm-card';
+            target.role === 'user-bubble' ||
+            target.role === 'changed-files-card' ||
+            target.role === 'artifact-card' ||
+            target.role === 'swarm-card';
           const handle = engine.attachSurface(target.element, {
             shape: { kind: 'rect' },
             params: {
@@ -3630,6 +3829,11 @@ const themeOpticsPlugin: ApogeePlugin = {
             radiusPx: target.radiusPx,
             hiddenByOpacity: false,
             suspendTimerId: null,
+            innerClearEl: null,
+            modalWrapperEl: null,
+            dialogEnterRafId: null,
+            dialogEnterTimerId: null,
+            dialogEnterAc: null,
             lastLayoutW: initBox.w,
             lastLayoutH: initBox.h,
             lastViewportInnerW: vpW.innerW,

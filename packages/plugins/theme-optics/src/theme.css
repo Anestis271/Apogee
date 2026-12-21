@@ -551,6 +551,115 @@
 }
 
 /*
+ * Inner opaque surface clearing for two-layer Soft Glass hosts (e.g. composer takeover &
+ * terminated-subagent frames whose inner scrollable card stays `overflow-y: auto` above the plate).
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-glass-inner-clear='1'] {
+  background: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+  border-color: transparent !important;
+}
+
+/*
+ * Inline Changed Files Card:
+ * Strip outer native 1px borders on header & expanded file list so Soft Glass bevel renders
+ * cleanly without double borders, keeping a subtle 1px internal divider when expanded.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='changed-files-card'][data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-owned='1']) {
+  border-color: transparent !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='changed-files-card'][data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-owned='1'])
+  + :not([data-apogee-owned='1'])
+  > div {
+  border-color: transparent !important;
+  border-top: 1px solid var(--apogee-hairline) !important;
+}
+
+/*
+ * Backdrop-Root-Free Modal Dialogs (Confirm Undo, comments, MCP config, markdown table, etc.):
+ * - Neutralize native `animate-modalFadeIn` opacity keyframe on the centering wrapper so no
+ *   ancestor `opacity < 1` creates a Chromium Backdrop Root during entrance.
+ * - Replace native `animate-modalScaleIn` (opacity + scale) with transform-only zero-overshoot
+ *   `@apogee/motion` spring scale transition on the host + synchronized opacity fade strictly on
+ *   direct children across `data-apogee-dialog-phase="starting" -> "entering"` (zero `@keyframes`).
+ * - Immediately cancel animations/transitions on Base UI `[data-closed]` so closing unmounts at 0ms.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-modal-wrapper='1'] {
+  animation: none !important;
+  opacity: 1 !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'] {
+  opacity: 1 !important;
+  will-change: auto !important;
+  animation: none !important;
+  transition-property: transform !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase='starting']:not([data-closed]) {
+  transform: scale(0.975) !important;
+  transition: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase='starting']:not([data-closed])
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 0 !important;
+  transition: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase='entering']:not([data-closed]) {
+  transform: scale(1) !important;
+  transition-duration: var(--ap-dur-smooth, 320ms) !important;
+  transition-timing-function: var(--ap-ease-smooth, cubic-bezier(0.16, 1, 0.3, 1)) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase='entering']:not([data-closed])
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 1;
+  transition: opacity 150ms var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1));
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase]:not([data-closed]) {
+  transform: none !important;
+  transition-duration: 0.001ms !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase='entering']:not([data-closed])
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  transition: opacity var(--ap-dur-reduced-fade, 120ms)
+    var(--ap-ease-reduced-fade, cubic-bezier(0.2, 0, 0, 1)) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='off']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='off']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate']
+  > *,
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-closed],
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-closed]
+  > * {
+  animation: none !important;
+  transition: none !important;
+}
+
+/*
  * Floating circular & pill Soft Glass action buttons (Primary scroll-to-top / scroll-to-bottom &
  * Swarm jump-to-latest):
  * - Lock host opacity to 1 so native opacity toggles never create a Chromium Backdrop Root.
