@@ -1535,7 +1535,7 @@ describe('Plane-0 AuroraRipple Optical Field — Clean-Context Adversarial Suite
       expect(p1Main).toContain('perim.leftVeil');
       expect(p1Main).toContain('perim.leftCaustic');
 
-      // Shared bottom fBm field uses rotated fBm3/fbm4, 0.245 compact base reach, and unified Chapman volumetric radiance
+      // Shared bottom fBm field uses rotated fBm3/fbm4, 0.261 base reach (+20% trough floor, ~0.33 peak), and unified Chapman volumetric radiance
       const bottomStruct =
         extractGlslBlock(AURORA_HORIZON_FS, /\bstruct\s+BottomAuroraField\b/) ?? '';
       expect(bottomStruct).toMatch(/\bfloat\s+density\s*;/);
@@ -1550,7 +1550,7 @@ describe('Plane-0 AuroraRipple Optical Field — Clean-Context Adversarial Suite
         extractGlslBlock(AURORA_HORIZON_FS, /\bBottomAuroraField\s+evalBottomAuroraField\s*\(/) ?? '';
       expect(bottomFieldFn).toContain('fbm3(');
       expect(bottomFieldFn).toContain('fbm4(');
-      expect(bottomFieldFn).toMatch(/float\s+reachScale\s*=\s*0\.245\s*;/);
+      expect(bottomFieldFn).toMatch(/float\s+reachScale\s*=\s*0\.261\s*;/);
       expect(bottomFieldFn).toMatch(/f\.density\s*=\s*D\s*;/);
       expect(bottomFieldFn).toMatch(/f\.radiance\s*=\s*radiance\s*;/);
 
@@ -1676,7 +1676,7 @@ describe('Plane-0 AuroraRipple Optical Field — Clean-Context Adversarial Suite
       expect(topMistDivisor).not.toBeNull();
       expect(leftVeilReach).not.toBeNull();
 
-      const bottomHeroNominalCutoff = 0.245 * 1.35; // reachScale * smoothstep upper bound
+      const bottomHeroNominalCutoff = 0.261 * 1.35; // reachScale * smoothstep upper bound
       const effectiveTopVeilReach = Number(topVeilReach![1]) * topHeightScale;
       const effectiveTopCausticReach = Number(topCausticReach![1]) * topHeightScale;
       const effectiveTopMistSigma = Number(topMistDivisor![1]) * topHeightScale;
@@ -1814,7 +1814,7 @@ describe('Plane-0 AuroraRipple Optical Field — Clean-Context Adversarial Suite
       // Float32 exp(x) overflows above ~88.72; keeping -zMin <= 20 preserves huge overflow headroom
       expect(-zMin).toBeLessThanOrEqual(20);
       expect(Math.exp(-zMin)).toBeLessThan(1e4);
-      expect(chapmanP).toBeCloseTo(1.5, 5);
+      expect(chapmanP).toBeCloseTo(1.38, 5);
       expect(ubHi).toBeCloseTo(1.35, 5);
       expect(ubLo).toBeGreaterThan(0);
       expect(ubLo).toBeLessThan(ubHi);
@@ -1849,7 +1849,7 @@ describe('Plane-0 AuroraRipple Optical Field — Clean-Context Adversarial Suite
       };
 
       // 1. Extreme & boundary sweep: strictly finite, non-negative, bounded, zero exp(-z) overflow
-      const reaches = [0.001, 0.05, 0.077, 0.145, 0.245, 0.305, 0.33, 1.0];
+      const reaches = [0.001, 0.05, 0.092, 0.175, 0.261, 0.305, 0.33, 1.0];
       const draperies = [0.0, 0.5, 1.0];
       const undulates = [-0.15, 0.0, 0.15];
       const extremeHs = [-1e9, -100, -1, 0, 0.05, 0.14, 0.24, 0.5, 0.7, 1.0, 1.34, 1.35, 1.3501, 2.0, 1e9];
@@ -1920,8 +1920,8 @@ describe('Plane-0 AuroraRipple Optical Field — Clean-Context Adversarial Suite
 
       // 3. Physical peak altitude (hPeak * localReach) & physical thickness (hSpread * localReach & FWHM)
       //    scale directly with localReach: tall surging crests produce far wider glowing plumes than low troughs.
-      const troughReach = 0.145;
-      const midReach = 0.245;
+      const troughReach = 0.175;
+      const midReach = 0.261;
       const crestReach = 0.305;
       const surgeReach = 0.33;
 
@@ -1935,7 +1935,7 @@ describe('Plane-0 AuroraRipple Optical Field — Clean-Context Adversarial Suite
       const physPeakCrest = crestEval.hPeak * crestReach;
       expect(physPeakMid).toBeGreaterThan(physPeakTrough);
       expect(physPeakCrest).toBeGreaterThan(physPeakMid);
-      expect(physPeakCrest / physPeakTrough).toBeGreaterThan(3.0);
+      expect(physPeakCrest / physPeakTrough).toBeGreaterThan(2.8);
 
       const physThickTrough = troughEval.hSpread * troughReach;
       const physThickMid = midEval.hSpread * midReach;
@@ -1944,16 +1944,16 @@ describe('Plane-0 AuroraRipple Optical Field — Clean-Context Adversarial Suite
       expect(physThickMid).toBeGreaterThan(physThickTrough);
       expect(physThickCrest).toBeGreaterThan(physThickMid);
       expect(physThickSurge).toBeGreaterThan(physThickCrest);
-      // Spec dynamic range (~3.6x-4.5x wider under tall surging crests than in low troughs)
-      expect(physThickCrest / physThickTrough).toBeGreaterThanOrEqual(3.5);
-      expect(physThickCrest / physThickTrough).toBeLessThanOrEqual(4.6);
-      expect(physThickSurge / physThickTrough).toBeGreaterThanOrEqual(3.8);
+      // Spec dynamic range (~3.0x-3.3x wider under tall surging crests than in low troughs)
+      expect(physThickCrest / physThickTrough).toBeGreaterThanOrEqual(2.8);
+      expect(physThickCrest / physThickTrough).toBeLessThanOrEqual(3.6);
+      expect(physThickSurge / physThickTrough).toBeGreaterThanOrEqual(3.1);
 
       // Even under adversarial opposing drapery (narrowest crest drapery=0 vs widest trough drapery=1),
       // tall crest remains strictly thicker than low trough.
       const narrowCrestThick = evalParsedChapman(0, crestReach, 0.0, 0).hSpread * crestReach;
       const wideTroughThick = evalParsedChapman(0, troughReach, 1.0, 0).hSpread * troughReach;
-      expect(narrowCrestThick).toBeGreaterThan(wideTroughThick * 2.5);
+      expect(narrowCrestThick).toBeGreaterThan(wideTroughThick * 2.1);
 
       // Numerically measure physical Full-Width at Half-Maximum (FWHM) in viewport y units
       const measurePhysicalFwhm = (localReach: number): number => {
@@ -1976,7 +1976,7 @@ describe('Plane-0 AuroraRipple Optical Field — Clean-Context Adversarial Suite
       const fwhmTrough = measurePhysicalFwhm(troughReach);
       const fwhmCrest = measurePhysicalFwhm(crestReach);
       expect(fwhmTrough).toBeGreaterThan(0);
-      expect(fwhmCrest / fwhmTrough).toBeGreaterThanOrEqual(3.5);
+      expect(fwhmCrest / fwhmTrough).toBeGreaterThanOrEqual(2.8);
     });
 
     it('enforces GLSL ES 3.00 §8.3 smoothstep(edge0, edge1, x) strict edge0 < edge1 ordering in evalBottomAuroraField and evalAuroraColorLin (zero Metal/SPIR-V UB)', () => {

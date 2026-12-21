@@ -169,11 +169,12 @@ BottomAuroraField evalBottomAuroraField(
   float edgeNorm = clamp(abs(uv.x - 0.5) * 2.0, 0.0, 1.0);
   float horizonEnvelope = 1.0 - 0.12 * safePow(edgeNorm, 2.2);
 
-  // Workbench-calibrated base reach (~0.245, 70% compact profile): crests surge organically to ~0.33 then fade cleanly to 0
-  float reachScale = 0.245;
+  // Workbench-calibrated reach (~0.261 base, 0.32 crest modulation, 0.092 trough floor):
+  // raises minimum trough height +20% while keeping peak surging crests unchanged at ~0.33.
+  float reachScale = 0.261;
   float localReach = max(
-    reachScale * horizonEnvelope + crestSignal * (reachScale * 0.42) + ptrShift.y * 0.015,
-    0.077
+    reachScale * horizonEnvelope + crestSignal * (reachScale * 0.32) + ptrShift.y * 0.015,
+    0.092
   );
 
   // Internal vertical curtain drapery ripples
@@ -187,8 +188,8 @@ BottomAuroraField evalBottomAuroraField(
   // Unified Chapman atmospheric emission profile in normalized curtain altitude h = yWarped / localReach:
   // ONE continuous C-infinity volumetric radiance curve (zero pasted-on stripe, zero sharp edges).
   // Physical peak altitude (hPeak * localReach) and thickness (hSpread * localReach) scale natively
-  // with local aurora height (~3.6x-4.5x wider under tall surging crests than in low troughs).
-  float auroraHeightNorm = smoothstep(0.145, 0.305, localReach);
+  // with local aurora height (~3.0x-3.3x wider under tall surging crests than in low troughs).
+  float auroraHeightNorm = smoothstep(0.175, 0.305, localReach);
   float heightCurve = safePow(auroraHeightNorm, 1.20);
   float drapery = smoothstep(0.18, 0.82, curtainRibbon);
   float coreUndulate =
@@ -196,9 +197,9 @@ BottomAuroraField evalBottomAuroraField(
     + (curtainRibbon - 0.48) * 0.048
     + warp * 0.026;
   float hPeak = clamp(mix(0.14, 0.24, heightCurve) + coreUndulate, 0.10, 0.28);
-  float hSpread = mix(0.16, 0.28, heightCurve) * mix(0.88, 1.12, drapery);
+  float hSpread = mix(0.17, 0.29, heightCurve) * mix(0.88, 1.12, drapery);
   float zChapman = clamp((h - hPeak) / max(hSpread, 0.08), -2.0, 8.0);
-  float chapman = exp(1.50 * (1.0 - zChapman - exp(-zChapman)));
+  float chapman = exp(1.38 * (1.0 - zChapman - exp(-zChapman)));
   float upperBoundary = 1.0 - smoothstep(0.70, 1.35, h);
   float crestBoost = mix(0.82, 1.06, clamp(heightCurve * 0.72 + drapery * 0.28, 0.0, 1.0));
   float radiance = clamp(chapman * upperBoundary * crestBoost, 0.0, 1.08);
