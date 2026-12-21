@@ -1215,7 +1215,7 @@
     inset 0 0 0 1px var(--apogee-hairline-strong) !important;
 }
 
-/* Neutralize opaque solid-theme right-edge hover fade masks on sidebar conversation rows */
+/* Neutralize opaque solid-theme right-edge hover fade masks on sidebar & Review file rows */
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] body [data-apogee-row-mask-clear='1'],
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] body [data-apogee-row-mask-clear='1']::before,
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] body [data-apogee-row-mask-clear='1']::after {
@@ -1226,9 +1226,12 @@
   box-shadow: none !important;
 }
 
-/* Replacement title alpha fade: 24px smooth fade ending exactly at the hover action buttons' left edge */
+/* Replacement title/path alpha fade: 24px smooth fade ending exactly at the hover action buttons' left edge */
 :root[data-apogee-active='1'][data-apogee-stage-active='1']
   [data-apogee-row-mask-host='1'][data-apogee-row-has-hover-fade='1']:is(:hover, :focus-visible, :has(:focus-visible))
+  [data-apogee-row-title='1'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-row-mask-host='1'][data-apogee-row-has-hover-fade='1'][data-apogee-row-focus-within='1']:focus-within
   [data-apogee-row-title='1'] {
   mask-image: linear-gradient(
     to right,

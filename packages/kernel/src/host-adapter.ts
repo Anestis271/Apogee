@@ -72,8 +72,8 @@ export interface RegionBBorderTargets {
 }
 
 /**
- * Sidebar / History conversation row whose title must fade out (alpha mask) where absolutely
- * positioned hover actions or the Ctrl/Cmd shortcut badge overlap it over Region A glass.
+ * Sidebar / History / Review file row whose text/path must fade out (alpha mask) where absolutely
+ * positioned hover actions or the Ctrl/Cmd shortcut badge overlap it over transparent canvas/glass.
  */
 export interface SidebarRowFadeDescriptor {
   readonly row: HTMLElement;
@@ -83,6 +83,11 @@ export interface SidebarRowFadeDescriptor {
   readonly hasShortcut: boolean;
   /** Px from the title wrapper's right edge where the modifier-held fade must reach transparency. */
   readonly shortcutFadeEndPx: number;
+  /**
+   * When `true`, also activate the hover fade on `:focus-within` (matching host rows whose
+   * hover actions reveal via `group-focus-within/*:visible`, such as Review `changed-file-row`).
+   */
+  readonly fadeOnFocusWithin?: boolean;
 }
 
 /** Sidebar modifier-held (Ctrl/Cmd) scope element and its current native held state. */
@@ -383,6 +388,9 @@ const ROW_FADE_ACTIONS_SEL = '.agy-row-actions:not([data-flow-actions="true"])';
 const ROW_FADE_SHORTCUT_SEL = `.agy-row-shortcut-badge,${tid('sidebar-row-shortcut-badge')}`;
 const ROW_FADE_TITLE_WRAP_SEL = '.grow.min-w-0';
 const ROW_FADE_TITLE_TEXT_SEL = '.truncate';
+const CHANGED_FILE_ROW_SEL = tid('changed-file-row');
+const CHANGED_FILE_ACTION_SEL = tid('vcs-file-action');
+const CHANGED_FILE_NAME_SEL = tid('file-title-name');
 const SIDEBAR_MODIFIER_HELD_ATTR = 'data-sidebar-modifier-held';
 const SIDEBAR_MODIFIER_SCOPE_SEL = `[${SIDEBAR_MODIFIER_HELD_ATTR}]`;
 const SIDEBAR_STICKY_HEADER_SEL = '.bg-sidebar';
@@ -3037,6 +3045,15 @@ export class HostAdapter {
         if (el.closest(OWNED) || !el.isConnected) continue;
         rowMasks.add(el);
       }
+      for (const row of this.doc.querySelectorAll<HTMLElement>(CHANGED_FILE_ROW_SEL)) {
+        if (!row.isConnected || row.closest(OWNED) || row.closest(BROWSER_HOLE_ACTIVE_SEL)) {
+          continue;
+        }
+        const overlay = this.findChangedFileRowOverlay(row);
+        if (overlay && overlay.isConnected && !overlay.closest(OWNED)) {
+          rowMasks.add(overlay);
+        }
+      }
     } catch {
       // Ignore query failures.
     }
@@ -3047,10 +3064,11 @@ export class HostAdapter {
   }
 
   /**
-   * Collects Sidebar + History conversation rows carrying absolutely positioned (non-flow) hover
-   * actions or a Ctrl/Cmd shortcut badge, with the exact px overlap between the title wrapper's
-   * right edge and the first action button / shortcut keycap (Region A replacement for the opaque
-   * native `::before` row backdrop neutralized by `data-apogee-row-mask-clear`).
+   * Collects Sidebar + History conversation rows and Review Changes file rows carrying absolutely
+   * positioned (non-flow) hover actions or a Ctrl/Cmd shortcut badge, with the exact px overlap
+   * between each overlapping text/path wrapper's right edge and the leftmost action button /
+   * shortcut keycap (Stage replacement for opaque native row backdrops neutralized by
+   * `data-apogee-row-mask-clear`).
    */
   collectSidebarRowFades(): SidebarRowFadeDescriptor[] {
     const out: SidebarRowFadeDescriptor[] = [];
@@ -3092,10 +3110,190 @@ export class HostAdapter {
           shortcutFadeEndPx: Number.isFinite(shortcutFadeEndPx) ? shortcutFadeEndPx : 0,
         });
       }
+
+      for (const row of this.doc.querySelectorAll<HTMLElement>(CHANGED_FILE_ROW_SEL)) {
+        if (!row.isConnected || row.closest(OWNED) || row.closest(BROWSER_HOLE_ACTIVE_SEL)) {
+          continue;
+        }
+        const overlay = this.findChangedFileRowOverlay(row);
+        if (!overlay) continue;
+
+        const actionButtons = Array.from(
+          overlay.querySelectorAll<HTMLElement>(`${CHANGED_FILE_ACTION_SEL},button`)
+        ).filter(
+          (btn) =>
+            btn.isConnected &&
+            !btn.closest(OWNED) &&
+            btn.closest(CHANGED_FILE_ROW_SEL) === row &&
+            !this.isDisplayHiddenUpTo(btn, row)
+        );
+        // Empty hover-action wrapper (e.g. Review `agentEdits` view): background mask is cleared
+        // via `rowMasks`, and text/path stays 100% un-faded because no buttons appear on hover.
+        if (actionButtons.length === 0) continue;
+
+        const targets = this.findChangedFileRowFadeTargets(row, overlay);
+        if (targets.length === 0) continue;
+
+        const anchorLeft = this.measureChangedFileAnchorLeft(overlay, actionButtons);
+        let measuredAnyTarget = false;
+        const rowDescriptors: SidebarRowFadeDescriptor[] = [];
+
+        if (anchorLeft !== null) {
+          for (const targetEl of targets) {
+            const rect = safeRect(targetEl);
+            if (!rect) continue;
+            measuredAnyTarget = true;
+            const targetRight = rect.left + rect.width;
+            if (targetRight > anchorLeft) {
+              const hoverFadeEndPx = Math.max(0, Math.ceil(targetRight - anchorLeft) + 2);
+              rowDescriptors.push({
+                row,
+                titleEl: targetEl,
+                hoverFadeEndPx: Number.isFinite(hoverFadeEndPx) ? hoverFadeEndPx : 0,
+                hasShortcut: false,
+                shortcutFadeEndPx: 0,
+                fadeOnFocusWithin: true,
+              });
+            }
+          }
+        }
+
+        if (anchorLeft === null || !measuredAnyTarget) {
+          const fallbackEl =
+            targets.find((el) => el.classList.contains('flex-1')) ?? targets[targets.length - 1];
+          if (fallbackEl) {
+            rowDescriptors.push({
+              row,
+              titleEl: fallbackEl,
+              hoverFadeEndPx: DEFAULT_ROW_HOVER_FADE_END_PX,
+              hasShortcut: false,
+              shortcutFadeEndPx: 0,
+              fadeOnFocusWithin: true,
+            });
+          }
+        }
+
+        for (const desc of rowDescriptors) {
+          out.push(desc);
+        }
+      }
     } catch {
       // Ignore query failures on detached documents.
     }
     return out;
+  }
+
+  private isAbsoluteOverlay(el: HTMLElement): boolean {
+    if (el.classList.contains('absolute')) return true;
+    if (el.style.position === 'absolute') return true;
+    return this.safeComputedStyle(el)?.position === 'absolute';
+  }
+
+  private hasBgGradientMask(el: HTMLElement): boolean {
+    const bg = el.style.background || el.style.backgroundImage || '';
+    if (/linear-gradient\s*\(/i.test(bg)) return true;
+    const rawStyle = el.getAttribute('style') ?? '';
+    if (/background(?:-image)?\s*:[^;]*linear-gradient\s*\(/i.test(rawStyle)) return true;
+    return el.classList.contains('bg-gradient-to-r') || el.classList.contains('bg-linear-to-r');
+  }
+
+  private findChangedFileRowOverlay(row: HTMLElement): HTMLElement | null {
+    // 1. Button-anchored match: `[data-testid="vcs-file-action"]` inside an absolute/gradient overlay.
+    for (const btn of row.querySelectorAll<HTMLElement>(CHANGED_FILE_ACTION_SEL)) {
+      if (!btn.isConnected || btn.closest(OWNED)) continue;
+      if (btn.closest(CHANGED_FILE_ROW_SEL) !== row) continue;
+      let cur = btn.parentElement;
+      for (let depth = 0; depth < 2 && cur && cur !== row; depth += 1) {
+        if (cur.closest(OWNED)) break;
+        if (
+          cur.tagName === 'DIV' &&
+          !cur.matches(CHANGED_FILE_NAME_SEL) &&
+          cur.querySelector(CHANGED_FILE_NAME_SEL) === null &&
+          (this.isAbsoluteOverlay(cur) ||
+            this.hasBgGradientMask(cur) ||
+            cur.classList.contains('right-full'))
+        ) {
+          return cur;
+        }
+        cur = cur.parentElement;
+      }
+    }
+
+    // 2. Empty hover-action wrapper (e.g. `agentEdits` view renders an empty `pl-3` absolute div
+    //    with `linear-gradient(to right, transparent 0%, var(--background) 25%)`).
+    for (const el of row.querySelectorAll<HTMLElement>('div')) {
+      if (!el.isConnected || el.closest(OWNED)) continue;
+      if (el.closest(CHANGED_FILE_ROW_SEL) !== row) continue;
+      if (el.matches(CHANGED_FILE_NAME_SEL) || el.querySelector(CHANGED_FILE_NAME_SEL) !== null) {
+        continue;
+      }
+      if (!this.isAbsoluteOverlay(el)) continue;
+      if (
+        this.hasBgGradientMask(el) ||
+        (el.classList.contains('right-full') &&
+          (el.classList.contains('group-hover/file-title:visible') ||
+            el.classList.contains('can-hover:invisible') ||
+            el.classList.contains('group-focus-within/file-title:visible')))
+      ) {
+        return el;
+      }
+    }
+    return null;
+  }
+
+  private isDisplayHiddenUpTo(el: HTMLElement, stopAt: HTMLElement): boolean {
+    let cur: HTMLElement | null = el;
+    while (cur && cur !== stopAt) {
+      if (cur.hidden || cur.style.display === 'none') return true;
+      if (this.safeComputedStyle(cur)?.display === 'none') return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  private findChangedFileRowFadeTargets(
+    row: HTMLElement,
+    overlay: HTMLElement
+  ): HTMLElement[] {
+    const directChildren = Array.from(row.children).filter(
+      (c): c is HTMLElement =>
+        c instanceof HTMLElement &&
+        !c.closest(OWNED) &&
+        c !== overlay &&
+        !c.contains(overlay) &&
+        !this.isDisplayHiddenUpTo(c, row)
+    );
+    if (directChildren.length === 0) return [];
+
+    const nameIdx = directChildren.findIndex(
+      (c) => c.matches(CHANGED_FILE_NAME_SEL) || c.querySelector(CHANGED_FILE_NAME_SEL) !== null
+    );
+    if (nameIdx >= 0) {
+      return directChildren.slice(nameIdx);
+    }
+    return directChildren.filter(
+      (c) =>
+        c.tagName !== 'SVG' &&
+        (c.matches('.truncate,.flex-1') || c.querySelector('.truncate') !== null)
+    );
+  }
+
+  private measureChangedFileAnchorLeft(
+    overlay: HTMLElement,
+    buttons: readonly HTMLElement[]
+  ): number | null {
+    let minLeft = Infinity;
+    for (const btn of buttons) {
+      const r = safeRect(btn);
+      if (r && r.left < minLeft) {
+        minLeft = r.left;
+      }
+    }
+    if (Number.isFinite(minLeft)) return minLeft;
+    const r = safeRect(overlay);
+    if (!r) return null;
+    const pad = parsePxValue(this.safeComputedStyle(overlay)?.paddingLeft);
+    return r.left + (pad !== null && pad > 0 ? pad : 0);
   }
 
   private findOwnRowPart(row: HTMLElement, selector: string): HTMLElement | null {

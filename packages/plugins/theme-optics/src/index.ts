@@ -1067,11 +1067,12 @@ const themeOpticsPlugin: ApogeePlugin = {
       observedComposerResizeEls = [];
     };
 
-    // ---- Sidebar / History row title alpha fades (hover actions & Ctrl/Cmd shortcut badges) ----
+    // ---- Sidebar / History / Review file row title alpha fades (hover actions & Ctrl/Cmd shortcut badges) ----
     const clearRowFadeRow = (row: HTMLElement) => {
       row.removeAttribute('data-apogee-row-mask-host');
       row.removeAttribute('data-apogee-row-has-hover-fade');
       row.removeAttribute('data-apogee-row-has-shortcut');
+      row.removeAttribute('data-apogee-row-focus-within');
     };
 
     const clearRowFadeTitle = (titleEl: HTMLElement) => {
@@ -1121,19 +1122,38 @@ const themeOpticsPlugin: ApogeePlugin = {
           stampedRowFadeTitles.delete(prev);
         }
       }
+      const rowFlags = new Map<
+        HTMLElement,
+        { hasHover: boolean; hasShortcut: boolean; focusWithin: boolean }
+      >();
       for (const desc of live) {
         const hoverPx = Number.isFinite(desc.hoverFadeEndPx) ? Math.max(0, desc.hoverFadeEndPx) : 0;
         const shortcutPx = Number.isFinite(desc.shortcutFadeEndPx)
           ? Math.max(0, desc.shortcutFadeEndPx)
           : 0;
-        toggleAttr(desc.row, 'data-apogee-row-mask-host', true);
-        toggleAttr(desc.row, 'data-apogee-row-has-hover-fade', hoverPx > 0);
-        toggleAttr(desc.row, 'data-apogee-row-has-shortcut', desc.hasShortcut && shortcutPx > 0);
-        stampedRowFadeRows.add(desc.row);
+        const prev = rowFlags.get(desc.row);
+        if (prev) {
+          prev.hasHover = prev.hasHover || hoverPx > 0;
+          prev.hasShortcut = prev.hasShortcut || (desc.hasShortcut && shortcutPx > 0);
+          prev.focusWithin = prev.focusWithin || Boolean(desc.fadeOnFocusWithin);
+        } else {
+          rowFlags.set(desc.row, {
+            hasHover: hoverPx > 0,
+            hasShortcut: desc.hasShortcut && shortcutPx > 0,
+            focusWithin: Boolean(desc.fadeOnFocusWithin),
+          });
+        }
         toggleAttr(desc.titleEl, 'data-apogee-row-title', true);
         setStylePropIfChanged(desc.titleEl, '--apogee-row-hover-fade-end', `${hoverPx}px`);
         setStylePropIfChanged(desc.titleEl, '--apogee-row-shortcut-fade-end', `${shortcutPx}px`);
         stampedRowFadeTitles.add(desc.titleEl);
+      }
+      for (const [row, flags] of rowFlags) {
+        toggleAttr(row, 'data-apogee-row-mask-host', true);
+        toggleAttr(row, 'data-apogee-row-has-hover-fade', flags.hasHover);
+        toggleAttr(row, 'data-apogee-row-has-shortcut', flags.hasShortcut);
+        toggleAttr(row, 'data-apogee-row-focus-within', flags.focusWithin);
+        stampedRowFadeRows.add(row);
       }
     };
 
