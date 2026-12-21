@@ -423,6 +423,43 @@
 }
 
 /*
+ * 100% GPU-composited native conversation top & bottom edge fades while Tier-1 GPU Glass is active:
+ * With zero Tier-2 SVG backdrop-filter descendants inside `autoscroll-viewport`, Chromium has no
+ * Backdrop-Root conflict — restoring native CSS mask-image eliminates per-frame scroll JS reflows
+ * while Tier-1 `GpuGlassCompositor` applies matching analytical `uEdgeFade` in GLSL.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-gpu-glass-active='1']
+  [data-apogee-conv-fade-vp='top'] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    #000 var(--apogee-vp-fade-top, 28px),
+    #000 100%
+  ) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-gpu-glass-active='1']
+  [data-apogee-conv-fade-vp='bottom'] {
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0px,
+    #000 calc(100% - var(--apogee-vp-fade-bottom, 28px)),
+    transparent 100%
+  ) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-gpu-glass-active='1']
+  [data-apogee-conv-fade-vp='both'] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    #000 var(--apogee-vp-fade-top, 28px),
+    #000 calc(100% - var(--apogee-vp-fade-bottom, 28px)),
+    transparent 100%
+  ) !important;
+}
+
+/*
  * Backdrop-Root-free conversation top & bottom edge fades:
  * Restores smooth 28px top-edge and bottom-edge fades strictly onto straddling leaf content blocks
  * (never on the scroll container or Soft Glass leaf-plate hosts) so User Message Bubbles & inline
@@ -519,11 +556,13 @@
 }
 
 /*
- * Tier-1 Unified WebGL2 GPU Glass Host Surfaces (Primary Context Pill & delegated Swarm cards):
+ * Tier-1 Unified WebGL2 GPU Glass Host Surfaces (Primary inline cards, Context Pill & delegated Swarm cards):
  * Clears host background/border/shadow cleanly so Primary's `#apogee-gpu-glass-canvas` (z-index: -1)
  * renders Soft Glass + 3D Point-Light strictly beneath host content with zero SVG filters.
  */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-glass-role][data-apogee-gpu-glass-host='1'],
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-gpu-glass-host='1'],
+:root[data-apogee-active='1'][data-apogee-stage-passthrough='1'] [data-apogee-glass-role][data-apogee-gpu-glass-host='1'],
 :root[data-apogee-active='1'][data-apogee-stage-passthrough='1'] [data-apogee-gpu-glass-host='1'] {
   background: transparent !important;
   background-color: transparent !important;
@@ -622,12 +661,20 @@
  */
 :root[data-apogee-active='1'][data-apogee-stage-active='1']
   [data-apogee-glass-role='changed-files-card'][data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-owned='1']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='changed-files-card'][data-apogee-gpu-glass-host='1']
   > :not([data-apogee-owned='1']) {
   border-color: transparent !important;
 }
 
 :root[data-apogee-active='1'][data-apogee-stage-active='1']
   [data-apogee-glass-role='changed-files-card'][data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-owned='1'])
+  + :not([data-apogee-owned='1'])
+  > div,
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='changed-files-card'][data-apogee-gpu-glass-host='1']
   > :not([data-apogee-owned='1'])
   + :not([data-apogee-owned='1'])
   > div {

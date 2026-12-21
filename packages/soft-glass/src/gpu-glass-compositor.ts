@@ -265,12 +265,13 @@ function computeLightInsideForDescriptor(
   lx: number,
   ly: number,
   s: GpuGlassSurfaceDescriptor,
-  params: SoftGlassParams
+  params: SoftGlassParams,
+  drawTop = s.top
 ): number {
   const w = Math.max(1, s.width);
   const h = Math.max(1, s.height);
   const localX = lx - s.left;
-  const localY = ly - s.top;
+  const localY = ly - drawTop;
   if (localX < -8 || localX > w + 8 || localY < -8 || localY > h + 8) {
     return 0;
   }
@@ -429,6 +430,8 @@ uniform sampler2D uLutTex;      // 256x16 angular-convolved sectoral point-light
 uniform vec4 uQuadRect;
 uniform vec2 uViewportSize;
 uniform float uSurfaceOpacity;
+uniform vec4 uClipRect;
+uniform vec2 uEdgeFade;
 
 // Browser Hole Cutouts (discard entire fragment inside built-in browser pane)
 uniform int uBrowserHoleCount;
@@ -1250,11 +1253,21 @@ void main() {
     }
   }
 
+  // Analytical linear edge fade matching CSS mask-image top/bottom conversation fade bands.
+  // Uses strictly monotonic clamp ratios (never descending smoothstep edges).
+  float edgeFadeAlpha = 1.0;
+  if (uEdgeFade.x > 0.5) {
+    edgeFadeAlpha *= clamp((vWorldPos.y - uClipRect.y) / uEdgeFade.x, 0.0, 1.0);
+  }
+  if (uEdgeFade.y > 0.5) {
+    edgeFadeAlpha *= clamp((uClipRect.w - vWorldPos.y) / uEdgeFade.y, 0.0, 1.0);
+  }
+
   // Premultiplied hardware-additive composite:
   // - Inside glass (cleanMask=1): paints glassRgb*(1-rimDim) + addRgb cleanly over Plane 0
   // - Outside glass (cleanMask=0): emits pure-chroma 6px outward micro-bloom (A=0 -> additive over Plane 0)
   vec3 basePremul = glassRgb * (1.0 - rimDim) * cleanMask;
-  outColor = vec4(basePremul + addRgb, cleanMask) * uSurfaceOpacity;
+  outColor = vec4(basePremul + addRgb, cleanMask) * (uSurfaceOpacity * edgeFadeAlpha);
 }
 `;
 
@@ -1314,6 +1327,8 @@ interface GlassUniforms {
   uViewportSize: WebGLUniformLocation | null;
   uQuadPad: WebGLUniformLocation | null;
   uSurfaceOpacity: WebGLUniformLocation | null;
+  uClipRect: WebGLUniformLocation | null;
+  uEdgeFade: WebGLUniformLocation | null;
   uBrowserHoleCount: WebGLUniformLocation | null;
   uBrowserHoles: WebGLUniformLocation | null;
   uShapeKind: WebGLUniformLocation | null;
@@ -1585,6 +1600,10 @@ export class GpuGlassCompositor {
   private gpuAvailable = false;
 
   private readonly surfaces = new Map<string, GpuGlassSurfaceDescriptor>();
+  private readonly scrollGroups = new Map<
+    string,
+    { offsetY: number; edgeFadeTopPx?: number; edgeFadeBottomPx?: number }
+  >();
   private browserHoles: PointLightOccluderRect[] = [];
   private browserHoleClipPath = '';
   private zoneBRgb: [number, number, number] = [0.071, 0.078, 0.102];
@@ -1844,6 +1863,65 @@ export class GpuGlassCompositor {
     this.replaceOwnerSurfaces(owner, []);
   }
 
+  /**
+   * O(1) scroll-container offset & boundary fade update for GPU Glass surfaces tagging
+   * `scrollGroupId` (e.g. Primary `autoscroll-viewport` in-flow conversation cards).
+   * Zero DOM reads, zero surface Map rebuilds, synchronous same-frame paint when active.
+   */
+  public setScrollGroupState(
+    groupId: string,
+    offsetY: number,
+    edgeFadeTopPx?: number,
+    edgeFadeBottomPx?: number
+  ): void {
+    if (this.disposed || typeof groupId !== 'string' || groupId.length === 0) return;
+    if (!Number.isFinite(offsetY)) return;
+    const cleanTop =
+      typeof edgeFadeTopPx === 'number' && Number.isFinite(edgeFadeTopPx)
+        ? Math.max(0, Math.min(256, edgeFadeTopPx))
+        : undefined;
+    const cleanBottom =
+      typeof edgeFadeBottomPx === 'number' && Number.isFinite(edgeFadeBottomPx)
+        ? Math.max(0, Math.min(256, edgeFadeBottomPx))
+        : undefined;
+    const prev = this.scrollGroups.get(groupId);
+    if (
+      prev &&
+      Math.abs(prev.offsetY - offsetY) < 0.05 &&
+      prev.edgeFadeTopPx === cleanTop &&
+      prev.edgeFadeBottomPx === cleanBottom
+    ) {
+      return;
+    }
+    this.scrollGroups.set(groupId, {
+      offsetY,
+      edgeFadeTopPx: cleanTop,
+      edgeFadeBottomPx: cleanBottom,
+    });
+    let hasGroupSurface = false;
+    for (const s of this.surfaces.values()) {
+      if (s.scrollGroupId === groupId) {
+        hasGroupSurface = true;
+        break;
+      }
+    }
+    if (!hasGroupSurface) return;
+    this.glassDirty = true;
+    if (this.isActive() && !this.suspended && this.surfaces.size > 0) {
+      this.renderFrame(this.nowMs(), false);
+    } else {
+      this.scheduleRender();
+    }
+  }
+
+  public clearScrollGroup(groupId: string): void {
+    if (this.disposed) return;
+    if (this.scrollGroups.delete(groupId)) {
+      this.glassDirty = true;
+      this.scheduleRender();
+    }
+  }
+
   public notifyStageDirty(): void {
     if (this.disposed) return;
     this.stageDirty = true;
@@ -1876,6 +1954,7 @@ export class GpuGlassCompositor {
     this.cancelRaf();
     this.ac.abort();
     this.surfaces.clear();
+    this.scrollGroups.clear();
     this.browserHoles = [];
     this.releaseGpuResources();
     if (this.canvas) {
@@ -2070,6 +2149,8 @@ export class GpuGlassCompositor {
       uViewportSize: gl.getUniformLocation(glassProg, 'uViewportSize'),
       uQuadPad: gl.getUniformLocation(glassProg, 'uQuadPad'),
       uSurfaceOpacity: gl.getUniformLocation(glassProg, 'uSurfaceOpacity'),
+      uClipRect: gl.getUniformLocation(glassProg, 'uClipRect'),
+      uEdgeFade: gl.getUniformLocation(glassProg, 'uEdgeFade'),
       uBrowserHoleCount: gl.getUniformLocation(glassProg, 'uBrowserHoleCount'),
       uBrowserHoles: gl.getUniformLocation(glassProg, 'uBrowserHoles[0]'),
       uShapeKind: gl.getUniformLocation(glassProg, 'uShapeKind'),
@@ -2709,12 +2790,43 @@ export class GpuGlassCompositor {
       const opacity = s.opacity ?? 1;
       if (opacity <= 0.002 || s.width < 1 || s.height < 1) continue;
 
-      // Apply optional per-surface scissor clip (e.g. Swarm iframe bounds + sticky header top)
+      const w = s.width;
+      const h = s.height;
+      const scrollGroup = s.scrollGroupId ? this.scrollGroups.get(s.scrollGroupId) : undefined;
+      const drawTop = scrollGroup ? s.top - scrollGroup.offsetY : s.top;
+
+      // Early viewport & clip-rect culling (skips off-screen conversation bubbles in O(1))
+      if (
+        s.left + w + QUAD_PAD_PX <= 0 ||
+        s.left - QUAD_PAD_PX >= vpW ||
+        drawTop + h + QUAD_PAD_PX <= 0 ||
+        drawTop - QUAD_PAD_PX >= vpH
+      ) {
+        continue;
+      }
+
+      // Apply optional per-surface scissor clip (e.g. Swarm iframe bounds + sticky header top, or conversation viewport)
+      let clipLeft = 0;
+      let clipTop = 0;
+      let clipRight = vpW;
+      let clipBottom = vpH;
       if (s.clipRect) {
-        const sx0 = Math.max(0, Math.floor(s.clipRect.left * dpr));
-        const sx1 = Math.min(physW, Math.ceil(s.clipRect.right * dpr));
-        const sy0 = Math.max(0, Math.floor((vpH - s.clipRect.bottom) * dpr));
-        const sy1 = Math.min(physH, Math.ceil((vpH - s.clipRect.top) * dpr));
+        clipLeft = s.clipRect.left;
+        clipTop = s.clipRect.top;
+        clipRight = s.clipRect.right;
+        clipBottom = s.clipRect.bottom;
+        if (
+          s.left + w + QUAD_PAD_PX <= clipLeft ||
+          s.left - QUAD_PAD_PX >= clipRight ||
+          drawTop + h + QUAD_PAD_PX <= clipTop ||
+          drawTop - QUAD_PAD_PX >= clipBottom
+        ) {
+          continue;
+        }
+        const sx0 = Math.max(0, Math.floor(clipLeft * dpr));
+        const sx1 = Math.min(physW, Math.ceil(clipRight * dpr));
+        const sy0 = Math.max(0, Math.floor((vpH - clipBottom) * dpr));
+        const sy1 = Math.min(physH, Math.ceil((vpH - clipTop) * dpr));
         if (sx1 <= sx0 || sy1 <= sy0) continue;
         gl.enable(gl.SCISSOR_TEST);
         gl.scissor(sx0, sy0, sx1 - sx0, sy1 - sy0);
@@ -2722,8 +2834,17 @@ export class GpuGlassCompositor {
         gl.disable(gl.SCISSOR_TEST);
       }
 
-      const w = s.width;
-      const h = s.height;
+      const rawFadeTop =
+        scrollGroup?.edgeFadeTopPx !== undefined ? scrollGroup.edgeFadeTopPx : (s.edgeFadeTopPx ?? 0);
+      const rawFadeBottom =
+        scrollGroup?.edgeFadeBottomPx !== undefined
+          ? scrollGroup.edgeFadeBottomPx
+          : (s.edgeFadeBottomPx ?? 0);
+      const fadeTop = Number.isFinite(rawFadeTop) ? Math.max(0, Math.min(256, rawFadeTop)) : 0;
+      const fadeBottom = Number.isFinite(rawFadeBottom)
+        ? Math.max(0, Math.min(256, rawFadeBottom))
+        : 0;
+
       const cornerR = s.cornerRadius ?? p.cornerRadius;
       const squircle = s.squircleExponent ?? p.squircleExponent;
       const shape = s.shape;
@@ -2765,8 +2886,10 @@ export class GpuGlassCompositor {
       }
       const wLoc = Math.max(0, 1 - wIn - wWide);
 
-      gl.uniform4f(u.uQuadRect, s.left, s.top, w, h);
+      gl.uniform4f(u.uQuadRect, s.left, drawTop, w, h);
       gl.uniform1f(u.uSurfaceOpacity, opacity);
+      gl.uniform4f(u.uClipRect, clipLeft, clipTop, clipRight, clipBottom);
+      gl.uniform2f(u.uEdgeFade, fadeTop, fadeBottom);
       gl.uniform1f(u.uBevelWidth, bevel);
       gl.uniform1f(u.uRefractMaxShift, maxShift);
       gl.uniform1f(u.uRimInwardShift, rimLensGeom.effectiveShift);
@@ -2847,7 +2970,8 @@ export class GpuGlassCompositor {
           this.curCursorX,
           this.curCursorY,
           s,
-          p
+          p,
+          drawTop
         );
         gl.uniform1f(u.uLightInside, inside);
       } else {

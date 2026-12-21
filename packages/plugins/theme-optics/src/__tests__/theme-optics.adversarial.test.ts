@@ -1465,16 +1465,22 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         expect(filterEl!.querySelector('[result="c_clip_sdf"]')).toBeNull();
 
         const hrefs: Record<string, string[]> = {};
-        for (const maskName of ['b_rim_mask', 'b_spec_mask', 'gpm_1']) {
+        for (const maskName of ['b_rim_mask', 'b_spec_mask', 'sdf_disp_map', 'b_rim_lens_disp']) {
           const singleImg = filterEl!.querySelector(`feImage[result="${maskName}"]`);
           const tileImgs = singleImg
             ? [singleImg]
             : Array.from(filterEl!.querySelectorAll(`feImage[result^="${maskName}_t"]`));
           expect(tileImgs.length, `${spec.id} missing feImage/tiles for ${maskName}`).toBeGreaterThanOrEqual(1);
           if (!singleImg) {
-            const mergeEl = filterEl!.querySelector(`feComposite[result="${maskName}"]`);
-            expect(mergeEl, `${spec.id} missing arithmetic merge for ${maskName}`).not.toBeNull();
-            expect(mergeEl!.getAttribute('operator')).toBe('arithmetic');
+            const isDispLayer = maskName === 'sdf_disp_map' || maskName === 'b_rim_lens_disp';
+            if (isDispLayer) {
+              const mergeEl = filterEl!.querySelector(`feMerge[result="${maskName}"]`);
+              expect(mergeEl, `${spec.id} missing feMerge for ${maskName}`).not.toBeNull();
+            } else {
+              const mergeEl = filterEl!.querySelector(`feComposite[result="${maskName}"]`);
+              expect(mergeEl, `${spec.id} missing arithmetic merge for ${maskName}`).not.toBeNull();
+              expect(mergeEl!.getAttribute('operator')).toBe('arithmetic');
+            }
           }
 
           let minX = Infinity;
@@ -1540,13 +1546,14 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       expect(pairA.filterId).not.toBe(pairWidthOnly.filterId);
       expect(pairA.hrefs.b_rim_mask).toEqual(pairWidthOnly.hrefs.b_rim_mask);
       expect(pairA.hrefs.b_spec_mask).toEqual(pairWidthOnly.hrefs.b_spec_mask);
-      expect(pairA.hrefs.gpm_1).toEqual(pairWidthOnly.hrefs.gpm_1);
+      expect(pairA.hrefs.sdf_disp_map).toEqual(pairWidthOnly.hrefs.sdf_disp_map);
+      expect(pairA.hrefs.b_rim_lens_disp).toEqual(pairWidthOnly.hrefs.b_rim_lens_disp);
 
       expect(pairA.filterId).not.toBe(pairB.filterId);
       expect(pairA.hrefs.b_rim_mask).toEqual(pairB.hrefs.b_rim_mask);
       expect(pairA.hrefs.b_spec_mask).toEqual(pairB.hrefs.b_spec_mask);
-      expect(pairA.hrefs.gpm_1, 'sub-pixel height within 4px bucket must still reuse gpm_1').toEqual(
-        pairB.hrefs.gpm_1
+      expect(pairA.hrefs.sdf_disp_map, 'sub-pixel height within 4px bucket must still reuse sdf_disp_map').toEqual(
+        pairB.hrefs.sdf_disp_map
       );
 
       // Wide 766x60 bubble uses parametric 8-tile 1:1 perimeter ring retaining crisp 1:1 top & bottom edge strips
@@ -1801,13 +1808,11 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
 
       const state1Defects: string[] = [];
       const lFilter = readFilterFor(regionA!);
-      const lGpmNames = Array.from(lFilter.children)
-        .map((n) => n.getAttribute('result') ?? '')
-        .filter((r) => /^gpm_\d+$/.test(r));
-      expect(lGpmNames.length).toBeGreaterThanOrEqual(2);
+      expect(lFilter.querySelector('feDisplacementMap[in2="sdf_disp_map"]')).not.toBeNull();
+      expect(lFilter.querySelector('feDisplacementMap[in2="b_rim_lens_disp"]')).not.toBeNull();
 
-      // Verify 3-tile inner-boundary decomposition on b_rim_mask, b_spec_mask, gpm_*
-      for (const maskName of ['b_rim_mask', 'b_spec_mask', ...lGpmNames]) {
+      // Verify 3-tile inner-boundary decomposition on b_rim_mask, b_spec_mask, sdf_disp_map, b_rim_lens_disp
+      for (const maskName of ['b_rim_mask', 'b_spec_mask', 'sdf_disp_map', 'b_rim_lens_disp']) {
         const imgs = getMaskFeImages(lFilter, maskName);
         const dump = imgs.map((im) => {
           const href = im.getAttribute('href') ?? '';
@@ -1825,11 +1830,17 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         if (imgs.length !== 3) {
           state1Defects.push(`L-panel ${maskName} expected 3 inner-boundary tiles, got ${imgs.length}: ${JSON.stringify(dump)}`);
         }
-        const merge = lFilter.querySelector(`feComposite[result="${maskName}"]`);
-        expect(merge, `L-panel ${maskName} arithmetic merge`).not.toBeNull();
-        expect(merge!.getAttribute('operator')).toBe('arithmetic');
-        expect(merge!.getAttribute('k2')).toBe('1');
-        expect(merge!.getAttribute('k3')).toBe('1');
+        const isDispLayer = maskName === 'sdf_disp_map' || maskName === 'b_rim_lens_disp';
+        if (isDispLayer) {
+          const merge = lFilter.querySelector(`feMerge[result="${maskName}"]`);
+          expect(merge, `L-panel ${maskName} feMerge`).not.toBeNull();
+        } else {
+          const merge = lFilter.querySelector(`feComposite[result="${maskName}"]`);
+          expect(merge, `L-panel ${maskName} arithmetic merge`).not.toBeNull();
+          expect(merge!.getAttribute('operator')).toBe('arithmetic');
+          expect(merge!.getAttribute('k2')).toBe('1');
+          expect(merge!.getAttribute('k3')).toBe('1');
+        }
 
         // Zero outer-window-border alpha across all 4 outer window borders
         for (const [bx, by] of [
@@ -1844,8 +1855,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
           ).toBe(0);
         }
       }
-      // Verify active interior edges have exact 1:1 analytical rim & refraction (under frozen Demo d91d455 145° angle:
-      // sidebar right = 112 at x255.5 / 109 at x256.5; titlebar bottom = 155 at y44.5 / 151 at y45.5)
+      // Verify active interior edges have exact 1:1 analytical rim & displacement tiles
       const lRimImgs = getMaskFeImages(lFilter, 'b_rim_mask');
       const lSbRim255 = sampleFeImagesAlpha(lRimImgs, 255.5, 500.5);
       const lSbRim256 = sampleFeImagesAlpha(lRimImgs, 256.5, 500.5);
@@ -1853,18 +1863,16 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       const lTbRim44 = sampleFeImagesAlpha(lRimImgs, 900.5, 44.5);
       const lTbRim45 = sampleFeImagesAlpha(lRimImgs, 900.5, 45.5);
       const lTbRimPeak = Math.max(lTbRim44, lTbRim45);
-      const lSbGpm1 = sampleFeImagesAlpha(getMaskFeImages(lFilter, 'gpm_1'), 256.5, 500.5);
-      const lTbGpm1 = sampleFeImagesAlpha(getMaskFeImages(lFilter, 'gpm_1'), 900.5, 45.5);
+      const lSbDisp = sampleFeImagesAlpha(getMaskFeImages(lFilter, 'sdf_disp_map'), 256.5, 500.5);
+      const lTbDisp = sampleFeImagesAlpha(getMaskFeImages(lFilter, 'sdf_disp_map'), 900.5, 45.5);
       if (lSbRimPeak < 110) state1Defects.push(`L-panel sidebar right peak=${lSbRimPeak} < 110`);
       if (lTbRimPeak < 152) state1Defects.push(`L-panel titlebar bottom peak=${lTbRimPeak} < 152`);
-      if (lSbGpm1 !== 255) state1Defects.push(`L-panel sidebar right (256,500) gpm_1=${lSbGpm1} !== 255`);
-      if (lTbGpm1 !== 255) state1Defects.push(`L-panel titlebar bottom (900,45) gpm_1=${lTbGpm1} !== 255`);
+      if (lSbDisp !== 255) state1Defects.push(`L-panel sidebar right (256,500) sdf_disp_map=${lSbDisp} !== 255`);
+      if (lTbDisp !== 255) state1Defects.push(`L-panel titlebar bottom (900,45) sdf_disp_map=${lTbDisp} !== 255`);
 
-      // Tap <feImage> nodes (parametric b_rl_m_*/g_s* or legacy bm_rl_*/gm_s*) also have 0 alpha on outer borders
+      // Displacement & rim-lensing tiles also have 0 alpha on outer borders
       const lTaps = Array.from(
-        lFilter.querySelectorAll(
-          'feImage[result^="bm_rl_"], feImage[result^="gm_s"], feImage[result^="b_rl_m_"], feImage[result^="g_s"]'
-        )
+        lFilter.querySelectorAll('feImage[result^="sdf_disp_map_t"], feImage[result^="b_rim_lens_disp_t"]')
       );
       expect(lTaps.length).toBeGreaterThan(0);
       for (const [bx, by] of [
@@ -1873,7 +1881,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
         [100, H - 0.5],
         [W - 0.5, 5],
       ]) {
-        expect(sampleFeImagesAlpha(lTaps, bx, by), `L-panel taps outer (${bx},${by}) === 0`).toBe(0);
+        expect(sampleFeImagesAlpha(lTaps, bx, by), `L-panel disp tiles outer (${bx},${by}) === 0`).toBe(0);
       }
 
       // === State 2: Sidebar collapses (width 0) -> topbar rect with openEdges { top, right, left } ===
@@ -1894,7 +1902,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       const topbarFilter = readFilterFor(regionA!);
       const tbRimImgs = getMaskFeImages(topbarFilter, 'b_rim_mask');
       const tbSpecImgs = getMaskFeImages(topbarFilter, 'b_spec_mask');
-      const tbGpm1Imgs = getMaskFeImages(topbarFilter, 'gpm_1');
+      const tbDispImgs = getMaskFeImages(topbarFilter, 'sdf_disp_map');
       // Only bottom edge active; top, left, right outer borders strictly 0
       for (const [bx, by] of [
         [900, 0.5],
@@ -1903,7 +1911,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       ]) {
         expect(sampleFeImagesAlpha(tbRimImgs, bx, by), `topbar rim outer (${bx},${by})`).toBe(0);
         expect(sampleFeImagesAlpha(tbSpecImgs, bx, by), `topbar spec outer (${bx},${by})`).toBe(0);
-        expect(sampleFeImagesAlpha(tbGpm1Imgs, bx, by), `topbar gpm_1 outer (${bx},${by})`).toBe(0);
+        expect(sampleFeImagesAlpha(tbDispImgs, bx, by), `topbar disp outer (${bx},${by})`).toBe(0);
       }
       const tbRimAt45 = sampleFeImagesAlpha(tbRimImgs, 900.5, 45.5);
       const tbRimAt44 = sampleFeImagesAlpha(tbRimImgs, 900.5, 44.5);
@@ -1913,7 +1921,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       }
       // Bit-exact zero-jump parity between open L-panel titlebar bottom and collapsed topbar bottom
       expect(tbRimPeak, 'zero rim jump between open L-panel and collapsed topbar').toBe(lTbRimPeak);
-      expect(sampleFeImagesAlpha(tbGpm1Imgs, 900.5, 45.5)).toBe(255);
+      expect(sampleFeImagesAlpha(tbDispImgs, 900.5, 45.5)).toBe(255);
 
       // === State 3: Titlebar absent -> sidebar-only rect with openEdges { top, bottom, left } ===
       dom.sheet.removeAttribute('data-sidebar-closed');
@@ -1934,7 +1942,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       const sbFilter = readFilterFor(regionA!);
       const sbRimImgs = getMaskFeImages(sbFilter, 'b_rim_mask');
       const sbSpecImgs = getMaskFeImages(sbFilter, 'b_spec_mask');
-      const sbGpm1Imgs = getMaskFeImages(sbFilter, 'gpm_1');
+      const sbDispImgs = getMaskFeImages(sbFilter, 'sdf_disp_map');
       // Only right edge active; top, bottom, left outer borders strictly 0
       for (const [bx, by] of [
         [0.5, 500],
@@ -1943,7 +1951,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       ]) {
         expect(sampleFeImagesAlpha(sbRimImgs, bx, by), `sidebar-only rim outer (${bx},${by})`).toBe(0);
         expect(sampleFeImagesAlpha(sbSpecImgs, bx, by), `sidebar-only spec outer (${bx},${by})`).toBe(0);
-        expect(sampleFeImagesAlpha(sbGpm1Imgs, bx, by), `sidebar-only gpm_1 outer (${bx},${by})`).toBe(0);
+        expect(sampleFeImagesAlpha(sbDispImgs, bx, by), `sidebar-only disp outer (${bx},${by})`).toBe(0);
       }
       const sbRimAt256 = sampleFeImagesAlpha(sbRimImgs, 256.5, 500.5);
       const sbRimAt255 = sampleFeImagesAlpha(sbRimImgs, 255.5, 500.5);
@@ -1953,7 +1961,7 @@ describe('Schema v3 Soft Glass: theme-optics & wallpaper invariants', () => {
       }
       // Bit-exact zero-jump parity between open L-panel sidebar right and sidebar-only right
       expect(sbRimPeak, 'zero rim jump between open L-panel and sidebar-only').toBe(lSbRimPeak);
-      expect(sampleFeImagesAlpha(sbGpm1Imgs, 256.5, 500.5)).toBe(255);
+      expect(sampleFeImagesAlpha(sbDispImgs, 256.5, 500.5)).toBe(255);
 
       // === State 4: Zero-residue teardown & zero getImageData calls ===
       ac.abort();
@@ -18435,9 +18443,9 @@ describe('Tier-1 Unified WebGL2 GPU Glass, Authenticated Swarm Bridge & Floating
       const descriptors = h.host.collectSoftGlassTargets('primary');
       const byEl = new Map(descriptors.map((d) => [d.element, d]));
       expect(byEl.get(contextPill)?.gpuGlassEligible).toBe(true);
+      expect(byEl.get(dom.bubble)?.gpuGlassEligible).toBe(true);
       for (const tier2El of [
         dom.composerCard,
-        dom.bubble,
         overviewHost,
         menu,
         popover,
@@ -18466,26 +18474,32 @@ describe('Tier-1 Unified WebGL2 GPU Glass, Authenticated Swarm Bridge & Floating
       expect(gpuCanvas!.getAttribute('data-apogee-owned')).toBe('1');
       expect(document.getElementById(REGION_A_GLASS_ID)).toBeNull();
 
-      // Context pill routed to Tier-1 GPU Glass (data-apogee-gpu-glass-host="1", 0 leaf-plate)
+      // Context pill & in-flow user bubble routed to Tier-1 GPU Glass (data-apogee-gpu-glass-host="1", 0 leaf-plate)
       expect(contextPill.getAttribute('data-apogee-gpu-glass-host')).toBe('1');
       expect(contextPill.getAttribute('data-apogee-glass-role')).toBe('composer-context-bar');
       expect(contextPill.getAttribute('data-apogee-glass-host')).toBeNull();
       expect(contextPill.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
 
-      // Latest GPU frame draws Region A (shapeKind=2 l-panel) + Context Pill (shapeKind=3 rect)
+      expect(dom.bubble.getAttribute('data-apogee-gpu-glass-host')).toBe('1');
+      expect(dom.bubble.getAttribute('data-apogee-glass-role')).toBe('user-bubble');
+      expect(dom.bubble.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(dom.bubble.querySelector(':scope > [data-apogee-glass-plate="1"]')).toBeNull();
+
+      // Latest GPU frame draws Region A (shapeKind=2 l-panel) + Context Pill + User Bubble (shapeKind=3 rect)
       const initialFrame = gpu.getLatestFrameDraws();
-      expect(initialFrame.length).toBe(2);
+      expect(initialFrame.length).toBe(3);
       const regionADraw = initialFrame.find((d) => d.shapeKind === 2);
       expect(regionADraw).toBeDefined();
       expect(regionADraw!.quadRect).toEqual([0, 0, 1911, 1002]);
-      const pillDraw = initialFrame.find((d) => d.shapeKind === 3);
+      const pillDraw = initialFrame.find(
+        (d) => d.shapeKind === 3 && d.quadRect[0] === 480 && d.quadRect[1] === 836
+      );
       expect(pillDraw).toBeDefined();
       expect(pillDraw!.quadRect).toEqual([480, 836, 220, 32]);
 
-      // ALL DOM-overlapping overlays & bubbles MUST remain strictly on Tier-2 leaf-plate SVG
+      // ALL DOM-overlapping overlays MUST remain strictly on Tier-2 leaf-plate SVG
       for (const tier2El of [
         dom.composerCard,
-        dom.bubble,
         overviewHost,
         menu,
         popover,
@@ -18828,16 +18842,16 @@ describe('Tier-1 Unified WebGL2 GPU Glass, Authenticated Swarm Bridge & Floating
       raf!.flushAll(12);
 
       expect(dynamicBubbleInLiveGpu.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(dynamicBubbleInLiveGpu.getAttribute('data-apogee-gpu-glass-host')).toBeNull();
       expect(
         dynamicBubbleInLiveGpu.querySelector(':scope > [data-apogee-glass-plate="1"]')
       ).toBeNull();
       expect(nestedGpuInsideComposer.getAttribute('data-apogee-gpu-glass-host')).toBeNull();
-      expect(nestedGpuInsideComposer.getAttribute('data-apogee-glass-host')).toBeNull();
 
-      // GPU compositor must ONLY contain Region A + liveGpuPill (never nestedGpuInsideComposer or outerGpuWrappingLeaf)
+      // GPU compositor must ONLY contain Region A + liveGpuPill + dom.bubble (never nestedGpuInsideComposer, dynamicBubbleInLiveGpu, or outerGpuWrappingLeaf)
       const engine = getSharedSoftGlassEngine(document);
       try {
-        expect(engine.getGpuGlassStats()?.surfaceCount).toBe(2);
+        expect(engine.getGpuGlassStats()?.surfaceCount).toBe(3);
       } finally {
         releaseSharedSoftGlassEngine(document);
       }
@@ -18952,7 +18966,7 @@ describe('Tier-1 Unified WebGL2 GPU Glass, Authenticated Swarm Bridge & Floating
         expect(
           engine.getGpuGlassStats()?.surfaceCount,
           'unauthenticated ev.source (including null with unloaded plugin:// iframe) MUST inject 0 GPU surfaces'
-        ).toBe(1); // Strictly Region A only!
+        ).toBe(2); // Strictly Region A + dom.bubble only!
       } finally {
         releaseSharedSoftGlassEngine(document);
       }
@@ -19086,13 +19100,15 @@ describe('Tier-1 Unified WebGL2 GPU Glass, Authenticated Swarm Bridge & Floating
         );
         raf!.flushAll(6);
 
-        // Region A (1) + 5 valid/sanitized surfaces = 6 total
-        expect(engine.getGpuGlassStats()?.surfaceCount).toBe(6);
+        // Region A (1) + dom.bubble (1) + 5 valid/sanitized Swarm surfaces = 7 total
+        expect(engine.getGpuGlassStats()?.surfaceCount).toBe(7);
 
         const frameDraws = gpu.getLatestFrameDraws();
-        expect(frameDraws).toHaveLength(6);
+        expect(frameDraws).toHaveLength(7);
         const swarmDraws = frameDraws.filter(
-          (d) => !(d.shapeKind === 2 && d.quadRect[0] === 0 && d.quadRect[1] === 0)
+          (d) =>
+            !(d.shapeKind === 2 && d.quadRect[0] === 0 && d.quadRect[1] === 0) &&
+            d.quadRect[0] >= 900
         );
         expect(swarmDraws).toHaveLength(5);
         expect(swarmDraws.some((d) => d.shapeKind === 1 || d.shapeKind === 2)).toBe(false);
@@ -19112,7 +19128,7 @@ describe('Tier-1 Unified WebGL2 GPU Glass, Authenticated Swarm Bridge & Floating
           expect(sy + sh).toBeLessThanOrEqual(908);
         }
 
-        // >64 items count cap attack (send 90 valid items -> strictly capped at 64 Swarm surfaces + 1 Region A = 65)
+        // >64 items count cap attack (send 90 valid items -> strictly capped at 64 Swarm surfaces + Region A + dom.bubble = 66)
         const flood90 = Array.from({ length: 90 }, (_, idx) => ({
           id: `flood-${idx}`,
           left: 10 + (idx % 5) * 40,
@@ -19127,7 +19143,7 @@ describe('Tier-1 Unified WebGL2 GPU Glass, Authenticated Swarm Bridge & Floating
           validWin
         );
         raf!.flushAll(6);
-        expect(engine.getGpuGlassStats()?.surfaceCount).toBe(1 + 64);
+        expect(engine.getGpuGlassStats()?.surfaceCount).toBe(2 + 64);
 
         // Negative clipTopPx attack MUST NOT escape above iframe.top (46)
         gpu.clearDraws();

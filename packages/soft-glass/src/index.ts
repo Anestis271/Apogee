@@ -337,6 +337,25 @@ export class SoftGlassEngine {
     this.gpuGlass.clearOwnerSurfaces(owner);
   }
 
+  public setGpuScrollGroupState(
+    groupId: string,
+    offsetY: number,
+    edgeFadeTopPx?: number,
+    edgeFadeBottomPx?: number
+  ): void {
+    if (this.disposed || !this.gpuGlass) {
+      return;
+    }
+    this.gpuGlass.setScrollGroupState(groupId, offsetY, edgeFadeTopPx, edgeFadeBottomPx);
+  }
+
+  public clearGpuScrollGroup(groupId: string): void {
+    if (this.disposed || !this.gpuGlass) {
+      return;
+    }
+    this.gpuGlass.clearScrollGroup(groupId);
+  }
+
   public setGpuBrowserHoleRects(
     rects: readonly PointLightOccluderRect[],
     clipPathCss = ''

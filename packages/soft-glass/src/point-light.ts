@@ -1701,12 +1701,48 @@ export class GlassPointLightEngine {
     }
   };
 
-  private readonly onDocumentScroll = (): void => {
+  private readonly onDocumentScroll = (ev?: Event): void => {
     if (this.disposed) {
       return;
     }
-    this.allGeometryDirty = true;
-    if (!this.suspended && this.envelope > 0.001 && this.config.enabled) {
+    const target = ev?.target ?? null;
+    let anyDirty = false;
+    if (
+      target &&
+      target !== this.doc &&
+      target !== this.doc.documentElement &&
+      target !== this.doc.body &&
+      typeof (target as Node).contains === 'function'
+    ) {
+      const container = target as Node;
+      for (const managed of this.surfaces.values()) {
+        let affected = managed.element === container || container.contains(managed.element);
+        if (!affected && managed.shadowRoot !== null) {
+          let sr: ShadowRoot | null = managed.shadowRoot;
+          while (sr) {
+            const host: Element = sr.host;
+            if (host === container || container.contains(host)) {
+              affected = true;
+              break;
+            }
+            const nextRoot: Node | null =
+              typeof host.getRootNode === 'function' ? host.getRootNode() : null;
+            sr =
+              nextRoot && nextRoot !== sr && nextRoot.nodeType === 11 && 'host' in nextRoot
+                ? (nextRoot as ShadowRoot)
+                : null;
+          }
+        }
+        if (affected) {
+          managed.geometryDirty = true;
+          anyDirty = true;
+        }
+      }
+    } else {
+      this.allGeometryDirty = true;
+      anyDirty = this.surfaces.size > 0;
+    }
+    if (anyDirty && !this.suspended && this.envelope > 0.001 && this.config.enabled) {
       this.ensureLoopRunning();
     }
   };

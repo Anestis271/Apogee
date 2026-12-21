@@ -224,7 +224,7 @@ export interface SurfaceOptions {
   params?: Partial<SoftGlassParams>;
   /** Surface topology (default: { kind: 'rect' }). Supports >180-deg reflex hollow-rect & l-panel shapes. */
   shape?: SoftGlassShape;
-  /** Bevel refraction execution path: 100%-GPU cascaded feOffset shells ('gpu', default) or legacy 'displacement'. */
+  /** Bevel refraction execution path: tight-bounds continuous 360-deg Snell + RGB dispersion ('displacement', default) or legacy cascaded 8-octant shells ('gpu'). */
   refractionMode?: SoftGlassRefractionMode;
   /** Automatically cull backdrop-filter via IntersectionObserver when off-screen. Default: true. */
   viewportCulling?: boolean;
@@ -342,8 +342,18 @@ export interface GpuGlassSurfaceDescriptor {
   shape?: SoftGlassShape;
   cornerRadius?: number;
   squircleExponent?: number;
-  /** Optional viewport-space clip rectangle (e.g. Swarm iframe rect + sticky header top). */
+  /** Optional viewport-space clip rectangle (e.g. Swarm iframe rect + sticky header top, or conversation viewport). */
   clipRect?: GpuGlassClipRect | null;
+  /** Optional linear alpha fade span (CSS px) inward from `clipRect.top` (e.g. 28px conversation fade). */
+  edgeFadeTopPx?: number;
+  /** Optional linear alpha fade span (CSS px) inward from `clipRect.bottom` (e.g. 28px conversation fade). */
+  edgeFadeBottomPx?: number;
+  /**
+   * Optional scroll-container group ID. When set, `top` is treated as unscrolled viewport-aligned
+   * coordinate (`rect.top + container.scrollTop`) and shifted by `-scrollGroup.offsetY` at draw time
+   * in O(1) without DOM re-measurement.
+   */
+  scrollGroupId?: string;
   /** Surface opacity multiplier `[0..1]` (default: 1). */
   opacity?: number;
   /** Enable fused 3D virtual cursor point-light on this surface (default: true). */

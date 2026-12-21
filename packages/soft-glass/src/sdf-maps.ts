@@ -39,6 +39,8 @@ export interface RimMapParams {
   shape?: SoftGlassShape;
   /** Hold full rim peak plateau out past depth=0 so final silhouette clip cuts cleanly without a dark crust. Default: true. */
   dilateOuterEdge?: boolean;
+  /** Prefer a single 1:1 full-box mask texture (up to 1400px per axis) over multi-tile splitting for fixed non-parametric drawers. */
+  singleTexture?: boolean;
 }
 
 export interface SpecularMapParams {
@@ -52,6 +54,8 @@ export interface SpecularMapParams {
   shape?: SoftGlassShape;
   /** Hold full specular peak plateau out past depth=0 so final silhouette clip cuts cleanly without a dark crust. Default: true. */
   dilateOuterEdge?: boolean;
+  /** Prefer a single 1:1 full-box mask texture (up to 1400px per axis) over multi-tile splitting for fixed non-parametric drawers. */
+  singleTexture?: boolean;
 }
 
 export type ParametricAxisAnchor = 'start' | 'end' | 'arm';
@@ -148,6 +152,41 @@ export interface ParametricSpecularMaskPackParams {
   rimDirectionalBias: number;
   shape?: SoftGlassShape;
   dilateOuterEdge?: boolean;
+}
+
+export interface RimLensingDisplacementMapParams {
+  width: number;
+  height: number;
+  cornerRadius: number;
+  squircleExponent: number;
+  rimInwardShift: number;
+  rimLensingBlur: number;
+  rimWidth?: number;
+  rimInnerHaloWidth?: number;
+  shape?: SoftGlassShape;
+}
+
+export interface ParametricDisplacementPackParams {
+  width: number;
+  height: number;
+  cornerRadius: number;
+  squircleExponent: number;
+  bevelWidth: number;
+  effectiveScale?: number;
+  chromaticDispersion?: number;
+  shape?: SoftGlassShape;
+}
+
+export interface ParametricRimLensingDispPackParams {
+  width: number;
+  height: number;
+  cornerRadius: number;
+  squircleExponent: number;
+  rimInwardShift: number;
+  rimLensingBlur: number;
+  rimWidth?: number;
+  rimInnerHaloWidth?: number;
+  shape?: SoftGlassShape;
 }
 
 export interface ParametricGpuRefractionPackParams {
@@ -2231,6 +2270,154 @@ function renderDisplacementCanvas(
   return canvas;
 }
 
+/**
+ * Generates a continuous 360-degree inward normal displacement map for Branch B grazing-angle
+ * caustic rim lensing (`feDisplacementMap(in="b_rim_lens_blur", in2="b_rim_lens_disp")`),
+ * replacing 8-octant `feOffset+feMerge` cascades with 2 SVG primitives and zero angular seams.
+ */
+function renderRimLensingDisplacementCanvas(
+  doc: Document,
+  rawParams: RimLensingDisplacementMapParams
+): HTMLCanvasElement {
+  const params: RimLensingDisplacementMapParams = {
+    ...rawParams,
+    width: sanitizeDim(rawParams.width),
+    height: sanitizeDim(rawParams.height),
+    cornerRadius: sanitizeNonNeg(rawParams.cornerRadius),
+    rimInwardShift: sanitizeNonNeg(rawParams.rimInwardShift),
+    rimLensingBlur: sanitizeNonNeg(rawParams.rimLensingBlur),
+  };
+  const { mapW, mapH } = clampPerAxisMapDims(
+    params.width,
+    params.height,
+    MAX_DISP_MAP_DIM
+  );
+
+  const canvas = createOffscreenCanvas(doc, mapW, mapH);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return canvas;
+  }
+
+  const img = ctx.createImageData(mapW, mapH);
+  const data = img.data;
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = 128;
+    data[i + 1] = 128;
+    data[i + 2] = 0;
+    data[i + 3] = 255;
+  }
+
+  const lensGeom = computeEffectiveRimLensing(
+    params.width,
+    params.height,
+    params.rimInwardShift,
+    params.rimLensingBlur,
+    params.shape
+  );
+  if (lensGeom.effectiveShift <= 0.5) {
+    ctx.putImageData(img, 0, 0);
+    return canvas;
+  }
+
+  const rimW = sanitizeNonNeg(params.rimWidth ?? 2.02, 2.02);
+  const haloW = sanitizeNonNeg(params.rimInnerHaloWidth ?? 3.0, 3.0);
+  const rimBandSpan = Math.max(12, rimW + haloW * 2.6 + 4);
+  const oe = resolveOpenEdges(params.shape);
+  const isSimpleRect = (!params.shape || params.shape.kind === 'rect') && !oe.any;
+  const cornerSpan = computeSquircleCornerSpan(
+    params.width,
+    params.height,
+    params.cornerRadius,
+    params.squircleExponent
+  );
+
+  const invScaleX = params.width / mapW;
+  const invScaleY = params.height / mapH;
+  const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
+  const activeSpan = rimBandSpan + cornerInset + 3;
+  const activeMarginX = Math.ceil(activeSpan / invScaleX);
+  const activeMarginY = Math.ceil(activeSpan / invScaleY);
+  const skipMinX = activeMarginX;
+  const skipMaxX = mapW - activeMarginX;
+  const skipMinY = activeMarginY;
+  const skipMaxY = mapH - activeMarginY;
+  const canSkipInterior =
+    isSimpleRect && skipMaxX > skipMinX && skipMaxY > skipMinY;
+  const maxTestShiftPx = lensGeom.effectiveShift + 1.5;
+
+  for (let py = 0; py < mapH; py++) {
+    const y = (py + 0.5) * invScaleY;
+    const rowInSkipBand = canSkipInterior && py >= skipMinY && py < skipMaxY;
+    const rowOffset = py * mapW * 4;
+
+    for (let px = 0; px < mapW; px++) {
+      if (rowInSkipBand && px === skipMinX) {
+        px = skipMaxX - 1;
+        continue;
+      }
+
+      const x = (px + 0.5) * invScaleX;
+      const sdf = isSimpleRect
+        ? evaluateSquircleSdf(
+            x,
+            y,
+            params.width,
+            params.height,
+            cornerSpan,
+            params.squircleExponent
+          )
+        : evaluateShapeSdf(
+            x,
+            y,
+            params.width,
+            params.height,
+            params.cornerRadius,
+            params.squircleExponent,
+            params.shape
+          );
+
+      const depth = -sdf.distance;
+      if (depth >= rimBandSpan || (!isSimpleRect && depth < -1.5)) {
+        continue;
+      }
+
+      let weight = 1;
+      if (depth > rimBandSpan * 0.72) {
+        const t = clamp((depth - rimBandSpan * 0.72) / (rimBandSpan * 0.28), 0, 1);
+        weight = 1 - t * t * (3 - 2 * t);
+      }
+
+      if (!isSimpleRect && params.shape) {
+        weight = clampRefractionWeightToGlass(
+          x,
+          y,
+          sdf.nx,
+          sdf.ny,
+          weight,
+          maxTestShiftPx,
+          params.width,
+          params.height,
+          params.cornerRadius,
+          params.squircleExponent,
+          params.shape
+        );
+      }
+
+      const rVal = clamp(Math.round(127.5 + -sdf.nx * weight * 127.5), 0, 255);
+      const gVal = clamp(Math.round(127.5 + -sdf.ny * weight * 127.5), 0, 255);
+      const idx = rowOffset + px * 4;
+      data[idx] = rVal;
+      data[idx + 1] = gVal;
+      data[idx + 2] = 255;
+      data[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
 const OCTANT_COS = [
   1,
   Math.SQRT1_2,
@@ -3875,16 +4062,28 @@ function renderRimMaskTiles(doc: Document, rawParams: RimMapParams): BuiltMaskTi
   const haloCutoff = rimW + haloW * 2.6;
   const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
 
-  const plannedTiles = planDisjointMaskTiles(
-    params.width,
-    params.height,
-    cornerSpan,
-    maxDepth,
-    dilateOuter ? 4 : 2,
-    MAX_RIM_MAP_DIM,
-    params.shape,
-    params.squircleExponent
-  );
+  const plannedTiles =
+    params.singleTexture && params.width <= 1400 && params.height <= 1400
+      ? [
+          {
+            x: 0,
+            y: 0,
+            width: params.width,
+            height: params.height,
+            mapW: Math.max(2, Math.round(params.width)),
+            mapH: Math.max(2, Math.round(params.height)),
+          },
+        ]
+      : planDisjointMaskTiles(
+          params.width,
+          params.height,
+          cornerSpan,
+          maxDepth,
+          dilateOuter ? 4 : 2,
+          MAX_RIM_MAP_DIM,
+          params.shape,
+          params.squircleExponent
+        );
   const singleFullBox =
     plannedTiles.length === 1 &&
     plannedTiles[0].x === 0 &&
@@ -4076,16 +4275,28 @@ function renderSpecularMaskTiles(
   const dilateOuter = params.dilateOuterEdge !== false;
   const cornerInset = computeCornerInset(cornerSpan, params.squircleExponent);
 
-  const plannedTiles = planDisjointMaskTiles(
-    params.width,
-    params.height,
-    cornerSpan,
-    maxDepth,
-    dilateOuter ? 4 : 1,
-    MAX_SPEC_MAP_DIM,
-    params.shape,
-    params.squircleExponent
-  );
+  const plannedTiles =
+    params.singleTexture && params.width <= 1400 && params.height <= 1400
+      ? [
+          {
+            x: 0,
+            y: 0,
+            width: params.width,
+            height: params.height,
+            mapW: Math.max(2, Math.round(params.width)),
+            mapH: Math.max(2, Math.round(params.height)),
+          },
+        ]
+      : planDisjointMaskTiles(
+          params.width,
+          params.height,
+          cornerSpan,
+          maxDepth,
+          dilateOuter ? 4 : 1,
+          MAX_SPEC_MAP_DIM,
+          params.shape,
+          params.squircleExponent
+        );
   const singleFullBox =
     plannedTiles.length === 1 &&
     plannedTiles[0].x === 0 &&
@@ -4989,6 +5200,313 @@ function sliceRectAlphasToParametricTiles(
   return tiles;
 }
 
+function extractRgbaSubCanvas(
+  doc: Document,
+  rgba: Uint8ClampedArray,
+  fullW: number,
+  x0: number,
+  y0: number,
+  w: number,
+  h: number
+): HTMLCanvasElement | null {
+  if (w <= 0 || h <= 0) {
+    return null;
+  }
+  let anyActive = false;
+  for (let py = 0; py < h && !anyActive; py++) {
+    const srcRow = (y0 + py) * fullW * 4;
+    for (let px = 0; px < w; px++) {
+      const idx = srcRow + (x0 + px) * 4;
+      if (rgba[idx] !== 128 || rgba[idx + 1] !== 128 || rgba[idx + 2] !== 0) {
+        anyActive = true;
+        break;
+      }
+    }
+  }
+  if (!anyActive) {
+    return null;
+  }
+  const canvas = createOffscreenCanvas(doc, w, h);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return canvas;
+  }
+  const img = ctx.createImageData(w, h);
+  const dst = img.data;
+  for (let py = 0; py < h; py++) {
+    const srcRow = (y0 + py) * fullW * 4;
+    const dstRow = py * w * 4;
+    for (let px = 0; px < w; px++) {
+      const si = srcRow + (x0 + px) * 4;
+      const di = dstRow + px * 4;
+      dst[di] = rgba[si];
+      dst[di + 1] = rgba[si + 1];
+      dst[di + 2] = rgba[si + 2];
+      dst[di + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+function sliceRectRgbaToParametricTiles(
+  doc: Document,
+  rgba: Uint8ClampedArray,
+  mode: 'rect-2d' | 'rect-1d-x' | 'rect-1d-y',
+  refW: number,
+  refH: number,
+  cap: number
+): BuiltParametricMaskTile[] {
+  const tiles: BuiltParametricMaskTile[] = [];
+  const push = (
+    x0: number,
+    y0: number,
+    w: number,
+    h: number,
+    spec: ParametricRectSpec
+  ): void => {
+    const canvas = extractRgbaSubCanvas(doc, rgba, refW, x0, y0, w, h);
+    if (canvas) {
+      tiles.push({ canvas, spec });
+    }
+  };
+
+  if (mode === 'rect-2d') {
+    const rightX = refW - cap;
+    const botY = refH - cap;
+    push(0, 0, cap, cap, {
+      xAnchor: 'start', xOffset: 0, x2Anchor: 'start', x2Offset: cap,
+      yAnchor: 'start', yOffset: 0, y2Anchor: 'start', y2Offset: cap,
+    });
+    push(rightX, 0, cap, cap, {
+      xAnchor: 'end', xOffset: -cap, x2Anchor: 'end', x2Offset: 0,
+      yAnchor: 'start', yOffset: 0, y2Anchor: 'start', y2Offset: cap,
+    });
+    push(0, botY, cap, cap, {
+      xAnchor: 'start', xOffset: 0, x2Anchor: 'start', x2Offset: cap,
+      yAnchor: 'end', yOffset: -cap, y2Anchor: 'end', y2Offset: 0,
+    });
+    push(rightX, botY, cap, cap, {
+      xAnchor: 'end', xOffset: -cap, x2Anchor: 'end', x2Offset: 0,
+      yAnchor: 'end', yOffset: -cap, y2Anchor: 'end', y2Offset: 0,
+    });
+    push(cap, 0, 2, cap, {
+      xAnchor: 'start', xOffset: cap, x2Anchor: 'end', x2Offset: -cap,
+      yAnchor: 'start', yOffset: 0, y2Anchor: 'start', y2Offset: cap,
+    });
+    push(cap, botY, 2, cap, {
+      xAnchor: 'start', xOffset: cap, x2Anchor: 'end', x2Offset: -cap,
+      yAnchor: 'end', yOffset: -cap, y2Anchor: 'end', y2Offset: 0,
+    });
+    push(0, cap, cap, 2, {
+      xAnchor: 'start', xOffset: 0, x2Anchor: 'start', x2Offset: cap,
+      yAnchor: 'start', yOffset: cap, y2Anchor: 'end', y2Offset: -cap,
+    });
+    push(rightX, cap, cap, 2, {
+      xAnchor: 'end', xOffset: -cap, x2Anchor: 'end', x2Offset: 0,
+      yAnchor: 'start', yOffset: cap, y2Anchor: 'end', y2Offset: -cap,
+    });
+  } else if (mode === 'rect-1d-x') {
+    const rightX = refW - cap;
+    push(0, 0, cap, refH, {
+      xAnchor: 'start', xOffset: 0, x2Anchor: 'start', x2Offset: cap,
+      yAnchor: 'start', yOffset: 0, y2Anchor: 'end', y2Offset: 0,
+    });
+    push(cap, 0, 2, refH, {
+      xAnchor: 'start', xOffset: cap, x2Anchor: 'end', x2Offset: -cap,
+      yAnchor: 'start', yOffset: 0, y2Anchor: 'end', y2Offset: 0,
+    });
+    push(rightX, 0, cap, refH, {
+      xAnchor: 'end', xOffset: -cap, x2Anchor: 'end', x2Offset: 0,
+      yAnchor: 'start', yOffset: 0, y2Anchor: 'end', y2Offset: 0,
+    });
+  } else {
+    const botY = refH - cap;
+    push(0, 0, refW, cap, {
+      xAnchor: 'start', xOffset: 0, x2Anchor: 'end', x2Offset: 0,
+      yAnchor: 'start', yOffset: 0, y2Anchor: 'start', y2Offset: cap,
+    });
+    push(0, cap, refW, 2, {
+      xAnchor: 'start', xOffset: 0, x2Anchor: 'end', x2Offset: 0,
+      yAnchor: 'start', yOffset: cap, y2Anchor: 'end', y2Offset: -cap,
+    });
+    push(0, botY, refW, cap, {
+      xAnchor: 'start', xOffset: 0, x2Anchor: 'end', x2Offset: 0,
+      yAnchor: 'end', yOffset: -cap, y2Anchor: 'end', y2Offset: 0,
+    });
+  }
+  return tiles;
+}
+
+function renderParametricOpenRgbaTiles(
+  doc: Document,
+  mode: 'l-panel-open' | 'rect-single-edge',
+  shape: SoftGlassShape,
+  squircleExponent: number,
+  inSpan: number,
+  evalPixel: (depth: number, nx: number, ny: number) => [number, number, number],
+  safeInnerRadius = 0
+): BuiltParametricMaskTile[] {
+  const tiles: BuiltParametricMaskTile[] = [];
+  if (mode === 'rect-single-edge') {
+    const edge = resolveSingleClosedRectEdge(shape);
+    if (!edge) {
+      return tiles;
+    }
+    const span = Math.max(2, Math.ceil(inSpan));
+    const horizontal = edge === 'top' || edge === 'bottom';
+    const nx = edge === 'right' ? 1 : edge === 'left' ? -1 : 0;
+    const ny = edge === 'bottom' ? 1 : edge === 'top' ? -1 : 0;
+    const mapW = horizontal ? 2 : span;
+    const mapH = horizontal ? span : 2;
+    const rgba = new Uint8ClampedArray(mapW * mapH * 4);
+    for (let i = 0; i < rgba.length; i += 4) {
+      rgba[i] = 128;
+      rgba[i + 1] = 128;
+      rgba[i + 2] = 0;
+      rgba[i + 3] = 255;
+    }
+    for (let i = 0; i < span; i++) {
+      const depth = edge === 'top' || edge === 'left' ? i + 0.5 : span - (i + 0.5);
+      const [r, g, b] = evalPixel(depth, nx, ny);
+      if (horizontal) {
+        const i0 = i * 2 * 4;
+        rgba[i0] = r; rgba[i0 + 1] = g; rgba[i0 + 2] = b; rgba[i0 + 3] = 255;
+        rgba[i0 + 4] = r; rgba[i0 + 5] = g; rgba[i0 + 6] = b; rgba[i0 + 7] = 255;
+      } else {
+        const i0 = i * 4;
+        const i1 = (span + i) * 4;
+        rgba[i0] = r; rgba[i0 + 1] = g; rgba[i0 + 2] = b; rgba[i0 + 3] = 255;
+        rgba[i1] = r; rgba[i1 + 1] = g; rgba[i1 + 2] = b; rgba[i1 + 3] = 255;
+      }
+    }
+    const canvas = extractRgbaSubCanvas(doc, rgba, mapW, 0, 0, mapW, mapH);
+    if (canvas) {
+      const spec: ParametricRectSpec =
+        edge === 'bottom'
+          ? { xAnchor: 'start', xOffset: 0, x2Anchor: 'end', x2Offset: 0, yAnchor: 'end', yOffset: -span, y2Anchor: 'end', y2Offset: 0 }
+          : edge === 'top'
+            ? { xAnchor: 'start', xOffset: 0, x2Anchor: 'end', x2Offset: 0, yAnchor: 'start', yOffset: 0, y2Anchor: 'start', y2Offset: span }
+            : edge === 'right'
+              ? { xAnchor: 'end', xOffset: -span, x2Anchor: 'end', x2Offset: 0, yAnchor: 'start', yOffset: 0, y2Anchor: 'end', y2Offset: 0 }
+              : { xAnchor: 'start', xOffset: 0, x2Anchor: 'start', x2Offset: span, yAnchor: 'start', yOffset: 0, y2Anchor: 'end', y2Offset: 0 };
+      tiles.push({ canvas, spec });
+    }
+    return tiles;
+  }
+
+  if (shape.kind !== 'l-panel') {
+    return tiles;
+  }
+  const flipX = shape.orientation === 'bottom-right' || shape.orientation === 'top-right';
+  const flipY = shape.orientation === 'top-left' || shape.orientation === 'top-right';
+  const dirX = flipX ? -1 : 1;
+  const dirY = flipY ? 1 : -1;
+  const rawInnerR = Math.min(256, sanitizeNonNeg(safeInnerRadius, 0));
+  const rIn = computeSquircleCornerSpan(
+    Math.max(256, rawInnerR * 8),
+    Math.max(256, rawInnerR * 8),
+    rawInnerR,
+    squircleExponent
+  );
+  const inS = Math.max(2, Math.ceil(inSpan));
+  const notchSpan = Math.max(Math.ceil(rIn), 1);
+  const filletDim = inS + notchSpan;
+  const refArm = filletDim + 16;
+  const refSize = refArm * 2;
+  const refShape: SoftGlassShape = {
+    kind: 'l-panel',
+    orientation: shape.orientation,
+    armWidth: refArm,
+    armHeight: refArm,
+    innerCornerRadius: rawInnerR,
+    openEdges: { top: true, right: true, bottom: true, left: true },
+  };
+  const refArmX = flipX ? refSize - refArm : refArm;
+  const refArmY = flipY ? refArm : refSize - refArm;
+
+  // 1. Fillet corner tile anchored to ('arm', 'arm')
+  const fOffX = dirX > 0 ? -inS : -notchSpan;
+  const fOffY = dirY > 0 ? -inS : -notchSpan;
+  const fRgba = new Uint8ClampedArray(filletDim * filletDim * 4);
+  for (let i = 0; i < fRgba.length; i += 4) {
+    fRgba[i] = 128; fRgba[i + 1] = 128; fRgba[i + 2] = 0; fRgba[i + 3] = 255;
+  }
+  for (let py = 0; py < filletDim; py++) {
+    const y = refArmY + fOffY + py + 0.5;
+    const row = py * filletDim * 4;
+    for (let px = 0; px < filletDim; px++) {
+      const x = refArmX + fOffX + px + 0.5;
+      const sdf = evaluateShapeSdf(x, y, refSize, refSize, 0, squircleExponent, refShape);
+      const [r, g, b] = evalPixel(-sdf.distance, sdf.nx, sdf.ny);
+      const idx = row + px * 4;
+      fRgba[idx] = r; fRgba[idx + 1] = g; fRgba[idx + 2] = b; fRgba[idx + 3] = 255;
+    }
+  }
+  const fCanvas = extractRgbaSubCanvas(doc, fRgba, filletDim, 0, 0, filletDim, filletDim);
+  if (fCanvas) {
+    tiles.push({
+      canvas: fCanvas,
+      spec: {
+        xAnchor: 'arm', xOffset: fOffX, x2Anchor: 'arm', x2Offset: fOffX + filletDim,
+        yAnchor: 'arm', yOffset: fOffY, y2Anchor: 'arm', y2Offset: fOffY + filletDim,
+      },
+    });
+  }
+
+  // 2. Horizontal straight strip (2 x inS)
+  const hOffY = dirY > 0 ? -inS : 0;
+  const hRgba = new Uint8ClampedArray(2 * inS * 4);
+  for (let py = 0; py < inS; py++) {
+    const yRel = hOffY + py + 0.5;
+    const depth = -yRel * dirY;
+    const [r, g, b] = evalPixel(depth, 0, dirY);
+    const i0 = py * 2 * 4;
+    hRgba[i0] = r; hRgba[i0 + 1] = g; hRgba[i0 + 2] = b; hRgba[i0 + 3] = 255;
+    hRgba[i0 + 4] = r; hRgba[i0 + 5] = g; hRgba[i0 + 6] = b; hRgba[i0 + 7] = 255;
+  }
+  const hCanvas = extractRgbaSubCanvas(doc, hRgba, 2, 0, 0, 2, inS);
+  if (hCanvas) {
+    tiles.push({
+      canvas: hCanvas,
+      spec: {
+        xAnchor: dirX > 0 ? 'arm' : 'start',
+        xOffset: dirX > 0 ? notchSpan : 0,
+        x2Anchor: dirX > 0 ? 'end' : 'arm',
+        x2Offset: dirX > 0 ? 0 : -notchSpan,
+        yAnchor: 'arm', yOffset: hOffY, y2Anchor: 'arm', y2Offset: hOffY + inS,
+      },
+    });
+  }
+
+  // 3. Vertical straight strip (inS x 2)
+  const vOffX = dirX > 0 ? -inS : 0;
+  const vRgba = new Uint8ClampedArray(inS * 2 * 4);
+  for (let px = 0; px < inS; px++) {
+    const xRel = vOffX + px + 0.5;
+    const depth = -xRel * dirX;
+    const [r, g, b] = evalPixel(depth, dirX, 0);
+    const i0 = px * 4;
+    const i1 = (inS + px) * 4;
+    vRgba[i0] = r; vRgba[i0 + 1] = g; vRgba[i0 + 2] = b; vRgba[i0 + 3] = 255;
+    vRgba[i1] = r; vRgba[i1 + 1] = g; vRgba[i1 + 2] = b; vRgba[i1 + 3] = 255;
+  }
+  const vCanvas = extractRgbaSubCanvas(doc, vRgba, inS, 0, 0, inS, 2);
+  if (vCanvas) {
+    tiles.push({
+      canvas: vCanvas,
+      spec: {
+        xAnchor: 'arm', xOffset: vOffX, x2Anchor: 'arm', x2Offset: vOffX + inS,
+        yAnchor: dirY > 0 ? 'arm' : 'start',
+        yOffset: dirY > 0 ? notchSpan : 0,
+        y2Anchor: dirY > 0 ? 'end' : 'arm',
+        y2Offset: dirY > 0 ? 0 : -notchSpan,
+      },
+    });
+  }
+  return tiles;
+}
+
 function resolveSafeOpenLPanelInnerRadius(
   width: number,
   height: number,
@@ -5868,6 +6386,24 @@ export class SdfMapCache {
     return this.getOrCreate(key, () => renderDisplacementCanvas(this.doc, params));
   }
 
+  /**
+   * Generates or retrieves a single-texture continuous 360-deg inward normal displacement map
+   * for Branch B grazing-angle caustic rim lensing (2 SVG primitives total, zero octant cascades).
+   */
+  getRimLensingDisplacementMap(params: RimLensingDisplacementMapParams): SdfCacheLookupResult {
+    const rimW = sanitizeNonNeg(params.rimWidth ?? 2.02, 2.02);
+    const haloW = sanitizeNonNeg(params.rimInnerHaloWidth ?? 3.0, 3.0);
+    const isRect = !params.shape || params.shape.kind === 'rect';
+    const rayKey = isRect ? '' : `:sh${roundKey(params.rimInwardShift, 1)}`;
+    const key =
+      `rldisp:${roundKey(params.width, 2)}x${roundKey(params.height, 2)}` +
+      `:r${roundKey(params.cornerRadius, 1)}` +
+      `:n${roundKey(params.squircleExponent, 2)}` +
+      `:rw${roundKey(rimW, 2)}:rh${roundKey(haloW, 1)}` +
+      `:${serializeShapeKey(params.shape)}${rayKey}`;
+    return this.getOrCreate(key, () => renderRimLensingDisplacementCanvas(this.doc, params));
+  }
+
   getGpuRefractionMaps(params: GpuRefractionMapParams): GpuRefractionLookupResult {
     const key =
       `gpuref:${roundKey(params.width, 2)}x${roundKey(params.height, 2)}` +
@@ -6095,6 +6631,7 @@ export class SdfMapCache {
       `:da${roundKey(params.rimDirectionalAngle, 1)}` +
       `:db${roundKey(params.rimDirectionalBias, 2)}` +
       `:dl${dilateFlag}` +
+      `:st${params.singleTexture ? 1 : 0}` +
       `:${serializeShapeKey(params.shape)}`;
     return this.getOrCreateTiled(
       key,
@@ -6114,6 +6651,7 @@ export class SdfMapCache {
       `:da${roundKey(params.rimDirectionalAngle, 1)}` +
       `:db${roundKey(params.rimDirectionalBias, 2)}` +
       `:dl${dilateFlag}` +
+      `:st${params.singleTexture ? 1 : 0}` +
       `:${serializeShapeKey(params.shape)}`;
     return this.getOrCreateTiled(
       key,
@@ -6352,6 +6890,240 @@ export class SdfMapCache {
         }
       }
       builtTiles = sliceRectAlphasToParametricTiles(this.doc, alphas, mode, refW, refH, cap);
+    }
+
+    return this.storeParametricMaskPack(key, mode, builtTiles);
+  }
+
+  /**
+   * Generates or retrieves a size-invariant 9-slice parametric Branch A displacement pack
+   * (4 fixed corners + 4 stretched 2px straight strips, composited over `#808000` neutral flood).
+   * Enables 0-PNG-encode SmoothHeight / sash resizing with continuous 360-deg Snell & RGB dispersion.
+   */
+  getParametricDisplacementPack(
+    rawParams: ParametricDisplacementPackParams
+  ): ParametricMaskPackResult | null {
+    const w = sanitizeDim(rawParams.width);
+    const h = sanitizeDim(rawParams.height);
+    const cornerR = sanitizeNonNeg(rawParams.cornerRadius);
+    const n = clamp(
+      Number.isFinite(rawParams.squircleExponent) ? rawParams.squircleExponent : 2,
+      2,
+      8
+    );
+    const bevel = computeEffectiveBevelWidth(
+      w,
+      h,
+      sanitizeNonNeg(rawParams.bevelWidth),
+      rawParams.shape
+    );
+    if (bevel <= 0.1) {
+      return null;
+    }
+    const cornerSpan = computeSquircleCornerSpan(
+      Math.max(256, cornerR * 4),
+      Math.max(256, cornerR * 4),
+      cornerR,
+      n
+    );
+    const cap = computeParametricMaskCap(cornerSpan, bevel);
+    const mode = resolveParametricLayoutMode(w, h, rawParams.shape, cap);
+    if (!mode) {
+      return null;
+    }
+
+    const fixedDim =
+      mode === 'rect-1d-x'
+        ? Math.max(2, Math.round(h))
+        : mode === 'rect-1d-y'
+          ? Math.max(2, Math.round(w))
+          : 0;
+    const safeInnerR =
+      mode === 'l-panel-open'
+        ? resolveSafeOpenLPanelInnerRadius(w, h, cornerR, n, rawParams.shape)
+        : 0;
+    const shapeSig =
+      mode === 'l-panel-open' && rawParams.shape?.kind === 'l-panel'
+        ? `lp:${rawParams.shape.orientation}:ir${roundKey(safeInnerR, 1)}`
+        : mode === 'rect-single-edge'
+          ? `se:${resolveSingleClosedRectEdge(rawParams.shape) ?? 'none'}`
+          : `f${fixedDim}`;
+    const key =
+      `pdisp:${mode}:${shapeSig}` +
+      `:r${roundKey(cornerR, 1)}:n${roundKey(n, 2)}` +
+      `:b${roundKey(bevel, 2)}`;
+
+    const existing = this.parametricMaskMap.get(key);
+    if (existing) {
+      this.parametricMaskMap.delete(key);
+      this.parametricMaskMap.set(key, existing);
+      return {
+        mode: existing.mode,
+        tiles: existing.tiles.map((t) => ({ url: t.entry.url, spec: t.spec })),
+        cacheHit: true,
+      };
+    }
+
+    const evalPixel = (depth: number, nx: number, ny: number): [number, number, number] => {
+      if (depth >= bevel || depth < -1.5) {
+        return [128, 128, 0];
+      }
+      const u = depth <= 0 ? 0 : depth / bevel;
+      const uEff = u <= 0.135 ? 0 : (u - 0.135) / 0.865;
+      const weight = Math.exp(-5.3 * uEff) * (1 - uEff * uEff);
+      let bevelMask = 1;
+      if (depth < 0) {
+        bevelMask = clamp(depth + 1.0, 0, 1);
+      } else if (u > 0.75) {
+        const t = clamp((u - 0.75) / 0.25, 0, 1);
+        bevelMask = 1 - t * t * (3 - 2 * t);
+      }
+      const rVal = clamp(Math.round(127.5 + -nx * weight * 127.5), 0, 255);
+      const gVal = clamp(Math.round(127.5 + -ny * weight * 127.5), 0, 255);
+      const bVal = clamp(Math.round(bevelMask * 255), 0, 255);
+      return [rVal, gVal, bVal];
+    };
+
+    let builtTiles: BuiltParametricMaskTile[];
+    if (mode === 'l-panel-open' || mode === 'rect-single-edge') {
+      builtTiles = renderParametricOpenRgbaTiles(
+        this.doc,
+        mode,
+        rawParams.shape!,
+        n,
+        bevel,
+        evalPixel,
+        safeInnerR
+      );
+    } else {
+      const refW = mode === 'rect-1d-y' ? fixedDim : cap * 2 + 2;
+      const refH = mode === 'rect-1d-x' ? fixedDim : cap * 2 + 2;
+      const refCSpan = computeSquircleCornerSpan(refW, refH, cornerR, n);
+      const rgba = new Uint8ClampedArray(refW * refH * 4);
+      for (let i = 0; i < rgba.length; i += 4) {
+        rgba[i] = 128; rgba[i + 1] = 128; rgba[i + 2] = 0; rgba[i + 3] = 255;
+      }
+      for (let py = 0; py < refH; py++) {
+        const y = py + 0.5;
+        const row = py * refW * 4;
+        for (let px = 0; px < refW; px++) {
+          const sdf = evaluateSquircleSdf(px + 0.5, y, refW, refH, refCSpan, n);
+          const [r, g, b] = evalPixel(-sdf.distance, sdf.nx, sdf.ny);
+          const idx = row + px * 4;
+          rgba[idx] = r; rgba[idx + 1] = g; rgba[idx + 2] = b; rgba[idx + 3] = 255;
+        }
+      }
+      builtTiles = sliceRectRgbaToParametricTiles(this.doc, rgba, mode, refW, refH, cap);
+    }
+
+    return this.storeParametricMaskPack(key, mode, builtTiles);
+  }
+
+  /**
+   * Generates or retrieves a size-invariant 9-slice parametric Branch B rim-lensing displacement pack.
+   */
+  getParametricRimLensingDispPack(
+    rawParams: ParametricRimLensingDispPackParams
+  ): ParametricMaskPackResult | null {
+    const w = sanitizeDim(rawParams.width);
+    const h = sanitizeDim(rawParams.height);
+    const cornerR = sanitizeNonNeg(rawParams.cornerRadius);
+    const n = clamp(
+      Number.isFinite(rawParams.squircleExponent) ? rawParams.squircleExponent : 2,
+      2,
+      8
+    );
+    const rimW = sanitizeNonNeg(rawParams.rimWidth ?? 2.02, 2.02);
+    const haloW = sanitizeNonNeg(rawParams.rimInnerHaloWidth ?? 3.0, 3.0);
+    const rimBandSpan = Math.max(12, rimW + haloW * 2.6 + 4);
+    const cornerSpan = computeSquircleCornerSpan(
+      Math.max(256, cornerR * 4),
+      Math.max(256, cornerR * 4),
+      cornerR,
+      n
+    );
+    const cap = computeParametricMaskCap(cornerSpan, rimBandSpan);
+    const mode = resolveParametricLayoutMode(w, h, rawParams.shape, cap);
+    if (!mode) {
+      return null;
+    }
+
+    const fixedDim =
+      mode === 'rect-1d-x'
+        ? Math.max(2, Math.round(h))
+        : mode === 'rect-1d-y'
+          ? Math.max(2, Math.round(w))
+          : 0;
+    const safeInnerR =
+      mode === 'l-panel-open'
+        ? resolveSafeOpenLPanelInnerRadius(w, h, cornerR, n, rawParams.shape)
+        : 0;
+    const shapeSig =
+      mode === 'l-panel-open' && rawParams.shape?.kind === 'l-panel'
+        ? `lp:${rawParams.shape.orientation}:ir${roundKey(safeInnerR, 1)}`
+        : mode === 'rect-single-edge'
+          ? `se:${resolveSingleClosedRectEdge(rawParams.shape) ?? 'none'}`
+          : `f${fixedDim}`;
+    const key =
+      `prldisp:${mode}:${shapeSig}` +
+      `:r${roundKey(cornerR, 1)}:n${roundKey(n, 2)}` +
+      `:rw${roundKey(rimW, 2)}:rh${roundKey(haloW, 1)}`;
+
+    const existing = this.parametricMaskMap.get(key);
+    if (existing) {
+      this.parametricMaskMap.delete(key);
+      this.parametricMaskMap.set(key, existing);
+      return {
+        mode: existing.mode,
+        tiles: existing.tiles.map((t) => ({ url: t.entry.url, spec: t.spec })),
+        cacheHit: true,
+      };
+    }
+
+    const evalPixel = (depth: number, nx: number, ny: number): [number, number, number] => {
+      if (depth >= rimBandSpan || depth < -1.5) {
+        return [128, 128, 0];
+      }
+      let weight = 1;
+      if (depth > rimBandSpan * 0.72) {
+        const t = clamp((depth - rimBandSpan * 0.72) / (rimBandSpan * 0.28), 0, 1);
+        weight = 1 - t * t * (3 - 2 * t);
+      }
+      const rVal = clamp(Math.round(127.5 + -nx * weight * 127.5), 0, 255);
+      const gVal = clamp(Math.round(127.5 + -ny * weight * 127.5), 0, 255);
+      return [rVal, gVal, 255];
+    };
+
+    let builtTiles: BuiltParametricMaskTile[];
+    if (mode === 'l-panel-open' || mode === 'rect-single-edge') {
+      builtTiles = renderParametricOpenRgbaTiles(
+        this.doc,
+        mode,
+        rawParams.shape!,
+        n,
+        rimBandSpan,
+        evalPixel,
+        safeInnerR
+      );
+    } else {
+      const refW = mode === 'rect-1d-y' ? fixedDim : cap * 2 + 2;
+      const refH = mode === 'rect-1d-x' ? fixedDim : cap * 2 + 2;
+      const refCSpan = computeSquircleCornerSpan(refW, refH, cornerR, n);
+      const rgba = new Uint8ClampedArray(refW * refH * 4);
+      for (let i = 0; i < rgba.length; i += 4) {
+        rgba[i] = 128; rgba[i + 1] = 128; rgba[i + 2] = 0; rgba[i + 3] = 255;
+      }
+      for (let py = 0; py < refH; py++) {
+        const y = py + 0.5;
+        const row = py * refW * 4;
+        for (let px = 0; px < refW; px++) {
+          const sdf = evaluateSquircleSdf(px + 0.5, y, refW, refH, refCSpan, n);
+          const [r, g, b] = evalPixel(-sdf.distance, sdf.nx, sdf.ny);
+          const idx = row + px * 4;
+          rgba[idx] = r; rgba[idx + 1] = g; rgba[idx + 2] = b; rgba[idx + 3] = 255;
+        }
+      }
+      builtTiles = sliceRectRgbaToParametricTiles(this.doc, rgba, mode, refW, refH, cap);
     }
 
     return this.storeParametricMaskPack(key, mode, builtTiles);

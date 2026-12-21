@@ -2615,6 +2615,7 @@ export class HostAdapter {
           role: 'user-bubble',
           mountMode: 'leaf-plate',
           radiusPx: this.sampleNativeRadiusPx(bubble, 20, rect),
+          gpuGlassEligible: true,
         });
       }
 
@@ -2632,6 +2633,7 @@ export class HostAdapter {
           role: 'changed-files-card',
           mountMode: 'leaf-plate',
           radiusPx: this.sampleNativeRadiusPx(radiusSource, 12, rect),
+          gpuGlassEligible: true,
           ...(overflowUnlock
             ? {
                 overflowUnlockElement: overflowUnlock.element,
@@ -2653,6 +2655,7 @@ export class HostAdapter {
           role: 'artifact-card',
           mountMode: 'leaf-plate',
           radiusPx: this.sampleNativeRadiusPx(card, 16, rect),
+          gpuGlassEligible: true,
           ...(overflowUnlock
             ? {
                 overflowUnlockElement: overflowUnlock.element,
@@ -2674,6 +2677,7 @@ export class HostAdapter {
           role: 'step-plan',
           mountMode: 'leaf-plate',
           radiusPx: this.sampleNativeRadiusPx(card, 12, rect),
+          gpuGlassEligible: true,
           ...(overflowUnlock
             ? {
                 overflowUnlockElement: overflowUnlock.element,

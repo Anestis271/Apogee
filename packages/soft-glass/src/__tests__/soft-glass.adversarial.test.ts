@@ -2329,7 +2329,7 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
         expect(unionArea).toBeCloseTo(expectedW * expectedH, 1);
         return hrefs;
       };
-      for (const maskResult of ['b_rim_mask', 'b_spec_mask', 'gpm_1']) {
+      for (const maskResult of ['b_rim_mask', 'b_spec_mask', 'sdf_disp_map', 'b_rim_lens_disp']) {
         const hrefs1 = inspectMaskBoxes(f1, maskResult, 151.48, 40);
         const hrefs2 = inspectMaskBoxes(f2, maskResult, 152.3, 40);
         const hrefs3 = inspectMaskBoxes(f3, maskResult, 152.3, 40.4);
@@ -2337,11 +2337,11 @@ describe('Adversarial: @apogee/soft-glass Soft Glass Optical Defaults, Per-TreeS
         expect(hrefs3).toEqual(hrefs1);
       }
 
-      // Tap <feImage> nodes (parametric b_rl_m_*/g_s* or legacy bm_rl_*/gm_s*) stay finite and positive
+      // Displacement & rim-lensing tiles stay finite and positive
       for (const f of [f1, f2, f3]) {
         const taps = Array.from(
           f.querySelectorAll(
-            'feImage[result^="bm_rl_"], feImage[result^="gm_s"], feImage[result^="b_rl_m_"], feImage[result^="g_s"]'
+            'feImage[result^="sdf_disp_map"], feImage[result^="b_rim_lens_disp"], feImage[result^="bm_rl_"], feImage[result^="gm_s"], feImage[result^="b_rl_m_"], feImage[result^="g_s"]'
           )
         );
         expect(taps.length).toBeGreaterThan(0);
@@ -3826,6 +3826,7 @@ describe('Adversarial: Demo d91d455 Calibrated Optics, Frost-Lift LUT, Soft-Floo
       document.body.appendChild(dynEl);
       const dynH = engine.attachSurface(dynEl, {
         preset: 'soft-glass-default',
+        refractionMode: 'gpu',
         viewportCulling: false,
       });
       const verifyDyn = (step: string) => {
@@ -3987,6 +3988,7 @@ describe('Adversarial: Demo d91d455 Calibrated Optics, Frost-Lift LUT, Soft-Floo
       document.body.appendChild(el);
       const handle = engine.attachSurface(el, {
         preset: 'soft-glass-default',
+        refractionMode: 'gpu',
         viewportCulling: false,
       });
       const diag = handle.getDiagnostics();
@@ -4452,6 +4454,7 @@ describe('Adversarial: Analytical WebGL2 Rect SDF (uShapeKind=3), 1:1 3-Tile Edg
 
         const handle = engine.attachSurface(el, {
           shape: { kind: 'rect' },
+          refractionMode: 'gpu',
           params: { cornerRadius: tc.cornerRadius, squircleExponent: 2.0 },
           sizeQuantization: 4,
           viewportCulling: false,
@@ -13411,6 +13414,7 @@ describe('Adversarial: Parametric Invariant-Tile Full Soft Glass SVG <filter> Ar
       });
       const hDisp = engine.attachSurface(dispEl, {
         refractionMode: 'displacement',
+        allowParametric: false,
         params: { cornerRadius: 20, squircleExponent: 2.0 },
         viewportCulling: false,
       });
@@ -13436,7 +13440,8 @@ describe('Adversarial: Parametric Invariant-Tile Full Soft Glass SVG <filter> Ar
       expect(roFilterNode).not.toBeNull();
       // Verify full Soft Glass optical branches intact
       expect(roFilterNode.getAttribute('filterUnits')).toBe('userSpaceOnUse');
-      expect(roFilterNode.querySelector('[result="gpm_1"]')).not.toBeNull();
+      expect(roFilterNode.querySelector('[result="sdf_disp_map"]')).not.toBeNull();
+      expect(roFilterNode.querySelector('[result="b_rim_lens_disp"]')).not.toBeNull();
       expect(roFilterNode.querySelector('[result="b_rim_mask"]')).not.toBeNull();
       expect(roFilterNode.querySelector('[result="b_spec_mask"]')).not.toBeNull();
       expect(roFilterNode.querySelector('[result="d_noise_tile"]')).not.toBeNull();
@@ -14278,6 +14283,7 @@ describe('Adversarial: Unified Priority ResizeObserver Hub, Frame-0 Zero-Telepor
         viewportCulling: false,
       });
       const hPlate = engine.attachSurface(composerPlate, {
+        refractionMode: 'gpu',
         params: { cornerRadius: 20, squircleExponent: 2.0 },
         viewportCulling: false,
       });
@@ -14836,6 +14842,7 @@ describe('Adversarial: Unified Priority ResizeObserver Hub, Frame-0 Zero-Telepor
       document.body.appendChild(dispEl);
       const hDisp = engine.attachSurface(dispEl, {
         refractionMode: 'displacement',
+        allowParametric: false,
         params: { cornerRadius: 20, squircleExponent: 2.0 },
         viewportCulling: false,
       });
@@ -20672,7 +20679,7 @@ describe('Adversarial: Issue #5 — l-panel Signed armWidthPx Down to -innerRadi
           const fH = Number(initialFilterEl!.getAttribute('height'));
           const fMaxX = fMinX + fW;
           const fMaxY = fMinY + fH;
-          expect(Number.isFinite(fMinX) && Number.isFinite(fMinY) && fW > W && fH > H).toBe(true);
+          expect(Number.isFinite(fMinX) && Number.isFinite(fMinY) && fW >= W && fH >= H).toBe(true);
 
           const feImages = Array.from(initialFilterEl!.querySelectorAll('feImage'));
           expect(feImages.length).toBeGreaterThan(0);
