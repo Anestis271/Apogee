@@ -228,6 +228,14 @@ export interface SoftGlassTargetDescriptor {
    * `overflow: visible` for unclipped 6px local point-light micro-bloom.
    */
   readonly scrollBodyElement?: HTMLElement | null;
+  /**
+   * Optional immediate `overflow-y-auto` collapsible/wrapper ancestor of an inline conversation
+   * Soft Glass card (`step-plan`, `changed-files-card`, `artifact-card`) whose implicit
+   * `overflow-x: auto` would otherwise spawn a phantom horizontal scrollbar from the card's
+   * `+6px` outward local point-light bloom canvas.
+   */
+  readonly overflowUnlockElement?: HTMLElement | null;
+  readonly overflowUnlockMode?: 'visible' | 'clip-x';
 }
 
 export type PopupFadeTiming = 'overview' | 'overlay';
@@ -2617,12 +2625,19 @@ export class HostAdapter {
         if (rect === false) continue;
         const header = card.querySelector<HTMLElement>(CHANGED_FILES_CARD_HEADER_SEL);
         const radiusSource = header && !header.closest(OWNED) ? header : card;
+        const overflowUnlock = this.findInlineCardOverflowContainer(card);
         seen.add(card);
         out.push({
           element: card,
           role: 'changed-files-card',
           mountMode: 'leaf-plate',
           radiusPx: this.sampleNativeRadiusPx(radiusSource, 12, rect),
+          ...(overflowUnlock
+            ? {
+                overflowUnlockElement: overflowUnlock.element,
+                overflowUnlockMode: overflowUnlock.mode,
+              }
+            : {}),
         });
       }
 
@@ -2631,12 +2646,19 @@ export class HostAdapter {
         if (card.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
         const rect = canAccept(card, false);
         if (rect === false) continue;
+        const overflowUnlock = this.findInlineCardOverflowContainer(card);
         seen.add(card);
         out.push({
           element: card,
           role: 'artifact-card',
           mountMode: 'leaf-plate',
           radiusPx: this.sampleNativeRadiusPx(card, 16, rect),
+          ...(overflowUnlock
+            ? {
+                overflowUnlockElement: overflowUnlock.element,
+                overflowUnlockMode: overflowUnlock.mode,
+              }
+            : {}),
         });
       }
 
@@ -2645,12 +2667,19 @@ export class HostAdapter {
         if (card.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
         const rect = canAccept(card, false);
         if (rect === false) continue;
+        const overflowUnlock = this.findInlineCardOverflowContainer(card);
         seen.add(card);
         out.push({
           element: card,
           role: 'step-plan',
           mountMode: 'leaf-plate',
           radiusPx: this.sampleNativeRadiusPx(card, 12, rect),
+          ...(overflowUnlock
+            ? {
+                overflowUnlockElement: overflowUnlock.element,
+                overflowUnlockMode: overflowUnlock.mode,
+              }
+            : {}),
         });
       }
 
@@ -2816,6 +2845,80 @@ export class HostAdapter {
     } catch {
       return out;
     }
+  }
+
+  /**
+   * Finds an immediate `overflow-y-auto` collapsible/wrapper ancestor (e.g. Antigravity's
+   * `worked-for-collapsible` body) whose implicit `overflow-x: auto` would spawn a phantom
+   * horizontal scrollbar from an inline Soft Glass card's `+6px` outward local point-light bloom.
+   * Never touches primary scroll viewports (`autoscroll-viewport`, `conversation-view`) or
+   * containers that already clip horizontal overflow.
+   */
+  private findInlineCardOverflowContainer(
+    card: HTMLElement
+  ): { element: HTMLElement; mode: 'visible' | 'clip-x' } | null {
+    let cur = card.parentElement;
+    for (let depth = 0; depth < 4 && cur; depth += 1) {
+      if (
+        cur === this.doc.body ||
+        cur === this.doc.documentElement ||
+        cur.closest(OWNED) ||
+        cur.closest(BROWSER_HOLE_ACTIVE_SEL) ||
+        cur.matches(CONVERSATION_TOP_FADE_VIEWPORT_SEL) ||
+        cur.matches(BACKDROP_UNLOCK_SCROLLER_SEL) ||
+        cur.matches(GLASS_PROTECTED_SURFACE_SEL) ||
+        cur.matches(STAGE_PROTECTED_OVERLAY_SEL)
+      ) {
+        break;
+      }
+      const prevMode = cur.getAttribute('data-apogee-glass-overflow-unlock');
+      const st = this.safeComputedStyle(cur);
+      const hasAutoY =
+        cur.classList.contains('overflow-y-auto') ||
+        cur.classList.contains('overflow-auto') ||
+        cur.style.overflowY === 'auto' ||
+        cur.style.overflowY === 'scroll' ||
+        cur.style.overflow === 'auto' ||
+        cur.style.overflow === 'scroll' ||
+        prevMode === 'visible' ||
+        prevMode === 'clip-x' ||
+        st?.overflowY === 'auto' ||
+        st?.overflowY === 'scroll';
+      if (!hasAutoY) {
+        cur = cur.parentElement;
+        continue;
+      }
+      const hidesX =
+        cur.classList.contains('overflow-x-hidden') ||
+        cur.classList.contains('overflow-x-clip') ||
+        cur.style.overflowX === 'hidden' ||
+        cur.style.overflowX === 'clip' ||
+        (prevMode !== 'clip-x' && (st?.overflowX === 'hidden' || st?.overflowX === 'clip'));
+      if (hidesX) return null;
+
+      const hasMaxHClass = Array.from(cur.classList).some(
+        (cls) =>
+          (cls.startsWith('max-h-') && cls !== 'max-h-none') ||
+          (cls.startsWith('h-') &&
+            cls !== 'h-auto' &&
+            cls !== 'h-fit' &&
+            cls !== 'h-max' &&
+            cls !== 'h-min')
+      );
+      const maxHInline = cur.style.maxHeight?.trim() ?? '';
+      const maxHComputed = st?.maxHeight?.trim() ?? '';
+      const heightInline = cur.style.height?.trim() ?? '';
+      const hasBoundedHeight =
+        hasMaxHClass ||
+        (maxHInline.length > 0 && maxHInline !== 'none') ||
+        (maxHComputed.length > 0 && maxHComputed !== 'none') ||
+        (heightInline.length > 0 && heightInline !== 'auto');
+      return {
+        element: cur,
+        mode: hasBoundedHeight ? 'clip-x' : 'visible',
+      };
+    }
+    return null;
   }
 
   /**

@@ -2380,4 +2380,468 @@ describe('theme-optics Plane-2 inline panels & floating dialogs (adversarial bla
       }
     });
   });
+
+  describe('Inline Soft Glass card overflow-wrapper unlocking ([data-apogee-glass-overflow-unlock])', () => {
+    function buildStepPlan(rect = { top: 120, left: 420, width: 600, height: 112 }): HTMLDivElement {
+      const card = document.createElement('div');
+      card.setAttribute('data-testid', 'step-plan');
+      card.className = 'rounded-xl border border-border px-3 py-2 my-1.5';
+      card.style.borderRadius = '12px';
+      mockRect(card, rect);
+
+      const ol = document.createElement('ol');
+      const li = document.createElement('li');
+      li.setAttribute('data-testid', 'step-plan-item');
+      li.setAttribute('data-status', 'in_progress');
+      li.textContent = 'Verify overflow unlock';
+      ol.appendChild(li);
+      card.appendChild(ol);
+      return card;
+    }
+
+    function buildChangedFilesCard(
+      rect = { top: 250, left: 420, width: 600, height: 48 }
+    ): HTMLDivElement {
+      const card = document.createElement('div');
+      card.setAttribute('data-testid', 'changed-files-card');
+      card.style.borderRadius = '0px';
+      mockRect(card, rect);
+
+      const hdr = document.createElement('button');
+      hdr.type = 'button';
+      hdr.setAttribute('data-testid', 'changed-files-card-header');
+      hdr.style.borderRadius = '12px';
+      hdr.textContent = '3 files changed';
+      mockRect(hdr, rect);
+      card.appendChild(hdr);
+      return card;
+    }
+
+    function buildArtifactCard(
+      rect = { top: 320, left: 420, width: 600, height: 110 }
+    ): HTMLDivElement {
+      const card = document.createElement('div');
+      card.setAttribute('data-testid', 'artifact-card');
+      card.style.borderRadius = '12px';
+      mockRect(card, rect);
+      return card;
+    }
+
+    function buildWorkedForCollapsible(children: HTMLElement[]) {
+      const rel = document.createElement('div');
+      rel.className = 'relative';
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-testid', 'worked-for-collapsible');
+      btn.setAttribute('aria-expanded', 'true');
+      btn.textContent = 'Worked for 12s';
+
+      const body = document.createElement('div');
+      body.className = 'overflow-y-auto outline-none rounded bleed-contain pl-3 pt-0.5';
+
+      const inner = document.createElement('div');
+      const stepRows = document.createElement('div');
+      stepRows.setAttribute('data-step-rows', 'true');
+      stepRows.className = 'flex flex-col gap-0.5';
+      stepRows.append(...children);
+      inner.appendChild(stepRows);
+      body.appendChild(inner);
+      rel.append(btn, body);
+
+      return { rel, btn, body, inner, stepRows };
+    }
+
+    it('stamps "visible" on unbounded worked-for-collapsible body and "clip-x" on bounded max-h-64 overflow-y-auto wrapper, stays flip-flop-free under real theme.css, and dynamically toggles "visible" <-> "clip-x" when max-height changes', async () => {
+      const dom = mountBaseWorkbench();
+      dom.autoScroll.className = 'overflow-y-auto scrollbar-hide';
+
+      const stepPlan = buildStepPlan({ top: 100, left: 420, width: 600, height: 112 });
+      const workedFor = buildWorkedForCollapsible([stepPlan]);
+
+      const boundedWrap = document.createElement('div');
+      boundedWrap.className = 'overflow-y-auto max-h-64 pl-3';
+      const boundedArtifact = buildArtifactCard({ top: 240, left: 420, width: 600, height: 110 });
+      boundedWrap.appendChild(boundedArtifact);
+
+      const cfUnboundedWrap = document.createElement('div');
+      cfUnboundedWrap.className = 'overflow-y-auto h-auto max-h-none';
+      const cfCard = buildChangedFilesCard({ top: 370, left: 420, width: 600, height: 48 });
+      cfUnboundedWrap.appendChild(cfCard);
+
+      // Negative control: wrapper already suppressing horizontal overflow MUST NOT be stamped
+      const alreadyXHiddenWrap = document.createElement('div');
+      alreadyXHiddenWrap.className = 'overflow-y-auto overflow-x-hidden';
+      const clippedStepPlan = buildStepPlan({ top: 440, left: 420, width: 600, height: 100 });
+      alreadyXHiddenWrap.appendChild(clippedStepPlan);
+
+      dom.autoScroll.append(workedFor.rel, boundedWrap, cfUnboundedWrap, alreadyXHiddenWrap);
+
+      const activeCfg = makeDefaultConfig();
+      const h = trackHarness({ config: activeCfg });
+      const ac = trackAc();
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll();
+
+      // Cards attached cleanly
+      expect(stepPlan.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(boundedArtifact.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(cfCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(clippedStepPlan.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+
+      // Exact overflow-unlock stamping
+      expect(workedFor.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+      expect(boundedWrap.getAttribute('data-apogee-glass-overflow-unlock')).toBe('clip-x');
+      expect(cfUnboundedWrap.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+      expect(alreadyXHiddenWrap.getAttribute('data-apogee-glass-overflow-unlock')).toBeNull();
+      expect(dom.autoScroll.getAttribute('data-apogee-glass-overflow-unlock')).toBeNull();
+
+      // Flip-flop check under real injected theme.css across repeated resyncs
+      for (let i = 0; i < 3; i += 1) {
+        themeOpticsPlugin.onConfig?.(activeCfg);
+        window.dispatchEvent(new Event('resize'));
+        const ping = document.createElement('span');
+        ping.textContent = `tick-${i}`;
+        dom.autoScroll.appendChild(ping);
+        ping.remove();
+        await flushMicrotasks();
+        raf!.flushAll();
+
+        expect(workedFor.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+        expect(boundedWrap.getAttribute('data-apogee-glass-overflow-unlock')).toBe('clip-x');
+        expect(cfUnboundedWrap.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+      }
+
+      // Dynamic inline max-height & class toggle with DOM/layout resync: "visible" <-> "clip-x"
+      workedFor.body.style.maxHeight = '240px';
+      window.dispatchEvent(new Event('resize'));
+      await flushMicrotasks();
+      raf!.flushAll();
+      expect(workedFor.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('clip-x');
+
+      workedFor.body.style.maxHeight = '';
+      window.dispatchEvent(new Event('resize'));
+      await flushMicrotasks();
+      raf!.flushAll();
+      expect(workedFor.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+
+      workedFor.body.classList.add('max-h-64');
+      window.dispatchEvent(new Event('resize'));
+      await flushMicrotasks();
+      raf!.flushAll();
+      expect(workedFor.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('clip-x');
+
+      workedFor.body.classList.remove('max-h-64');
+      window.dispatchEvent(new Event('resize'));
+      await flushMicrotasks();
+      raf!.flushAll();
+      expect(workedFor.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+
+      // Bounded wrapper becoming unbounded: "clip-x" -> "visible"
+      boundedWrap.classList.remove('max-h-64');
+      window.dispatchEvent(new Event('resize'));
+      await flushMicrotasks();
+      raf!.flushAll();
+      expect(boundedWrap.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+
+      assertZeroNestedGlass();
+    });
+
+    it('reacts automatically to attribute-only style.maxHeight, max-h-64, and overflow-x-hidden toggles on an unlocked wrapper without requiring an unrelated resize or childList mutation', async () => {
+      const dom = mountBaseWorkbench();
+      dom.autoScroll.className = 'overflow-y-auto scrollbar-hide';
+
+      const stepPlan = buildStepPlan({ top: 100, left: 420, width: 600, height: 112 });
+      const workedFor = buildWorkedForCollapsible([stepPlan]);
+      dom.autoScroll.appendChild(workedFor.rel);
+
+      const h = trackHarness({ config: makeDefaultConfig() });
+      const ac = trackAc();
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll();
+
+      expect(workedFor.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+
+      // Attribute-only inline max-height toggle: "visible" -> "clip-x" -> "visible"
+      workedFor.body.style.maxHeight = '240px';
+      await flushMicrotasks();
+      raf!.flushAll();
+      expect(workedFor.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('clip-x');
+
+      workedFor.body.style.maxHeight = '';
+      await flushMicrotasks();
+      raf!.flushAll();
+      expect(workedFor.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+
+      // Attribute-only class toggle: max-h-64 -> "clip-x", then remove -> "visible"
+      workedFor.body.classList.add('max-h-64');
+      await flushMicrotasks();
+      raf!.flushAll();
+      expect(workedFor.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('clip-x');
+
+      workedFor.body.classList.remove('max-h-64');
+      await flushMicrotasks();
+      raf!.flushAll();
+      expect(workedFor.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+
+      // Attribute-only overflow-x-hidden added by host -> must strip unlock attribute instead of overriding with overflow: visible !important
+      workedFor.body.classList.add('overflow-x-hidden');
+      await flushMicrotasks();
+      raf!.flushAll();
+      expect(workedFor.body.getAttribute('data-apogee-glass-overflow-unlock')).toBeNull();
+    });
+
+    it('reference-counts shared worked-for-collapsible wrapper across step-plan + changed-files-card, resists repeated resyncs, strips cleanly on last card removal, and never unlocks wrappers for refused nested cards', async () => {
+      const dom = mountBaseWorkbench();
+      dom.autoScroll.className = 'overflow-y-auto scrollbar-hide';
+
+      const stepPlan = buildStepPlan({ top: 100, left: 420, width: 600, height: 112 });
+      const cfCard = buildChangedFilesCard({ top: 230, left: 420, width: 600, height: 48 });
+      const shared = buildWorkedForCollapsible([stepPlan, cfCard]);
+      dom.autoScroll.appendChild(shared.rel);
+
+      // Refused nested card inside a floating dialog MUST NOT stamp an inner overflow-y-auto wrapper
+      const dialog = document.createElement('div');
+      dialog.setAttribute('role', 'dialog');
+      dialog.className = 'agy-dialog';
+      dialog.style.borderRadius = '16px';
+      mockRect(dialog, { top: 180, left: 500, width: 480, height: 260 });
+      const nestedOverflowWrap = document.createElement('div');
+      nestedOverflowWrap.className = 'overflow-y-auto';
+      const refusedPlan = buildStepPlan({ top: 200, left: 520, width: 420, height: 96 });
+      nestedOverflowWrap.appendChild(refusedPlan);
+      dialog.appendChild(nestedOverflowWrap);
+      document.body.appendChild(dialog);
+
+      const h = trackHarness({ config: makeDefaultConfig() });
+      const ac = trackAc();
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll();
+
+      expect(stepPlan.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(cfCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(shared.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+
+      // Refused nested step-plan inside dialog stays unattached and leaves its wrapper untouched
+      expect(refusedPlan.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(nestedOverflowWrap.getAttribute('data-apogee-glass-overflow-unlock')).toBeNull();
+
+      // Repeated config/resync passes MUST NOT double-count wrapper references
+      for (const preset of ['aurora', 'cobalt', 'prism'] as const) {
+        const next = makeDefaultConfig({ theme: { colorScheme: { mode: 'preset', preset } } });
+        h.setConfig(next);
+        themeOpticsPlugin.onConfig?.(next);
+        window.dispatchEvent(new Event('resize'));
+        raf!.flushAll();
+      }
+      expect(shared.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+
+      // 1. Remove ONLY step-plan (simulating collapse to step-plan-chip) while changed-files-card remains
+      const collapsedChip = document.createElement('button');
+      collapsedChip.type = 'button';
+      collapsedChip.setAttribute('data-testid', 'step-plan-chip');
+      collapsedChip.textContent = '1 of 1 steps completed';
+      mockRect(collapsedChip, { top: 100, left: 420, width: 160, height: 32 });
+      stepPlan.replaceWith(collapsedChip);
+      await flushMicrotasks();
+      raf!.flushAll();
+
+      expect(stepPlan.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(getOwnLeafPlate(stepPlan)).toBeNull();
+      expect(cfCard.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      // Shared wrapper MUST STAY unlocked while changed-files-card remains!
+      expect(shared.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+
+      // 2. Remove the second (last) card -> shared wrapper MUST strip attribute with zero residue
+      cfCard.remove();
+      await flushMicrotasks();
+      raf!.flushAll();
+
+      expect(cfCard.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(getOwnLeafPlate(cfCard)).toBeNull();
+      expect(shared.body.getAttribute('data-apogee-glass-overflow-unlock')).toBeNull();
+      expect(
+        Array.from(shared.body.attributes).filter((a) => a.name.startsWith('data-apogee-'))
+      ).toEqual([]);
+
+      // 3. Re-mounting an inline card into the same shared wrapper re-stamps cleanly, and removing strips cleanly
+      const lateArtifact = buildArtifactCard({ top: 160, left: 420, width: 600, height: 100 });
+      shared.stepRows.appendChild(lateArtifact);
+      await flushMicrotasks();
+      raf!.flushAll();
+      expect(lateArtifact.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(shared.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+
+      lateArtifact.remove();
+      await flushMicrotasks();
+      raf!.flushAll();
+      expect(shared.body.getAttribute('data-apogee-glass-overflow-unlock')).toBeNull();
+
+      assertZeroNestedGlass();
+    });
+
+    it('performs zero-residue teardown of data-apogee-glass-overflow-unlock on stage disable (kind: "none"), restores intact refcounting on re-enable, and leaves zero residue on ac.abort()', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const dom = mountBaseWorkbench();
+      dom.autoScroll.className = 'overflow-y-auto scrollbar-hide';
+
+      const stepPlan = buildStepPlan({ top: 100, left: 420, width: 600, height: 112 });
+      const cfCard = buildChangedFilesCard({ top: 230, left: 420, width: 600, height: 48 });
+      const shared = buildWorkedForCollapsible([stepPlan, cfCard]);
+
+      const boundedWrap = document.createElement('div');
+      boundedWrap.className = 'overflow-y-auto max-h-64';
+      const boundedArt = buildArtifactCard({ top: 300, left: 420, width: 600, height: 100 });
+      boundedWrap.appendChild(boundedArt);
+
+      dom.autoScroll.append(shared.rel, boundedWrap);
+
+      const activeCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } });
+      const disabledCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
+
+      const h = trackHarness({ config: activeCfg });
+      const ac = trackAc();
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
+      raf!.flushAll();
+
+      expect(shared.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+      expect(boundedWrap.getAttribute('data-apogee-glass-overflow-unlock')).toBe('clip-x');
+
+      // 1. Stage disable -> zero overflow-unlock residue anywhere
+      h.setConfig(disabledCfg);
+      themeOpticsPlugin.onConfig?.(disabledCfg);
+      raf!.flushAll();
+      vi.advanceTimersByTime(600);
+      raf!.flushAll();
+
+      expect(document.querySelectorAll('[data-apogee-glass-overflow-unlock]')).toHaveLength(0);
+      expect(shared.body.getAttribute('data-apogee-glass-overflow-unlock')).toBeNull();
+      expect(boundedWrap.getAttribute('data-apogee-glass-overflow-unlock')).toBeNull();
+
+      // 2. Stage re-enable -> cleanly restores both modes and intact refcounting
+      h.setConfig(activeCfg);
+      themeOpticsPlugin.onConfig?.(activeCfg);
+      raf!.flushAll();
+
+      expect(shared.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+      expect(boundedWrap.getAttribute('data-apogee-glass-overflow-unlock')).toBe('clip-x');
+
+      // Verify refcount wasn't corrupted across disable/re-enable
+      stepPlan.remove();
+      await flushMicrotasks();
+      raf!.flushAll();
+      expect(shared.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+
+      cfCard.remove();
+      await flushMicrotasks();
+      raf!.flushAll();
+      expect(shared.body.getAttribute('data-apogee-glass-overflow-unlock')).toBeNull();
+
+      // Re-add step-plan so both wrappers are actively unlocked right before plugin abort
+      shared.stepRows.appendChild(stepPlan);
+      await flushMicrotasks();
+      raf!.flushAll();
+      expect(shared.body.getAttribute('data-apogee-glass-overflow-unlock')).toBe('visible');
+      expect(boundedWrap.getAttribute('data-apogee-glass-overflow-unlock')).toBe('clip-x');
+
+      // 3. Plugin ac.abort() -> absolute zero residue & zero post-abort re-stamping
+      ac.abort();
+
+      expect(document.querySelectorAll('[data-apogee-glass-overflow-unlock]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+      expect(collectAllApogeeAttributes()).toEqual([]);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+      // Post-abort DOM additions, style toggles, rAFs, timers, and resize MUST NOT re-stamp
+      const postAbortPlan = buildStepPlan({ top: 440, left: 420, width: 600, height: 100 });
+      const postAbortWorked = buildWorkedForCollapsible([postAbortPlan]);
+      dom.autoScroll.appendChild(postAbortWorked.rel);
+      shared.body.style.maxHeight = '240px';
+      await flushMicrotasks();
+      raf!.flushAll();
+      vi.advanceTimersByTime(1000);
+      window.dispatchEvent(new Event('resize'));
+      raf!.flushAll();
+
+      expect(document.querySelectorAll('[data-apogee-glass-overflow-unlock]')).toHaveLength(0);
+      expect(collectAllApogeeAttributes()).toEqual([]);
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+    });
+
+    it('enforces active-stage-scoped overflow-unlock CSS rules and clean-room invariants in theme.css (both raw and LightningCSS-minified)', () => {
+      const rawNoComments = stripCssComments(REAL_THEME_CSS);
+      const { code } = lightningTransform({
+        filename: 'theme.css',
+        code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+        minify: true,
+      });
+      const minified = Buffer.from(code).toString('utf8');
+
+      for (const [label, css] of [
+        ['raw', rawNoComments],
+        ['minified', minified],
+      ] as const) {
+        expect(css.length, label).toBeGreaterThan(500);
+
+        // Global clean-room & architectural invariants
+        expect(css, `${label}: no @keyframes`).not.toMatch(/@keyframes\b/i);
+        expect(css, `${label}: no @property`).not.toMatch(/@property\b/i);
+        expect(css, `${label}: no border-radius:`).not.toMatch(/border-radius\s*:/i);
+        expect(css, `${label}: no backdrop-filter: blur(`).not.toMatch(
+          /backdrop-filter\s*:\s*blur\(/i
+        );
+        expect(css, `${label}: no raw data-testid=`).not.toMatch(/data-testid\s*=/i);
+        expect(css, `${label}: no raw .agy-`).not.toMatch(/(?:^|[^\w-])\.agy-/);
+
+        // Extract every CSS rule block whose selector references data-apogee-glass-overflow-unlock
+        const rulePattern = /([^{}]*\[data-apogee-glass-overflow-unlock[^\]]*\][^{]*)\{([^}]*)\}/gi;
+        const matches = Array.from(css.matchAll(rulePattern));
+        expect(matches.length, `${label}: expected overflow-unlock rules`).toBeGreaterThanOrEqual(
+          2
+        );
+
+        let foundVisibleRule = false;
+        let foundClipXRule = false;
+
+        for (const match of matches) {
+          const selectorGroup = match[1].trim();
+          const body = match[2];
+
+          for (const sel of selectorGroup.split(',').map((s) => s.trim())) {
+            if (!sel.includes('data-apogee-glass-overflow-unlock')) continue;
+
+            // Every selector MUST be active-stage-scoped (never leaks when stage is inactive)
+            expect(
+              sel,
+              `${label}: selector "${sel}" must be scoped to active stage`
+            ).toMatch(/\[data-apogee-stage-active=['"]?1['"]?\][\s\S]*\[data-apogee-glass-overflow-unlock/);
+
+            if (/\[data-apogee-glass-overflow-unlock\s*=\s*['"]?visible['"]?\]/i.test(sel)) {
+              if (/(?:^|;|\s)overflow\s*:\s*visible\s*!important/i.test(body)) {
+                foundVisibleRule = true;
+              }
+            }
+            if (/\[data-apogee-glass-overflow-unlock\s*=\s*['"]?clip-x['"]?\]/i.test(sel)) {
+              if (/(?:^|;|\s)overflow-x\s*:\s*hidden\s*!important/i.test(body)) {
+                foundClipXRule = true;
+              }
+              expect(
+                body,
+                `${label}: clip-x rule must not override vertical overflow with overflow: visible`
+              ).not.toMatch(/(?:^|;|\s)overflow\s*:\s*visible/i);
+            }
+          }
+        }
+
+        expect(
+          foundVisibleRule,
+          `${label}: active-stage-scoped [data-apogee-glass-overflow-unlock='visible'] must set overflow: visible !important`
+        ).toBe(true);
+        expect(
+          foundClipXRule,
+          `${label}: active-stage-scoped [data-apogee-glass-overflow-unlock='clip-x'] must set overflow-x: hidden !important`
+        ).toBe(true);
+      }
+    });
+  });
 });

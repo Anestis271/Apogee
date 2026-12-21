@@ -581,6 +581,21 @@
 }
 
 /*
+ * Prevent phantom horizontal (and +6px vertical micro-) scrollbars on immediate `overflow-y-auto`
+ * collapsible wrappers around inline Soft Glass cards (e.g. `worked-for-collapsible` around
+ * `step-plan` / `changed-files-card` / `artifact-card`) triggered by `+6px` outward point-light bloom.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-overflow-unlock='visible'] {
+  overflow: visible !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-overflow-unlock='clip-x'] {
+  overflow-x: hidden !important;
+}
+
+/*
  * Inline Changed Files Card:
  * Strip outer native 1px borders on header & expanded file list so Soft Glass bevel renders
  * cleanly without double borders, keeping a subtle 1px internal divider when expanded.

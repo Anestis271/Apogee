@@ -135,6 +135,8 @@ interface ManagedPlane2Surface {
   innerClearEl: HTMLElement | null;
   modalWrapperEl: HTMLElement | null;
   scrollBodyEl: HTMLElement | null;
+  overflowUnlockEl: HTMLElement | null;
+  overflowUnlockMode: 'visible' | 'clip-x' | null;
   dialogEnterRafId: number | null;
   dialogEnterTimerId: ReturnType<typeof setTimeout> | null;
   dialogEnterAc: AbortController | null;
@@ -736,6 +738,8 @@ const themeOpticsPlugin: ApogeePlugin = {
     let layoutObserverAc: AbortController | null = null;
     let observedPortalRoots: HTMLElement[] = [];
     let portalObserverAc: AbortController | null = null;
+    let observedOverflowUnlockEls: HTMLElement[] = [];
+    let overflowUnlockObserverAc: AbortController | null = null;
     let observedRegionAResizeEls: HTMLElement[] = [];
     let regionAResizeAc: AbortController | null = null;
     let observedAuxSplitResizeEls: HTMLElement[] = [];
@@ -2290,6 +2294,44 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const detachOverflowUnlockObservers = () => {
+      overflowUnlockObserverAc?.abort();
+      overflowUnlockObserverAc = null;
+      observedOverflowUnlockEls = [];
+    };
+
+    const bindOverflowUnlockObservers = () => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) {
+        detachOverflowUnlockObservers();
+        return;
+      }
+      const seenEls = new Set<HTMLElement>();
+      for (const entry of managedPlane2.values()) {
+        if (entry.overflowUnlockEl && entry.overflowUnlockEl.isConnected) {
+          seenEls.add(entry.overflowUnlockEl);
+        }
+      }
+      const nextEls = Array.from(seenEls);
+      if (sameElementList(observedOverflowUnlockEls, nextEls)) return;
+      detachOverflowUnlockObservers();
+      if (nextEls.length === 0) return;
+
+      const ac = new AbortController();
+      overflowUnlockObserverAc = ac;
+      observedOverflowUnlockEls = [...nextEls];
+      for (const el of nextEls) {
+        ctx.domHub.observeMutations(
+          el,
+          { attributes: true, attributeFilter: ['class', 'style'] },
+          () => {
+            if (signal.aborted || !stageEnabled()) return;
+            schedulePrimarySync();
+          },
+          ac.signal
+        );
+      }
+    };
+
     const measureHostLayoutBox = (el: HTMLElement): { w: number; h: number } => {
       const offW = el.offsetWidth;
       const offH = el.offsetHeight;
@@ -2652,8 +2694,9 @@ const themeOpticsPlugin: ApogeePlugin = {
       attr:
         | 'data-apogee-glass-inner-clear'
         | 'data-apogee-modal-wrapper'
-        | 'data-apogee-glass-scroll-body',
-      field: 'innerClearEl' | 'modalWrapperEl' | 'scrollBodyEl',
+        | 'data-apogee-glass-scroll-body'
+        | 'data-apogee-glass-overflow-unlock',
+      field: 'innerClearEl' | 'modalWrapperEl' | 'scrollBodyEl' | 'overflowUnlockEl',
       excluding: ManagedPlane2Surface
     ) => {
       if (!el) return;
@@ -2674,9 +2717,17 @@ const themeOpticsPlugin: ApogeePlugin = {
         'scrollBodyEl',
         entry
       );
+      releaseSurfaceAuxAttr(
+        entry.overflowUnlockEl,
+        'data-apogee-glass-overflow-unlock',
+        'overflowUnlockEl',
+        entry
+      );
       entry.innerClearEl = null;
       entry.modalWrapperEl = null;
       entry.scrollBodyEl = null;
+      entry.overflowUnlockEl = null;
+      entry.overflowUnlockMode = null;
       try {
         entry.smoothHeight?.dispose();
       } catch {
@@ -2702,6 +2753,7 @@ const themeOpticsPlugin: ApogeePlugin = {
 
     const detachAllPlane2Surfaces = () => {
       detachFloatingButtonObservers();
+      detachOverflowUnlockObservers();
       for (const entry of managedPlane2.values()) {
         detachManagedSurface(entry);
       }
@@ -3603,6 +3655,36 @@ const themeOpticsPlugin: ApogeePlugin = {
               nextScrollBody.setAttribute('data-apogee-glass-scroll-body', '1');
             }
           }
+          const nextOverflowUnlock = target.overflowUnlockElement ?? null;
+          const nextOverflowMode = nextOverflowUnlock
+            ? (target.overflowUnlockMode ?? 'visible')
+            : null;
+          if (
+            existing.overflowUnlockEl !== nextOverflowUnlock ||
+            existing.overflowUnlockMode !== nextOverflowMode
+          ) {
+            if (existing.overflowUnlockEl !== nextOverflowUnlock) {
+              releaseSurfaceAuxAttr(
+                existing.overflowUnlockEl,
+                'data-apogee-glass-overflow-unlock',
+                'overflowUnlockEl',
+                existing
+              );
+            }
+            existing.overflowUnlockEl = nextOverflowUnlock;
+            existing.overflowUnlockMode = nextOverflowMode;
+            if (nextOverflowUnlock && nextOverflowMode) {
+              if (
+                nextOverflowUnlock.getAttribute('data-apogee-glass-overflow-unlock') !==
+                nextOverflowMode
+              ) {
+                nextOverflowUnlock.setAttribute(
+                  'data-apogee-glass-overflow-unlock',
+                  nextOverflowMode
+                );
+              }
+            }
+          }
           if (existing.smoothHeightKey && !existing.smoothHeight?.isAnimating()) {
             const box = measureHostLayoutBox(existing.hostEl);
             if (box.w >= 8 && box.h >= 8) {
@@ -3655,6 +3737,16 @@ const themeOpticsPlugin: ApogeePlugin = {
           const scrollBodyEl = target.scrollBodyElement ?? null;
           if (scrollBodyEl) {
             scrollBodyEl.setAttribute('data-apogee-glass-scroll-body', '1');
+          }
+          const overflowUnlockEl = target.overflowUnlockElement ?? null;
+          const overflowUnlockMode = overflowUnlockEl
+            ? (target.overflowUnlockMode ?? 'visible')
+            : null;
+          if (overflowUnlockEl && overflowUnlockMode) {
+            overflowUnlockEl.setAttribute(
+              'data-apogee-glass-overflow-unlock',
+              overflowUnlockMode
+            );
           }
 
           const plate = doc.createElement('div');
@@ -3779,6 +3871,8 @@ const themeOpticsPlugin: ApogeePlugin = {
             innerClearEl,
             modalWrapperEl,
             scrollBodyEl,
+            overflowUnlockEl,
+            overflowUnlockMode,
             dialogEnterRafId: null,
             dialogEnterTimerId: null,
             dialogEnterAc: null,
@@ -3896,6 +3990,8 @@ const themeOpticsPlugin: ApogeePlugin = {
             innerClearEl: null,
             modalWrapperEl: null,
             scrollBodyEl: null,
+            overflowUnlockEl: null,
+            overflowUnlockMode: null,
             dialogEnterRafId: null,
             dialogEnterTimerId: null,
             dialogEnterAc: null,
@@ -3911,6 +4007,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
 
       bindFloatingButtonObservers();
+      bindOverflowUnlockObservers();
 
       if (topologyChanged) {
         engine.notifySurfaceOrderChanged();
@@ -4189,6 +4286,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       detachComposerResizeObservers();
       detachPortalObservers();
       detachFloatingButtonObservers();
+      detachOverflowUnlockObservers();
       detachSubPanelListeners();
       clearSubPanelPointerBridge();
       clearBrowserHoleCutout();

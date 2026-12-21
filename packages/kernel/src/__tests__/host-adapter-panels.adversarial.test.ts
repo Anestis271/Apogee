@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HostAdapter, type SoftGlassTargetDescriptor } from '../host-adapter';
 
 function mockRect(
@@ -1420,6 +1420,683 @@ describe('HostAdapter Soft Glass Plane-2 panel families (adversarial black-box)'
       for (const el of protectedEls) {
         expect(fast.stageClear).not.toContain(el);
         expect(fast.noBgTransition).not.toContain(el);
+      }
+    });
+  });
+
+  describe('Inline card overflow-wrapper unlocking (overflowUnlockElement / overflowUnlockMode)', () => {
+    function makeStepPlan(rect = { top: 160, left: 380, width: 600, height: 112 }): HTMLDivElement {
+      const card = document.createElement('div');
+      card.setAttribute('data-testid', 'step-plan');
+      card.className = 'rounded-xl border border-border px-3 py-2 my-1.5';
+      card.style.borderRadius = '12px';
+      mockRect(card, rect);
+
+      const ol = document.createElement('ol');
+      const li = document.createElement('li');
+      li.setAttribute('data-testid', 'step-plan-item');
+      li.textContent = 'Step 1';
+      ol.appendChild(li);
+      card.appendChild(ol);
+      return card;
+    }
+
+    function makeChangedFilesCard(
+      rect = { top: 290, left: 380, width: 600, height: 48 }
+    ): HTMLDivElement {
+      const card = document.createElement('div');
+      card.setAttribute('data-testid', 'changed-files-card');
+      card.style.borderRadius = '0px';
+      mockRect(card, rect);
+
+      const hdr = document.createElement('button');
+      hdr.type = 'button';
+      hdr.setAttribute('data-testid', 'changed-files-card-header');
+      hdr.style.borderRadius = '12px';
+      hdr.textContent = '2 files changed';
+      mockRect(hdr, rect);
+      card.appendChild(hdr);
+      return card;
+    }
+
+    function makeArtifactCard(
+      testId: 'artifact-card' | 'bubble-artifact-card' = 'artifact-card',
+      rect = { top: 360, left: 380, width: 600, height: 110 }
+    ): HTMLDivElement {
+      const card = document.createElement('div');
+      card.setAttribute('data-testid', testId);
+      card.style.borderRadius = '12px';
+      mockRect(card, rect);
+      return card;
+    }
+
+    function spyComputedStyleOverrides(
+      overrides: Map<Element, Partial<Record<string, string>>>
+    ): { restore: () => void } {
+      const origGetComputedStyle = window.getComputedStyle.bind(window);
+      const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+        const base = origGetComputedStyle(el, pseudo);
+        const override = overrides.get(el);
+        if (!override) return base;
+        return new Proxy(base, {
+          get(target, prop, receiver) {
+            if (typeof prop === 'string' && prop in override) {
+              return override[prop];
+            }
+            if (prop === 'getPropertyValue') {
+              return (name: string) => {
+                const camel = name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+                if (camel in override) return override[camel] ?? '';
+                return target.getPropertyValue(name);
+              };
+            }
+            const val = Reflect.get(target, prop, receiver);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+      });
+      return { restore: () => spy.mockRestore() };
+    }
+
+    it('detects unbounded overflow-y-auto wrappers (worked-for-collapsible body, h-auto/max-h-none, inline overflow-y: auto) up to depth 4 across step-plan, changed-files-card, and artifact-card as mode "visible"', () => {
+      const autoScroll = document.createElement('div');
+      autoScroll.setAttribute('data-testid', 'autoscroll-viewport');
+      autoScroll.className = 'overflow-y-auto scrollbar-hide';
+
+      // 1. Exact Antigravity worked-for-collapsible DOM pattern (depth 3 above step-plan)
+      const rel = document.createElement('div');
+      rel.className = 'relative';
+      const trigger = document.createElement('button');
+      trigger.setAttribute('data-testid', 'worked-for-collapsible');
+      trigger.setAttribute('aria-expanded', 'true');
+      trigger.textContent = 'Worked for 8s';
+
+      const workedForBody = document.createElement('div');
+      workedForBody.className = 'overflow-y-auto outline-none rounded bleed-contain pl-3 pt-0.5';
+      const midDiv = document.createElement('div');
+      const stepRows = document.createElement('div');
+      stepRows.setAttribute('data-step-rows', 'true');
+      stepRows.className = 'flex flex-col gap-0.5';
+      const stepPlan = makeStepPlan({ top: 120, left: 380, width: 600, height: 112 });
+      stepRows.appendChild(stepPlan);
+      midDiv.appendChild(stepRows);
+      workedForBody.appendChild(midDiv);
+      rel.append(trigger, workedForBody);
+
+      // 2. Depth-1 wrapper with h-auto / max-h-none and adversarial substring decoy classes around changed-files-card
+      const cfWrap = document.createElement('div');
+      cfWrap.className =
+        'overflow-y-auto h-auto max-h-none bleed-contain smooth-10 path-40 max-w-64';
+      const cfCard = makeChangedFilesCard({ top: 250, left: 380, width: 600, height: 48 });
+      cfWrap.appendChild(cfCard);
+
+      // 3. Depth-2 wrapper with pure inline style="overflow-y: auto" (no Tailwind classes) around artifact-card
+      const artWrap = document.createElement('div');
+      artWrap.style.overflowY = 'auto';
+      const artInner = document.createElement('div');
+      const artCard = makeArtifactCard('artifact-card', {
+        top: 320,
+        left: 380,
+        width: 600,
+        height: 110,
+      });
+      artInner.appendChild(artCard);
+      artWrap.appendChild(artInner);
+
+      // 4. Exact boundary depth 4 wrapper with inline overflow-y: auto; height: auto; max-height: none around bubble-artifact-card
+      const depth4Wrap = document.createElement('div');
+      depth4Wrap.style.overflowY = 'auto';
+      depth4Wrap.style.height = 'auto';
+      depth4Wrap.style.maxHeight = 'none';
+      const d3 = document.createElement('div');
+      const d2 = document.createElement('div');
+      const d1 = document.createElement('div');
+      const bubbleArt = makeArtifactCard('bubble-artifact-card', {
+        top: 450,
+        left: 380,
+        width: 600,
+        height: 96,
+      });
+      d1.appendChild(bubbleArt);
+      d2.appendChild(d1);
+      d3.appendChild(d2);
+      depth4Wrap.appendChild(d3);
+
+      // 5. Nested overflow-y-auto wrappers within depth 4 -> closest ancestor MUST win
+      const outerUnbounded = document.createElement('div');
+      outerUnbounded.className = 'overflow-y-auto';
+      const innerUnbounded = document.createElement('div');
+      innerUnbounded.className = 'overflow-y-auto';
+      const nestedStepPlan = makeStepPlan({ top: 570, left: 380, width: 600, height: 96 });
+      innerUnbounded.appendChild(nestedStepPlan);
+      outerUnbounded.appendChild(innerUnbounded);
+
+      autoScroll.append(rel, cfWrap, artWrap, depth4Wrap, outerUnbounded);
+      document.body.appendChild(autoScroll);
+
+      const targets = host.collectSoftGlassTargets('primary');
+
+      const tStep = findTarget(targets, stepPlan);
+      expect(tStep).toBeDefined();
+      expect(tStep!.overflowUnlockElement).toBe(workedForBody);
+      expect(tStep!.overflowUnlockMode).toBe('visible');
+
+      const tCf = findTarget(targets, cfCard);
+      expect(tCf).toBeDefined();
+      expect(tCf!.overflowUnlockElement).toBe(cfWrap);
+      expect(tCf!.overflowUnlockMode).toBe('visible');
+
+      const tArt = findTarget(targets, artCard);
+      expect(tArt).toBeDefined();
+      expect(tArt!.overflowUnlockElement).toBe(artWrap);
+      expect(tArt!.overflowUnlockMode).toBe('visible');
+
+      const tBubbleArt = findTarget(targets, bubbleArt);
+      expect(tBubbleArt).toBeDefined();
+      expect(tBubbleArt!.overflowUnlockElement).toBe(depth4Wrap);
+      expect(tBubbleArt!.overflowUnlockMode).toBe('visible');
+
+      const tNested = findTarget(targets, nestedStepPlan);
+      expect(tNested).toBeDefined();
+      expect(tNested!.overflowUnlockElement).toBe(innerUnbounded);
+      expect(tNested!.overflowUnlockMode).toBe('visible');
+    });
+
+    it('classifies bounded overflow-y-auto wrappers (max-h-64, h-60, inline max-height, inline height) as mode "clip-x" across inline card families', () => {
+      const autoScroll = document.createElement('div');
+      autoScroll.setAttribute('data-testid', 'autoscroll-viewport');
+      autoScroll.className = 'overflow-y-auto scrollbar-hide';
+
+      // 1. Tailwind max-h-64 around step-plan
+      const maxHClassWrap = document.createElement('div');
+      maxHClassWrap.className = 'overflow-y-auto max-h-64 pl-3';
+      const step1 = makeStepPlan({ top: 80, left: 380, width: 600, height: 100 });
+      maxHClassWrap.appendChild(step1);
+
+      // 2. Tailwind h-60 around changed-files-card
+      const hClassWrap = document.createElement('div');
+      hClassWrap.className = 'overflow-y-auto h-60';
+      const cf1 = makeChangedFilesCard({ top: 200, left: 380, width: 600, height: 48 });
+      hClassWrap.appendChild(cf1);
+
+      // 3. Tailwind overflow-y-auto + inline style="max-height: 240px" around artifact-card
+      const inlineMaxHWrap = document.createElement('div');
+      inlineMaxHWrap.className = 'overflow-y-auto';
+      inlineMaxHWrap.style.maxHeight = '240px';
+      const art1 = makeArtifactCard('artifact-card', {
+        top: 270,
+        left: 380,
+        width: 600,
+        height: 100,
+      });
+      inlineMaxHWrap.appendChild(art1);
+
+      // 4. Tailwind overflow-y-auto + inline style="height: 200px" around step-plan
+      const inlineHWrap = document.createElement('div');
+      inlineHWrap.className = 'overflow-y-auto';
+      inlineHWrap.style.height = '200px';
+      const step2 = makeStepPlan({ top: 390, left: 380, width: 600, height: 100 });
+      inlineHWrap.appendChild(step2);
+
+      // 5. Pure inline style="overflow-y: auto; max-height: 240px" (no Tailwind classes)
+      const pureInlineMaxH = document.createElement('div');
+      pureInlineMaxH.style.overflowY = 'auto';
+      pureInlineMaxH.style.maxHeight = '240px';
+      const art2 = makeArtifactCard('bubble-artifact-card', {
+        top: 510,
+        left: 380,
+        width: 600,
+        height: 90,
+      });
+      pureInlineMaxH.appendChild(art2);
+
+      // 6. Pure inline style="overflow-y: auto; height: 200px" (no Tailwind classes)
+      const pureInlineH = document.createElement('div');
+      pureInlineH.style.overflowY = 'auto';
+      pureInlineH.style.height = '200px';
+      const cf2 = makeChangedFilesCard({ top: 620, left: 380, width: 600, height: 48 });
+      pureInlineH.appendChild(cf2);
+
+      autoScroll.append(
+        maxHClassWrap,
+        hClassWrap,
+        inlineMaxHWrap,
+        inlineHWrap,
+        pureInlineMaxH,
+        pureInlineH
+      );
+      document.body.appendChild(autoScroll);
+
+      const targets = host.collectSoftGlassTargets('primary');
+
+      const cases: Array<[string, HTMLElement, HTMLElement]> = [
+        ['max-h-64', step1, maxHClassWrap],
+        ['h-60', cf1, hClassWrap],
+        ['class + inline max-height', art1, inlineMaxHWrap],
+        ['class + inline height', step2, inlineHWrap],
+        ['pure inline max-height', art2, pureInlineMaxH],
+        ['pure inline height', cf2, pureInlineH],
+      ];
+
+      for (const [label, card, wrapper] of cases) {
+        const t = findTarget(targets, card);
+        expect(t, label).toBeDefined();
+        expect(t!.overflowUnlockElement, label).toBe(wrapper);
+        expect(t!.overflowUnlockMode, label).toBe('clip-x');
+      }
+    });
+
+    it('prevents flip-flop once data-apogee-glass-overflow-unlock="visible" or "clip-x" is stamped and computed overflow mutates, while supporting dynamic visible <-> clip-x transitions', () => {
+      const autoScroll = document.createElement('div');
+      autoScroll.setAttribute('data-testid', 'autoscroll-viewport');
+      autoScroll.className = 'overflow-y-auto scrollbar-hide';
+
+      // 1. Class-based unbounded wrapper
+      const classVisibleWrap = document.createElement('div');
+      classVisibleWrap.className = 'overflow-y-auto outline-none rounded bleed-contain';
+      const stepVisibleClass = makeStepPlan({ top: 80, left: 380, width: 600, height: 100 });
+      classVisibleWrap.appendChild(stepVisibleClass);
+
+      // 2. Inline-style unbounded wrapper
+      const inlineVisibleWrap = document.createElement('div');
+      inlineVisibleWrap.style.overflowY = 'auto';
+      const cfVisibleInline = makeChangedFilesCard({ top: 200, left: 380, width: 600, height: 48 });
+      inlineVisibleWrap.appendChild(cfVisibleInline);
+
+      // 3. Class-based bounded wrapper
+      const classClipWrap = document.createElement('div');
+      classClipWrap.className = 'overflow-y-auto max-h-64';
+      const artClipClass = makeArtifactCard('artifact-card', {
+        top: 270,
+        left: 380,
+        width: 600,
+        height: 100,
+      });
+      classClipWrap.appendChild(artClipClass);
+
+      // 4. Inline-style bounded wrapper
+      const inlineClipWrap = document.createElement('div');
+      inlineClipWrap.style.overflowY = 'auto';
+      inlineClipWrap.style.maxHeight = '240px';
+      const stepClipInline = makeStepPlan({ top: 390, left: 380, width: 600, height: 100 });
+      inlineClipWrap.appendChild(stepClipInline);
+
+      autoScroll.append(classVisibleWrap, inlineVisibleWrap, classClipWrap, inlineClipWrap);
+      document.body.appendChild(autoScroll);
+
+      // Initial collection before stamping
+      const initial = host.collectSoftGlassTargets('primary');
+      expect(findTarget(initial, stepVisibleClass)?.overflowUnlockElement).toBe(classVisibleWrap);
+      expect(findTarget(initial, stepVisibleClass)?.overflowUnlockMode).toBe('visible');
+      expect(findTarget(initial, cfVisibleInline)?.overflowUnlockElement).toBe(inlineVisibleWrap);
+      expect(findTarget(initial, cfVisibleInline)?.overflowUnlockMode).toBe('visible');
+      expect(findTarget(initial, artClipClass)?.overflowUnlockElement).toBe(classClipWrap);
+      expect(findTarget(initial, artClipClass)?.overflowUnlockMode).toBe('clip-x');
+      expect(findTarget(initial, stepClipInline)?.overflowUnlockElement).toBe(inlineClipWrap);
+      expect(findTarget(initial, stepClipInline)?.overflowUnlockMode).toBe('clip-x');
+
+      // Stamp attributes AND simulate active CSS !important computed-style overrides
+      classVisibleWrap.setAttribute('data-apogee-glass-overflow-unlock', 'visible');
+      inlineVisibleWrap.setAttribute('data-apogee-glass-overflow-unlock', 'visible');
+      classClipWrap.setAttribute('data-apogee-glass-overflow-unlock', 'clip-x');
+      inlineClipWrap.setAttribute('data-apogee-glass-overflow-unlock', 'clip-x');
+
+      const overrides = new Map<Element, Partial<Record<string, string>>>([
+        [
+          classVisibleWrap,
+          {
+            overflow: 'visible',
+            overflowX: 'visible',
+            overflowY: 'visible',
+            height: 'auto',
+            maxHeight: 'none',
+          },
+        ],
+        [
+          inlineVisibleWrap,
+          {
+            overflow: 'visible',
+            overflowX: 'visible',
+            overflowY: 'visible',
+            height: 'auto',
+            maxHeight: 'none',
+          },
+        ],
+        [
+          classClipWrap,
+          {
+            overflow: 'hidden auto',
+            overflowX: 'hidden',
+            overflowY: 'auto',
+            height: 'auto',
+            maxHeight: '256px',
+          },
+        ],
+        [
+          inlineClipWrap,
+          {
+            overflow: 'hidden auto',
+            overflowX: 'hidden',
+            overflowY: 'auto',
+            height: 'auto',
+            maxHeight: '240px',
+          },
+        ],
+      ]);
+
+      const spy = spyComputedStyleOverrides(overrides);
+      try {
+        // Repeated collection calls MUST stay rock-solid (zero flip-flop)
+        for (let pass = 0; pass < 3; pass += 1) {
+          const targets = host.collectSoftGlassTargets('primary');
+          expect(findTarget(targets, stepVisibleClass)?.overflowUnlockElement, `pass ${pass}`).toBe(
+            classVisibleWrap
+          );
+          expect(findTarget(targets, stepVisibleClass)?.overflowUnlockMode, `pass ${pass}`).toBe(
+            'visible'
+          );
+          expect(findTarget(targets, cfVisibleInline)?.overflowUnlockElement, `pass ${pass}`).toBe(
+            inlineVisibleWrap
+          );
+          expect(findTarget(targets, cfVisibleInline)?.overflowUnlockMode, `pass ${pass}`).toBe(
+            'visible'
+          );
+          expect(findTarget(targets, artClipClass)?.overflowUnlockElement, `pass ${pass}`).toBe(
+            classClipWrap
+          );
+          expect(findTarget(targets, artClipClass)?.overflowUnlockMode, `pass ${pass}`).toBe(
+            'clip-x'
+          );
+          expect(findTarget(targets, stepClipInline)?.overflowUnlockElement, `pass ${pass}`).toBe(
+            inlineClipWrap
+          );
+          expect(findTarget(targets, stepClipInline)?.overflowUnlockMode, `pass ${pass}`).toBe(
+            'clip-x'
+          );
+        }
+
+        // Dynamic transition: stamped 'visible' gains max-height -> transitions to 'clip-x'
+        classVisibleWrap.style.maxHeight = '240px';
+        overrides.set(classVisibleWrap, {
+          overflow: 'visible',
+          overflowX: 'visible',
+          overflowY: 'visible',
+          height: 'auto',
+          maxHeight: '240px',
+        });
+
+        // Dynamic transition: stamped 'clip-x' loses max-h-64 (while computed overflowX is still 'hidden' from old CSS) -> transitions to 'visible'
+        classClipWrap.classList.remove('max-h-64');
+        overrides.set(classClipWrap, {
+          overflow: 'hidden auto',
+          overflowX: 'hidden',
+          overflowY: 'auto',
+          height: 'auto',
+          maxHeight: 'none',
+        });
+
+        const transitioned = host.collectSoftGlassTargets('primary');
+        expect(findTarget(transitioned, stepVisibleClass)?.overflowUnlockElement).toBe(
+          classVisibleWrap
+        );
+        expect(findTarget(transitioned, stepVisibleClass)?.overflowUnlockMode).toBe('clip-x');
+        expect(findTarget(transitioned, artClipClass)?.overflowUnlockElement).toBe(classClipWrap);
+        expect(findTarget(transitioned, artClipClass)?.overflowUnlockMode).toBe('visible');
+      } finally {
+        spy.restore();
+      }
+    });
+
+    it('excludes already-x-clipped wrappers, primary scroll containers, protected overlays/glass surfaces, ancestors beyond depth 4, document.body, and owned/browser-hole ancestors', () => {
+      // Positive control to verify layout & collector are active
+      const controlWrap = document.createElement('div');
+      controlWrap.className = 'overflow-y-auto';
+      const controlCard = makeStepPlan({ top: 40, left: 380, width: 600, height: 80 });
+      controlWrap.appendChild(controlCard);
+
+      // 1. Wrappers already suppressing horizontal overflow (unstamped)
+      const xHiddenClassWrap = document.createElement('div');
+      xHiddenClassWrap.className = 'overflow-y-auto overflow-x-hidden';
+      const cardXHiddenClass = makeStepPlan({ top: 130, left: 380, width: 600, height: 80 });
+      xHiddenClassWrap.appendChild(cardXHiddenClass);
+
+      const xClipClassWrap = document.createElement('div');
+      xClipClassWrap.className = 'overflow-y-auto overflow-x-clip';
+      const cardXClipClass = makeChangedFilesCard({ top: 220, left: 380, width: 600, height: 48 });
+      xClipClassWrap.appendChild(cardXClipClass);
+
+      const xHiddenInlineWrap = document.createElement('div');
+      xHiddenInlineWrap.style.overflowY = 'auto';
+      xHiddenInlineWrap.style.overflowX = 'hidden';
+      const cardXHiddenInline = makeArtifactCard('artifact-card', {
+        top: 280,
+        left: 380,
+        width: 600,
+        height: 80,
+      });
+      xHiddenInlineWrap.appendChild(cardXHiddenInline);
+
+      const xClipInlineWrap = document.createElement('div');
+      xClipInlineWrap.style.overflowY = 'auto';
+      xClipInlineWrap.style.overflowX = 'clip';
+      const cardXClipInline = makeStepPlan({ top: 370, left: 380, width: 600, height: 80 });
+      xClipInlineWrap.appendChild(cardXClipInline);
+
+      // 2. Primary scroll containers (autoscroll-viewport & conversation-view), including outer overflow-y-auto outside autoscroll-viewport
+      const outerBeyondScroll = document.createElement('div');
+      outerBeyondScroll.className = 'overflow-y-auto';
+      const autoScroll = document.createElement('div');
+      autoScroll.setAttribute('data-testid', 'autoscroll-viewport');
+      autoScroll.className = 'overflow-y-auto scrollbar-hide';
+      const cardDirectInAutoScroll = makeStepPlan({ top: 460, left: 380, width: 600, height: 80 });
+      autoScroll.appendChild(cardDirectInAutoScroll);
+      outerBeyondScroll.appendChild(autoScroll);
+
+      const convView = document.createElement('div');
+      convView.setAttribute('data-testid', 'conversation-view');
+      convView.className = 'overflow-y-auto';
+      const cardDirectInConv = makeChangedFilesCard({
+        top: 550,
+        left: 380,
+        width: 600,
+        height: 48,
+      });
+      convView.appendChild(cardDirectInConv);
+
+      // 3. Protected overlays & glass surfaces (never unlock them nor traverse past them)
+      const protectedSpecs: Array<{
+        label: string;
+        build: () => HTMLDivElement;
+        card: HTMLDivElement;
+      }> = [
+        {
+          label: 'role=dialog',
+          build: () => {
+            const el = document.createElement('div');
+            el.setAttribute('role', 'dialog');
+            el.className = 'overflow-y-auto';
+            return el;
+          },
+          card: makeStepPlan({ top: 610, left: 380, width: 500, height: 80 }),
+        },
+        {
+          label: 'role=alertdialog',
+          build: () => {
+            const el = document.createElement('div');
+            el.setAttribute('role', 'alertdialog');
+            el.className = 'overflow-y-auto';
+            return el;
+          },
+          card: makeChangedFilesCard({ top: 610, left: 380, width: 500, height: 48 }),
+        },
+        {
+          label: 'data-popover-popup',
+          build: () => {
+            const el = document.createElement('div');
+            el.setAttribute('data-popover-popup', '');
+            el.className = 'overflow-y-auto';
+            return el;
+          },
+          card: makeArtifactCard('artifact-card', { top: 610, left: 380, width: 500, height: 80 }),
+        },
+        {
+          label: 'data-hover-card-popup',
+          build: () => {
+            const el = document.createElement('div');
+            el.setAttribute('data-hover-card-popup', '');
+            el.className = 'overflow-y-auto';
+            return el;
+          },
+          card: makeStepPlan({ top: 610, left: 380, width: 500, height: 80 }),
+        },
+        {
+          label: 'agy-takeover-frame',
+          build: () => {
+            const el = document.createElement('div');
+            el.className = 'agy-takeover-frame overflow-y-auto';
+            return el;
+          },
+          card: makeStepPlan({ top: 610, left: 380, width: 500, height: 80 }),
+        },
+        {
+          label: 'agy-takeover-card',
+          build: () => {
+            const el = document.createElement('div');
+            el.className = 'agy-takeover-card overflow-y-auto';
+            return el;
+          },
+          card: makeArtifactCard('artifact-card', { top: 610, left: 380, width: 500, height: 80 }),
+        },
+      ];
+
+      const protectedWrappers: HTMLDivElement[] = [];
+      for (const spec of protectedSpecs) {
+        // Place an outer overflow-y-auto behind each protected surface to prove traversal stops at the boundary
+        const outerWrap = document.createElement('div');
+        outerWrap.className = 'overflow-y-auto';
+        const overlay = spec.build();
+        overlay.appendChild(spec.card);
+        outerWrap.appendChild(overlay);
+        protectedWrappers.push(outerWrap);
+      }
+
+      // 4. Ancestors beyond depth 4 (depth 5 and depth 6)
+      const depth5Wrap = document.createElement('div');
+      depth5Wrap.className = 'overflow-y-auto';
+      let cursor5: HTMLElement = depth5Wrap;
+      for (let i = 0; i < 4; i += 1) {
+        const next = document.createElement('div');
+        cursor5.appendChild(next);
+        cursor5 = next;
+      }
+      const cardDepth5 = makeStepPlan({ top: 700, left: 380, width: 600, height: 80 });
+      cursor5.appendChild(cardDepth5);
+
+      const depth6Wrap = document.createElement('div');
+      depth6Wrap.style.overflowY = 'auto';
+      let cursor6: HTMLElement = depth6Wrap;
+      for (let i = 0; i < 5; i += 1) {
+        const next = document.createElement('div');
+        cursor6.appendChild(next);
+        cursor6 = next;
+      }
+      const cardDepth6 = makeChangedFilesCard({ top: 790, left: 380, width: 600, height: 48 });
+      cursor6.appendChild(cardDepth6);
+
+      // 5. [data-apogee-owned="1"], [data-browser-hole="true"], and [data-browser-hole=""] ancestors
+      const ownedWrap = document.createElement('div');
+      ownedWrap.setAttribute('data-apogee-owned', '1');
+      ownedWrap.className = 'overflow-y-auto';
+      const cardInOwned = makeStepPlan({ top: 80, left: 380, width: 500, height: 80 });
+      ownedWrap.appendChild(cardInOwned);
+
+      const holeTrueWrap = document.createElement('div');
+      holeTrueWrap.setAttribute('data-browser-hole', 'true');
+      holeTrueWrap.className = 'overflow-y-auto';
+      const cardInHoleTrue = makeChangedFilesCard({ top: 180, left: 380, width: 500, height: 48 });
+      holeTrueWrap.appendChild(cardInHoleTrue);
+
+      const holeEmptyWrap = document.createElement('div');
+      holeEmptyWrap.setAttribute('data-browser-hole', '');
+      holeEmptyWrap.className = 'overflow-y-auto';
+      const cardInHoleEmpty = makeArtifactCard('artifact-card', {
+        top: 250,
+        left: 380,
+        width: 500,
+        height: 80,
+      });
+      holeEmptyWrap.appendChild(cardInHoleEmpty);
+
+      // 6. Direct child of document.body when document.body itself has overflow-y: auto
+      document.body.style.overflowY = 'auto';
+      const cardDirectInBody = makeStepPlan({ top: 850, left: 380, width: 600, height: 80 });
+
+      document.body.append(
+        controlWrap,
+        xHiddenClassWrap,
+        xClipClassWrap,
+        xHiddenInlineWrap,
+        xClipInlineWrap,
+        outerBeyondScroll,
+        convView,
+        ...protectedWrappers,
+        depth5Wrap,
+        depth6Wrap,
+        ownedWrap,
+        holeTrueWrap,
+        holeEmptyWrap,
+        cardDirectInBody
+      );
+
+      try {
+        const targets = host.collectSoftGlassTargets('primary');
+
+        // Positive control confirms active discovery
+        expect(findTarget(targets, controlCard)?.overflowUnlockElement).toBe(controlWrap);
+        expect(findTarget(targets, controlCard)?.overflowUnlockMode).toBe('visible');
+
+        // Cards that remain discovered MUST NOT expose any overflowUnlockElement / overflowUnlockMode
+        const mustHaveNoUnlock: Array<[string, HTMLElement]> = [
+          ['overflow-x-hidden class', cardXHiddenClass],
+          ['overflow-x-clip class', cardXClipClass],
+          ['inline overflow-x: hidden', cardXHiddenInline],
+          ['inline overflow-x: clip', cardXClipInline],
+          ['autoscroll-viewport', cardDirectInAutoScroll],
+          ['conversation-view', cardDirectInConv],
+          ['depth 5 (> 4)', cardDepth5],
+          ['depth 6 (> 4)', cardDepth6],
+          ['document.body', cardDirectInBody],
+        ];
+        for (const [label, card] of mustHaveNoUnlock) {
+          const t = findTarget(targets, card);
+          expect(t, `${label}: card should be discovered`).toBeDefined();
+          expect(t!.overflowUnlockElement ?? null, `${label}: unlock element`).toBeNull();
+          expect(t!.overflowUnlockMode, `${label}: unlock mode`).toBeUndefined();
+        }
+
+        // Protected overlay/glass ancestors MUST NEVER be selected (and if card is discovered, unlock must be absent)
+        for (const spec of protectedSpecs) {
+          const t = findTarget(targets, spec.card);
+          expect(t?.overflowUnlockElement ?? null, `${spec.label}: unlock element`).toBeNull();
+          expect(t?.overflowUnlockMode, `${spec.label}: unlock mode`).toBeUndefined();
+        }
+
+        // Owned and active browser-hole ancestors exclude cards completely (and never emit an unlock element)
+        for (const [label, card] of [
+          ['data-apogee-owned="1"', cardInOwned],
+          ['data-browser-hole="true"', cardInHoleTrue],
+          ['data-browser-hole=""', cardInHoleEmpty],
+        ] as const) {
+          expect(findTarget(targets, card), label).toBeUndefined();
+        }
+        expect(targets.some((t) => t.overflowUnlockElement === document.body)).toBe(false);
+        expect(targets.some((t) => t.overflowUnlockElement === autoScroll)).toBe(false);
+        expect(targets.some((t) => t.overflowUnlockElement === convView)).toBe(false);
+        expect(targets.some((t) => t.overflowUnlockElement === ownedWrap)).toBe(false);
+        expect(targets.some((t) => t.overflowUnlockElement === holeTrueWrap)).toBe(false);
+        expect(targets.some((t) => t.overflowUnlockElement === holeEmptyWrap)).toBe(false);
+      } finally {
+        document.body.style.overflowY = '';
       }
     });
   });
