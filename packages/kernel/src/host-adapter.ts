@@ -154,6 +154,10 @@ export interface ComposerParts {
   readonly snowDismissButton?: HTMLElement | null;
   readonly frostOverlay: HTMLElement | null;
   readonly isFloatingPill?: boolean;
+  /** True when the floating composer carries a unified shell (status shelf / expanded frame). */
+  readonly floatingShell?: boolean;
+  readonly floatingShelf?: HTMLElement | null;
+  readonly floatingPresence?: HTMLElement | null;
 }
 
 export interface ImmediateStageFastTargets {
@@ -163,6 +167,25 @@ export interface ImmediateStageFastTargets {
   readonly convViewports: HTMLElement[];
   readonly regionBBodies: HTMLElement[];
   readonly composerOuters: HTMLElement[];
+  readonly floatingPresences?: HTMLElement[];
+  readonly reviewStickyWraps?: HTMLElement[];
+  readonly reviewStickyHeaders?: HTMLElement[];
+  readonly reviewStickyInners?: HTMLElement[];
+}
+
+export interface SidePanelStickyHeaderTargets {
+  readonly wraps: HTMLElement[];
+  readonly headers: HTMLElement[];
+  readonly inners: HTMLElement[];
+}
+
+export interface AuxSplitOverlayDescriptor {
+  readonly splitRoot: HTMLElement;
+  readonly overlaidPane: HTMLElement;
+  readonly slidingPane: HTMLElement | null;
+  readonly fillEdge: 'right' | 'left' | 'top' | 'bottom';
+  readonly transition: 'maximizing' | 'restoring' | null;
+  readonly overlaid: boolean;
 }
 
 /** Swarm Honeycomb Hive cell geometry parsed from `.hv-svg > path.hv-cell[data-c]`. */
@@ -263,6 +286,12 @@ export interface SoftGlassTargetDescriptor {
    */
   readonly overflowUnlockElement?: HTMLElement | null;
   readonly overflowUnlockMode?: 'visible' | 'clip-x';
+  /** True when this composer target is a unified maximized-pane floating composer shell. */
+  readonly isFloatingComposer?: boolean;
+  /** Optional status shelf child inside a unified floating composer shell. */
+  readonly floatingShelfElement?: HTMLElement | null;
+  /** Optional presence wrapper (`.agy-floating-composer-presence`) around a floating composer. */
+  readonly floatingPresenceElement?: HTMLElement | null;
 }
 
 export type PopupFadeTiming = 'overview' | 'overlay';
@@ -346,6 +375,11 @@ const REGION_B_BODY_SEL = `${MAIN_BODY_SEL},${SIDE_PANEL_BODY_SEL},${TILING_PANE
 const SIDEBAR_NAV_SEL = 'div[role="navigation"].bg-sidebar,nav.bg-sidebar,[role="navigation"].bg-sidebar';
 const SIDEBAR_SPLIT_SEL = tid('sidebar-split');
 const AUX_SPLIT_SEL = tid('aux-pane-split');
+const AUX_SPLIT_THREE_LAYER_SEL = `${AUX_SPLIT_SEL}[data-split-three-layer-slide="true"]`;
+const AUX_SPLIT_CANVAS_WRAPPER_SEL = `${AUX_SPLIT_SEL} [data-split-sized] > .browser-hole-ancestor`;
+const SIDE_PANEL_STICKY_HEADER_LOCAL_SEL = '.bg-background.sticky,.bg-background[style*="sticky"]';
+const SIDE_PANEL_STICKY_HEADER_SEL = `${SIDE_PANEL_BODY_SEL} .bg-background.sticky,${SIDE_PANEL_BODY_SEL} .bg-background[style*="sticky"]`;
+const SIDE_PANEL_STICKY_PROTECTED_SEL = `${SIDE_PANEL_BODY_SEL} .sticky,${SIDE_PANEL_BODY_SEL} [style*="sticky"]`;
 const TITLEBAR_MORE_SEL = tid('titlebar-more-actions');
 const TITLEBAR_TOOLBAR_SEL = tid('pane-titlebar-toolbar');
 const TOP_RIGHT_ACTION_BTN_SEL = `${tid('toggle-aux-sidebar')},${tid('toggle-maximize-pane')}`;
@@ -355,6 +389,9 @@ const CONVERSATION_TOP_FADE_VIEWPORT_SEL = tid('autoscroll-viewport');
 const COMPOSER_OUTER_SEL = '.surface-composer';
 const COMPOSER_CARD_SEL = '.surface-composer-card';
 const COMPOSER_FLOATING_PILL_SEL = '.agy-floating-composer-pill';
+const COMPOSER_FLOATING_WRAPPER_SEL = `${tid('aux-pane-floating-composer')},.agy-floating-composer-expanded`;
+const COMPOSER_FLOATING_SHELF_SEL = `${tid('aux-pane-floating-composer-shelf')},.agy-floating-composer-shelf-wrap`;
+const COMPOSER_FLOATING_PRESENCE_SEL = `${tid('aux-pane-floating-composer-presence')},.agy-floating-composer-presence`;
 const COMPOSER_CONTEXT_BAR_SEL = tid('input-box-bottom-toolbar');
 const COMPOSER_SNOW_SEL = tid('holiday-snow-overlay');
 const COMPOSER_SNOW_DISMISS_SEL = tid('holiday-frost-dismiss-button');
@@ -414,8 +451,8 @@ const DIALOG_POPUP_SEL = [
   QUICK_INPUT_POPUP_SEL,
 ].join(',');
 const PORTAL_ROOT_SEL = `[data-base-ui-portal],[data-radix-portal],[data-floating-ui-portal],${tid('modal-root')}`;
-const POPUP_ANY_SEL = `${OVERVIEW_HOST_SEL},${OVERVIEW_CARD_SEL},${MENU_POPUP_SEL},${POPOVER_POPUP_SEL},${DIALOG_POPUP_SEL}`;
-const DETACHED_POPUP_SEL = `${OVERVIEW_HOST_SEL},${OVERVIEW_CARD_SEL},[role="menu"],${POPOVER_POPUP_SEL},${DIALOG_POPUP_SEL},[data-apogee-popup-fade-host],[data-apogee-glass-host="leaf-plate"]`;
+const POPUP_ANY_SEL = `${OVERVIEW_HOST_SEL},${OVERVIEW_CARD_SEL},${MENU_POPUP_SEL},${POPOVER_POPUP_SEL},${DIALOG_POPUP_SEL},${COMPOSER_FLOATING_WRAPPER_SEL},${COMPOSER_FLOATING_PRESENCE_SEL}`;
+const DETACHED_POPUP_SEL = `${OVERVIEW_HOST_SEL},${OVERVIEW_CARD_SEL},[role="menu"],${POPOVER_POPUP_SEL},${DIALOG_POPUP_SEL},${COMPOSER_FLOATING_WRAPPER_SEL},${COMPOSER_FLOATING_PRESENCE_SEL},[data-apogee-popup-fade-host],[data-apogee-glass-host="leaf-plate"]`;
 const GLASS_PROTECTED_SURFACE_SEL = [
   COMPOSER_OUTER_SEL,
   COMPOSER_CARD_SEL,
@@ -441,6 +478,9 @@ const POPUP_MUTATION_ATTRS = new Set([
   'data-state',
   'data-layout',
   'data-cards-overlay',
+  'data-visible',
+  'data-mode',
+  'data-has-status',
   'hidden',
   'style',
 ]);
@@ -519,6 +559,7 @@ const CANVAS_BACKDROP_STATIC_SEL = [
   PANE_ID_SEL,
   `${TILING_PANE_SEL} > ${PANE_ID_SEL} > :first-child`,
   `${tid('tiling-splitter')} > [data-splitter-band]`,
+  AUX_SPLIT_CANVAS_WRAPPER_SEL,
   SPLIT_SASH_SEL,
   MAIN_HEADER_SEL,
   SIDEBAR_NAV_SEL,
@@ -544,7 +585,36 @@ const STAGE_BG_UTILITY_SEL = [
   SIDEBAR_BG_PATCH_SEL,
 ].join(',');
 const MODAL_OCCLUDER_SEL = '[role="dialog"],[role="alertdialog"]';
-const STREAMING_TEXT_SEL = `${tid('planner-response-text')},.rendered-markdown,.prose,pre,code`;
+const AGENT_RESPONSE_SEL = tid('agent-response');
+const AGENT_RESPONSE_STRUCTURAL_SEL = [
+  STEP_PLAN_SEL,
+  CHANGED_FILES_CARD_SEL,
+  ARTIFACT_CARD_SEL,
+  USER_BUBBLE_SEL,
+  '.bg-background',
+  'iframe',
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[data-popover-popup]',
+  '[data-hover-card-popup]',
+  '[data-select-popup]',
+  '[data-apogee-glass-role]',
+  '[data-apogee-gpu-glass-host]',
+  '[data-apogee-stage-clear]',
+  '[data-apogee-glass-overflow-unlock]',
+].join(',');
+const STREAMING_TEXT_SEL = [
+  tid('planner-response-text'),
+  '[data-markdown-root]',
+  tid('tool-group-elapsed'),
+  '.rendered-markdown',
+  '.prose',
+  'pre',
+  'code',
+  '.monaco-editor',
+].join(',');
 const STREAM_SEL = `${tid('input-cancel-button')},${tid('status-loading-spinner')},${tid('stop-generation-button')}`;
 const PROTECTED_SEL =
   'pre,code,textarea,input,[contenteditable]:not([contenteditable="false"]),.monaco-editor,.rendered-markdown,.prose,.msg-body,.md';
@@ -912,12 +982,15 @@ function safeRect(el: HTMLElement): BoxRect | null {
 function isElementVisible(
   el: HTMLElement,
   style: CSSStyleDeclaration | null,
-  allowZeroOpacity = false
+  allowZeroOpacity = false,
+  allowHiddenVisibility = false
 ): boolean {
   if (!el.isConnected || el.hidden) return false;
   if (!style) return true;
   if (style.display === 'none') return false;
-  if (style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+  if (!allowHiddenVisibility && (style.visibility === 'hidden' || style.visibility === 'collapse')) {
+    return false;
+  }
   if (!allowZeroOpacity && style.opacity === '0') return false;
   return true;
 }
@@ -1007,6 +1080,7 @@ export class HostAdapter {
   private readonly doc: Document;
   private readonly cache = new Map<HostSlotId, WeakRef<HTMLElement>>();
   private readonly nativeRadiusCache = new WeakMap<HTMLElement, number>();
+  private auxSplitCache: WeakRef<HTMLElement>[] | null = null;
 
   constructor(doc: Document = document) {
     this.doc = doc;
@@ -1053,6 +1127,7 @@ export class HostAdapter {
 
   invalidateCache(): void {
     this.cache.clear();
+    this.auxSplitCache = null;
   }
 
   queryAllRole(role: HostRoleQuery, root: ParentNode = this.doc): HTMLElement[] {
@@ -1263,12 +1338,70 @@ export class HostAdapter {
     allowAnimatingAncestorZeroOpacity = false
   ): boolean {
     if (!el.isConnected) return false;
+
+    // Detect exempt ancestors upfront so inherited CSS `visibility: hidden` from an actively
+    // revealing floating presence (`data-visible="true"`) or an Apogee-occluded split pane
+    // (`data-apogee-split-overlaid="1"`) does not cause an early rejection at `depth === 0`.
+    const rawPresenceAnc = allowAnimatingAncestorZeroOpacity
+      ? el.parentElement?.closest<HTMLElement>(COMPOSER_FLOATING_PRESENCE_SEL) ?? null
+      : null;
+    const revealingPresenceAnc =
+      rawPresenceAnc && rawPresenceAnc.getAttribute('data-visible') === 'true'
+        ? rawPresenceAnc
+        : null;
+    const splitOverlaidAnc =
+      el.parentElement?.closest<HTMLElement>('[data-apogee-split-overlaid="1"]') ?? null;
+    const splitOverlaidStyle = splitOverlaidAnc ? this.safeComputedStyle(splitOverlaidAnc) : null;
+    if (splitOverlaidAnc && (splitOverlaidAnc.hidden || splitOverlaidStyle?.display === 'none')) {
+      return false;
+    }
+    const splitOverlaidInheritsHidden =
+      splitOverlaidAnc !== null &&
+      (splitOverlaidStyle?.visibility === 'hidden' ||
+        splitOverlaidStyle?.visibility === 'collapse');
+    const presenceStyle = revealingPresenceAnc ? this.safeComputedStyle(revealingPresenceAnc) : null;
+    if (revealingPresenceAnc && (revealingPresenceAnc.hidden || presenceStyle?.display === 'none')) {
+      return false;
+    }
+    const presenceInheritsHidden =
+      revealingPresenceAnc !== null &&
+      (presenceStyle?.visibility === 'hidden' || presenceStyle?.visibility === 'collapse');
+
+    // Verify no non-exempt ancestor above an exempt ancestor sets `display: none` or `visibility: hidden`.
+    const checkAboveExempt = (exemptAnc: HTMLElement | null): boolean => {
+      if (!exemptAnc) return true;
+      let above = exemptAnc.parentElement;
+      for (let d = 0; d < maxAncestorCheck && above; d += 1) {
+        if (above === this.doc.body || above === this.doc.documentElement) break;
+        const ast = this.safeComputedStyle(above);
+        if (!isElementVisible(above, ast, false, false)) return false;
+        above = above.parentElement;
+      }
+      return true;
+    };
+    if (!checkAboveExempt(revealingPresenceAnc) || !checkAboveExempt(splitOverlaidAnc)) {
+      return false;
+    }
+
     let cur: HTMLElement | null = el;
+    let passedPresence = revealingPresenceAnc === null;
+    let passedSplitOverlaid = splitOverlaidAnc === null;
     for (let depth = 0; depth <= maxAncestorCheck && cur; depth += 1) {
       if (cur === this.doc.body || cur === this.doc.documentElement) break;
       const st = this.safeComputedStyle(cur);
+      const isCurPresence = revealingPresenceAnc !== null && cur === revealingPresenceAnc;
+      const isCurSplitOverlaid = splitOverlaidAnc !== null && cur === splitOverlaidAnc;
+      const hasExplicitHiddenSelf =
+        !isCurPresence &&
+        !isCurSplitOverlaid &&
+        (cur.style.visibility === 'hidden' || cur.style.visibility === 'collapse');
+      const allowInheritedHidden =
+        !hasExplicitHiddenSelf &&
+        ((presenceInheritsHidden && !passedPresence) ||
+          (splitOverlaidInheritsHidden && !passedSplitOverlaid));
       const allowZeroOpacity =
         (depth === 0 && allowSelfZeroOpacity) ||
+        isCurSplitOverlaid ||
         (depth > 0 &&
           allowAnimatingAncestorZeroOpacity &&
           ((cur.hasAttribute('data-starting-style') &&
@@ -1277,6 +1410,8 @@ export class HostAdapter {
               cur.getAttribute('data-ending-style') !== 'false') ||
             cur.hasAttribute('data-apogee-popup-fade-host') ||
             cur.hasAttribute('data-apogee-modal-wrapper') ||
+            cur.hasAttribute('data-apogee-floating-presence') ||
+            isCurPresence ||
             cur.classList.contains('animate-modalFadeIn') ||
             (cur.classList.contains('active') && cur.classList.contains('tab-body')) ||
             (cur.getAttribute('role') === 'presentation' &&
@@ -1284,7 +1419,10 @@ export class HostAdapter {
               cur.getAttribute('data-open') !== 'false' &&
               (!cur.hasAttribute('data-closed') || cur.getAttribute('data-closed') === 'false') &&
               cur.getAttribute('data-state') !== 'closed')));
-      if (!isElementVisible(cur, st, allowZeroOpacity)) return false;
+      const allowHiddenVisibility = isCurPresence || isCurSplitOverlaid || allowInheritedHidden;
+      if (!isElementVisible(cur, st, allowZeroOpacity, allowHiddenVisibility)) return false;
+      if (isCurPresence) passedPresence = true;
+      if (isCurSplitOverlaid) passedSplitOverlaid = true;
       cur = cur.parentElement;
     }
     return true;
@@ -1299,15 +1437,18 @@ export class HostAdapter {
   private sampleNativeRadiusPx(
     el: HTMLElement,
     fallbackPx: number,
-    rect: BoxRect | null
+    rect: BoxRect | null,
+    bypassCache = false
   ): number {
-    const cached = this.nativeRadiusCache.get(el);
-    if (cached !== undefined) {
-      if (rect) {
-        const maxR = Math.max(0, Math.min(rect.width / 2, rect.height / 2));
-        return Number(Math.min(cached, maxR).toFixed(2));
+    if (!bypassCache) {
+      const cached = this.nativeRadiusCache.get(el);
+      if (cached !== undefined) {
+        if (rect) {
+          const maxR = Math.max(0, Math.min(rect.width / 2, rect.height / 2));
+          return Number(Math.min(cached, maxR).toFixed(2));
+        }
+        return cached;
       }
-      return cached;
     }
 
     const st = this.safeComputedStyle(el);
@@ -1329,7 +1470,7 @@ export class HostAdapter {
 
     const raw = sampled !== null && Number.isFinite(sampled) ? Math.max(0, sampled) : fallbackPx;
     const clamped = Math.min(raw, 48);
-    if (!isAlreadyGlass || raw > 0) {
+    if (!bypassCache && (!isAlreadyGlass || raw > 0)) {
       this.nativeRadiusCache.set(el, clamped);
     }
     if (rect) {
@@ -1359,11 +1500,30 @@ export class HostAdapter {
     return null;
   }
 
-  private findAuxSplitElement(): HTMLElement | null {
-    for (const el of this.doc.querySelectorAll<HTMLElement>(AUX_SPLIT_SEL)) {
-      if (!el.closest(OWNED)) return el;
+  private findAuxSplitElements(): HTMLElement[] {
+    if (this.auxSplitCache !== null) {
+      const live: HTMLElement[] = [];
+      let allAlive = true;
+      for (let i = 0; i < this.auxSplitCache.length; i += 1) {
+        const el = this.auxSplitCache[i].deref();
+        if (el?.isConnected && !el.closest(OWNED)) {
+          live.push(el);
+        } else {
+          allAlive = false;
+        }
+      }
+      if (allAlive) return live;
     }
-    return null;
+    const found: HTMLElement[] = [];
+    for (const el of this.doc.querySelectorAll<HTMLElement>(AUX_SPLIT_SEL)) {
+      if (!el.closest(OWNED)) found.push(el);
+    }
+    this.auxSplitCache = found.length > 0 ? found.map((el) => new WeakRef(el)) : null;
+    return found;
+  }
+
+  private findAuxSplitElement(): HTMLElement | null {
+    return this.findAuxSplitElements()[0] ?? null;
   }
 
   private findLeftSidebarPane(): HTMLElement | null {
@@ -1829,6 +1989,7 @@ export class HostAdapter {
 
       // 1. Primary static structural canvas & Region A chrome selectors
       for (const el of this.doc.querySelectorAll<HTMLElement>(CANVAS_BACKDROP_STATIC_SEL)) {
+        if (el.closest(SIDE_PANEL_STICKY_PROTECTED_SEL) !== null) continue;
         addSafe(el);
       }
 
@@ -2047,6 +2208,7 @@ export class HostAdapter {
     };
     try {
       for (const el of this.doc.querySelectorAll<HTMLElement>(STAGE_BG_UTILITY_SEL)) {
+        if (el.closest(SIDE_PANEL_STICKY_PROTECTED_SEL) !== null) continue;
         if (!isProtected(el)) out.add(el);
       }
     } catch {
@@ -2071,6 +2233,10 @@ export class HostAdapter {
     const convViewports = new Set<HTMLElement>();
     const regionBBodies = new Set<HTMLElement>();
     const composerOuters = new Set<HTMLElement>();
+    const floatingPresences = new Set<HTMLElement>();
+    const reviewStickyWraps = new Set<HTMLElement>();
+    const reviewStickyHeaders = new Set<HTMLElement>();
+    const reviewStickyInners = new Set<HTMLElement>();
 
     const body = this.doc.body;
     const docEl = this.doc.documentElement;
@@ -2102,11 +2268,46 @@ export class HostAdapter {
       if (this.isStreamingTextMutationTarget(root)) return;
 
       const addStaticClear = (el: HTMLElement) => {
+        if (el.closest(SIDE_PANEL_STICKY_PROTECTED_SEL) !== null) return;
         if (!isStructurallyProtected(el) && !PROTECTED_CONTROL_TAGS.has(el.tagName)) {
           stageClear.add(el);
           if (el.matches(STAGE_BG_UTILITY_SEL)) {
             noBgTransition.add(el);
           }
+        }
+      };
+
+      const addSidePanelSticky = (header: HTMLElement) => {
+        if (header.closest(OWNED) !== null || header.closest(BROWSER_HOLE_ACTIVE_SEL) !== null) {
+          return;
+        }
+        const parent = header.parentElement;
+        const hasStickyParent =
+          parent !== null &&
+          parent !== body &&
+          parent !== docEl &&
+          parent.closest(OWNED) === null &&
+          (parent.style.position === 'sticky' || parent.classList.contains('sticky'));
+        if (hasStickyParent && parent) {
+          reviewStickyWraps.add(parent);
+          reviewStickyHeaders.add(header);
+          for (const child of Array.from(header.children)) {
+            if (
+              child instanceof HTMLElement &&
+              child.classList.contains('bg-background') &&
+              child.closest(OWNED) === null
+            ) {
+              reviewStickyInners.add(child);
+            }
+          }
+        } else if (
+          header.firstElementChild instanceof HTMLElement &&
+          header.firstElementChild.closest(OWNED) === null
+        ) {
+          reviewStickyWraps.add(header);
+          reviewStickyHeaders.add(header.firstElementChild);
+        } else {
+          reviewStickyHeaders.add(header);
         }
       };
 
@@ -2129,9 +2330,42 @@ export class HostAdapter {
         noBgTransition.add(el);
       };
 
+      const inSidePanelBody = root.closest(SIDE_PANEL_BODY_SEL) !== null;
+      const inAuxSplit = root.closest(AUX_SPLIT_SEL) !== null;
+
       if (root.matches(CANVAS_BACKDROP_STATIC_SEL)) addStaticClear(root);
       for (const el of root.querySelectorAll<HTMLElement>(CANVAS_BACKDROP_STATIC_SEL)) {
         addStaticClear(el);
+      }
+      // Scoped ancestor-independent checks when `root` is mounted inside an existing `aux-pane-split`
+      // or `[data-side-panel-body]` (where `root.querySelectorAll('ancestor descendant')` would miss).
+      if (inAuxSplit) {
+        if (
+          root.classList.contains('browser-hole-ancestor') &&
+          root.parentElement?.hasAttribute('data-split-sized')
+        ) {
+          addStaticClear(root);
+        }
+        if (root.hasAttribute('data-split-sized')) {
+          for (const child of Array.from(root.children)) {
+            if (child instanceof HTMLElement && child.classList.contains('browser-hole-ancestor')) {
+              addStaticClear(child);
+            }
+          }
+        }
+        for (const sized of root.querySelectorAll<HTMLElement>('[data-split-sized]')) {
+          for (const child of Array.from(sized.children)) {
+            if (child instanceof HTMLElement && child.classList.contains('browser-hole-ancestor')) {
+              addStaticClear(child);
+            }
+          }
+        }
+      }
+      if (inSidePanelBody) {
+        if (root.classList.contains('bg-background')) addStaticClear(root);
+        for (const el of root.querySelectorAll<HTMLElement>('.bg-background')) {
+          addStaticClear(el);
+        }
       }
 
       if (root.matches(BROWSER_HOLE_ANCESTOR_SIBLING_SEL)) addBrowserHoleSibling(root);
@@ -2165,11 +2399,44 @@ export class HostAdapter {
         if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) regionBBodies.add(el);
       }
 
-      if (root.matches(COMPOSER_OUTER_SEL) && !root.closest(BROWSER_HOLE_ACTIVE_SEL)) {
+      if (
+        root.matches(COMPOSER_OUTER_SEL) &&
+        !root.closest(BROWSER_HOLE_ACTIVE_SEL) &&
+        !root.matches(COMPOSER_FLOATING_WRAPPER_SEL) &&
+        root.closest(COMPOSER_FLOATING_WRAPPER_SEL) === null
+      ) {
         composerOuters.add(root);
       }
       for (const el of root.querySelectorAll<HTMLElement>(COMPOSER_OUTER_SEL)) {
-        if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) composerOuters.add(el);
+        if (
+          !el.closest(OWNED) &&
+          !el.closest(BROWSER_HOLE_ACTIVE_SEL) &&
+          !el.matches(COMPOSER_FLOATING_WRAPPER_SEL) &&
+          el.closest(COMPOSER_FLOATING_WRAPPER_SEL) === null
+        ) {
+          composerOuters.add(el);
+        }
+      }
+
+      if (root.matches(COMPOSER_FLOATING_PRESENCE_SEL) && !root.closest(BROWSER_HOLE_ACTIVE_SEL)) {
+        floatingPresences.add(root);
+      }
+      for (const el of root.querySelectorAll<HTMLElement>(COMPOSER_FLOATING_PRESENCE_SEL)) {
+        if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) {
+          floatingPresences.add(el);
+        }
+      }
+
+      if (inSidePanelBody) {
+        if (root.matches(SIDE_PANEL_STICKY_HEADER_LOCAL_SEL)) addSidePanelSticky(root);
+        for (const el of root.querySelectorAll<HTMLElement>(SIDE_PANEL_STICKY_HEADER_LOCAL_SEL)) {
+          addSidePanelSticky(el);
+        }
+      } else {
+        if (root.matches(SIDE_PANEL_STICKY_HEADER_SEL)) addSidePanelSticky(root);
+        for (const el of root.querySelectorAll<HTMLElement>(SIDE_PANEL_STICKY_HEADER_SEL)) {
+          addSidePanelSticky(el);
+        }
       }
     };
 
@@ -2187,7 +2454,9 @@ export class HostAdapter {
           if (rec.target.isConnected && !rec.target.closest(OWNED)) {
             if (
               rec.attributeName === 'data-has-browser-hole' ||
-              rec.attributeName === 'data-browser-hole'
+              rec.attributeName === 'data-browser-hole' ||
+              rec.attributeName === 'data-split-sized' ||
+              rec.target.hasAttribute('data-split-sized')
             ) {
               inspectElement(rec.target);
             } else if (
@@ -2211,6 +2480,18 @@ export class HostAdapter {
       convViewports: Array.from(convViewports),
       regionBBodies: Array.from(regionBBodies),
       composerOuters: Array.from(composerOuters),
+      ...(floatingPresences.size > 0
+        ? { floatingPresences: Array.from(floatingPresences) }
+        : {}),
+      ...(reviewStickyWraps.size > 0
+        ? { reviewStickyWraps: Array.from(reviewStickyWraps) }
+        : {}),
+      ...(reviewStickyHeaders.size > 0
+        ? { reviewStickyHeaders: Array.from(reviewStickyHeaders) }
+        : {}),
+      ...(reviewStickyInners.size > 0
+        ? { reviewStickyInners: Array.from(reviewStickyInners) }
+        : {}),
     };
   }
 
@@ -2234,20 +2515,51 @@ export class HostAdapter {
       if (roots.size === 0) return [];
 
       const modalLayer = this.getSlot('modalLayer');
+      const isPrunedSubtree = (el: HTMLElement): boolean =>
+        el === modalLayer ||
+        el.matches(OWNED) ||
+        el.matches(BROWSER_HOLE_ACTIVE_SEL) ||
+        el.matches(COMPOSER_OUTER_SEL) ||
+        el.matches(MODAL_OCCLUDER_SEL) ||
+        el.matches(SCRIM_PROTECTED_ANCESTOR_SEL) ||
+        el.matches(PROTECTED_SEL) ||
+        el.matches(GLASS_PROTECTED_SURFACE_SEL);
 
       for (const root of roots) {
+        if (
+          root.closest(OWNED) !== null ||
+          root.closest(BROWSER_HOLE_ACTIVE_SEL) !== null ||
+          root.closest(COMPOSER_OUTER_SEL) !== null ||
+          root.closest(MODAL_OCCLUDER_SEL) !== null ||
+          (modalLayer && (root === modalLayer || modalLayer.contains(root))) ||
+          root.closest(SCRIM_PROTECTED_ANCESTOR_SEL) !== null ||
+          root.closest(PROTECTED_SEL) !== null ||
+          root.closest(GLASS_PROTECTED_SURFACE_SEL) !== null
+        ) {
+          continue;
+        }
         const rootRect = safeRect(root);
-        for (const el of root.querySelectorAll<HTMLElement>('div, span')) {
-          if (el.closest(OWNED) || el.closest(BROWSER_HOLE_ACTIVE_SEL) !== null) continue;
-          if (el.children.length > 0) continue;
-          if (el.textContent && el.textContent.trim().length > 0) continue;
-          if (el.closest(COMPOSER_OUTER_SEL) !== null) continue;
-          if (el.closest(MODAL_OCCLUDER_SEL) !== null) continue;
-          if (modalLayer && (el === modalLayer || modalLayer.contains(el))) continue;
-          if (el.closest(SCRIM_PROTECTED_ANCESTOR_SEL) !== null || el.closest(PROTECTED_SEL) !== null) {
+        // Iterative subtree-pruning DFS skips entire code/diff/editor/markdown/composer/modal
+        // subtrees in O(1) instead of scanning thousands of syntax-highlighted spans.
+        const stack: HTMLElement[] = [];
+        for (let i = root.children.length - 1; i >= 0; i -= 1) {
+          const child = root.children[i];
+          if (child instanceof HTMLElement) stack.push(child);
+        }
+        while (stack.length > 0) {
+          const el = stack.pop()!;
+          if (isPrunedSubtree(el)) continue;
+
+          if (el.children.length > 0) {
+            for (let i = el.children.length - 1; i >= 0; i -= 1) {
+              const child = el.children[i];
+              if (child instanceof HTMLElement) stack.push(child);
+            }
             continue;
           }
-          if (el.closest(GLASS_PROTECTED_SURFACE_SEL) !== null) continue;
+
+          if (el.tagName !== 'DIV' && el.tagName !== 'SPAN') continue;
+          if (el.textContent && el.textContent.trim().length > 0) continue;
 
           const style = this.safeComputedStyle(el);
           if (!isElementVisible(el, style) || !style) continue;
@@ -2363,6 +2675,29 @@ export class HostAdapter {
           (outer.matches(COMPOSER_FLOATING_PILL_SEL) ||
             outer.getAttribute('data-mode') === 'collapsed')
       );
+      const floatingWrapper = outer?.closest<HTMLElement>(COMPOSER_FLOATING_WRAPPER_SEL) ?? null;
+      const isFloatingWrapperValid = Boolean(
+        floatingWrapper &&
+          !floatingWrapper.closest(OWNED) &&
+          !floatingWrapper.closest(BROWSER_HOLE_ACTIVE_SEL)
+      );
+      const floatingShelfRaw =
+        outer?.querySelector<HTMLElement>(COMPOSER_FLOATING_SHELF_SEL) ?? null;
+      const floatingShelf =
+        floatingShelfRaw && !floatingShelfRaw.closest(OWNED) ? floatingShelfRaw : null;
+      const floatingPresenceRaw =
+        (isFloatingWrapperValid ? floatingWrapper : outer)?.closest<HTMLElement>(
+          COMPOSER_FLOATING_PRESENCE_SEL
+        ) ?? null;
+      const floatingPresence =
+        floatingPresenceRaw &&
+        !floatingPresenceRaw.closest(OWNED) &&
+        !floatingPresenceRaw.closest(BROWSER_HOLE_ACTIVE_SEL)
+          ? floatingPresenceRaw
+          : null;
+      const floatingShell = Boolean(
+        outer && (floatingShelf !== null || isFloatingWrapperValid)
+      );
 
       return {
         outer,
@@ -2374,7 +2709,20 @@ export class HostAdapter {
         ...(snowDismissButton ? { snowDismissButton } : {}),
         frostOverlay,
         isFloatingPill,
+        ...(floatingShell ? { floatingShell: true } : {}),
+        ...(floatingShelf ? { floatingShelf } : {}),
+        ...(floatingPresence ? { floatingPresence } : {}),
       };
+    };
+
+    const allowFloatingPresenceOpacity = (el: HTMLElement): boolean => {
+      const presence = el.closest<HTMLElement>(COMPOSER_FLOATING_PRESENCE_SEL);
+      return Boolean(
+        presence &&
+          !presence.closest(OWNED) &&
+          (presence.getAttribute('data-visible') === 'true' ||
+            presence.hasAttribute('data-apogee-floating-presence'))
+      );
     };
 
     try {
@@ -2386,7 +2734,8 @@ export class HostAdapter {
         ) {
           continue;
         }
-        if (!this.isVisibleInTree(candidate)) continue;
+        const allowAnimatingAnc = allowFloatingPresenceOpacity(candidate);
+        if (!this.isVisibleInTree(candidate, 5, false, allowAnimatingAnc)) continue;
         seenCards.add(candidate);
         const closestOuter = candidate.closest<HTMLElement>(COMPOSER_OUTER_SEL);
         const outer =
@@ -2407,7 +2756,8 @@ export class HostAdapter {
         ) {
           continue;
         }
-        if (!this.isVisibleInTree(candidate)) continue;
+        const allowAnimatingAnc = allowFloatingPresenceOpacity(candidate);
+        if (!this.isVisibleInTree(candidate, 5, false, allowAnimatingAnc)) continue;
         seenOuters.add(candidate);
         results.push(buildParts(candidate, null));
       }
@@ -2633,9 +2983,33 @@ export class HostAdapter {
         isOverviewAlreadyAttached(host));
 
     try {
-      // 1. ALL Flattened Prompt Composer cards (main + subagent + floating pill) & standalone Device/Project pills
+      // 1. ALL Flattened Prompt Composer cards (main + subagent + maximized-pane floating composer) & standalone Device/Project pills
       for (const composer of this.collectComposerParts()) {
-        if (composer.card) {
+        if (composer.floatingShell && composer.outer) {
+          const rect = canAccept(composer.outer, false, false, true);
+          if (rect !== false) {
+            seen.add(composer.outer);
+            if (composer.card) seen.add(composer.card);
+            const fallbackRadius = composer.isFloatingPill
+              ? composer.outer.getAttribute('data-has-status') === 'true'
+                ? 18
+                : 22
+              : 16;
+            out.push({
+              element: composer.outer,
+              role: 'composer',
+              mountMode: 'leaf-plate',
+              radiusPx: this.sampleNativeRadiusPx(composer.outer, fallbackRadius, rect, true),
+              disableSmoothHeight: true,
+              innerClearElement: composer.card,
+              isFloatingComposer: true,
+              ...(composer.floatingShelf ? { floatingShelfElement: composer.floatingShelf } : {}),
+              ...(composer.floatingPresence
+                ? { floatingPresenceElement: composer.floatingPresence }
+                : {}),
+            });
+          }
+        } else if (composer.card) {
           const rect = canAccept(composer.card, false);
           if (rect !== false) {
             seen.add(composer.card);
@@ -4239,7 +4613,10 @@ export class HostAdapter {
         addSafe(this.getSlot('sidebar'));
       }
       addSafe(this.findSheetElement());
-      addSafe(this.getSlot('titleBar'));
+      const titleBar = this.getSlot('titleBar');
+      if (titleBar && !titleBar.closest(AUX_SPLIT_SEL)) {
+        addSafe(titleBar);
+      }
       addSafe(this.getSlot('shell'));
     } catch {
       // Ignore query errors on detached documents.
@@ -4293,25 +4670,201 @@ export class HostAdapter {
     const sheet = this.findSheetElement();
     if (sheet && !roots.has(sheet)) roots.add(sheet);
     const titleBar = this.getSlot('titleBar');
-    if (titleBar && !Array.from(roots).some((r) => r === titleBar || r.contains(titleBar))) {
-      roots.add(titleBar);
-    }
+    if (titleBar) roots.add(titleBar);
     const sidebar = this.getSlot('sidebar');
     if (sidebar) roots.add(sidebar);
     const shell = this.getSlot('shell');
     if (shell && roots.size === 0) roots.add(shell);
-    return Array.from(roots);
+    // Deduplicate ancestor/descendant overlap (e.g. `.agy-sheet` containing `aux-pane-split`)
+    // so subtree MutationObservers never receive and reconcile every mutation twice.
+    const list = Array.from(roots);
+    return list.filter((el) => !list.some((other) => other !== el && other.contains(el)));
   }
 
   /**
-   * Identifies high-frequency streaming assistant prose / code nodes so layout observers
-   * can skip redundant Soft Glass rescans during active token streaming.
+   * Returns `true` while Antigravity's auxiliary split pane (`[data-testid="aux-pane-split"]`)
+   * is actively running a native maximize, restore, open, or close width/height transition.
+   */
+  isAuxSplitTransitioning(): boolean {
+    try {
+      const splits = this.findAuxSplitElements();
+      for (let i = 0; i < splits.length; i += 1) {
+        const val = splits[i].getAttribute('data-split-transition');
+        if (val && val !== 'false') return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Collects virtualized sticky `.bg-background` file headers inside `[data-side-panel-body]`
+   * (e.g. Code Review diff file headers) so they stay transparent over Plane 0 when in-flow and
+   * activate a frosted backdrop strictly on the single stuck top header via `@container scroll-state`.
+   */
+  collectSidePanelStickyHeaders(): SidePanelStickyHeaderTargets {
+    const wraps = new Set<HTMLElement>();
+    const headers = new Set<HTMLElement>();
+    const inners = new Set<HTMLElement>();
+    const body = this.doc.body;
+    const docEl = this.doc.documentElement;
+    try {
+      for (const header of this.doc.querySelectorAll<HTMLElement>(SIDE_PANEL_STICKY_HEADER_SEL)) {
+        if (!header.isConnected || header.closest(OWNED) || header.closest(BROWSER_HOLE_ACTIVE_SEL)) {
+          continue;
+        }
+        const parent = header.parentElement;
+        const hasStickyParent =
+          parent !== null &&
+          parent !== body &&
+          parent !== docEl &&
+          parent.closest(OWNED) === null &&
+          (parent.style.position === 'sticky' ||
+            parent.classList.contains('sticky') ||
+            this.safeComputedStyle(parent)?.position === 'sticky');
+        if (hasStickyParent && parent) {
+          wraps.add(parent);
+          headers.add(header);
+          for (const child of Array.from(header.children)) {
+            if (
+              child instanceof HTMLElement &&
+              child.classList.contains('bg-background') &&
+              child.closest(OWNED) === null
+            ) {
+              inners.add(child);
+            }
+          }
+        } else if (
+          header.firstElementChild instanceof HTMLElement &&
+          header.firstElementChild.closest(OWNED) === null
+        ) {
+          wraps.add(header);
+          headers.add(header.firstElementChild);
+        } else {
+          headers.add(header);
+        }
+      }
+    } catch {
+      // Ignore query failures on detached documents.
+    }
+    return {
+      wraps: Array.from(wraps),
+      headers: Array.from(headers),
+      inners: Array.from(inners),
+    };
+  }
+
+  /**
+   * Collects three-layer auxiliary split panes (`aux-pane-split[data-split-three-layer-slide="true"]`)
+   * and their overlaid main pane (`[data-split-fill-edge]`) + sliding side pane so `theme-optics`
+   * can clip/hide the covered main pane cleanly behind a transparent maximized side panel.
+   */
+  collectAuxSplitOverlayPanes(): AuxSplitOverlayDescriptor[] {
+    const out: AuxSplitOverlayDescriptor[] = [];
+    try {
+      for (const splitRoot of this.doc.querySelectorAll<HTMLElement>(AUX_SPLIT_THREE_LAYER_SEL)) {
+        if (!splitRoot.isConnected || splitRoot.closest(OWNED)) continue;
+        let overlaidPane: HTMLElement | null = null;
+        let slidingPane: HTMLElement | null = null;
+        for (const child of Array.from(splitRoot.children)) {
+          if (!(child instanceof HTMLElement) || child.closest(OWNED)) continue;
+          if (child.hasAttribute('data-split-sash')) continue;
+          if (!overlaidPane && child.hasAttribute('data-split-fill-edge')) {
+            overlaidPane = child;
+          } else if (!slidingPane) {
+            slidingPane = child;
+          }
+        }
+        if (!overlaidPane || overlaidPane.getAttribute('data-has-browser-hole') === 'true') {
+          continue;
+        }
+        const rawEdge = (overlaidPane.getAttribute('data-split-fill-edge') ?? '').trim().toLowerCase();
+        const fillEdge: AuxSplitOverlayDescriptor['fillEdge'] =
+          rawEdge === 'left' || rawEdge === 'top' || rawEdge === 'bottom' ? rawEdge : 'right';
+        const rawTrans = (splitRoot.getAttribute('data-split-transition') ?? '').trim().toLowerCase();
+        const transition: AuxSplitOverlayDescriptor['transition'] =
+          rawTrans === 'maximizing' || rawTrans === 'restoring' ? rawTrans : null;
+        const overlaid = overlaidPane.getAttribute('data-split-overlaid') === 'true';
+        out.push({
+          splitRoot,
+          overlaidPane,
+          slidingPane,
+          fillEdge,
+          transition,
+          overlaid,
+        });
+      }
+    } catch {
+      // Ignore query failures on detached documents.
+    }
+    return out;
+  }
+
+  /**
+   * Collects all connected `.agy-floating-composer-presence` wrappers so `theme-optics` can
+   * neutralize their native `opacity: 0 -> 1` Backdrop Root prior to reveal.
+   */
+  collectFloatingComposerPresences(): HTMLElement[] {
+    const out: HTMLElement[] = [];
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(COMPOSER_FLOATING_PRESENCE_SEL)) {
+        if (!el.isConnected || el.closest(OWNED) || el.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
+        out.push(el);
+      }
+    } catch {
+      // Ignore query errors on detached documents.
+    }
+    return out;
+  }
+
+  /**
+   * Identifies high-frequency streaming assistant prose / markdown / code / elapsed timer /
+   * Monaco editor nodes so layout observers can skip redundant Soft Glass rescans during token
+   * streaming or diff resizing.
    */
   isStreamingTextMutationTarget(node: Node | null): boolean {
     if (!node) return false;
     const el = node instanceof HTMLElement ? node : node.parentElement;
     if (!el) return false;
     return el.closest(STREAMING_TEXT_SEL) !== null;
+  }
+
+  /**
+   * Identifies high-frequency streaming mutation records that cannot affect Apogee's Soft Glass
+   * surfaces, stage-clear backdrops, or popups:
+   * 1. Any mutation inside `STREAMING_TEXT_SEL` (`[data-markdown-root]`, `pre`, `code`, `.monaco-editor`,
+   *    `tool-group-elapsed`, etc.).
+   * 2. Pure non-structural `childList` churn inside `[data-testid="agent-response"]` (e.g. streamed
+   *    prose/thinking/focus/tool-status rows whose added/removed nodes contain zero Soft Glass cards,
+   *    `.bg-background` backdrops, `iframe`s, popups, or already-managed Apogee elements).
+   */
+  isIgnorableStreamingMutationRecord(rec: MutationRecord | null | undefined): boolean {
+    if (!rec) return false;
+    const isStreamingTarget = this.isStreamingTextMutationTarget(rec.target);
+    if (rec.type !== 'childList') {
+      return isStreamingTarget;
+    }
+    const targetEl =
+      rec.target instanceof HTMLElement ? rec.target : (rec.target?.parentElement ?? null);
+    if (!isStreamingTarget && (!targetEl || targetEl.closest(AGENT_RESPONSE_SEL) === null)) {
+      return false;
+    }
+    const hasStructuralNode = (nodes: NodeList | readonly Node[] | null | undefined): boolean => {
+      if (!nodes || typeof nodes.length !== 'number') return false;
+      for (let i = 0; i < nodes.length; i += 1) {
+        const node = nodes[i];
+        if (!(node instanceof Element)) continue;
+        if (
+          node.matches(AGENT_RESPONSE_STRUCTURAL_SEL) ||
+          node.querySelector(AGENT_RESPONSE_STRUCTURAL_SEL) !== null
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+    return !hasStructuralNode(rec.addedNodes) && !hasStructuralNode(rec.removedNodes);
   }
 
   inspectDiagnostics(surfaceRole: SurfaceRole = 'primary'): HostDiagnostics {

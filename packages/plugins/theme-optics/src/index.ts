@@ -1,5 +1,6 @@
 import type {
   ApogeePlugin,
+  AuxSplitOverlayDescriptor,
   BoxRect,
   ComposerParts,
   HostPointerSnapshot,
@@ -144,6 +145,10 @@ interface ManagedPlane2Surface {
   scrollBodyEl: HTMLElement | null;
   overflowUnlockEl: HTMLElement | null;
   overflowUnlockMode: 'visible' | 'clip-x' | null;
+  floatingShelfEl: HTMLElement | null;
+  floatingPresenceEl: HTMLElement | null;
+  isFloatingComposer: boolean;
+  mountedWithInlineRelative: boolean;
   dialogEnterRafId: number | null;
   dialogEnterTimerId: ReturnType<typeof setTimeout> | null;
   dialogEnterAc: AbortController | null;
@@ -546,7 +551,10 @@ function hasSoftGlassAncestor(el: HTMLElement, candidateRole?: SoftGlassTargetRo
       }
       if (cur.getAttribute('data-apogee-glass-host') === 'leaf-plate') {
         const hostRole = cur.getAttribute('data-apogee-glass-role');
-        if (!isFloatingOverlayCandidate || !isFloatingOverlayRole(hostRole)) {
+        const allowsFloatingOverlayChild =
+          isFloatingOverlayRole(hostRole) ||
+          (hostRole === 'composer' && cur.getAttribute('data-apogee-floating-composer') === '1');
+        if (!isFloatingOverlayCandidate || !allowsFloatingOverlayChild) {
           return true;
         }
       }
@@ -797,6 +805,26 @@ const themeOpticsPlugin: ApogeePlugin = {
     const stampedRowMaskClear = new Set<HTMLElement>();
     const stampedTerminalTopDividers = new Set<HTMLElement>();
     const stampedSidebarStickyClear = new Set<HTMLElement>();
+    const stampedReviewStickyWraps = new Set<HTMLElement>();
+    const stampedReviewStickyHeaders = new Set<HTMLElement>();
+    const stampedReviewStickyInners = new Set<HTMLElement>();
+    const managedReviewStickyCanvases = new Map<
+      HTMLElement,
+      { id: string; headerEl: HTMLElement; canvas: HTMLCanvasElement }
+    >();
+    let reviewStickySeq = 0;
+    const stampedSplitOverlaid = new Set<HTMLElement>();
+    const activeSplitClipAnims = new Map<
+      HTMLElement,
+      {
+        anim: Animation;
+        mode: 'maximizing' | 'restoring';
+        axis: 'x' | 'y';
+        fillEdge: AuxSplitOverlayDescriptor['fillEdge'];
+        fullSizePx: number;
+        frozenChildren: HTMLElement[];
+      }
+    >();
     const stampedRowFadeRows = new Set<HTMLElement>();
     const stampedRowFadeTitles = new Set<HTMLElement>();
     const stampedModifierMirrors = new Set<HTMLElement>();
@@ -878,6 +906,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     const stampedComposerSnows = new Set<HTMLElement>();
     const stampedComposerSnowDismisses = new Set<HTMLElement>();
     const stampedComposerContextWrappers = new Set<HTMLElement>();
+    const stampedFloatingPresences = new Set<HTMLElement>();
     const activeComposerPairs = new Map<HTMLElement, HTMLElement>();
 
     let observedLayoutRoots: HTMLElement[] = [];
@@ -899,8 +928,11 @@ const themeOpticsPlugin: ApogeePlugin = {
     let browserHoleActive = false;
 
     let primarySyncQueued = false;
+    let primarySyncDeferredForAuxSplit = false;
+    let auxSplitDeferFallbackTimerId: ReturnType<typeof setTimeout> | null = null;
     let regionAGeomSyncQueued = false;
     let auxPosSyncQueued = false;
+    let auxMainPaneResized = false;
     let browserHoleSyncQueued = false;
     let portalSyncQueued = false;
     let subPanelSyncQueued = false;
@@ -2360,15 +2392,20 @@ const themeOpticsPlugin: ApogeePlugin = {
           },
           { passive: true, signal: ac.signal }
         );
-        const onVpLayoutResized = () => {
+        const onVpResized = () => {
           if (signal.aborted || !stageEnabled()) return;
           meta.targetFadePx = parseTopFadeSpanPx(vp);
-          syncPrimaryGpuCardGeometry(true);
+          syncPrimaryGpuCardGeometry(false);
           syncConversationTopFades(observedTopFadeViewports);
         };
-        ctx.domHub.observeResize(vp, onVpLayoutResized, ac.signal);
+        const onContentResized = () => {
+          if (signal.aborted || !stageEnabled()) return;
+          syncPrimaryGpuCardGeometry(false);
+          syncConversationTopFades(observedTopFadeViewports);
+        };
+        ctx.domHub.observeResize(vp, onVpResized, ac.signal);
         if (contentEl && contentEl !== vp) {
-          ctx.domHub.observeResize(contentEl, onVpLayoutResized, ac.signal);
+          ctx.domHub.observeResize(contentEl, onContentResized, ac.signal);
         }
       }
     };
@@ -2563,6 +2600,486 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
         stampedComposerOuters.add(el);
       }
+      if (fast.floatingPresences) {
+        for (const el of fast.floatingPresences) {
+          if (el.getAttribute('data-apogee-floating-presence') !== '1') {
+            el.setAttribute('data-apogee-floating-presence', '1');
+          }
+          stampedFloatingPresences.add(el);
+        }
+      }
+      if (fast.reviewStickyWraps) {
+        for (const el of fast.reviewStickyWraps) {
+          if (el.getAttribute('data-apogee-review-sticky-wrap') !== '1') {
+            el.setAttribute('data-apogee-review-sticky-wrap', '1');
+          }
+          stampedReviewStickyWraps.add(el);
+        }
+      }
+      if (fast.reviewStickyHeaders) {
+        let addedStickyHeader = false;
+        for (const el of fast.reviewStickyHeaders) {
+          if (el.getAttribute('data-apogee-review-sticky-header') !== '1') {
+            el.setAttribute('data-apogee-review-sticky-header', '1');
+            addedStickyHeader = true;
+          }
+          stampedReviewStickyHeaders.add(el);
+        }
+        if (addedStickyHeader && softGlassEngine?.isGpuGlassActive()) {
+          reconcileReviewStickyCanvases(Array.from(stampedReviewStickyHeaders));
+          syncPrimaryReviewStickyCanvases(true);
+        }
+      }
+      if (fast.reviewStickyInners) {
+        for (const el of fast.reviewStickyInners) {
+          if (el.getAttribute('data-apogee-review-sticky-inner') !== '1') {
+            el.setAttribute('data-apogee-review-sticky-inner', '1');
+          }
+          stampedReviewStickyInners.add(el);
+        }
+      }
+    };
+
+    const clearReviewStickyCanvases = () => {
+      for (const entry of managedReviewStickyCanvases.values()) {
+        if (entry.canvas.parentElement) {
+          entry.canvas.remove();
+        }
+      }
+      managedReviewStickyCanvases.clear();
+      if (ctx.surfaceRole === 'primary') {
+        softGlassEngine?.clearGpuOwnerSurfaces('primary-review-sticky');
+      }
+    };
+
+    const reconcileReviewStickyCanvases = (headers: readonly HTMLElement[]) => {
+      if (
+        signal.aborted ||
+        ctx.surfaceRole !== 'primary' ||
+        !stageEnabled() ||
+        !softGlassEngine ||
+        softGlassEngine.isDisposed() ||
+        !softGlassEngine.isGpuGlassActive()
+      ) {
+        clearReviewStickyCanvases();
+        return;
+      }
+      const nextSet = new Set<HTMLElement>();
+      for (const h of headers) {
+        if (h.isConnected) nextSet.add(h);
+      }
+      for (const [headerEl, entry] of Array.from(managedReviewStickyCanvases.entries())) {
+        if (!nextSet.has(headerEl) || !headerEl.isConnected) {
+          if (entry.canvas.parentElement) {
+            entry.canvas.remove();
+          }
+          managedReviewStickyCanvases.delete(headerEl);
+        }
+      }
+      for (const headerEl of nextSet) {
+        let entry = managedReviewStickyCanvases.get(headerEl);
+        if (!entry) {
+          reviewStickySeq += 1;
+          const canvas = doc.createElement('canvas');
+          canvas.setAttribute('data-apogee-owned', '1');
+          canvas.setAttribute('data-apogee-review-sticky-canvas', '1');
+          canvas.setAttribute('aria-hidden', 'true');
+          headerEl.prepend(canvas);
+          entry = { id: `review-sticky:${reviewStickySeq}`, headerEl, canvas };
+          managedReviewStickyCanvases.set(headerEl, entry);
+        } else if (entry.canvas.parentElement !== headerEl) {
+          headerEl.prepend(entry.canvas);
+        }
+      }
+    };
+
+    const findNearestVerticalScroller = (el: HTMLElement): HTMLElement | null => {
+      const view = doc.defaultView;
+      if (!view) return null;
+      let cur = el.parentElement;
+      while (cur && cur !== doc.body && cur !== doc.documentElement) {
+        try {
+          const ovY = view.getComputedStyle(cur).overflowY;
+          if (ovY === 'auto' || ovY === 'scroll') return cur;
+        } catch {
+          // Ignore restricted style reads.
+        }
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+
+    const syncPrimaryReviewStickyCanvases = (immediate = false) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary') return;
+      if (!softGlassEngine || softGlassEngine.isDisposed() || !softGlassEngine.isGpuGlassActive()) {
+        return;
+      }
+      if (managedReviewStickyCanvases.size === 0) {
+        softGlassEngine.clearGpuOwnerSurfaces('primary-review-sticky');
+        return;
+      }
+      const view = doc.defaultView;
+      const scrollerTopCache = new Map<HTMLElement, number>();
+      const next: GpuGlassSurfaceDescriptor[] = [];
+
+      for (const entry of managedReviewStickyCanvases.values()) {
+        if (!entry.headerEl.isConnected || !entry.canvas.isConnected) continue;
+        let hr: DOMRect;
+        try {
+          hr = entry.headerEl.getBoundingClientRect();
+        } catch {
+          continue;
+        }
+        if (!Number.isFinite(hr.width) || !Number.isFinite(hr.height) || hr.width < 4 || hr.height < 4) {
+          continue;
+        }
+        let stuckTop = hr.top;
+        const scroller = findNearestVerticalScroller(entry.headerEl);
+        if (scroller) {
+          let scBaseTop = scrollerTopCache.get(scroller);
+          if (scBaseTop === undefined) {
+            try {
+              const sr = scroller.getBoundingClientRect();
+              const scCs = view?.getComputedStyle(scroller);
+              const borderTop = Number.parseFloat(scCs?.borderTopWidth ?? '0') || 0;
+              const padTop = Number.parseFloat(scCs?.paddingTop ?? '0') || 0;
+              scBaseTop = sr.top + borderTop + padTop;
+            } catch {
+              scBaseTop = hr.top;
+            }
+            scrollerTopCache.set(scroller, scBaseTop);
+          }
+          const readStickyTopOffset = (el: HTMLElement | null): number | null => {
+            if (!el || !view) return null;
+            try {
+              const cs = view.getComputedStyle(el);
+              if (cs.position !== 'sticky') return null;
+              const parsed = Number.parseFloat(cs.top ?? '');
+              return Number.isFinite(parsed) ? parsed : 0;
+            } catch {
+              return null;
+            }
+          };
+          const wrapEl = entry.headerEl.closest<HTMLElement>('[data-apogee-review-sticky-wrap="1"]');
+          const headerTop = readStickyTopOffset(entry.headerEl);
+          const wrapTop =
+            wrapEl && wrapEl !== entry.headerEl ? readStickyTopOffset(wrapEl) : null;
+          let stickyOffset = 0;
+          if (headerTop !== null && wrapTop !== null) {
+            stickyOffset = Math.max(headerTop, wrapTop);
+          } else if (headerTop !== null) {
+            stickyOffset = headerTop;
+          } else if (wrapTop !== null) {
+            stickyOffset = wrapTop;
+          }
+          stuckTop = scBaseTop + stickyOffset;
+        }
+        next.push({
+          id: entry.id,
+          owner: 'primary-review-sticky',
+          left: hr.left,
+          top: stuckTop,
+          width: hr.width,
+          height: hr.height,
+          blitCanvas: entry.canvas,
+          rawStagePassthrough: true,
+          pointLight: false,
+          zOrder: 1,
+        });
+      }
+      softGlassEngine.replaceGpuOwnerSurfaces('primary-review-sticky', next, undefined, immediate);
+    };
+
+    const measureSplitAxisSize = (el: HTMLElement, axis: 'x' | 'y'): number => {
+      try {
+        const r = el.getBoundingClientRect();
+        const raw = axis === 'x' ? r.width : r.height;
+        if (Number.isFinite(raw) && raw > 0) return raw;
+      } catch {
+        // Fallback below.
+      }
+      const off = axis === 'x' ? el.offsetWidth : el.offsetHeight;
+      return Number.isFinite(off) && off > 0 ? off : 0;
+    };
+
+    const measureSplitLiveVisiblePx = (
+      overlaidPane: HTMLElement,
+      slidingPane: HTMLElement | null,
+      edge: AuxSplitOverlayDescriptor['fillEdge'],
+      fullSizePx: number,
+      fallbackPx: number
+    ): number => {
+      if (slidingPane) {
+        try {
+          const or = overlaidPane.getBoundingClientRect();
+          const sr = slidingPane.getBoundingClientRect();
+          let visible: number;
+          if (edge === 'right') {
+            visible = sr.left - or.left;
+          } else if (edge === 'left') {
+            visible = or.right - sr.right;
+          } else if (edge === 'bottom') {
+            visible = sr.top - or.top;
+          } else {
+            visible = or.bottom - sr.bottom;
+          }
+          if (Number.isFinite(visible)) {
+            return Math.max(0, Math.min(fullSizePx, visible));
+          }
+        } catch {
+          // Fallback below.
+        }
+      }
+      const liveAxis = measureSplitAxisSize(overlaidPane, edge === 'top' || edge === 'bottom' ? 'y' : 'x');
+      if (liveAxis > 0) {
+        return Math.max(0, Math.min(fullSizePx, liveAxis));
+      }
+      return Math.max(0, Math.min(fullSizePx, fallbackPx));
+    };
+
+    const sampleSplitSlideDurationMs = (slidingPane: HTMLElement | null): number => {
+      if (!slidingPane) return 500;
+      try {
+        const cs = doc.defaultView?.getComputedStyle(slidingPane);
+        if (!cs || cs.transitionProperty === 'none') return 0;
+        const raw = (cs.transitionDuration ?? '').split(',')[0]?.trim() ?? '';
+        if (!raw) return 500;
+        if (raw.endsWith('ms')) {
+          const n = Number.parseFloat(raw.slice(0, -2));
+          return Number.isFinite(n) && n >= 0 ? n : 500;
+        }
+        if (raw.endsWith('s')) {
+          const n = Number.parseFloat(raw.slice(0, -1));
+          return Number.isFinite(n) && n >= 0 ? n * 1000 : 500;
+        }
+      } catch {
+        // Ignore restricted style reads.
+      }
+      return 500;
+    };
+
+    const applySplitClipFreeze = (
+      overlaidPane: HTMLElement,
+      axis: 'x' | 'y',
+      fillEdge: AuxSplitOverlayDescriptor['fillEdge'],
+      fullSizePx: number
+    ): HTMLElement[] => {
+      const frozenChildren: HTMLElement[] = [];
+      const kids = Array.from(overlaidPane.children).filter(
+        (c): c is HTMLElement => c instanceof HTMLElement && c.getAttribute('data-apogee-owned') !== '1'
+      );
+      for (const child of kids) {
+        const childPx = kids.length === 1 ? fullSizePx : measureSplitAxisSize(child, axis) || fullSizePx;
+        child.setAttribute('data-apogee-split-clip-inner', '1');
+        child.style.setProperty('--apogee-split-clip-size', `${Number(childPx.toFixed(2))}px`);
+        frozenChildren.push(child);
+      }
+      overlaidPane.setAttribute('data-apogee-split-clipping', axis);
+      overlaidPane.setAttribute('data-apogee-split-clip-edge', fillEdge);
+      return frozenChildren;
+    };
+
+    const cleanupSplitClipFreeze = (
+      overlaidPane: HTMLElement,
+      frozenChildren: readonly HTMLElement[]
+    ) => {
+      overlaidPane.removeAttribute('data-apogee-split-clipping');
+      overlaidPane.removeAttribute('data-apogee-split-clip-edge');
+      for (const child of frozenChildren) {
+        child.removeAttribute('data-apogee-split-clip-inner');
+        child.style.removeProperty('--apogee-split-clip-size');
+      }
+    };
+
+    const cancelSplitClipAnim = (el: HTMLElement) => {
+      const prev = activeSplitClipAnims.get(el);
+      if (!prev) return;
+      activeSplitClipAnims.delete(el);
+      try {
+        prev.anim.cancel();
+      } catch {
+        // Ignore already-cancelled animations.
+      }
+      cleanupSplitClipFreeze(el, prev.frozenChildren);
+    };
+
+    const clearAuxSplitOverlayPanes = () => {
+      for (const el of Array.from(activeSplitClipAnims.keys())) {
+        cancelSplitClipAnim(el);
+      }
+      syncAttrSet(stampedSplitOverlaid, [], 'data-apogee-split-overlaid', false);
+    };
+
+    const syncAuxSplitOverlayPanes = () => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) {
+        clearAuxSplitOverlayPanes();
+        return;
+      }
+      if (typeof ctx.host.collectAuxSplitOverlayPanes !== 'function') return;
+      const descriptors = ctx.host.collectAuxSplitOverlayPanes();
+      const activePanes = new Set<HTMLElement>();
+      const effectiveTier = resolveEffectiveMotionTier(latestCfg.theme.motion, doc.defaultView);
+      let visibilityChanged = false;
+
+      for (const desc of descriptors) {
+        const { overlaidPane, slidingPane, fillEdge, transition, overlaid } = desc;
+        activePanes.add(overlaidPane);
+
+        if (transition === null) {
+          if (overlaid) {
+            if (!stampedSplitOverlaid.has(overlaidPane)) {
+              overlaidPane.setAttribute('data-apogee-split-overlaid', '1');
+              stampedSplitOverlaid.add(overlaidPane);
+              visibilityChanged = true;
+            }
+            cancelSplitClipAnim(overlaidPane);
+          } else {
+            cancelSplitClipAnim(overlaidPane);
+            if (stampedSplitOverlaid.has(overlaidPane)) {
+              overlaidPane.removeAttribute('data-apogee-split-overlaid');
+              stampedSplitOverlaid.delete(overlaidPane);
+              visibilityChanged = true;
+            }
+          }
+          continue;
+        }
+
+        const existing = activeSplitClipAnims.get(overlaidPane);
+        if (existing && existing.mode === transition) {
+          continue;
+        }
+
+        const durationMs =
+          effectiveTier === 'off' ? 0 : sampleSplitSlideDurationMs(slidingPane);
+        const axis: 'x' | 'y' = fillEdge === 'top' || fillEdge === 'bottom' ? 'y' : 'x';
+        const dimProp = axis === 'x' ? 'width' : 'height';
+        const fullSizePx = existing ? existing.fullSizePx : measureSplitAxisSize(overlaidPane, axis);
+        const canAnimate =
+          durationMs > 10 && fullSizePx > 1 && typeof overlaidPane.animate === 'function';
+
+        if (!canAnimate) {
+          cancelSplitClipAnim(overlaidPane);
+          if (transition === 'maximizing') {
+            if (!stampedSplitOverlaid.has(overlaidPane)) {
+              overlaidPane.setAttribute('data-apogee-split-overlaid', '1');
+              stampedSplitOverlaid.add(overlaidPane);
+              visibilityChanged = true;
+            }
+          } else if (stampedSplitOverlaid.has(overlaidPane)) {
+            overlaidPane.removeAttribute('data-apogee-split-overlaid');
+            stampedSplitOverlaid.delete(overlaidPane);
+            visibilityChanged = true;
+          }
+          continue;
+        }
+
+        if (transition === 'maximizing') {
+          const fromPx = stampedSplitOverlaid.has(overlaidPane)
+            ? 0
+            : existing?.mode === 'restoring'
+              ? measureSplitLiveVisiblePx(overlaidPane, slidingPane, fillEdge, fullSizePx, fullSizePx)
+              : fullSizePx;
+          cancelSplitClipAnim(overlaidPane);
+          if (stampedSplitOverlaid.has(overlaidPane)) {
+            overlaidPane.removeAttribute('data-apogee-split-overlaid');
+            stampedSplitOverlaid.delete(overlaidPane);
+            visibilityChanged = true;
+          }
+          const frozenChildren = applySplitClipFreeze(overlaidPane, axis, fillEdge, fullSizePx);
+          const anim = overlaidPane.animate(
+            [
+              { [dimProp]: `${Number(fromPx.toFixed(2))}px` },
+              { [dimProp]: '0px' },
+            ],
+            {
+              duration: durationMs,
+              easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+              fill: 'forwards',
+            }
+          );
+          activeSplitClipAnims.set(overlaidPane, {
+            anim,
+            mode: 'maximizing',
+            axis,
+            fillEdge,
+            fullSizePx,
+            frozenChildren,
+          });
+        } else {
+          const fromPx = stampedSplitOverlaid.has(overlaidPane)
+            ? 0
+            : existing?.mode === 'maximizing'
+              ? measureSplitLiveVisiblePx(overlaidPane, slidingPane, fillEdge, fullSizePx, 0)
+              : 0;
+          cancelSplitClipAnim(overlaidPane);
+          const frozenChildren = applySplitClipFreeze(overlaidPane, axis, fillEdge, fullSizePx);
+          const anim = overlaidPane.animate(
+            [
+              { [dimProp]: `${Number(fromPx.toFixed(2))}px` },
+              { [dimProp]: `${Number(fullSizePx.toFixed(2))}px` },
+            ],
+            {
+              duration: durationMs,
+              easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+              fill: 'none',
+            }
+          );
+          const rec = {
+            anim,
+            mode: 'restoring' as const,
+            axis,
+            fillEdge,
+            fullSizePx,
+            frozenChildren,
+          };
+          activeSplitClipAnims.set(overlaidPane, rec);
+          anim.addEventListener?.(
+            'finish',
+            () => {
+              if (activeSplitClipAnims.get(overlaidPane) === rec) {
+                activeSplitClipAnims.delete(overlaidPane);
+                cleanupSplitClipFreeze(overlaidPane, rec.frozenChildren);
+              }
+            },
+            { once: true }
+          );
+          if (stampedSplitOverlaid.has(overlaidPane)) {
+            overlaidPane.removeAttribute('data-apogee-split-overlaid');
+            stampedSplitOverlaid.delete(overlaidPane);
+            visibilityChanged = true;
+          }
+        }
+      }
+
+      for (const el of Array.from(activeSplitClipAnims.keys())) {
+        if (!activePanes.has(el) || !el.isConnected) {
+          cancelSplitClipAnim(el);
+        }
+      }
+      for (const el of Array.from(stampedSplitOverlaid)) {
+        if (!activePanes.has(el) || !el.isConnected) {
+          el.removeAttribute('data-apogee-split-overlaid');
+          stampedSplitOverlaid.delete(el);
+          visibilityChanged = true;
+        }
+      }
+
+      if (visibilityChanged) {
+        let hasSharedCanvasCard = false;
+        for (const card of managedGpuCards.values()) {
+          if (!card.blitCanvas) {
+            hasSharedCanvasCard = true;
+            break;
+          }
+        }
+        if (hasSharedCanvasCard) {
+          ctx.domHub.scheduleWrite(() => {
+            if (!signal.aborted && stageEnabled()) {
+              syncPrimaryGpuCardGeometry(false);
+            }
+          });
+        }
+      }
     };
 
     const updateComposerSnowOffset = (outer: HTMLElement | null, card: HTMLElement | null) => {
@@ -2590,14 +3107,17 @@ const themeOpticsPlugin: ApogeePlugin = {
       activeComposerPairs.clear();
 
       for (const parts of partsList) {
+        if (parts.floatingShell) {
+          continue;
+        }
         if (parts.outer) {
           nextOuters.add(parts.outer);
-          if (parts.card) {
+          if (parts.card && parts.snowOverlay) {
             activeComposerPairs.set(parts.outer, parts.card);
           }
-          if (parts.outer.isConnected) resizeSet.add(parts.outer);
+          if (parts.outer.isConnected && parts.snowOverlay) resizeSet.add(parts.outer);
         }
-        if (parts.card && parts.card.isConnected) {
+        if (parts.card && parts.card.isConnected && parts.snowOverlay) {
           resizeSet.add(parts.card);
         }
         if (parts.frostOverlay) {
@@ -2952,6 +3472,9 @@ const themeOpticsPlugin: ApogeePlugin = {
       // 1. Delegated Swarm Overview cards
       for (const card of managedGpuCards.values()) {
         if (!card.hostEl.isConnected) continue;
+        if (!card.blitCanvas && card.hostEl.closest('[data-apogee-split-overlaid="1"]') !== null) {
+          continue;
+        }
         let r: DOMRect;
         try {
           r = card.hostEl.getBoundingClientRect();
@@ -3129,6 +3652,9 @@ const themeOpticsPlugin: ApogeePlugin = {
       >();
       for (const card of managedGpuCards.values()) {
         if (!card.hostEl.isConnected) continue;
+        if (!card.blitCanvas && card.hostEl.closest('[data-apogee-split-overlaid="1"]') !== null) {
+          continue;
+        }
         let r: DOMRect;
         try {
           r = card.hostEl.getBoundingClientRect();
@@ -3318,11 +3844,22 @@ const themeOpticsPlugin: ApogeePlugin = {
         | 'data-apogee-glass-inner-clear'
         | 'data-apogee-modal-wrapper'
         | 'data-apogee-glass-scroll-body'
-        | 'data-apogee-glass-overflow-unlock',
-      field: 'innerClearEl' | 'modalWrapperEl' | 'scrollBodyEl' | 'overflowUnlockEl',
+        | 'data-apogee-glass-overflow-unlock'
+        | 'data-apogee-floating-shelf'
+        | 'data-apogee-floating-presence',
+      field:
+        | 'innerClearEl'
+        | 'modalWrapperEl'
+        | 'scrollBodyEl'
+        | 'overflowUnlockEl'
+        | 'floatingShelfEl'
+        | 'floatingPresenceEl',
       excluding: ManagedPlane2Surface
     ) => {
       if (!el) return;
+      if (field === 'floatingPresenceEl' && stampedFloatingPresences.has(el) && el.isConnected) {
+        return;
+      }
       for (const other of managedPlane2.values()) {
         if (other !== excluding && other[field] === el) return;
       }
@@ -3354,11 +3891,25 @@ const themeOpticsPlugin: ApogeePlugin = {
         'overflowUnlockEl',
         entry
       );
+      releaseSurfaceAuxAttr(
+        entry.floatingShelfEl,
+        'data-apogee-floating-shelf',
+        'floatingShelfEl',
+        entry
+      );
+      releaseSurfaceAuxAttr(
+        entry.floatingPresenceEl,
+        'data-apogee-floating-presence',
+        'floatingPresenceEl',
+        entry
+      );
       entry.innerClearEl = null;
       entry.modalWrapperEl = null;
       entry.scrollBodyEl = null;
       entry.overflowUnlockEl = null;
       entry.overflowUnlockMode = null;
+      entry.floatingShelfEl = null;
+      entry.floatingPresenceEl = null;
       try {
         entry.smoothHeight?.dispose();
       } catch {
@@ -3371,6 +3922,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
       entry.glassEl.removeAttribute('data-apogee-glass-attached');
       entry.hostEl.removeAttribute('data-apogee-floating-btn-hidden');
+      entry.hostEl.removeAttribute('data-apogee-floating-composer');
       if (entry.plateEl) {
         entry.plateEl.remove();
         entry.hostEl.removeAttribute('data-apogee-glass-host');
@@ -4007,7 +4559,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
-    const reconcilePlane2SoftGlass = (targets: readonly SoftGlassTargetDescriptor[]) => {
+    const reconcilePlane2SoftGlass = (targets: readonly SoftGlassTargetDescriptor[]): boolean => {
       const canUseGpuForTarget = (target: SoftGlassTargetDescriptor): boolean => {
         if (!target.gpuGlassEligible) return false;
         if (ctx.surfaceRole === 'primary') {
@@ -4085,6 +4637,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       for (const target of gpuTargets) {
         nextGpuByHost.set(target.element, target);
       }
+      let gpuTopologyChanged = false;
       for (const [hostEl, entry] of Array.from(managedGpuCards.entries())) {
         const next = nextGpuByHost.get(hostEl);
         const nextSmoothAllowed = Boolean(next && !next.disableSmoothHeight);
@@ -4097,6 +4650,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           captureReplacedDims(entry);
           detachManagedGpuCard(entry);
           managedGpuCards.delete(hostEl);
+          gpuTopologyChanged = true;
         }
       }
 
@@ -4339,6 +4893,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         };
         entryRef = gpuEntry;
         managedGpuCards.set(target.element, gpuEntry);
+        gpuTopologyChanged = true;
       };
 
       const attachOrUpdateSvgTarget = (
@@ -4433,6 +4988,48 @@ const themeOpticsPlugin: ApogeePlugin = {
               }
             }
           }
+          const nextFloatingShelf = target.floatingShelfElement ?? null;
+          if (existing.floatingShelfEl !== nextFloatingShelf) {
+            releaseSurfaceAuxAttr(
+              existing.floatingShelfEl,
+              'data-apogee-floating-shelf',
+              'floatingShelfEl',
+              existing
+            );
+            existing.floatingShelfEl = nextFloatingShelf;
+            if (nextFloatingShelf) {
+              nextFloatingShelf.setAttribute('data-apogee-floating-shelf', '1');
+            }
+          }
+          const nextFloatingPresence = target.floatingPresenceElement ?? null;
+          if (existing.floatingPresenceEl !== nextFloatingPresence) {
+            releaseSurfaceAuxAttr(
+              existing.floatingPresenceEl,
+              'data-apogee-floating-presence',
+              'floatingPresenceEl',
+              existing
+            );
+            existing.floatingPresenceEl = nextFloatingPresence;
+            if (nextFloatingPresence) {
+              nextFloatingPresence.setAttribute('data-apogee-floating-presence', '1');
+            }
+          }
+          const nextIsFloatingComposer = Boolean(target.isFloatingComposer);
+          if (existing.isFloatingComposer !== nextIsFloatingComposer) {
+            existing.isFloatingComposer = nextIsFloatingComposer;
+            toggleAttr(existing.hostEl, 'data-apogee-floating-composer', nextIsFloatingComposer);
+          }
+          if (
+            existing.mountMode === 'leaf-plate' &&
+            existing.mountedWithInlineRelative &&
+            existing.hostEl.style.position === ''
+          ) {
+            existing.mountedWithInlineRelative = false;
+            const liveCs = doc.defaultView?.getComputedStyle(existing.hostEl);
+            if (!liveCs || liveCs.position === '' || liveCs.position === 'static') {
+              existing.hostEl.setAttribute('data-apogee-leaf-host-static', '1');
+            }
+          }
           if (existing.smoothHeightKey && !existing.smoothHeight?.isAnimating()) {
             const box = measureHostLayoutBox(existing.hostEl);
             if (box.w >= 8 && box.h >= 8) {
@@ -4446,7 +5043,8 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
 
         if (target.mountMode === 'leaf-plate') {
-          const allowsChildSubmenus = isFloatingOverlayRole(target.role);
+          const allowsChildSubmenus =
+            isFloatingOverlayRole(target.role) || Boolean(target.isFloatingComposer);
           if (
             hasSoftGlassAncestor(target.element, target.role) ||
             hasSoftGlassDescendant(target.element, allowsChildSubmenus)
@@ -4455,12 +5053,17 @@ const themeOpticsPlugin: ApogeePlugin = {
           }
           const cs = doc.defaultView?.getComputedStyle(target.element);
           const isStatic = !cs || cs.position === '' || cs.position === 'static';
+          const mountedWithInlineRelative =
+            !isStatic && target.element.style.position === 'relative';
           const isAutoZ = !cs || cs.zIndex === '' || cs.zIndex === 'auto';
           const initialHidden =
             target.role === 'floating-button' ? Boolean(target.hiddenByOpacity) : false;
 
           target.element.setAttribute('data-apogee-glass-host', 'leaf-plate');
           target.element.setAttribute('data-apogee-glass-role', target.role);
+          if (target.isFloatingComposer) {
+            target.element.setAttribute('data-apogee-floating-composer', '1');
+          }
           if (isStatic) {
             target.element.setAttribute('data-apogee-leaf-host-static', '1');
           } else {
@@ -4502,6 +5105,14 @@ const themeOpticsPlugin: ApogeePlugin = {
               'data-apogee-glass-overflow-unlock',
               overflowUnlockMode
             );
+          }
+          const floatingShelfEl = target.floatingShelfElement ?? null;
+          if (floatingShelfEl) {
+            floatingShelfEl.setAttribute('data-apogee-floating-shelf', '1');
+          }
+          const floatingPresenceEl = target.floatingPresenceElement ?? null;
+          if (floatingPresenceEl) {
+            floatingPresenceEl.setAttribute('data-apogee-floating-presence', '1');
           }
 
           const plate = doc.createElement('div');
@@ -4628,6 +5239,10 @@ const themeOpticsPlugin: ApogeePlugin = {
             scrollBodyEl,
             overflowUnlockEl,
             overflowUnlockMode,
+            floatingShelfEl,
+            floatingPresenceEl,
+            isFloatingComposer: Boolean(target.isFloatingComposer),
+            mountedWithInlineRelative,
             dialogEnterRafId: null,
             dialogEnterTimerId: null,
             dialogEnterAc: null,
@@ -4766,6 +5381,10 @@ const themeOpticsPlugin: ApogeePlugin = {
             scrollBodyEl: null,
             overflowUnlockEl: null,
             overflowUnlockMode: null,
+            floatingShelfEl: null,
+            floatingPresenceEl: null,
+            isFloatingComposer: false,
+            mountedWithInlineRelative: false,
             dialogEnterRafId: null,
             dialogEnterTimerId: null,
             dialogEnterAc: null,
@@ -4790,7 +5409,14 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
 
       if (ctx.surfaceRole === 'primary') {
-        syncPrimaryGpuCardGeometry(true);
+        const skipGpuGeomDuringSlide =
+          isSyncingPopupsNow &&
+          !gpuTopologyChanged &&
+          typeof ctx.host.isAuxSplitTransitioning === 'function' &&
+          ctx.host.isAuxSplitTransitioning();
+        if (!skipGpuGeomDuringSlide) {
+          syncPrimaryGpuCardGeometry(gpuTopologyChanged);
+        }
       } else if (ctx.surfaceRole === 'sub-panel' && subPanelGpuDelegated) {
         publishSubPanelGlassSurfaces(false);
       }
@@ -4802,6 +5428,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           engine.notifySurfaceOrderChanged();
         }
       }
+      return topologyChanged || gpuTopologyChanged;
     };
 
     const clearPopupFadeSettle = (entry: ManagedPopupFadeHost) => {
@@ -5140,18 +5767,32 @@ const themeOpticsPlugin: ApogeePlugin = {
         const fadeHosts = ctx.host.collectPopupFadeHosts();
         const occluders = ctx.host.collectNonGlassModalOccluders();
         const engine = ensureSoftGlassEngine();
-        reconcilePlane2SoftGlass(targets);
+        const changed = reconcilePlane2SoftGlass(targets);
         syncPopupFadeHosts(fadeHosts);
         if (engine) {
           engine.setPointLightOccluderRects(occluders);
-          engine.notifySurfacePositionChanged();
+          const auxTransitioning =
+            typeof ctx.host.isAuxSplitTransitioning === 'function' &&
+            ctx.host.isAuxSplitTransitioning();
+          if (!auxTransitioning || changed) {
+            engine.notifySurfacePositionChanged();
+          }
         }
       } finally {
         isSyncingPopupsNow = false;
       }
     };
 
+    const clearAuxSplitDeferTimer = () => {
+      if (auxSplitDeferFallbackTimerId !== null) {
+        clearTimeout(auxSplitDeferFallbackTimerId);
+        auxSplitDeferFallbackTimerId = null;
+      }
+      primarySyncDeferredForAuxSplit = false;
+    };
+
     const teardownSoftGlassPipeline = () => {
+      clearAuxSplitDeferTimer();
       detachRegionAResizeObservers();
       detachAuxSplitResizeObservers();
       detachComposerResizeObservers();
@@ -5169,6 +5810,12 @@ const themeOpticsPlugin: ApogeePlugin = {
       detachAllPlane2Surfaces();
       disposeRegionAGlass();
 
+      syncAttrSet(stampedFloatingPresences, [], 'data-apogee-floating-presence', false);
+      clearAuxSplitOverlayPanes();
+      clearReviewStickyCanvases();
+      syncAttrSet(stampedReviewStickyWraps, [], 'data-apogee-review-sticky-wrap', false);
+      syncAttrSet(stampedReviewStickyHeaders, [], 'data-apogee-review-sticky-header', false);
+      syncAttrSet(stampedReviewStickyInners, [], 'data-apogee-review-sticky-inner', false);
       syncAttrSet(stampedStageClear, [], 'data-apogee-stage-clear', false);
       syncAttrSet(stampedNoBgTransition, [], 'data-apogee-no-bg-transition', false);
       syncAttrSet(stampedScrimClear, [], 'data-apogee-scrim-clear', false);
@@ -5202,6 +5849,23 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    const isSameRegionAFrame = (
+      a: RegionAFrame | null,
+      b: RegionAFrame | null
+    ): boolean => {
+      if (a === b) return true;
+      if (!a || !b) return false;
+      return (
+        a.viewportWidth === b.viewportWidth &&
+        a.viewportHeight === b.viewportHeight &&
+        a.sidebarWidth === b.sidebarWidth &&
+        a.sidebarEdge === b.sidebarEdge &&
+        a.sidebarSettledClosed === b.sidebarSettledClosed &&
+        a.titlebarHeight === b.titlebarHeight &&
+        a.innerCornerRadius === b.innerCornerRadius
+      );
+    };
+
     const scheduleRegionAGeometrySync = () => {
       if (signal.aborted || ctx.surfaceRole !== 'primary' || !stageEnabled()) return;
       if (regionAGeomSyncQueued) return;
@@ -5211,6 +5875,14 @@ const themeOpticsPlugin: ApogeePlugin = {
         regionAGeomSyncQueued = false;
         if (signal.aborted || !stageEnabled()) return;
         const regionAFrame = ctx.host.measureRegionAFrame();
+        const auxTransitioning =
+          typeof ctx.host.isAuxSplitTransitioning === 'function' &&
+          ctx.host.isAuxSplitTransitioning();
+        if (auxTransitioning && isSameRegionAFrame(regionAFrame, lastRegionAFrame)) {
+          // Auxiliary split slide (`maximizing`/`restoring`) never alters Region A geometry;
+          // skip redundant GPU card re-blits & full point-light invalidations when unchanged.
+          return;
+        }
         refreshSubPanelIframes();
         const syncHole = browserHoleActive;
         const hasHole = syncHole ? ctx.host.hasActiveBrowserHole() : false;
@@ -5220,6 +5892,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           if (signal.aborted || !stageEnabled()) return;
           syncRegionAGlass(regionAFrame);
           syncPrimaryGpuCardGeometry();
+          syncPrimaryReviewStickyCanvases();
           if (syncHole) {
             applyBrowserHoleCutout(hasHole, holeEls, holeRects);
           }
@@ -5271,6 +5944,8 @@ const themeOpticsPlugin: ApogeePlugin = {
 
       // Right auxiliary split resizes never alter Region A or DOM topology; notify point-light
       // positions only (eliminates full 12-collector DOM scans on every drag frame).
+      // During active overlay `data-split-transition` (maximize/restore), skip redundant main-pane
+      // GPU card & full-document point-light invalidations when only the overlaid side panel resizes.
       const auxCandidates = ctx.host
         .getAuxSplitResizeTargets()
         .filter((el): el is HTMLElement => el.isConnected);
@@ -5280,14 +5955,40 @@ const themeOpticsPlugin: ApogeePlugin = {
           const ac = new AbortController();
           auxSplitResizeAc = ac;
           observedAuxSplitResizeEls = [...auxCandidates];
-          const scheduleAuxPosSync = () => {
-            if (signal.aborted || !stageEnabled() || auxPosSyncQueued) return;
+          const primaryAuxChild = auxCandidates.length >= 2 ? auxCandidates[0] : null;
+          const scheduleAuxPosSync = (isMainPaneResize: boolean, settled = false) => {
+            if (signal.aborted || !stageEnabled()) return;
+            if (isMainPaneResize || settled) auxMainPaneResized = true;
+            if (auxPosSyncQueued) return;
             auxPosSyncQueued = true;
             ctx.domHub.scheduleRead(() => {
+              const mainMoved = auxMainPaneResized;
+              auxMainPaneResized = false;
               auxPosSyncQueued = false;
               if (signal.aborted || !stageEnabled()) return;
+              const auxTransitioning =
+                typeof ctx.host.isAuxSplitTransitioning === 'function' &&
+                ctx.host.isAuxSplitTransitioning();
+              if (auxTransitioning && !mainMoved) {
+                if (cachedSubPanelIframes.length > 0) {
+                  refreshSubPanelIframes();
+                }
+                if (managedReviewStickyCanvases.size > 0) {
+                  syncPrimaryReviewStickyCanvases(false);
+                }
+                for (const entry of managedPlane2.values()) {
+                  if (entry.isFloatingComposer) {
+                    softGlassEngine?.notifySurfacePositionChanged(entry.glassEl);
+                  }
+                }
+                if (browserHoleActive) {
+                  scheduleBrowserHoleCutoutSync();
+                }
+                return;
+              }
               refreshSubPanelIframes();
               syncPrimaryGpuCardGeometry();
+              syncPrimaryReviewStickyCanvases();
               softGlassEngine?.notifySurfacePositionChanged();
               if (browserHoleActive) {
                 scheduleBrowserHoleCutoutSync();
@@ -5295,10 +5996,25 @@ const themeOpticsPlugin: ApogeePlugin = {
             });
           };
           for (const el of auxCandidates) {
-            ctx.domHub.observeResize(el, scheduleAuxPosSync, ac.signal);
+            const isPrimaryAuxChild = primaryAuxChild === null || el === primaryAuxChild;
+            ctx.domHub.observeResize(
+              el,
+              () => scheduleAuxPosSync(isPrimaryAuxChild && !activeSplitClipAnims.has(el), false),
+              ac.signal
+            );
             const onAuxTransitionSettled = (ev: Event) => {
               if (ev.target !== el) return;
-              scheduleAuxPosSync();
+              scheduleAuxPosSync(true, true);
+              if (
+                primarySyncDeferredForAuxSplit &&
+                !(
+                  typeof ctx.host.isAuxSplitTransitioning === 'function' &&
+                  ctx.host.isAuxSplitTransitioning()
+                )
+              ) {
+                clearAuxSplitDeferTimer();
+                schedulePrimarySync();
+              }
             };
             el.addEventListener('transitionend', onAuxTransitionSettled, {
               passive: true,
@@ -5414,6 +6130,8 @@ const themeOpticsPlugin: ApogeePlugin = {
               'data-sidebar-closed',
               'data-side-panel-docked',
               'data-side-panel-maximized',
+              'data-split-transition',
+              'data-split-overlaid',
               'data-has-browser-hole',
               'data-browser-hole',
               'data-layout',
@@ -5426,6 +6144,8 @@ const themeOpticsPlugin: ApogeePlugin = {
               'data-selected',
               'data-active',
               'data-visible',
+              'data-mode',
+              'data-has-status',
               'aria-current',
               'aria-selected',
               'hidden',
@@ -5437,6 +6157,8 @@ const themeOpticsPlugin: ApogeePlugin = {
             const relevantRecords: MutationRecord[] = [];
             let hasChildList = false;
             let hasBrowserHoleAttr = false;
+            let hasSplitTransitionAttr = false;
+            let hasSplitOverlaidAttr = false;
             for (const rec of records) {
               if (rec.type === 'attributes' && rec.attributeName === sidebarModifierAttr) {
                 // Ctrl/Cmd modifier toggles are mirrored synchronously by their own observer;
@@ -5447,7 +6169,13 @@ const themeOpticsPlugin: ApogeePlugin = {
                 continue;
               }
               if (isOwnedOnlyChildListMutation(rec)) continue;
-              if (ctx.host.isStreamingTextMutationTarget(rec.target)) continue;
+              if (
+                typeof ctx.host.isIgnorableStreamingMutationRecord === 'function'
+                  ? ctx.host.isIgnorableStreamingMutationRecord(rec)
+                  : ctx.host.isStreamingTextMutationTarget(rec.target)
+              ) {
+                continue;
+              }
               relevantRecords.push(rec);
               if (rec.type === 'childList') hasChildList = true;
               if (
@@ -5457,20 +6185,50 @@ const themeOpticsPlugin: ApogeePlugin = {
               ) {
                 hasBrowserHoleAttr = true;
               }
+              if (rec.type === 'attributes' && rec.attributeName === 'data-split-transition') {
+                hasSplitTransitionAttr = true;
+              }
+              if (rec.type === 'attributes' && rec.attributeName === 'data-split-overlaid') {
+                hasSplitOverlaidAttr = true;
+              }
             }
             if (relevantRecords.length === 0) return;
             if (hasChildList) ctx.host.invalidateCache();
             // Zero-reflow synchronous microtask pre-stamp BEFORE Chromium First Paint:
             // prevents 1-2 frame opaque black flashes & 150ms `transition-colors` black fades
             // on newly mounted conversation views, Forked banners, sidecar slots, browser panes,
-            // and composers.
+            // floating composer presence wrappers, sticky Review file headers, and composers.
             applyImmediateFastTargets(relevantRecords);
+            if (hasSplitTransitionAttr || hasSplitOverlaidAttr) {
+              syncAuxSplitOverlayPanes();
+            }
             if (hasBrowserHoleAttr) {
               syncBrowserHoleActiveAttrImmediate();
               scheduleBrowserHoleCutoutSync();
             }
             if (ctx.host.hasPopupMutation(relevantRecords)) {
               syncPopupsNow();
+            }
+            const auxTransitioning =
+              typeof ctx.host.isAuxSplitTransitioning === 'function' &&
+              ctx.host.isAuxSplitTransitioning();
+            if (auxTransitioning) {
+              // Defer heavy 18-collector primary syncs while the auxiliary split pane animates
+              // width (`maximizing`/`restoring`/`opening`/`closing`) so diff virtualizer &
+              // side-panel mutations never force synchronous layouts mid-slide.
+              primarySyncDeferredForAuxSplit = true;
+              if (auxSplitDeferFallbackTimerId === null) {
+                auxSplitDeferFallbackTimerId = setTimeout(() => {
+                  auxSplitDeferFallbackTimerId = null;
+                  if (signal.aborted || !stageEnabled() || !primarySyncDeferredForAuxSplit) return;
+                  primarySyncDeferredForAuxSplit = false;
+                  schedulePrimarySync();
+                }, 650);
+              }
+              return;
+            }
+            if (hasSplitTransitionAttr || primarySyncDeferredForAuxSplit) {
+              clearAuxSplitDeferTimer();
             }
             schedulePrimarySync();
           },
@@ -5559,9 +6317,17 @@ const themeOpticsPlugin: ApogeePlugin = {
         const unlockScrollers = ctx.host.collectBackdropUnlockScrollers();
         const topFadeViewports = ctx.host.collectConversationTopFadeViewports();
         const composerPartsList = ctx.host.collectComposerParts();
+        const floatingPresences =
+          typeof ctx.host.collectFloatingComposerPresences === 'function'
+            ? ctx.host.collectFloatingComposerPresences()
+            : [];
         const sidebarTargets = ctx.host.collectSidebarAccentHighlights();
         const rowFades = ctx.host.collectSidebarRowFades();
         const stickyHeaders = ctx.host.collectSidebarStickyHeaders();
+        const reviewStickyHeaders =
+          typeof ctx.host.collectSidePanelStickyHeaders === 'function'
+            ? ctx.host.collectSidePanelStickyHeaders()
+            : { wraps: [], headers: [], inners: [] };
         const modifierScopes = ctx.host.collectSidebarModifierScopes();
         const softGlassTargets = ctx.host.collectSoftGlassTargets();
         const popupFadeHosts = ctx.host.collectPopupFadeHosts();
@@ -5624,9 +6390,36 @@ const themeOpticsPlugin: ApogeePlugin = {
             'data-apogee-sidebar-sticky-clear',
             true
           );
+          syncAttrSet(
+            stampedReviewStickyWraps,
+            reviewStickyHeaders.wraps,
+            'data-apogee-review-sticky-wrap',
+            true
+          );
+          syncAttrSet(
+            stampedReviewStickyHeaders,
+            reviewStickyHeaders.headers,
+            'data-apogee-review-sticky-header',
+            true
+          );
+          syncAttrSet(
+            stampedReviewStickyInners,
+            reviewStickyHeaders.inners,
+            'data-apogee-review-sticky-inner',
+            true
+          );
+          reconcileReviewStickyCanvases(reviewStickyHeaders.headers);
+          syncPrimaryReviewStickyCanvases(false);
+          syncAuxSplitOverlayPanes();
           applySidebarRowFades(rowFades);
           syncSidebarModifierMirrors(modifierScopes);
           applyBrowserHoleCutout(hasBrowserHole, browserHoleEls, browserHoleRects);
+          syncAttrSet(
+            stampedFloatingPresences,
+            floatingPresences,
+            'data-apogee-floating-presence',
+            true
+          );
           applyComposerAdaptation(composerPartsList);
           syncRegionAGlass(regionAFrame);
           bindConversationTopFadeObservers(topFadeViewports);

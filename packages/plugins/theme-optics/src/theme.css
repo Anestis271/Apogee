@@ -444,6 +444,142 @@
 }
 
 /*
+ * Hide the fully covered main pane beneath a transparent maximized side panel via non-inherited
+ * O(1) `opacity: 0` (avoiding Blink's inherited `visibility` 10k-node style/paint invalidation
+ * stall on restore while preserving scroll position & mounted Soft Glass surfaces for zero-flash
+ * restore; removed at rest so zero Backdrop Root exists when visible).
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-split-overlaid='1'] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/*
+ * Backdrop-Root-Free split-pane maximize/restore wipe (`overflow: clip` + frozen inner child):
+ * Unlike `clip-path: inset(...)` (which establishes a Chromium Backdrop Root and blinds Prompt
+ * Composer & floating action button `backdrop-filter: url(#...)` mid-slide), `overflow: clip`
+ * preserves 100% live Soft Glass blur across every frame of maximizing & restoring with zero
+ * inner text reflow.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-split-clipping='x'] {
+  overflow: clip !important;
+  min-width: 0px !important;
+  flex-grow: 0 !important;
+  flex-shrink: 0 !important;
+  flex-basis: auto !important;
+  transition: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-split-clipping='y'] {
+  overflow: clip !important;
+  min-height: 0px !important;
+  flex-grow: 0 !important;
+  flex-shrink: 0 !important;
+  flex-basis: auto !important;
+  transition: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-split-clipping='x'][data-apogee-split-clip-edge='left'] {
+  justify-content: flex-end !important;
+  margin-left: auto !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-split-clipping='y'][data-apogee-split-clip-edge='top'] {
+  flex-direction: column !important;
+  justify-content: flex-end !important;
+  margin-top: auto !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-split-clipping='x']
+  > [data-apogee-split-clip-inner='1'] {
+  width: var(--apogee-split-clip-size) !important;
+  min-width: var(--apogee-split-clip-size) !important;
+  max-width: var(--apogee-split-clip-size) !important;
+  flex: 0 0 auto !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-split-clipping='y']
+  > [data-apogee-split-clip-inner='1'] {
+  height: var(--apogee-split-clip-size) !important;
+  min-height: var(--apogee-split-clip-size) !important;
+  max-height: var(--apogee-split-clip-size) !important;
+  flex: 0 0 auto !important;
+}
+
+/*
+ * Code Review virtualized sticky file headers: stay 100% transparent over Plane 0 when in-flow
+ * (zero opaque tape bars across the diff list). When pinned to top via pure CSS
+ * `@container scroll-state(stuck: top)`:
+ * - Tier-1 WebGL2 active: reveal the pre-blitted `rawStagePassthrough` `<canvas>` (`z-index: -1`
+ *   inside the isolated sticky header) painting the exact native-DPR Plane-0 wallpaper/video/Aurora
+ *   slice at `alpha = 1.0` — 100% occluding red/green diff lines underneath with zero dark bar seam.
+ * - Fallback (`!data-apogee-gpu-glass-active="1"` / no scroll-state): solid tinted strip.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-review-sticky-wrap='1'] {
+  container-type: scroll-state;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-review-sticky-inner='1'] {
+  background-color: transparent !important;
+  background-image: none !important;
+  transition-property: color, border-color, outline-color, text-decoration-color, fill, stroke !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-review-sticky-inner='1']:hover {
+  background-color: var(--muted) !important;
+}
+
+[data-apogee-review-sticky-canvas='1'] {
+  display: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: -1;
+  pointer-events: none;
+}
+
+@supports (container-type: scroll-state) {
+  :root[data-apogee-active='1'][data-apogee-stage-active='1']
+    [data-apogee-review-sticky-header='1'] {
+    background-color: transparent !important;
+    background-image: none !important;
+    transition-property: color, border-color, outline-color, text-decoration-color, fill, stroke !important;
+  }
+
+  @container scroll-state(stuck: top) {
+    :root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-gpu-glass-active='1']
+      [data-apogee-review-sticky-header='1'] {
+      background-color: transparent !important;
+      isolation: isolate !important;
+    }
+
+    :root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-gpu-glass-active='1']
+      [data-apogee-review-sticky-header='1']
+      > [data-apogee-review-sticky-canvas='1'] {
+      display: block !important;
+    }
+
+    :root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-gpu-glass-active='1'])
+      [data-apogee-review-sticky-header='1'] {
+      background-color: color-mix(in srgb, var(--apogee-zone-a) 96%, var(--apogee-accent) 4%) !important;
+    }
+  }
+}
+
+@supports not (container-type: scroll-state) {
+  :root[data-apogee-active='1'][data-apogee-stage-active='1']
+    [data-apogee-review-sticky-header='1'] {
+    background-color: color-mix(in srgb, var(--apogee-zone-a) 96%, var(--apogee-accent) 4%) !important;
+  }
+}
+
+/*
  * Unlock Chromium Backdrop Roots on scrolling conversation ancestors so User Message Bubbles
  * refract Plane 0 (#apogee-bg-stage) cleanly even while scrolled (neutralizing dynamic inline mask-image).
  */
@@ -592,6 +728,76 @@
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-glass-role='composer-context-bar'] {
   width: fit-content !important;
   padding-inline: 10px !important;
+}
+
+/*
+ * Maximized-Pane Floating Composer (collapsed pill & expanded overlay):
+ * - Neutralizes the floating composer presence wrapper's native opacity transition so no Chromium
+ *   Backdrop Root blinds Soft Glass on entrance, forwarding opacity fade strictly to leaf-plate
+ *   children while keeping native transform & visibility transitions intact.
+ * - Keeps the unified shell padding flush (`0`) and draws a crisp 1px internal hairline divider
+ *   between an open status shelf (`data-open="true"`) and the inner composer card.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-floating-presence='1'] {
+  opacity: 1 !important;
+  will-change: auto !important;
+  transition:
+    transform var(--ap-dur-exit-fast, 120ms) var(--ap-ease-exit, cubic-bezier(0.32, 0, 0.24, 1)),
+    visibility 0s linear var(--ap-dur-exit-fast, 120ms) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-floating-presence='1'][data-visible='true'] {
+  transition:
+    transform var(--ap-dur-snappy, 240ms) var(--ap-ease-snappy, cubic-bezier(0.16, 1, 0.3, 1)),
+    visibility 0s linear 0s !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-floating-presence='1'] {
+  transform: none !important;
+  transition: visibility 0s linear var(--ap-dur-reduced-fade, 120ms) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-floating-presence='1'][data-visible='true'] {
+  transition: visibility 0s linear 0s !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-floating-presence='1'][data-visible='false']
+  [data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 0 !important;
+  transition: opacity var(--ap-dur-exit-fast, 115ms)
+    var(--ap-ease-exit, cubic-bezier(0.32, 0, 0.24, 1));
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-floating-presence='1'][data-visible='true']
+  [data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 1;
+  transition: opacity 160ms var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1));
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='off']
+  [data-apogee-floating-presence='1'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='off']
+  [data-apogee-floating-presence='1']
+  [data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  transition: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-floating-composer='1'] {
+  padding: 0 !important;
+  transition-property: color, border-color !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-floating-shelf='1'][data-open='true'] {
+  border-bottom: 1px solid var(--apogee-hairline) !important;
 }
 
 /*

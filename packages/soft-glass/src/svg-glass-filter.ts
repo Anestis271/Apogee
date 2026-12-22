@@ -125,11 +125,15 @@ interface BuiltFilterMetadata {
 
 interface ParametricFilterController {
   readonly structuralKey: string;
+  readonly mode: 'rect-2d' | 'rect-1d-x' | 'rect-1d-y' | 'l-panel-open' | 'rect-single-edge';
+  readonly minSafeW: number;
+  readonly minSafeH: number;
   update(
     width: number,
     height: number,
     shape: SoftGlassShape,
-    params: SoftGlassParams
+    params: SoftGlassParams,
+    allowTemporaryStretch?: boolean
   ): void;
 }
 
@@ -168,6 +172,8 @@ interface SurfaceRecord {
   unobserveResize: (() => void) | null;
   pendingWidth: number | null;
   pendingHeight: number | null;
+  lastResizeAtMs: number;
+  morphSettleTimerId: ReturnType<typeof setTimeout> | null;
   observingIntersection: boolean;
   culledByViewport: boolean;
   filterSuspended: boolean;
@@ -463,12 +469,18 @@ function buildFilterPoolKey(
   return `${sizePrefix}|${paramFlag}|${serializeShapeKey(options.shape)}|${buildFilterOpticsSignature(params, options)}`;
 }
 
-function computeParametricStructuralKey(
+interface ParametricStructuralInfo {
+  readonly key: string;
+  readonly mode: 'rect-2d' | 'rect-1d-x' | 'rect-1d-y' | 'l-panel-open' | 'rect-single-edge';
+  readonly maxCap: number;
+}
+
+function computeParametricStructuralInfo(
   width: number,
   height: number,
   params: SoftGlassParams,
   options: ResolvedSurfaceOptions
-): string | null {
+): ParametricStructuralInfo | null {
   if (!options.allowParametric || width < 4 || height < 4) {
     return null;
   }
@@ -632,7 +644,20 @@ function computeParametricStructuralKey(
     geomSig = `se:t${oe.top ? 1 : 0}r${oe.right ? 1 : 0}b${oe.bottom ? 1 : 0}l${oe.left ? 1 : 0}`;
   }
 
-  return `pm|${geomSig}|${gpuSig}|${rlSig}|${buildFilterOpticsSignature(params, options)}`;
+  return {
+    key: `pm|${geomSig}|${gpuSig}|${rlSig}|${buildFilterOpticsSignature(params, options)}`,
+    mode,
+    maxCap,
+  };
+}
+
+function computeParametricStructuralKey(
+  width: number,
+  height: number,
+  params: SoftGlassParams,
+  options: ResolvedSurfaceOptions
+): string | null {
+  return computeParametricStructuralInfo(width, height, params, options)?.key ?? null;
 }
 
 function resolveParametricPackDims(
@@ -964,6 +989,8 @@ export class SvgGlassFilterEngine {
       unobserveResize: null,
       pendingWidth: null,
       pendingHeight: null,
+      lastResizeAtMs: 0,
+      morphSettleTimerId: null,
       observingIntersection: false,
       culledByViewport: false,
       filterSuspended: false,
@@ -1008,6 +1035,7 @@ export class SvgGlassFilterEngine {
         if (record.disposed || this.disposed) {
           return;
         }
+        this.clearMorphSettleTimer(record);
         record.localOverrides = { ...record.localOverrides, ...patch };
         this.rebuildSurface(record);
       },
@@ -1109,6 +1137,7 @@ export class SvgGlassFilterEngine {
         if (record.filterSuspended === next) {
           return;
         }
+        this.clearMorphSettleTimer(record);
         record.filterSuspended = next;
         if (!next) {
           const nextSize = measureLocalElementSize(record.element);
@@ -1527,10 +1556,107 @@ export class SvgGlassFilterEngine {
     }
   }
 
+  private clearMorphSettleTimer(record: SurfaceRecord): void {
+    if (record.morphSettleTimerId !== null) {
+      clearTimeout(record.morphSettleTimerId);
+      record.morphSettleTimerId = null;
+    }
+  }
+
   private cancelPendingResize(record: SurfaceRecord): void {
+    this.clearMorphSettleTimer(record);
     this.pendingResizeRecords.delete(record);
     record.pendingWidth = null;
     record.pendingHeight = null;
+  }
+
+  private hasRunningMorphAnimation(el: HTMLElement): boolean {
+    const check = (node: Element | null): boolean => {
+      if (!node || typeof node.getAnimations !== 'function') {
+        return false;
+      }
+      try {
+        return node.getAnimations().some((a) => a.playState === 'running');
+      } catch {
+        return false;
+      }
+    };
+    return check(el) || check(el.parentElement);
+  }
+
+  private applyTemporaryParametricStretch(
+    record: SurfaceRecord,
+    nextW: number,
+    nextH: number,
+    params: SoftGlassParams
+  ): void {
+    const entry = record.activePoolEntry;
+    if (!entry?.parametric) {
+      return;
+    }
+    const width = roundSubpixel(nextW);
+    const height = roundSubpixel(nextH);
+    record.width = width;
+    record.height = height;
+
+    const shapeKind = record.options.shape.kind;
+    if (record.options.applySquircleClip) {
+      const needsPathClip =
+        width >= 2 &&
+        height >= 2 &&
+        (shapeKind !== 'rect' || params.squircleExponent > 2.05);
+      if (needsPathClip) {
+        if (record.element.style.getPropertyValue('border-radius') !== '0px') {
+          record.element.style.setProperty('border-radius', '0px');
+        }
+        const pathData = buildShapeClipPathData(
+          width,
+          height,
+          params.cornerRadius,
+          params.squircleExponent,
+          record.options.shape
+        );
+        const nextClip = `path("${pathData}")`;
+        if (record.element.style.getPropertyValue('clip-path') !== nextClip) {
+          record.element.style.setProperty('clip-path', nextClip);
+        }
+      } else {
+        const nextRadius = `${fmt(params.cornerRadius, 2)}px`;
+        if (record.element.style.getPropertyValue('border-radius') !== nextRadius) {
+          record.element.style.setProperty('border-radius', nextRadius);
+        }
+        restoreInlineProperty(
+          record.element.style,
+          'clip-path',
+          record.savedStyles.clipPath
+        );
+      }
+    }
+
+    entry.parametric.update(width, height, record.options.shape, params, true);
+
+    const qW = width >= 2 ? quantizeDimension(width, record.options.sizeQuantization) : 0;
+    const qH = height >= 2 ? quantizeDimension(height, record.options.sizeQuantization) : 0;
+    this.pointLight.syncSurface({
+      element: record.element,
+      enabled: record.options.pointLight,
+      pointLightLayer: record.options.pointLightLayer,
+      culledByViewport: record.culledByViewport || record.filterSuspended,
+      localWidth: width,
+      localHeight: height,
+      quantizedWidth: Math.max(2, qW || Math.round(width)),
+      quantizedHeight: Math.max(2, qH || Math.round(height)),
+      cornerRadius: params.cornerRadius,
+      squircleExponent: params.squircleExponent,
+      bevelWidth: params.bevelWidth,
+      shape: record.options.shape,
+      excludeRects: record.options.excludeRects,
+    });
+
+    record.diagnostics.width = width;
+    record.diagnostics.height = height;
+    record.diagnostics.quantizedWidth = qW;
+    record.diagnostics.quantizedHeight = qH;
   }
 
   private ensurePostResizeBatchHook(): void {
@@ -1617,10 +1743,21 @@ export class SvgGlassFilterEngine {
       return;
     }
 
+    const nowMs =
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+    const isRapidMorph =
+      (record.lastResizeAtMs > 0 && nowMs - record.lastResizeAtMs < 120) ||
+      this.hasRunningMorphAnimation(record.element);
+    record.lastResizeAtMs = nowMs;
+
     // Zero-lag synchronous before-paint update for solely-owned parametric surfaces:
-    // - Same structural bucket: ~0.1ms in-place attribute mutation (0 encodes, identical filterId).
-    // - Cross-bucket parametric transition (e.g. Prompt Composer crossing 2<->3 GPU shells):
-    //   still updates synchronously before paint (0-frame lag, never defers a stale box to rAF).
+    // - Same structural bucket: ~0.05ms in-place attribute mutation (0 encodes, identical filterId).
+    // - Rapid morph across incompatible buckets (e.g. pill height sweeping rect-1d-x <-> rect-2d
+    //   during WAAPI expand/collapse): stretch live parametric filter in-place (0 toDataURL,
+    //   0 <filter> DOM rebuilds) and commit 1 exact settle rebuild once the morph rests.
+    // - Discrete single-step cross-bucket resize: synchronous before-paint rebuild (0-frame lag).
     if (
       record.activePoolEntry?.parametric &&
       record.activePoolEntry.refCount === 1 &&
@@ -1637,12 +1774,53 @@ export class SvgGlassFilterEngine {
         nextQH,
         record.options.sizeQuantization
       );
-      const nextKey = computeParametricStructuralKey(
+      const nextInfo = computeParametricStructuralInfo(
         nextPackW,
         nextPackH,
         params,
         record.options
       );
+      const nextKey = nextInfo?.key ?? null;
+      const prevParametric = record.activePoolEntry.parametric;
+      if (nextKey === prevParametric.structuralKey) {
+        this.cancelPendingResize(record);
+        record.width = nextW;
+        record.height = nextH;
+        this.rebuildSurface(record);
+        return;
+      }
+      const is1DOrDisplacementBucketShift =
+        record.options.refractionMode === 'displacement' ||
+        prevParametric.mode === 'rect-1d-x' ||
+        prevParametric.mode === 'rect-1d-y' ||
+        nextInfo === null ||
+        nextInfo.mode === 'rect-1d-x' ||
+        nextInfo.mode === 'rect-1d-y';
+      if (isRapidMorph && is1DOrDisplacementBucketShift) {
+        this.pendingResizeRecords.delete(record);
+        record.pendingWidth = null;
+        record.pendingHeight = null;
+        this.applyTemporaryParametricStretch(record, nextW, nextH, params);
+        this.clearMorphSettleTimer(record);
+        record.morphSettleTimerId = setTimeout(() => {
+          record.morphSettleTimerId = null;
+          if (
+            this.disposed ||
+            record.disposed ||
+            record.culledByViewport ||
+            record.filterSuspended
+          ) {
+            return;
+          }
+          this.pointLight.beginBatch();
+          try {
+            this.rebuildSurface(record);
+          } finally {
+            this.pointLight.endBatch(true);
+          }
+        }, 75);
+        return;
+      }
       if (nextKey !== null) {
         this.cancelPendingResize(record);
         record.width = nextW;
@@ -2225,11 +2403,13 @@ export class SvgGlassFilterEngine {
       el: SVGElement;
       spec: ParametricRectSpec;
       clipPad: number;
+      dynamic: boolean;
     }> = [];
     const clampedBboxBindings: Array<{
       els: SVGElement[];
       spec: ParametricRectSpec;
       pad: number;
+      dynamic: boolean;
     }> = [];
     const gpuOffsetBindings: Array<{
       el: SVGElement;
@@ -2269,7 +2449,8 @@ export class SvgGlassFilterEngine {
       qH,
       options.sizeQuantization
     );
-    const structuralKey = computeParametricStructuralKey(packW, packH, params, options);
+    const structuralInfo = computeParametricStructuralInfo(packW, packH, params, options);
+    const structuralKey = structuralInfo?.key ?? null;
     const dimWForPhysics = structuralKey !== null ? packW : qW;
     const dimHForPhysics = structuralKey !== null ? packH : qH;
 
@@ -2533,9 +2714,12 @@ export class SvgGlassFilterEngine {
           'color-interpolation-filters': colorInterp,
           result: tileId,
         });
-        if (isRectSpecDynamic(t.spec)) {
-          rectImageBindings.push({ el: imgEl, spec: t.spec, clipPad: 0 });
-        }
+        rectImageBindings.push({
+          el: imgEl,
+          spec: t.spec,
+          clipPad: 0,
+          dynamic: isRectSpecDynamic(t.spec),
+        });
         targetFilter.appendChild(imgEl);
         tileIds.push(tileId);
       }
@@ -2600,9 +2784,12 @@ export class SvgGlassFilterEngine {
           'color-interpolation-filters': colorInterp,
           result: resultId,
         });
-        if (isRectSpecDynamic(t.spec)) {
-          rectImageBindings.push({ el: imgEl, spec: t.spec, clipPad: 0 });
-        }
+        rectImageBindings.push({
+          el: imgEl,
+          spec: t.spec,
+          clipPad: 0,
+          dynamic: isRectSpecDynamic(t.spec),
+        });
         targetFilter.appendChild(imgEl);
         return;
       }
@@ -2636,9 +2823,12 @@ export class SvgGlassFilterEngine {
           'color-interpolation-filters': colorInterp,
           result: tileId,
         });
-        if (isRectSpecDynamic(t.spec)) {
-          rectImageBindings.push({ el: imgEl, spec: t.spec, clipPad: 0 });
-        }
+        rectImageBindings.push({
+          el: imgEl,
+          spec: t.spec,
+          clipPad: 0,
+          dynamic: isRectSpecDynamic(t.spec),
+        });
         targetFilter.appendChild(imgEl);
         placed.push({
           tileId,
@@ -2939,9 +3129,12 @@ export class SvgGlassFilterEngine {
             preserveAspectRatio: 'none',
             result: maskId,
           });
-          if (isRectSpecDynamic(mt.spec)) {
-            rectImageBindings.push({ el: imgEl, spec: mt.spec, clipPad: domainPad });
-          }
+          rectImageBindings.push({
+            el: imgEl,
+            spec: mt.spec,
+            clipPad: domainPad,
+            dynamic: isRectSpecDynamic(mt.spec),
+          });
           filterEl.appendChild(imgEl);
         } else {
           let accRef = '';
@@ -2966,9 +3159,12 @@ export class SvgGlassFilterEngine {
               preserveAspectRatio: 'none',
               result: partId,
             });
-            if (isRectSpecDynamic(mt.spec)) {
-              rectImageBindings.push({ el: imgEl, spec: mt.spec, clipPad: domainPad });
-            }
+            rectImageBindings.push({
+              el: imgEl,
+              spec: mt.spec,
+              clipPad: domainPad,
+              dynamic: isRectSpecDynamic(mt.spec),
+            });
             filterEl.appendChild(imgEl);
             if (j === 0) {
               accRef = partId;
@@ -3036,13 +3232,12 @@ export class SvgGlassFilterEngine {
         filterEl.appendChild(inCompEl);
         bboxBoundEls.push(inCompEl);
 
-        if (isRectSpecDynamic(tap.bboxSpec)) {
-          clampedBboxBindings.push({
-            els: bboxBoundEls,
-            spec: tap.bboxSpec,
-            pad: domainPad,
-          });
-        }
+        clampedBboxBindings.push({
+          els: bboxBoundEls,
+          spec: tap.bboxSpec,
+          pad: domainPad,
+          dynamic: isRectSpecDynamic(tap.bboxSpec),
+        });
         activeResultIds.push(tapId);
       }
 
@@ -4670,7 +4865,15 @@ export class SvgGlassFilterEngine {
     }
 
     let parametricController: ParametricFilterController | null = null;
-    if (parametricActive && structuralKey !== null) {
+    if (parametricActive && structuralKey !== null && structuralInfo !== null) {
+      const minSafeW =
+        structuralInfo.mode === 'rect-2d' || structuralInfo.mode === 'rect-1d-x'
+          ? structuralInfo.maxCap * 2
+          : 0;
+      const minSafeH =
+        structuralInfo.mode === 'rect-2d' || structuralInfo.mode === 'rect-1d-y'
+          ? structuralInfo.maxCap * 2
+          : 0;
       let lastCeilW = ceilW;
       let lastCeilH = ceilH;
       let lastMaxShift = initialGpuMaxShift;
@@ -4683,14 +4886,19 @@ export class SvgGlassFilterEngine {
       );
       let lastRimShift = rimLensGeomLive.effectiveShift;
       let lastRimBlur = rimLensGeomLive.effectiveLensBlur;
+      let wasProportionallyScaled = false;
 
       parametricController = {
         structuralKey,
+        mode: structuralInfo.mode,
+        minSafeW,
+        minSafeH,
         update: (
           nextW: number,
           nextH: number,
           nextShape: SoftGlassShape,
-          nextParams: SoftGlassParams
+          nextParams: SoftGlassParams,
+          allowTemporaryStretch = false
         ) => {
           const nextCeilW = Math.ceil(nextW);
           const nextCeilH = Math.ceil(nextH);
@@ -4713,9 +4921,21 @@ export class SvgGlassFilterEngine {
             lastCeilH = nextCeilH;
           }
 
+          // During rapid cross-bucket temporary stretch (e.g. rect-2d shrinking transiently below
+          // 2*cap during a collapse morph), resolve tile rects at minSafe dims and scale
+          // proportionally so additive arithmetic masks keep exact partition-of-unity (0 overlap).
+          const resolveW =
+            allowTemporaryStretch && minSafeW > 0 && nextW < minSafeW ? minSafeW : nextW;
+          const resolveH =
+            allowTemporaryStretch && minSafeH > 0 && nextH < minSafeH ? minSafeH : nextH;
+          const scaleX = resolveW > nextW && resolveW > 0 ? nextW / resolveW : 1;
+          const scaleY = resolveH > nextH && resolveH > 0 ? nextH / resolveH : 1;
+          const isScaled = scaleX !== 1 || scaleY !== 1;
+          const includeStaticTiles = isScaled || wasProportionallyScaled;
+
           const { armX, armY } = resolveArmCoords(
-            nextW,
-            nextH,
+            resolveW,
+            resolveH,
             nextParams.cornerRadius,
             nextParams.squircleExponent,
             nextShape
@@ -4723,19 +4943,24 @@ export class SvgGlassFilterEngine {
 
           for (let i = 0; i < rectImageBindings.length; i++) {
             const b = rectImageBindings[i];
+            if (!b.dynamic && !includeStaticTiles) continue;
             const r = resolveSafeParametricImageRect(
               b.spec,
-              nextW,
-              nextH,
+              resolveW,
+              resolveH,
               armX,
               armY,
               b.clipPad,
               pad
             );
-            const xStr = fmt(r.x, 2);
-            const yStr = fmt(r.y, 2);
-            const wStr = fmt(r.width, 2);
-            const hStr = fmt(r.height, 2);
+            const rx = scaleX !== 1 ? r.x * scaleX : r.x;
+            const ry = scaleY !== 1 ? r.y * scaleY : r.y;
+            const rw = scaleX !== 1 ? r.width * scaleX : r.width;
+            const rh = scaleY !== 1 ? r.height * scaleY : r.height;
+            const xStr = fmt(rx, 2);
+            const yStr = fmt(ry, 2);
+            const wStr = fmt(rw, 2);
+            const hStr = fmt(rh, 2);
             if (b.el.getAttribute('x') !== xStr) b.el.setAttribute('x', xStr);
             if (b.el.getAttribute('y') !== yStr) b.el.setAttribute('y', yStr);
             if (b.el.getAttribute('width') !== wStr) b.el.setAttribute('width', wStr);
@@ -4744,15 +4969,20 @@ export class SvgGlassFilterEngine {
 
           for (let i = 0; i < clampedBboxBindings.length; i++) {
             const b = clampedBboxBindings[i];
-            const r = resolveParametricRect(b.spec, nextW, nextH, armX, armY);
+            if (!b.dynamic && !includeStaticTiles) continue;
+            const r = resolveParametricRect(b.spec, resolveW, resolveH, armX, armY);
+            const rx = scaleX !== 1 ? r.x * scaleX : r.x;
+            const ry = scaleY !== 1 ? r.y * scaleY : r.y;
+            const rw = scaleX !== 1 ? r.width * scaleX : r.width;
+            const rh = scaleY !== 1 ? r.height * scaleY : r.height;
             const minX = -b.pad;
             const maxX = nextCeilW + b.pad;
             const minY = -b.pad;
             const maxY = nextCeilH + b.pad;
-            const bx0 = clamp(Math.floor(r.x), minX, maxX);
-            const by0 = clamp(Math.floor(r.y), minY, maxY);
-            const bx1 = clamp(Math.ceil(r.x + r.width), minX, maxX);
-            const by1 = clamp(Math.ceil(r.y + r.height), minY, maxY);
+            const bx0 = clamp(Math.floor(rx), minX, maxX);
+            const by0 = clamp(Math.floor(ry), minY, maxY);
+            const bx1 = clamp(Math.ceil(rx + rw), minX, maxX);
+            const by1 = clamp(Math.ceil(ry + rh), minY, maxY);
             const bxStr = String(bx0);
             const byStr = String(by0);
             const bwStr = String(Math.max(0, bx1 - bx0));
@@ -4765,6 +4995,7 @@ export class SvgGlassFilterEngine {
               if (el.getAttribute('height') !== bhStr) el.setAttribute('height', bhStr);
             }
           }
+          wasProportionallyScaled = isScaled;
 
           if (gpuOffsetBindings.length > 0) {
             const nextEffScale = computeMaxSafeRefractionScale(

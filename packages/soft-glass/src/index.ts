@@ -26,6 +26,7 @@ export {
   clampGpuGlassSurfaceToBounds,
   computeCoverUvTransform,
   parseCssColorToRgb01,
+  sameGpuSurfaceDescriptor,
   type CoverUvTransform,
   type GpuGlassCompositorOptions,
   type GpuScrollGroupUpdateOptions,

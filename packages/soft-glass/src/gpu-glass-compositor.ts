@@ -277,6 +277,7 @@ export function clampGpuGlassSurfaceToBounds(
   return {
     ...surface,
     opacity,
+    rawStagePassthrough: undefined,
     edgeAccent: cleanEdgeAccent,
     clipRect: {
       left: clipLeft,
@@ -285,6 +286,148 @@ export function clampGpuGlassSurfaceToBounds(
       bottom: clipBottom,
     },
   };
+}
+
+function sameNum(a: number | undefined, b: number | undefined, eps = 0.05): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'number' || typeof b !== 'number') return false;
+  return Math.abs(a - b) <= eps;
+}
+
+function sameShape(a: GpuGlassSurfaceDescriptor['shape'], b: GpuGlassSurfaceDescriptor['shape']): boolean {
+  const ka = a?.kind ?? 'rect';
+  const kb = b?.kind ?? 'rect';
+  if (ka !== kb) return false;
+  if (ka === 'rect') {
+    const oa = a && a.kind === 'rect' ? a.openEdges : undefined;
+    const ob = b && b.kind === 'rect' ? b.openEdges : undefined;
+    return (
+      Boolean(oa?.top) === Boolean(ob?.top) &&
+      Boolean(oa?.right) === Boolean(ob?.right) &&
+      Boolean(oa?.bottom) === Boolean(ob?.bottom) &&
+      Boolean(oa?.left) === Boolean(ob?.left)
+    );
+  }
+  if (ka === 'hexagon') {
+    const ha = a as Extract<NonNullable<GpuGlassSurfaceDescriptor['shape']>, { kind: 'hexagon' }>;
+    const hb = b as Extract<NonNullable<GpuGlassSurfaceDescriptor['shape']>, { kind: 'hexagon' }>;
+    return (ha.orientation ?? 'flat-top') === (hb.orientation ?? 'flat-top');
+  }
+  if (ka === 'l-panel') {
+    const la = a as Extract<NonNullable<GpuGlassSurfaceDescriptor['shape']>, { kind: 'l-panel' }>;
+    const lb = b as Extract<NonNullable<GpuGlassSurfaceDescriptor['shape']>, { kind: 'l-panel' }>;
+    return (
+      la.orientation === lb.orientation &&
+      sameNum(la.armWidth, lb.armWidth, 0.05) &&
+      sameNum(la.armWidthPx, lb.armWidthPx, 0.05) &&
+      sameNum(la.armHeight, lb.armHeight, 0.05) &&
+      sameNum(la.innerCornerRadius, lb.innerCornerRadius, 0.05) &&
+      Boolean(la.openEdges?.top) === Boolean(lb.openEdges?.top) &&
+      Boolean(la.openEdges?.right) === Boolean(lb.openEdges?.right) &&
+      Boolean(la.openEdges?.bottom) === Boolean(lb.openEdges?.bottom) &&
+      Boolean(la.openEdges?.left) === Boolean(lb.openEdges?.left)
+    );
+  }
+  if (ka === 'hollow-rect') {
+    const ha = a as Extract<NonNullable<GpuGlassSurfaceDescriptor['shape']>, { kind: 'hollow-rect' }>;
+    const hb = b as Extract<NonNullable<GpuGlassSurfaceDescriptor['shape']>, { kind: 'hollow-rect' }>;
+    if (!sameNum(ha.innerCornerRadius, hb.innerCornerRadius, 0.05)) return false;
+    const ia =
+      typeof ha.inset === 'number'
+        ? { top: ha.inset, right: ha.inset, bottom: ha.inset, left: ha.inset }
+        : ha.inset;
+    const ib =
+      typeof hb.inset === 'number'
+        ? { top: hb.inset, right: hb.inset, bottom: hb.inset, left: hb.inset }
+        : hb.inset;
+    return (
+      sameNum(ia.top, ib.top, 0.05) &&
+      sameNum(ia.right, ib.right, 0.05) &&
+      sameNum(ia.bottom, ib.bottom, 0.05) &&
+      sameNum(ia.left, ib.left, 0.05)
+    );
+  }
+  return false;
+}
+
+/**
+ * Structural equality check for Tier-1 GPU Glass surface descriptors (`<= 0.05px` geometry
+ * tolerance) so no-op rescans (e.g. streaming text growth below settled cards) skip redundant
+ * WebGL2 renders and ANGLE D3D11 2D-canvas blit flushes completely (`0.00ms`).
+ */
+export function sameGpuSurfaceDescriptor(
+  a: GpuGlassSurfaceDescriptor,
+  b: GpuGlassSurfaceDescriptor
+): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.owner !== b.owner ||
+    !sameNum(a.left, b.left, 0.05) ||
+    !sameNum(a.top, b.top, 0.05) ||
+    !sameNum(a.width, b.width, 0.05) ||
+    !sameNum(a.height, b.height, 0.05) ||
+    !sameNum(a.cornerRadius, b.cornerRadius, 0.05) ||
+    !sameNum(a.squircleExponent, b.squircleExponent, 0.005) ||
+    !sameNum(a.opacity ?? 1, b.opacity ?? 1, 0.001) ||
+    (a.zOrder ?? 0) !== (b.zOrder ?? 0) ||
+    (a.scrollGroupId ?? undefined) !== (b.scrollGroupId ?? undefined) ||
+    (a.blitCanvas ?? null) !== (b.blitCanvas ?? null) ||
+    (a.pointLight !== false) !== (b.pointLight !== false) ||
+    Boolean(a.rawStagePassthrough) !== Boolean(b.rawStagePassthrough) ||
+    !sameNum(a.edgeFadeTopPx ?? 0, b.edgeFadeTopPx ?? 0, 0.05) ||
+    !sameNum(a.edgeFadeBottomPx ?? 0, b.edgeFadeBottomPx ?? 0, 0.05) ||
+    !sameShape(a.shape, b.shape)
+  ) {
+    return false;
+  }
+  const ca = a.clipRect ?? null;
+  const cb = b.clipRect ?? null;
+  if ((ca === null) !== (cb === null)) return false;
+  if (
+    ca &&
+    cb &&
+    (!sameNum(ca.left, cb.left, 0.05) ||
+      !sameNum(ca.top, cb.top, 0.05) ||
+      !sameNum(ca.right, cb.right, 0.05) ||
+      !sameNum(ca.bottom, cb.bottom, 0.05))
+  ) {
+    return false;
+  }
+  const ea = a.edgeAccent ?? null;
+  const eb = b.edgeAccent ?? null;
+  if ((ea === null) !== (eb === null)) return false;
+  if (
+    ea &&
+    eb &&
+    (ea.color !== eb.color ||
+      !sameNum(ea.progress, eb.progress, 0.001) ||
+      !sameNum(ea.startAngleDeg ?? -120, eb.startAngleDeg ?? -120, 0.05) ||
+      !sameNum(ea.intensity ?? 1, eb.intensity ?? 1, 0.002) ||
+      !sameNum(ea.washOpacity ?? 0, eb.washOpacity ?? 0, 0.002) ||
+      !sameNum(ea.outerHaloOpacity ?? 0, eb.outerHaloOpacity ?? 0, 0.002))
+  ) {
+    return false;
+  }
+  const exa = a.excludeRects ?? null;
+  const exb = b.excludeRects ?? null;
+  const lenA = exa ? exa.length : 0;
+  const lenB = exb ? exb.length : 0;
+  if (lenA !== lenB) return false;
+  for (let i = 0; i < lenA; i += 1) {
+    const ra = exa![i];
+    const rb = exb![i];
+    if (
+      !sameNum(ra.x, rb.x, 0.05) ||
+      !sameNum(ra.y, rb.y, 0.05) ||
+      !sameNum(ra.width, rb.width, 0.05) ||
+      !sameNum(ra.height, rb.height, 0.05) ||
+      !sameNum(ra.radius ?? 0, rb.radius ?? 0, 0.05)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -362,6 +505,50 @@ void main() {
   float a = clamp(sampled.a * uStageOpacity, 0.0, 1.0);
   vec3 rgb = mix(uZoneBColor, sampled.rgb, a);
   outColor = vec4(rgb, 1.0);
+}
+`;
+
+const RAW_STAGE_FRAG_SRC = `#version 300 es
+precision highp float;
+in vec2 vCssUv;
+in vec2 vWorldPos;
+out vec4 outColor;
+
+uniform sampler2D uSourceTex;
+uniform float uHasSource;
+uniform vec2 uCoverScale;
+uniform vec2 uCoverOffset;
+uniform float uStageOpacity;
+uniform vec3 uZoneBColor;
+uniform vec2 uViewportSize;
+uniform float uSurfaceOpacity;
+uniform int uBrowserHoleCount;
+uniform vec4 uBrowserHoles[4];
+
+void main() {
+  for (int h = 0; h < 4; h++) {
+    if (h >= uBrowserHoleCount) break;
+    vec4 hr = uBrowserHoles[h];
+    if (
+      vWorldPos.x >= hr.x &&
+      vWorldPos.x <= hr.z &&
+      vWorldPos.y >= hr.y &&
+      vWorldPos.y <= hr.w
+    ) {
+      outColor = vec4(0.0);
+      return;
+    }
+  }
+  vec3 rgb = uZoneBColor;
+  if (uHasSource > 0.5) {
+    vec2 cssUv = clamp(vWorldPos / max(vec2(1.0), uViewportSize), vec2(0.0), vec2(1.0));
+    vec2 srcUv = clamp(cssUv * uCoverScale + uCoverOffset, vec2(0.0), vec2(1.0));
+    vec4 sampled = texture(uSourceTex, srcUv);
+    float a = clamp(sampled.a * uStageOpacity, 0.0, 1.0);
+    rgb = mix(uZoneBColor, sampled.rgb, a);
+  }
+  float alpha = clamp(uSurfaceOpacity, 0.0, 1.0);
+  outColor = vec4(rgb * alpha, alpha);
 }
 `;
 
@@ -1517,6 +1704,22 @@ interface StageNormalizeUniforms {
   uZoneBColor: WebGLUniformLocation | null;
 }
 
+interface RawStageUniforms {
+  uSourceTex: WebGLUniformLocation | null;
+  uHasSource: WebGLUniformLocation | null;
+  uCoverScale: WebGLUniformLocation | null;
+  uCoverOffset: WebGLUniformLocation | null;
+  uStageOpacity: WebGLUniformLocation | null;
+  uZoneBColor: WebGLUniformLocation | null;
+  uQuadRect: WebGLUniformLocation | null;
+  uViewportSize: WebGLUniformLocation | null;
+  uQuadPad: WebGLUniformLocation | null;
+  uDrawOffset: WebGLUniformLocation | null;
+  uSurfaceOpacity: WebGLUniformLocation | null;
+  uBrowserHoleCount: WebGLUniformLocation | null;
+  uBrowserHoles: WebGLUniformLocation | null;
+}
+
 interface KawaseUniforms {
   uTex: WebGLUniformLocation | null;
   uHalfPixel: WebGLUniformLocation | null;
@@ -1804,6 +2007,8 @@ export class GpuGlassCompositor {
 
   private stageProg: WebGLProgram | null = null;
   private stageUniforms: StageNormalizeUniforms | null = null;
+  private rawStageProg: WebGLProgram | null = null;
+  private rawStageUniforms: RawStageUniforms | null = null;
   private downProg: WebGLProgram | null = null;
   private downUniforms: KawaseUniforms | null = null;
   private upProg: WebGLProgram | null = null;
@@ -1830,10 +2035,18 @@ export class GpuGlassCompositor {
     HTMLCanvasElement,
     CanvasRenderingContext2D | null
   >();
+  private readonly rawBlitSigCache = new WeakMap<HTMLCanvasElement, string>();
   private readonly visibleBlitIds = new Set<string>();
   private browserHoles: PointLightOccluderRect[] = [];
   private browserHoleClipPath = '';
   private zoneBRgb: [number, number, number] = [0.071, 0.078, 0.102];
+  private stageRenderGen = 0;
+  private lastStageUploaded = false;
+  private lastCoverScaleX = 1;
+  private lastCoverScaleY = 1;
+  private lastCoverOffsetX = 0;
+  private lastCoverOffsetY = 0;
+  private lastStageOpacity = 1;
 
   // Cursor state (damped at identical damping=18 physics as GlassPointLightEngine)
   private targetCursorX = -9999;
@@ -1994,13 +2207,18 @@ export class GpuGlassCompositor {
       this.removeSurface(descriptor.id);
       return;
     }
-    this.surfaces.set(descriptor.id, {
+    const nextDesc: GpuGlassSurfaceDescriptor = {
       ...descriptor,
       clipRect: descriptor.clipRect ? { ...descriptor.clipRect } : null,
       excludeRects: descriptor.excludeRects
         ? descriptor.excludeRects.map((e) => ({ ...e }))
         : undefined,
-    });
+    };
+    const prev = this.surfaces.get(descriptor.id);
+    if (prev && sameGpuSurfaceDescriptor(prev, nextDesc)) {
+      return;
+    }
+    this.surfaces.set(descriptor.id, nextDesc);
     this.ensureCanvasMounted();
     this.glassDirty = true;
     this.scheduleRender();
@@ -2063,14 +2281,17 @@ export class GpuGlassCompositor {
         ...validated,
         owner,
         blitCanvas: boundsRect ? undefined : validated.blitCanvas ?? null,
+        rawStagePassthrough: boundsRect ? undefined : validated.rawStagePassthrough,
         clipRect: validated.clipRect ? { ...validated.clipRect } : null,
         excludeRects: validated.excludeRects
           ? validated.excludeRects.map((e) => ({ ...e }))
           : undefined,
       };
       keepIds.add(stamped.id);
-      this.surfaces.set(stamped.id, stamped);
-      changed = true;
+      if (!occupant || !sameGpuSurfaceDescriptor(occupant, stamped)) {
+        this.surfaces.set(stamped.id, stamped);
+        changed = true;
+      }
     }
 
     for (const [id, existing] of Array.from(this.surfaces.entries())) {
@@ -2091,6 +2312,9 @@ export class GpuGlassCompositor {
       } else {
         this.scheduleRender();
       }
+    } else if (immediate && this.isActive() && !this.suspended && this.surfaces.size > 0) {
+      this.glassDirty = true;
+      this.renderFrame(this.nowMs(), false);
     }
   }
 
@@ -2196,9 +2420,14 @@ export class GpuGlassCompositor {
     for (const s of this.surfaces.values()) {
       if (s.scrollGroupId !== groupId) continue;
       const opacity = s.opacity ?? 1;
+      const isRawStage = Boolean(s.rawStagePassthrough);
+      const padPx = isRawStage ? 0 : QUAD_PAD_PX;
       if (opacity <= 0.002 || s.width < 1 || s.height < 1) {
-        if (active && s.blitCanvas && s.blitCanvas.style.display !== 'none') {
-          s.blitCanvas.style.display = 'none';
+        if (active && s.blitCanvas) {
+          this.rawBlitSigCache.delete(s.blitCanvas);
+          if (!isRawStage && s.blitCanvas.style.display !== 'none') {
+            s.blitCanvas.style.display = 'none';
+          }
         }
         if (this.visibleBlitIds.delete(s.id)) {
           newlyHiddenBlits += 1;
@@ -2209,8 +2438,8 @@ export class GpuGlassCompositor {
       const target = s.blitCanvas;
       let isBlitted = false;
       if (target && target.isConnected) {
-        const boxW = s.width + QUAD_PAD_PX * 2;
-        const boxH = s.height + QUAD_PAD_PX * 2;
+        const boxW = s.width + padPx * 2;
+        const boxH = s.height + padPx * 2;
         const dstW = Math.max(1, Math.round(boxW * scaleX));
         const dstH = Math.max(1, Math.round(boxH * scaleY));
         if (
@@ -2229,12 +2458,12 @@ export class GpuGlassCompositor {
         const visRight = s.clipRect ? Math.min(vpW, s.clipRect.right) : vpW;
         const visBottom = s.clipRect ? Math.min(vpH, s.clipRect.bottom) : vpH;
         const outsideOverscan =
-          s.left + s.width + QUAD_PAD_PX <= visLeft - BLIT_OVERSCAN_PX ||
-          s.left - QUAD_PAD_PX >= visRight + BLIT_OVERSCAN_PX ||
-          drawTop + s.height + QUAD_PAD_PX <= visTop - BLIT_OVERSCAN_PX ||
-          drawTop - QUAD_PAD_PX >= visBottom + BLIT_OVERSCAN_PX;
+          s.left + s.width + padPx <= visLeft - BLIT_OVERSCAN_PX ||
+          s.left - padPx >= visRight + BLIT_OVERSCAN_PX ||
+          drawTop + s.height + padPx <= visTop - BLIT_OVERSCAN_PX ||
+          drawTop - padPx >= visBottom + BLIT_OVERSCAN_PX;
         if (outsideOverscan) {
-          if (active && target!.style.display !== 'none') {
+          if (active && !isRawStage && target!.style.display !== 'none') {
             target!.style.display = 'none';
           }
           if (this.visibleBlitIds.delete(s.id)) {
@@ -2403,6 +2632,7 @@ export class GpuGlassCompositor {
     const downProg = createProgram(gl, FULLSCREEN_VERT_SRC, KAWASE_DOWN_FRAG_SRC);
     const upProg = createProgram(gl, FULLSCREEN_VERT_SRC, KAWASE_UP_FRAG_SRC);
     const glassProg = createProgram(gl, GLASS_VERT_SRC, GLASS_FRAG_SRC);
+    const rawStageProg = createProgram(gl, GLASS_VERT_SRC, RAW_STAGE_FRAG_SRC);
 
     const abortGpuProbe = (ctx: WebGL2RenderingContext) => {
       if (typeof ctx.getExtension === 'function') {
@@ -2419,8 +2649,9 @@ export class GpuGlassCompositor {
       this.gpuAvailable = false;
     };
 
-    if (!stageProg || !downProg || !upProg || !glassProg) {
+    if (!stageProg || !rawStageProg || !downProg || !upProg || !glassProg) {
       if (stageProg) gl.deleteProgram(stageProg);
+      if (rawStageProg) gl.deleteProgram(rawStageProg);
       if (downProg) gl.deleteProgram(downProg);
       if (upProg) gl.deleteProgram(upProg);
       if (glassProg) gl.deleteProgram(glassProg);
@@ -2434,6 +2665,7 @@ export class GpuGlassCompositor {
     const lutTex = gl.createTexture();
     if (!vao || !vbo || !sourceTex || !lutTex) {
       gl.deleteProgram(stageProg);
+      gl.deleteProgram(rawStageProg);
       gl.deleteProgram(downProg);
       gl.deleteProgram(upProg);
       gl.deleteProgram(glassProg);
@@ -2469,6 +2701,7 @@ export class GpuGlassCompositor {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
     this.stageProg = stageProg;
+    this.rawStageProg = rawStageProg;
     this.downProg = downProg;
     this.upProg = upProg;
     this.glassProg = glassProg;
@@ -2484,6 +2717,21 @@ export class GpuGlassCompositor {
       uCoverOffset: gl.getUniformLocation(stageProg, 'uCoverOffset'),
       uStageOpacity: gl.getUniformLocation(stageProg, 'uStageOpacity'),
       uZoneBColor: gl.getUniformLocation(stageProg, 'uZoneBColor'),
+    };
+    this.rawStageUniforms = {
+      uSourceTex: gl.getUniformLocation(rawStageProg, 'uSourceTex'),
+      uHasSource: gl.getUniformLocation(rawStageProg, 'uHasSource'),
+      uCoverScale: gl.getUniformLocation(rawStageProg, 'uCoverScale'),
+      uCoverOffset: gl.getUniformLocation(rawStageProg, 'uCoverOffset'),
+      uStageOpacity: gl.getUniformLocation(rawStageProg, 'uStageOpacity'),
+      uZoneBColor: gl.getUniformLocation(rawStageProg, 'uZoneBColor'),
+      uQuadRect: gl.getUniformLocation(rawStageProg, 'uQuadRect'),
+      uViewportSize: gl.getUniformLocation(rawStageProg, 'uViewportSize'),
+      uQuadPad: gl.getUniformLocation(rawStageProg, 'uQuadPad'),
+      uDrawOffset: gl.getUniformLocation(rawStageProg, 'uDrawOffset'),
+      uSurfaceOpacity: gl.getUniformLocation(rawStageProg, 'uSurfaceOpacity'),
+      uBrowserHoleCount: gl.getUniformLocation(rawStageProg, 'uBrowserHoleCount'),
+      uBrowserHoles: gl.getUniformLocation(rawStageProg, 'uBrowserHoles[0]'),
     };
     this.downUniforms = {
       uTex: gl.getUniformLocation(downProg, 'uTex'),
@@ -2603,6 +2851,10 @@ export class GpuGlassCompositor {
       gl.deleteProgram(this.stageProg);
       this.stageProg = null;
     }
+    if (this.rawStageProg) {
+      gl.deleteProgram(this.rawStageProg);
+      this.rawStageProg = null;
+    }
     if (this.downProg) {
       gl.deleteProgram(this.downProg);
       this.downProg = null;
@@ -2616,6 +2868,7 @@ export class GpuGlassCompositor {
       this.glassProg = null;
     }
     this.stageUniforms = null;
+    this.rawStageUniforms = null;
     this.downUniforms = null;
     this.upUniforms = null;
     this.glassUniforms = null;
@@ -2909,11 +3162,19 @@ export class GpuGlassCompositor {
     gl.bindVertexArray(this.quadVao);
 
     // Pass 0: Normalize Stage -> L0 (exact object-fit: cover UV + opacity over --apogee-zone-b)
+    const cover =
+      uploaded && src.isMedia
+        ? computeCoverUvTransform(src.srcW, src.srcH, vpW, vpH)
+        : { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 };
+    this.lastStageUploaded = uploaded;
+    this.lastCoverScaleX = cover.scaleX;
+    this.lastCoverScaleY = cover.scaleY;
+    this.lastCoverOffsetX = cover.offsetX;
+    this.lastCoverOffsetY = cover.offsetY;
+    this.lastStageOpacity = src.opacity;
+    this.stageRenderGen += 1;
+
     if (this.stageProg && this.stageUniforms) {
-      const cover =
-        uploaded && src.isMedia
-          ? computeCoverUvTransform(src.srcW, src.srcH, vpW, vpH)
-          : { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 };
       gl.bindFramebuffer(gl.FRAMEBUFFER, pyr.l0.fbo);
       gl.viewport(0, 0, pyr.l0.width, pyr.l0.height);
       gl.useProgram(this.stageProg);
@@ -3092,16 +3353,21 @@ export class GpuGlassCompositor {
     gl.uniform1f(u.uQuadPad, QUAD_PAD_PX);
 
     const holeCount = Math.min(MAX_BROWSER_HOLES, this.browserHoles.length);
+    const holeBuf = new Float32Array(MAX_BROWSER_HOLES * 4);
+    const holeSigParts: string[] = [];
+    for (let i = 0; i < holeCount; i += 1) {
+      const h = this.browserHoles[i];
+      holeBuf[i * 4] = h.left;
+      holeBuf[i * 4 + 1] = h.top;
+      holeBuf[i * 4 + 2] = h.left + h.width;
+      holeBuf[i * 4 + 3] = h.top + h.height;
+      holeSigParts.push(
+        `${h.left.toFixed(1)},${h.top.toFixed(1)},${h.width.toFixed(1)},${h.height.toFixed(1)}`
+      );
+    }
+    const holeSig = holeSigParts.join(';');
     gl.uniform1i(u.uBrowserHoleCount, holeCount);
     if (holeCount > 0 && u.uBrowserHoles) {
-      const holeBuf = new Float32Array(MAX_BROWSER_HOLES * 4);
-      for (let i = 0; i < holeCount; i += 1) {
-        const h = this.browserHoles[i];
-        holeBuf[i * 4] = h.left;
-        holeBuf[i * 4 + 1] = h.top;
-        holeBuf[i * 4 + 2] = h.left + h.width;
-        holeBuf[i * 4 + 3] = h.top + h.height;
-      }
       gl.uniform4fv(u.uBrowserHoles, holeBuf);
     }
 
@@ -3362,6 +3628,8 @@ export class GpuGlassCompositor {
       s: GpuGlassSurfaceDescriptor;
       target: HTMLCanvasElement;
       ctx2d: CanvasRenderingContext2D;
+      isRawStage: boolean;
+      padPx: number;
       boxW: number;
       boxH: number;
       dstW: number;
@@ -3372,16 +3640,21 @@ export class GpuGlassCompositor {
     for (let i = 0; i < ordered.length; i += 1) {
       const s = ordered[i];
       const opacity = s.opacity ?? 1;
+      const isRawStage = Boolean(s.rawStagePassthrough);
+      const padPx = isRawStage ? 0 : QUAD_PAD_PX;
       if (opacity <= 0.002 || s.width < 1 || s.height < 1) {
-        if (s.blitCanvas && s.blitCanvas.style.display !== 'none') {
-          s.blitCanvas.style.display = 'none';
+        if (s.blitCanvas) {
+          this.rawBlitSigCache.delete(s.blitCanvas);
+          if (!isRawStage && s.blitCanvas.style.display !== 'none') {
+            s.blitCanvas.style.display = 'none';
+          }
         }
         continue;
       }
       const target = s.blitCanvas;
       if (target && target.isConnected) {
-        const boxW = s.width + QUAD_PAD_PX * 2;
-        const boxH = s.height + QUAD_PAD_PX * 2;
+        const boxW = s.width + padPx * 2;
+        const boxH = s.height + padPx * 2;
         const dstW = Math.max(1, Math.round(boxW * scaleX));
         const dstH = Math.max(1, Math.round(boxH * scaleY));
         const ctx2d =
@@ -3389,10 +3662,10 @@ export class GpuGlassCompositor {
             ? this.getBlitContext(target)
             : null;
         if (ctx2d) {
-          blittedEntries.push({ s, target, ctx2d, boxW, boxH, dstW, dstH });
+          blittedEntries.push({ s, target, ctx2d, isRawStage, padPx, boxW, boxH, dstW, dstH });
           continue;
         }
-        if (target.style.display !== 'none') {
+        if (!isRawStage && target.style.display !== 'none') {
           target.style.display = 'none';
         }
       }
@@ -3401,6 +3674,50 @@ export class GpuGlassCompositor {
 
     let rendered = 0;
     this.visibleBlitIds.clear();
+
+    let activeProgIsRaw = false;
+    let rawGlobalsUploaded = false;
+    const rawU = this.rawStageUniforms;
+
+    const useRawStageProgram = (): boolean => {
+      if (!this.rawStageProg || !rawU) return false;
+      if (!activeProgIsRaw) {
+        gl.useProgram(this.rawStageProg);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.sourceTex);
+        if (!rawGlobalsUploaded) {
+          gl.uniform1i(rawU.uSourceTex, 0);
+          gl.uniform1f(rawU.uHasSource, this.lastStageUploaded ? 1 : 0);
+          gl.uniform2f(rawU.uCoverScale, this.lastCoverScaleX, this.lastCoverScaleY);
+          gl.uniform2f(rawU.uCoverOffset, this.lastCoverOffsetX, this.lastCoverOffsetY);
+          gl.uniform1f(rawU.uStageOpacity, this.lastStageOpacity);
+          gl.uniform3f(
+            rawU.uZoneBColor,
+            this.zoneBRgb[0],
+            this.zoneBRgb[1],
+            this.zoneBRgb[2]
+          );
+          gl.uniform2f(rawU.uViewportSize, vpW, vpH);
+          gl.uniform1f(rawU.uQuadPad, 0);
+          gl.uniform1i(rawU.uBrowserHoleCount, holeCount);
+          if (holeCount > 0 && rawU.uBrowserHoles) {
+            gl.uniform4fv(rawU.uBrowserHoles, holeBuf);
+          }
+          rawGlobalsUploaded = true;
+        }
+        activeProgIsRaw = true;
+      }
+      return true;
+    };
+
+    const useGlassProgram = (): void => {
+      if (!activeProgIsRaw) return;
+      gl.useProgram(this.glassProg);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, pyr.l1.tex);
+      gl.uniform1i(u.uTexRimLocal, 0);
+      activeProgIsRaw = false;
+    };
 
     // Pass 1: Single-batch 2D shelf atlas render + GPU-to-GPU blit into each visible card's `<canvas>`.
     //         Packing all visible blitted cards into ONE contiguous WebGL2 draw burst before invoking
@@ -3452,7 +3769,7 @@ export class GpuGlassCompositor {
 
     for (let i = 0; i < blittedEntries.length; i += 1) {
       const entry = blittedEntries[i];
-      const { s, target, ctx2d, boxW, boxH, dstW, dstH } = entry;
+      const { s, target, ctx2d, isRawStage, padPx, boxW, boxH, dstW, dstH } = entry;
       const opacity = s.opacity ?? 1;
       const scrollGroup = s.scrollGroupId ? this.scrollGroups.get(s.scrollGroupId) : undefined;
       const drawTop = scrollGroup ? s.top - scrollGroup.offsetY : s.top;
@@ -3465,38 +3782,58 @@ export class GpuGlassCompositor {
       // Overscanned culling (+/-240px) ensures incoming cards are already pre-blitted before entering
       // view on fast wheel flings while skipping far-offscreen cards at O(1).
       if (
-        s.left + s.width + QUAD_PAD_PX <= visLeft - BLIT_OVERSCAN_PX ||
-        s.left - QUAD_PAD_PX >= visRight + BLIT_OVERSCAN_PX ||
-        drawTop + s.height + QUAD_PAD_PX <= visTop - BLIT_OVERSCAN_PX ||
-        drawTop - QUAD_PAD_PX >= visBottom + BLIT_OVERSCAN_PX
+        s.left + s.width + padPx <= visLeft - BLIT_OVERSCAN_PX ||
+        s.left - padPx >= visRight + BLIT_OVERSCAN_PX ||
+        drawTop + s.height + padPx <= visTop - BLIT_OVERSCAN_PX ||
+        drawTop - padPx >= visBottom + BLIT_OVERSCAN_PX
       ) {
-        if (target.style.display !== 'none') {
+        if (!isRawStage && target.style.display !== 'none') {
           target.style.display = 'none';
         }
         continue;
       }
 
-      if (target.style.display === 'none') {
-        target.style.display = '';
-      }
-      if (target.width !== dstW || target.height !== dstH) {
-        target.width = dstW;
-        target.height = dstH;
-      }
-      const bL = Number.parseFloat(target.getAttribute('data-apogee-border-l') || '0') || 0;
-      const bT = Number.parseFloat(target.getAttribute('data-apogee-border-t') || '0') || 0;
-      const cssLeft = `${-(QUAD_PAD_PX + bL)}px`;
-      const cssTop = `${-(QUAD_PAD_PX + bT)}px`;
-      const cssW = `${dstW / scaleX}px`;
-      const cssH = `${dstH / scaleY}px`;
-      if (target.style.left !== cssLeft) target.style.left = cssLeft;
-      if (target.style.top !== cssTop) target.style.top = cssTop;
-      if (target.style.width !== cssW) target.style.width = cssW;
-      if (target.style.height !== cssH) target.style.height = cssH;
+      if (isRawStage) {
+        // Raw Plane-0 stage passthrough depends strictly on (stageGen, viewport, rect, opacity, holes),
+        // never on cursor point-light motion: skip 100% of WebGL2 + D3D11 blit work when unchanged.
+        const rawSig = `${this.stageRenderGen}|${vpW}|${vpH}|${physW}|${physH}|${s.left.toFixed(2)}|${drawTop.toFixed(2)}|${s.width.toFixed(2)}|${s.height.toFixed(2)}|${opacity.toFixed(3)}|${holeSig}`;
+        if (target.width === dstW && target.height === dstH && this.rawBlitSigCache.get(target) === rawSig) {
+          rendered += 1;
+          this.visibleBlitIds.add(s.id);
+          continue;
+        }
+        if (!useRawStageProgram()) continue;
+        if (target.width !== dstW || target.height !== dstH) {
+          target.width = dstW;
+          target.height = dstH;
+        }
+        gl.uniform4f(rawU!.uQuadRect, s.left, drawTop, s.width, s.height);
+        gl.uniform1f(rawU!.uSurfaceOpacity, opacity);
+        this.rawBlitSigCache.set(target, rawSig);
+      } else {
+        useGlassProgram();
+        if (target.style.display === 'none') {
+          target.style.display = '';
+        }
+        if (target.width !== dstW || target.height !== dstH) {
+          target.width = dstW;
+          target.height = dstH;
+        }
+        const bL = Number.parseFloat(target.getAttribute('data-apogee-border-l') || '0') || 0;
+        const bT = Number.parseFloat(target.getAttribute('data-apogee-border-t') || '0') || 0;
+        const cssLeft = `${-(QUAD_PAD_PX + bL)}px`;
+        const cssTop = `${-(QUAD_PAD_PX + bT)}px`;
+        const cssW = `${dstW / scaleX}px`;
+        const cssH = `${dstH / scaleY}px`;
+        if (target.style.left !== cssLeft) target.style.left = cssLeft;
+        if (target.style.top !== cssTop) target.style.top = cssTop;
+        if (target.style.width !== cssW) target.style.width = cssW;
+        if (target.style.height !== cssH) target.style.height = cssH;
 
-      // In-flow blitted canvases inherit native CSS mask-image & overflow clipping from the scroll
-      // container itself — render full unclipped glass with fade=(0, 0) to prevent double-fading.
-      uploadSurfaceUniforms(s, drawTop, opacity, 0, 0, vpW, vpH, 0, 0);
+        // In-flow blitted canvases inherit native CSS mask-image & overflow clipping from the scroll
+        // container itself — render full unclipped glass with fade=(0, 0) to prevent double-fading.
+        uploadSurfaceUniforms(s, drawTop, opacity, 0, 0, vpW, vpH, 0, 0);
+      }
 
       let firstTileOfCard = true;
       for (let tileY = 0; tileY < boxH; tileY += vpH) {
@@ -3531,9 +3868,9 @@ export class GpuGlassCompositor {
           const slotCssY = slotPhysY / scaleY;
 
           gl.uniform2f(
-            u.uDrawOffset,
-            QUAD_PAD_PX - s.left - tileX + slotCssX,
-            QUAD_PAD_PX - drawTop - tileY + slotCssY
+            isRawStage ? rawU!.uDrawOffset : u.uDrawOffset,
+            padPx - s.left - tileX + slotCssX,
+            padPx - drawTop - tileY + slotCssY
           );
           gl.enable(gl.SCISSOR_TEST);
           gl.scissor(slotPhysX, Math.max(0, physH - slotPhysY - srcH), srcW, srcH);
@@ -3570,11 +3907,14 @@ export class GpuGlassCompositor {
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
+    useGlassProgram();
     gl.uniform2f(u.uDrawOffset, 0, 0);
 
     for (let i = 0; i < fixedEntries.length; i += 1) {
       const s = fixedEntries[i];
       const opacity = s.opacity ?? 1;
+      const isRawStage = Boolean(s.rawStagePassthrough);
+      const padPx = isRawStage ? 0 : QUAD_PAD_PX;
       const w = s.width;
       const h = s.height;
       const scrollGroup = s.scrollGroupId ? this.scrollGroups.get(s.scrollGroupId) : undefined;
@@ -3582,10 +3922,10 @@ export class GpuGlassCompositor {
 
       // Early viewport & clip-rect culling (skips off-screen conversation bubbles in O(1))
       if (
-        s.left + w + QUAD_PAD_PX <= 0 ||
-        s.left - QUAD_PAD_PX >= vpW ||
-        drawTop + h + QUAD_PAD_PX <= 0 ||
-        drawTop - QUAD_PAD_PX >= vpH
+        s.left + w + padPx <= 0 ||
+        s.left - padPx >= vpW ||
+        drawTop + h + padPx <= 0 ||
+        drawTop - padPx >= vpH
       ) {
         continue;
       }
@@ -3601,10 +3941,10 @@ export class GpuGlassCompositor {
         clipRight = s.clipRect.right;
         clipBottom = s.clipRect.bottom;
         if (
-          s.left + w + QUAD_PAD_PX <= clipLeft ||
-          s.left - QUAD_PAD_PX >= clipRight ||
-          drawTop + h + QUAD_PAD_PX <= clipTop ||
-          drawTop - QUAD_PAD_PX >= clipBottom
+          s.left + w + padPx <= clipLeft ||
+          s.left - padPx >= clipRight ||
+          drawTop + h + padPx <= clipTop ||
+          drawTop - padPx >= clipBottom
         ) {
           continue;
         }
@@ -3619,28 +3959,37 @@ export class GpuGlassCompositor {
         gl.disable(gl.SCISSOR_TEST);
       }
 
-      const rawFadeTop =
-        scrollGroup?.edgeFadeTopPx !== undefined ? scrollGroup.edgeFadeTopPx : (s.edgeFadeTopPx ?? 0);
-      const rawFadeBottom =
-        scrollGroup?.edgeFadeBottomPx !== undefined
-          ? scrollGroup.edgeFadeBottomPx
-          : (s.edgeFadeBottomPx ?? 0);
-      const fadeTop = Number.isFinite(rawFadeTop) ? Math.max(0, Math.min(256, rawFadeTop)) : 0;
-      const fadeBottom = Number.isFinite(rawFadeBottom)
-        ? Math.max(0, Math.min(256, rawFadeBottom))
-        : 0;
+      if (isRawStage) {
+        if (!useRawStageProgram()) continue;
+        gl.uniform2f(rawU!.uDrawOffset, 0, 0);
+        gl.uniform4f(rawU!.uQuadRect, s.left, drawTop, w, h);
+        gl.uniform1f(rawU!.uSurfaceOpacity, opacity);
+      } else {
+        useGlassProgram();
+        gl.uniform2f(u.uDrawOffset, 0, 0);
+        const rawFadeTop =
+          scrollGroup?.edgeFadeTopPx !== undefined ? scrollGroup.edgeFadeTopPx : (s.edgeFadeTopPx ?? 0);
+        const rawFadeBottom =
+          scrollGroup?.edgeFadeBottomPx !== undefined
+            ? scrollGroup.edgeFadeBottomPx
+            : (s.edgeFadeBottomPx ?? 0);
+        const fadeTop = Number.isFinite(rawFadeTop) ? Math.max(0, Math.min(256, rawFadeTop)) : 0;
+        const fadeBottom = Number.isFinite(rawFadeBottom)
+          ? Math.max(0, Math.min(256, rawFadeBottom))
+          : 0;
 
-      uploadSurfaceUniforms(
-        s,
-        drawTop,
-        opacity,
-        clipLeft,
-        clipTop,
-        clipRight,
-        clipBottom,
-        fadeTop,
-        fadeBottom
-      );
+        uploadSurfaceUniforms(
+          s,
+          drawTop,
+          opacity,
+          clipLeft,
+          clipTop,
+          clipRight,
+          clipBottom,
+          fadeTop,
+          fadeBottom
+        );
+      }
 
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       rendered += 1;

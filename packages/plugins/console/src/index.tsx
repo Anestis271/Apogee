@@ -811,6 +811,16 @@ const consolePlugin: ApogeePlugin = {
                 { childList: true, subtree: true },
                 (records) => {
                   if (signal.aborted) return;
+                  const anchorParent = embeddedBtn.parentElement;
+                  if (
+                    embeddedBtn.isConnected &&
+                    anchorParent &&
+                    anchorParent.isConnected &&
+                    typeof ctx.host.isAuxSplitTransitioning === 'function' &&
+                    ctx.host.isAuxSplitTransitioning()
+                  ) {
+                    return;
+                  }
                   for (const rec of records) {
                     if (
                       rec.target instanceof HTMLElement &&
@@ -818,7 +828,27 @@ const consolePlugin: ApogeePlugin = {
                     ) {
                       continue;
                     }
-                    if (ctx.host.isStreamingTextMutationTarget(rec.target)) continue;
+                    if (
+                      typeof ctx.host.isIgnorableStreamingMutationRecord === 'function'
+                        ? ctx.host.isIgnorableStreamingMutationRecord(rec)
+                        : ctx.host.isStreamingTextMutationTarget(rec.target)
+                    ) {
+                      continue;
+                    }
+                    // When the embedded trigger is already mounted in a live titlebar toolbar,
+                    // ignore unrelated deep content mutations (e.g. diff virtualizer line swaps)
+                    // that neither contain nor descend from the trigger's toolbar container.
+                    if (
+                      embeddedBtn.isConnected &&
+                      anchorParent &&
+                      anchorParent.isConnected &&
+                      rec.target instanceof Node &&
+                      rec.target !== anchorParent &&
+                      !rec.target.contains(embeddedBtn) &&
+                      !anchorParent.contains(rec.target)
+                    ) {
+                      continue;
+                    }
                     syncEmbeddedTrigger();
                     break;
                   }

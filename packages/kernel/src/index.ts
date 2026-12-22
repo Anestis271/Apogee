@@ -19,6 +19,7 @@ import {
 } from './font-loader';
 import {
   HostAdapter,
+  type AuxSplitOverlayDescriptor,
   type ComposerParts,
   type HostDiagnostics,
   type HostGeometryTokens,
@@ -37,6 +38,7 @@ import {
   type SidebarAccentTargets,
   type SidebarModifierScope,
   type SidebarRowFadeDescriptor,
+  type SidePanelStickyHeaderTargets,
   type SoftGlassMountMode,
   type SoftGlassTargetDescriptor,
   type SoftGlassTargetRole,
@@ -90,6 +92,7 @@ import { RpcClient, type GatewayConfig } from './rpc-client';
 export type {
   ApogeePlugin,
   ApogeeUiLocale,
+  AuxSplitOverlayDescriptor,
   BoxRect,
   BridgeableControllerProp,
   ChromeI18nFormatOptions,
@@ -129,6 +132,7 @@ export type {
   SidebarAccentTargets,
   SidebarModifierScope,
   SidebarRowFadeDescriptor,
+  SidePanelStickyHeaderTargets,
   SoftGlassMountMode,
   SoftGlassTargetDescriptor,
   SoftGlassTargetRole,
