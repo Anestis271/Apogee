@@ -647,6 +647,59 @@ float evalOuterMicroHaloAt(float d, float cov) {
   return (1.0 - cov) * exp(-outDist / 1.95) * fadeEnd * 0.34;
 }
 
+vec3 evalBackLitRefractedCaustic(
+  float depth,
+  float cleanMask,
+  float edgeMask,
+  float dn,
+  float dt,
+  float dist2D,
+  float lightZ,
+  float lightRadius,
+  float roughness,
+  float bevelSpecular,
+  float intensity,
+  float lightInside,
+  vec3 lightColor
+) {
+  if (depth >= 0.0 || depth <= -5.5 || edgeMask <= 0.5 || cleanMask >= 0.999 || dn >= -0.5) {
+    return vec3(0.0);
+  }
+  float outDist = -depth;
+  float inDist = -dn;
+  float safeZ = max(1.0, lightZ);
+  float sinTheta = inDist / sqrt(inDist * inDist + dt * dt + safeZ * safeZ);
+  float dFocus = clamp(0.75 + 3.6 * sinTheta, 0.75, 3.15);
+  float disp = 0.38 * smoothstep(0.05, 0.55, sinTheta);
+  float sigC = mix(0.78, 1.32, clamp(roughness, 0.04, 0.85));
+  float fadeEnd = smoothstep(-5.5, -2.5, depth);
+
+  float dR = (outDist - (dFocus + disp)) / sigC;
+  float dG = (outDist - dFocus) / sigC;
+  float dB = (outDist - max(0.35, dFocus - disp)) / sigC;
+  vec3 profile =
+    vec3(exp(-0.5 * dR * dR), exp(-0.5 * dG * dG), exp(-0.5 * dB * dB)) *
+    (1.0 - cleanMask) *
+    fadeEnd *
+    edgeMask;
+
+  float backAlign = pow(clamp(inDist / max(1.0, dist2D), 0.0, 1.0), 1.65);
+  float distFalloff = pow(clamp(1.0 - dist2D / max(1.0, lightRadius * 1.15), 0.0, 1.0), 1.55);
+  float insideGate = mix(0.42, 1.0, clamp(lightInside, 0.0, 1.0));
+  float pathFocus = (1.0 - exp(-inDist / 14.0)) * exp(-inDist / 185.0);
+  float gain =
+    backAlign *
+    distFalloff *
+    pathFocus *
+    insideGate *
+    0.46 *
+    min(1.6, max(0.0, bevelSpecular)) *
+    max(0.0, intensity);
+
+  vec3 tint = mix(lightColor, vec3(1.0, 0.995, 0.985), 0.18);
+  return tint * profile * gain;
+}
+
 void main() {
   float depth;
   vec2 Nout;
@@ -910,10 +963,28 @@ void main() {
   float interiorScale = isLocalSinglePass
     ? mix(0.30, 0.26, uVolumetricDodge)
     : mix(0.30, 0.065, uVolumetricDodge);
+  vec3 causticRgb = uShapeKind != 0
+    ? evalBackLitRefractedCaustic(
+        depth,
+        cleanMask,
+        edgeMask,
+        dn,
+        dt,
+        dist2D,
+        uLightZ,
+        uLightRadius,
+        uRoughness,
+        uBevelSpecular,
+        uIntensity,
+        uLightInside,
+        lightColor
+      )
+    : vec3(0.0);
   vec3 addRaw =
     rimTint * (rimEnergyIn * rimCoreScale) +
     lightColor * (rimEnergyOut * 0.85) +
-    lightColor * (intEnv * interiorScale * uIntensity * cleanMask);
+    lightColor * (intEnv * interiorScale * uIntensity * cleanMask) +
+    causticRgb;
   float addPeak = max(addRaw.r, max(addRaw.g, addRaw.b));
   float addCap = 0.98;
   float addScale = addPeak > 1e-4 ? (1.0 / sqrt(1.0 + (addPeak * addPeak) / (addCap * addCap))) : 1.0;

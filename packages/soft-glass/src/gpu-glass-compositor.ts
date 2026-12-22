@@ -940,6 +940,85 @@ float evalOuterMicroHaloAt(float d, float cov) {
   return (1.0 - cov) * exp(-outDist / 1.95) * fadeEnd * 0.34;
 }
 
+vec3 applyBeerLambertGlassTint(
+  vec3 bg,
+  vec3 tintCol,
+  float opacity,
+  float depthScale,
+  float scatterFloor
+) {
+  float tau = clamp(opacity, 0.0, 1.0) * clamp(depthScale, 0.0, 2.0);
+  if (tau <= 1e-5) {
+    return bg;
+  }
+  vec3 safeTint = clamp(tintCol, vec3(0.04), vec3(1.0));
+  vec3 sigma = -log(safeTint);
+  vec3 atten = exp(-sigma * (tau * 1.65));
+  vec3 transmitted = bg * atten;
+  float scatterEnv = (1.0 - exp(-tau * 0.85)) * clamp(scatterFloor, 0.0, 1.0);
+  vec3 beerCol = clamp(transmitted + tintCol * scatterEnv, 0.0, 1.0);
+  float cMax = max(tintCol.r, max(tintCol.g, tintCol.b));
+  float cMin = min(tintCol.r, min(tintCol.g, tintCol.b));
+  float chroma = cMax - cMin;
+  float lum = dot(tintCol, vec3(0.299, 0.587, 0.114));
+  float whiteLift = (1.0 - clamp(chroma * 2.5, 0.0, 1.0)) * smoothstep(0.55, 0.95, lum);
+  vec3 linearCol = mix(bg, tintCol, clamp(tau, 0.0, 1.0));
+  return clamp(mix(beerCol, linearCol, whiteLift * 0.75), 0.0, 1.0);
+}
+
+vec3 evalBackLitRefractedCaustic(
+  float depth,
+  float cleanMask,
+  float edgeMask,
+  float dn,
+  float dt,
+  float dist2D,
+  float lightZ,
+  float lightRadius,
+  float roughness,
+  float bevelSpecular,
+  float intensity,
+  float lightInside,
+  vec3 lightColor
+) {
+  if (depth >= 0.0 || depth <= -5.5 || edgeMask <= 0.5 || cleanMask >= 0.999 || dn >= -0.5) {
+    return vec3(0.0);
+  }
+  float outDist = -depth;
+  float inDist = -dn;
+  float safeZ = max(1.0, lightZ);
+  float sinTheta = inDist / sqrt(inDist * inDist + dt * dt + safeZ * safeZ);
+  float dFocus = clamp(0.75 + 3.6 * sinTheta, 0.75, 3.15);
+  float disp = 0.38 * smoothstep(0.05, 0.55, sinTheta);
+  float sigC = mix(0.78, 1.32, clamp(roughness, 0.04, 0.85));
+  float fadeEnd = smoothstep(-5.5, -2.5, depth);
+
+  float dR = (outDist - (dFocus + disp)) / sigC;
+  float dG = (outDist - dFocus) / sigC;
+  float dB = (outDist - max(0.35, dFocus - disp)) / sigC;
+  vec3 profile =
+    vec3(exp(-0.5 * dR * dR), exp(-0.5 * dG * dG), exp(-0.5 * dB * dB)) *
+    (1.0 - cleanMask) *
+    fadeEnd *
+    edgeMask;
+
+  float backAlign = pow(clamp(inDist / max(1.0, dist2D), 0.0, 1.0), 1.65);
+  float distFalloff = pow(clamp(1.0 - dist2D / max(1.0, lightRadius * 1.15), 0.0, 1.0), 1.55);
+  float insideGate = mix(0.42, 1.0, clamp(lightInside, 0.0, 1.0));
+  float pathFocus = (1.0 - exp(-inDist / 14.0)) * exp(-inDist / 185.0);
+  float gain =
+    backAlign *
+    distFalloff *
+    pathFocus *
+    insideGate *
+    0.46 *
+    min(1.6, max(0.0, bevelSpecular)) *
+    max(0.0, intensity);
+
+  vec3 tint = mix(lightColor, vec3(1.0, 0.995, 0.985), 0.18);
+  return tint * profile * gain;
+}
+
 void main() {
   // 0. Built-in Browser Hole cutout (never paint glass or glow over transparent WebContentsView holes)
   if (uBrowserHoleCount > 0) {
@@ -1046,11 +1125,13 @@ void main() {
     vec3 interiorRgb = texture(uTexInterior, baseUv).rgb;
 
     // A1. Continuous analytical Snell convex-lens bevel refraction + 3-channel RGB chromatic dispersion
+    //     paired with depth-varying bevel cone-spread pyramid lookup (L1 crisp chamfer -> L2 silky interior)
     if (uBevelWidth > 0.1 && uRefractMaxShift > 0.05 && depth < uBevelWidth && edgeMask > 0.5) {
       float u = depth <= 0.0 ? 0.0 : clamp(depth / uBevelWidth, 0.0, 1.0);
       float uEff = u <= 0.135 ? 0.0 : (u - 0.135) / 0.865;
       float wRefract = exp(-5.3 * uEff) * (1.0 - uEff * uEff);
       float bevelMask = u > 0.75 ? (1.0 - smoothstep(0.75, 1.0, u)) : 1.0;
+      float coneClarity = (1.0 - smoothstep(0.0, 0.72, u)) * wRefract * 0.62;
 
       float shiftPx = wRefract * uRefractMaxShift;
       float dispPx = wRefract * uChromaticDispersion * 0.65;
@@ -1060,13 +1141,27 @@ void main() {
         vec2 uvR = stageUv(vWorldPos - Nout * (shiftPx + dispPx));
         vec2 uvG = stageUv(vWorldPos - Nout * shiftPx);
         vec2 uvB = stageUv(vWorldPos - Nout * max(0.0, shiftPx - dispPx));
-        refracted = vec3(
+        vec3 refrL2 = vec3(
           texture(uTexInterior, uvR).r,
           texture(uTexInterior, uvG).g,
           texture(uTexInterior, uvB).b
         );
+        if (coneClarity > 0.01) {
+          vec3 refrL1 = vec3(
+            texture(uTexRimLocal, uvR).r,
+            texture(uTexRimLocal, uvG).g,
+            texture(uTexRimLocal, uvB).b
+          );
+          refracted = mix(refrL2, refrL1, coneClarity);
+        } else {
+          refracted = refrL2;
+        }
       } else {
-        refracted = texture(uTexInterior, stageUv(vWorldPos - Nout * shiftPx)).rgb;
+        vec2 uvC = stageUv(vWorldPos - Nout * shiftPx);
+        vec3 refrL2 = texture(uTexInterior, uvC).rgb;
+        refracted = coneClarity > 0.01
+          ? mix(refrL2, texture(uTexRimLocal, uvC).rgb, coneClarity)
+          : refrL2;
       }
       interiorRgb = mix(interiorRgb, refracted, bevelMask);
     }
@@ -1101,14 +1196,23 @@ void main() {
       );
     }
 
-    // A6. Interior Tint
+    // A6. Interior Tint via Beer-Lambert physical optical-path absorption (thinner at chamfer, deeper in slab)
+    float slabThickness = (uBevelWidth > 0.1 && edgeMask > 0.5)
+      ? (0.55 + 0.45 * smoothstep(0.0, 1.0, clamp(max(0.0, depth) / uBevelWidth, 0.0, 1.0)))
+      : 1.0;
     if (uTintOpacity > 0.001) {
-      branchA = mix(branchA, uTintColor, uTintOpacity);
+      branchA = applyBeerLambertGlassTint(branchA, uTintColor, uTintOpacity, slabThickness, 0.42);
     }
 
-    // A6.5. Optional restrained interior semantic subsurface wash (below Branch B prism rim)
+    // A6.5. Optional restrained interior semantic subsurface wash via Beer-Lambert absorption
     if (uEdgeAccentParams.z > 0.001) {
-      branchA = mix(branchA, uEdgeAccentColor.rgb, clamp(uEdgeAccentParams.z, 0.0, 0.25));
+      branchA = applyBeerLambertGlassTint(
+        branchA,
+        uEdgeAccentColor.rgb,
+        clamp(uEdgeAccentParams.z, 0.0, 0.25),
+        slabThickness,
+        0.38
+      );
     }
 
     glassRgb = branchA;
@@ -1249,7 +1353,13 @@ void main() {
         float sssEnv = exp(-max(0.0, depth) / sssDecay) * cleanMask * edgeMask * sssArcMask;
         float sssMix = clamp(sssEnv * (0.15 + 0.10 * headGlow) * eaInt, 0.0, 0.42);
 
-        glassRgb = mix(glassRgb, accentCol, sssMix * mix(0.65, 0.85, glassIsLight));
+        glassRgb = applyBeerLambertGlassTint(
+          glassRgb,
+          accentCol,
+          sssMix * mix(0.65, 0.85, glassIsLight),
+          1.0,
+          mix(0.45, 0.72, glassIsLight)
+        );
         glassRgb = mix(glassRgb, rimHighlightCol, rimMix);
         glassRgb = clamp(
           glassRgb +
@@ -1345,10 +1455,26 @@ void main() {
 
       vec3 rimTint = mix(lightColor, vec3(1.0, 0.996, 0.985), 0.24);
       float interiorScale = mix(0.30, 0.26, uVolumetricDodge);
+      vec3 causticRgb = evalBackLitRefractedCaustic(
+        depth,
+        cleanMask,
+        edgeMask,
+        dn,
+        dt,
+        dist2D,
+        uLightZ,
+        uLightRadius,
+        uRoughness,
+        uBevelSpecular,
+        uIntensity,
+        uLightInside,
+        lightColor
+      );
       vec3 addRaw =
         rimTint * (rimEnergyIn * 0.88) +
         lightColor * (rimEnergyOut * 0.85) +
-        lightColor * (intEnv * interiorScale * uIntensity * cleanMask);
+        lightColor * (intEnv * interiorScale * uIntensity * cleanMask) +
+        causticRgb;
       float addPeak = max(addRaw.r, max(addRaw.g, addRaw.b));
       float addCap = 0.98;
       float addScale = addPeak > 1e-4 ? (1.0 / sqrt(1.0 + (addPeak * addPeak) / (addCap * addCap))) : 1.0;
