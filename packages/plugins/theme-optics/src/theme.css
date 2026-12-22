@@ -423,13 +423,33 @@
 }
 
 /*
+ * Release Antigravity's residual block-level `<li>` fade-in `fill-mode: both` opacity layer
+ * immediately once its 200ms stagger fade finishes (resting opacity is already 1). Preserves
+ * exact pre-delay `opacity: 0` (`backwards`) and 200ms fade-in with zero visual change while
+ * preventing Chromium Blink from retaining a promoted EffectNode layer split from sibling
+ * `<h3>`/`<h4>`/`<p>` on the base scroll layer (eliminates wheel-scroll jelly lag).
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-conv-vp='1']
+  li[style*='fade-in'] {
+  animation-fill-mode: backwards !important;
+}
+
+/*
  * 100% GPU-composited native conversation top & bottom edge fades while Tier-1 GPU Glass is active:
  * With zero Tier-2 SVG backdrop-filter descendants inside `autoscroll-viewport`, Chromium has no
- * Backdrop-Root conflict — restoring native CSS mask-image eliminates per-frame scroll JS reflows
+ * Backdrop-Root conflict — restoring native `isolation: isolate` alongside native CSS mask-image
+ * eliminates per-frame scroll JS reflows and keeps Blink/CC on a single isolated scroll layer
  * while Tier-1 `GpuGlassCompositor` applies matching analytical `uEdgeFade` in GLSL.
  */
 :root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-gpu-glass-active='1']
+  [data-apogee-conv-gpu-isolated='1'] {
+  isolation: isolate !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-gpu-glass-active='1']
   [data-apogee-conv-fade-vp='top'] {
+  isolation: isolate !important;
   mask-image: linear-gradient(
     to bottom,
     transparent 0px,
@@ -440,6 +460,7 @@
 
 :root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-gpu-glass-active='1']
   [data-apogee-conv-fade-vp='bottom'] {
+  isolation: isolate !important;
   mask-image: linear-gradient(
     to bottom,
     #000 0px,
@@ -450,6 +471,7 @@
 
 :root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-gpu-glass-active='1']
   [data-apogee-conv-fade-vp='both'] {
+  isolation: isolate !important;
   mask-image: linear-gradient(
     to bottom,
     transparent 0px,

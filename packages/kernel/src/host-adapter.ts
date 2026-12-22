@@ -134,6 +134,7 @@ export interface ImmediateStageFastTargets {
   readonly stageClear: HTMLElement[];
   readonly noBgTransition: HTMLElement[];
   readonly backdropUnlock: HTMLElement[];
+  readonly convViewports: HTMLElement[];
   readonly regionBBodies: HTMLElement[];
   readonly composerOuters: HTMLElement[];
 }
@@ -1962,6 +1963,7 @@ export class HostAdapter {
     const stageClear = new Set<HTMLElement>();
     const noBgTransition = new Set<HTMLElement>();
     const backdropUnlock = new Set<HTMLElement>();
+    const convViewports = new Set<HTMLElement>();
     const regionBBodies = new Set<HTMLElement>();
     const composerOuters = new Set<HTMLElement>();
 
@@ -1972,6 +1974,7 @@ export class HostAdapter {
         stageClear: [],
         noBgTransition: [],
         backdropUnlock: [],
+        convViewports: [],
         regionBBodies: [],
         composerOuters: [],
       };
@@ -2043,6 +2046,13 @@ export class HostAdapter {
         if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) backdropUnlock.add(el);
       }
 
+      if (root.matches(CONVERSATION_TOP_FADE_VIEWPORT_SEL) && !root.closest(BROWSER_HOLE_ACTIVE_SEL)) {
+        convViewports.add(root);
+      }
+      for (const el of root.querySelectorAll<HTMLElement>(CONVERSATION_TOP_FADE_VIEWPORT_SEL)) {
+        if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) convViewports.add(el);
+      }
+
       if (root.matches(REGION_B_BODY_SEL) && !root.closest(BROWSER_HOLE_ACTIVE_SEL)) {
         regionBBodies.add(root);
       }
@@ -2093,6 +2103,7 @@ export class HostAdapter {
       stageClear: Array.from(stageClear),
       noBgTransition: Array.from(noBgTransition),
       backdropUnlock: Array.from(backdropUnlock),
+      convViewports: Array.from(convViewports),
       regionBBodies: Array.from(regionBBodies),
       composerOuters: Array.from(composerOuters),
     };

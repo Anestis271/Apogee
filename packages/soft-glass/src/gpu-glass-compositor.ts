@@ -1717,6 +1717,18 @@ export interface GpuGlassCompositorOptions {
   onAvailabilityChange?: (active: boolean) => void;
 }
 
+export interface GpuScrollGroupUpdateOptions {
+  /**
+   * When `true` and every affected surface in `groupId` is an in-flow blitted `<canvas>` (zero
+   * viewport-fixed surfaces affected), coalesce into the same-frame `rAF` via `scheduleRender()`
+   * instead of blocking the `scroll` event synchronously on the main thread.
+   */
+  deferBlitOnly?: boolean;
+}
+
+const MAX_BLIT_CANVAS_DIM = 4096;
+const BLIT_OVERSCAN_PX = 240;
+
 /**
  * Single-context WebGL2 Tier-1 Unified Soft Glass & 3D Point-Light Compositor.
  */
@@ -1761,6 +1773,7 @@ export class GpuGlassCompositor {
     HTMLCanvasElement,
     CanvasRenderingContext2D | null
   >();
+  private readonly visibleBlitIds = new Set<string>();
   private browserHoles: PointLightOccluderRect[] = [];
   private browserHoleClipPath = '';
   private zoneBRgb: [number, number, number] = [0.071, 0.078, 0.102];
@@ -1939,6 +1952,7 @@ export class GpuGlassCompositor {
   public removeSurface(id: string): void {
     if (this.disposed) return;
     if (this.surfaces.delete(id)) {
+      this.visibleBlitIds.delete(id);
       this.glassDirty = true;
       this.scheduleRender();
     }
@@ -2005,6 +2019,7 @@ export class GpuGlassCompositor {
     for (const [id, existing] of Array.from(this.surfaces.entries())) {
       if (existing.owner === owner && !keepIds.has(id)) {
         this.surfaces.delete(id);
+        this.visibleBlitIds.delete(id);
         changed = true;
       }
     }
@@ -2026,16 +2041,60 @@ export class GpuGlassCompositor {
     this.replaceOwnerSurfaces(owner, []);
   }
 
+  private getBlitContext(target: HTMLCanvasElement): CanvasRenderingContext2D | null {
+    if (this.blitCtxCache.has(target)) {
+      return this.blitCtxCache.get(target) ?? null;
+    }
+    let ctx2d: CanvasRenderingContext2D | null = null;
+    try {
+      ctx2d = target.getContext('2d');
+    } catch {
+      ctx2d = null;
+    }
+    this.blitCtxCache.set(target, ctx2d);
+    return ctx2d;
+  }
+
+  private isFixedSurfaceVisibleAt(
+    s: GpuGlassSurfaceDescriptor,
+    drawTop: number,
+    vpW: number,
+    vpH: number
+  ): boolean {
+    if (
+      s.left + s.width + QUAD_PAD_PX <= 0 ||
+      s.left - QUAD_PAD_PX >= vpW ||
+      drawTop + s.height + QUAD_PAD_PX <= 0 ||
+      drawTop - QUAD_PAD_PX >= vpH
+    ) {
+      return false;
+    }
+    if (s.clipRect) {
+      if (
+        s.left + s.width + QUAD_PAD_PX <= s.clipRect.left ||
+        s.left - QUAD_PAD_PX >= s.clipRect.right ||
+        drawTop + s.height + QUAD_PAD_PX <= s.clipRect.top ||
+        drawTop - QUAD_PAD_PX >= s.clipRect.bottom
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
    * O(1) scroll-container offset & boundary fade update for GPU Glass surfaces tagging
    * `scrollGroupId` (e.g. Primary `autoscroll-viewport` in-flow conversation cards).
-   * Zero DOM reads, zero surface Map rebuilds, synchronous same-frame paint when active.
+   * Zero DOM reads, zero surface Map rebuilds, skips WebGL2 completely when every surface in
+   * `groupId` lies outside the `±240px` blit overscan / viewport bounds, and optionally coalesces
+   * blitted-only updates into same-frame `rAF` (`options.deferBlitOnly`).
    */
   public setScrollGroupState(
     groupId: string,
     offsetY: number,
     edgeFadeTopPx?: number,
-    edgeFadeBottomPx?: number
+    edgeFadeBottomPx?: number,
+    options?: GpuScrollGroupUpdateOptions
   ): void {
     if (this.disposed || typeof groupId !== 'string' || groupId.length === 0) return;
     if (!Number.isFinite(offsetY)) return;
@@ -2061,16 +2120,94 @@ export class GpuGlassCompositor {
       edgeFadeTopPx: cleanTop,
       edgeFadeBottomPx: cleanBottom,
     });
-    let hasGroupSurface = false;
+
+    const win = this.doc.defaultView;
+    const vpW = Math.max(1, win?.innerWidth || this.doc.documentElement?.clientWidth || 1);
+    const vpH = Math.max(1, win?.innerHeight || this.doc.documentElement?.clientHeight || 1);
+    const dpr = clamp(win?.devicePixelRatio || 1, 1, MAX_COMPOSITOR_DPR);
+    const physW = Math.max(1, Math.round(vpW * dpr));
+    const physH = Math.max(1, Math.round(vpH * dpr));
+    const scaleX = physW / Math.max(1, vpW);
+    const scaleY = physH / Math.max(1, vpH);
+    const prevOffsetY = prev ? prev.offsetY : 0;
+    const active = this.isActive();
+
+    let hasVisibleBlitted = false;
+    let hasVisibleFixed = false;
+    let newlyHiddenBlits = 0;
+
     for (const s of this.surfaces.values()) {
-      if (s.scrollGroupId === groupId) {
-        hasGroupSurface = true;
-        break;
+      if (s.scrollGroupId !== groupId) continue;
+      const opacity = s.opacity ?? 1;
+      if (opacity <= 0.002 || s.width < 1 || s.height < 1) {
+        if (active && s.blitCanvas && s.blitCanvas.style.display !== 'none') {
+          s.blitCanvas.style.display = 'none';
+        }
+        if (this.visibleBlitIds.delete(s.id)) {
+          newlyHiddenBlits += 1;
+        }
+        continue;
+      }
+
+      const target = s.blitCanvas;
+      let isBlitted = false;
+      if (target && target.isConnected) {
+        const boxW = s.width + QUAD_PAD_PX * 2;
+        const boxH = s.height + QUAD_PAD_PX * 2;
+        const dstW = Math.max(1, Math.round(boxW * scaleX));
+        const dstH = Math.max(1, Math.round(boxH * scaleY));
+        if (
+          dstW <= MAX_BLIT_CANVAS_DIM &&
+          dstH <= MAX_BLIT_CANVAS_DIM &&
+          this.getBlitContext(target) !== null
+        ) {
+          isBlitted = true;
+        }
+      }
+
+      const drawTop = s.top - offsetY;
+      if (isBlitted) {
+        const visLeft = s.clipRect ? Math.max(0, s.clipRect.left) : 0;
+        const visTop = s.clipRect ? Math.max(0, s.clipRect.top) : 0;
+        const visRight = s.clipRect ? Math.min(vpW, s.clipRect.right) : vpW;
+        const visBottom = s.clipRect ? Math.min(vpH, s.clipRect.bottom) : vpH;
+        const outsideOverscan =
+          s.left + s.width + QUAD_PAD_PX <= visLeft - BLIT_OVERSCAN_PX ||
+          s.left - QUAD_PAD_PX >= visRight + BLIT_OVERSCAN_PX ||
+          drawTop + s.height + QUAD_PAD_PX <= visTop - BLIT_OVERSCAN_PX ||
+          drawTop - QUAD_PAD_PX >= visBottom + BLIT_OVERSCAN_PX;
+        if (outsideOverscan) {
+          if (active && target!.style.display !== 'none') {
+            target!.style.display = 'none';
+          }
+          if (this.visibleBlitIds.delete(s.id)) {
+            newlyHiddenBlits += 1;
+          }
+        } else {
+          hasVisibleBlitted = true;
+        }
+      } else {
+        const prevDrawTop = s.top - prevOffsetY;
+        if (
+          this.isFixedSurfaceVisibleAt(s, drawTop, vpW, vpH) ||
+          this.isFixedSurfaceVisibleAt(s, prevDrawTop, vpW, vpH)
+        ) {
+          hasVisibleFixed = true;
+        }
       }
     }
-    if (!hasGroupSurface) return;
+
+    if (newlyHiddenBlits > 0) {
+      this.lastRenderedSurfaces = Math.max(0, this.lastRenderedSurfaces - newlyHiddenBlits);
+    }
+
+    if (!hasVisibleBlitted && !hasVisibleFixed) {
+      return;
+    }
+
     this.glassDirty = true;
-    if (this.isActive() && !this.suspended && this.surfaces.size > 0) {
+    const deferToRaf = Boolean(options?.deferBlitOnly && !hasVisibleFixed);
+    if (!deferToRaf && active && !this.suspended && this.surfaces.size > 0) {
       this.renderFrame(this.nowMs(), false);
     } else {
       this.scheduleRender();
@@ -2118,6 +2255,7 @@ export class GpuGlassCompositor {
     this.ac.abort();
     this.surfaces.clear();
     this.scrollGroups.clear();
+    this.visibleBlitIds.clear();
     this.browserHoles = [];
     this.releaseGpuResources();
     if (this.canvas) {
@@ -2809,6 +2947,7 @@ export class GpuGlassCompositor {
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       this.lastRenderedSurfaces = 0;
+      this.visibleBlitIds.clear();
       this.glassDirty = false;
       return;
     }
@@ -2949,22 +3088,6 @@ export class GpuGlassCompositor {
 
     const scaleX = physW / Math.max(1, vpW);
     const scaleY = physH / Math.max(1, vpH);
-    const MAX_BLIT_CANVAS_DIM = 4096;
-    const BLIT_OVERSCAN_PX = 240;
-
-    const getBlitContext = (target: HTMLCanvasElement): CanvasRenderingContext2D | null => {
-      if (this.blitCtxCache.has(target)) {
-        return this.blitCtxCache.get(target) ?? null;
-      }
-      let ctx2d: CanvasRenderingContext2D | null = null;
-      try {
-        ctx2d = target.getContext('2d');
-      } catch {
-        ctx2d = null;
-      }
-      this.blitCtxCache.set(target, ctx2d);
-      return ctx2d;
-    };
 
     const exRectBuf = new Float32Array(16);
     const exRadBuf = new Float32Array(4);
@@ -3175,7 +3298,7 @@ export class GpuGlassCompositor {
         const dstH = Math.max(1, Math.round(boxH * scaleY));
         const ctx2d =
           dstW <= MAX_BLIT_CANVAS_DIM && dstH <= MAX_BLIT_CANVAS_DIM
-            ? getBlitContext(target)
+            ? this.getBlitContext(target)
             : null;
         if (ctx2d) {
           blittedEntries.push({ s, target, ctx2d, boxW, boxH, dstW, dstH });
@@ -3189,6 +3312,7 @@ export class GpuGlassCompositor {
     }
 
     let rendered = 0;
+    this.visibleBlitIds.clear();
 
     // Pass 1: Single-batch 2D shelf atlas render + GPU-to-GPU blit into each visible card's `<canvas>`.
     //         Packing all visible blitted cards into ONE contiguous WebGL2 draw burst before invoking
@@ -3348,6 +3472,7 @@ export class GpuGlassCompositor {
         }
       }
       rendered += 1;
+      this.visibleBlitIds.add(s.id);
     }
     flushPendingBlits();
 

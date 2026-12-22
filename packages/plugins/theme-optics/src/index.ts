@@ -153,6 +153,7 @@ interface ManagedConvFadeViewport {
   readonly vp: HTMLElement;
   readonly groupId: string;
   targetFadePx: number;
+  gpuIsolated: boolean;
   mode: '' | 'top' | 'bottom' | 'both';
   topVal: string;
   bottomVal: string;
@@ -780,6 +781,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     const stampedRegionBBodies = new Set<HTMLElement>();
     const stampedSidePanelDividers = new Set<HTMLElement>();
     const stampedBackdropUnlock = new Set<HTMLElement>();
+    const stampedConvViewports = new Set<HTMLElement>();
     const stampedSidebarAccents = new Set<HTMLElement>();
     const stampedRowMaskClear = new Set<HTMLElement>();
     const stampedTerminalTopDividers = new Set<HTMLElement>();
@@ -1849,6 +1851,9 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const clearNativeConvFadeVp = (vp: HTMLElement, meta?: ManagedConvFadeViewport) => {
+      if (vp.hasAttribute('data-apogee-conv-gpu-isolated')) {
+        vp.removeAttribute('data-apogee-conv-gpu-isolated');
+      }
       if (vp.hasAttribute('data-apogee-conv-fade-vp')) {
         vp.removeAttribute('data-apogee-conv-fade-vp');
       }
@@ -1859,6 +1864,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         vp.style.removeProperty('--apogee-vp-fade-bottom');
       }
       if (meta) {
+        meta.gpuIsolated = false;
         meta.mode = '';
         meta.topVal = '';
         meta.bottomVal = '';
@@ -1875,6 +1881,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           vp,
           groupId: `conv-vp-${convViewportSeq}`,
           targetFadePx: parseTopFadeSpanPx(vp),
+          gpuIsolated: false,
           mode: '',
           topVal: '',
           bottomVal: '',
@@ -1936,8 +1943,14 @@ const themeOpticsPlugin: ApogeePlugin = {
       const metrics = computeVpEdgeFades(vp, meta.targetFadePx);
       if (!metrics) {
         clearNativeConvFadeVp(vp, meta);
-        softGlassEngine?.setGpuScrollGroupState(meta.groupId, 0, 0, 0);
+        softGlassEngine?.setGpuScrollGroupState(meta.groupId, 0, 0, 0, { deferBlitOnly: true });
         return false;
+      }
+      if (!meta.gpuIsolated) {
+        meta.gpuIsolated = true;
+        if (vp.getAttribute('data-apogee-conv-gpu-isolated') !== '1') {
+          vp.setAttribute('data-apogee-conv-gpu-isolated', '1');
+        }
       }
       const { scrollTop, effTopFadePx, effBottomFadePx } = metrics;
       const nextMode: '' | 'top' | 'bottom' | 'both' =
@@ -1983,7 +1996,8 @@ const themeOpticsPlugin: ApogeePlugin = {
         meta.groupId,
         scrollTop,
         effTopFadePx,
-        effBottomFadePx
+        effBottomFadePx,
+        { deferBlitOnly: true }
       );
       return true;
     };
@@ -2507,6 +2521,12 @@ const themeOpticsPlugin: ApogeePlugin = {
           el.setAttribute('data-apogee-backdrop-unlock', '1');
         }
         stampedBackdropUnlock.add(el);
+      }
+      for (const el of fast.convViewports) {
+        if (el.getAttribute('data-apogee-conv-vp') !== '1') {
+          el.setAttribute('data-apogee-conv-vp', '1');
+        }
+        stampedConvViewports.add(el);
       }
       for (const el of fast.regionBBodies) {
         if (el.getAttribute('data-apogee-region-b-body') !== '1') {
@@ -3149,7 +3169,9 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
       }
       for (const [groupId, g] of usedScrollGroups) {
-        softGlassEngine.setGpuScrollGroupState(groupId, g.scrollTop, g.effTopPx, g.effBottomPx);
+        softGlassEngine.setGpuScrollGroupState(groupId, g.scrollTop, g.effTopPx, g.effBottomPx, {
+          deferBlitOnly: !immediate,
+        });
       }
       softGlassEngine.replaceGpuOwnerSurfaces('primary-cards', next, undefined, immediate);
     };
@@ -5010,6 +5032,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       syncAttrSet(stampedRegionBBodies, [], 'data-apogee-region-b-body', false);
       syncAttrSet(stampedSidePanelDividers, [], 'data-apogee-side-panel-divider', false);
       syncAttrSet(stampedBackdropUnlock, [], 'data-apogee-backdrop-unlock', false);
+      syncAttrSet(stampedConvViewports, [], 'data-apogee-conv-vp', false);
       syncAttrSet(stampedSidebarAccents, [], 'data-apogee-sidebar-accent', false);
       syncAttrSet(stampedRowMaskClear, [], 'data-apogee-row-mask-clear', false);
       syncAttrSet(stampedTerminalTopDividers, [], 'data-apogee-terminal-top-divider', false);
@@ -5417,6 +5440,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             true
           );
           syncAttrSet(stampedBackdropUnlock, unlockScrollers, 'data-apogee-backdrop-unlock', true);
+          syncAttrSet(stampedConvViewports, topFadeViewports, 'data-apogee-conv-vp', true);
           syncAttrSet(stampedSidebarAccents, sidebarTargets.accents, 'data-apogee-sidebar-accent', true);
           syncAttrSet(stampedRowMaskClear, sidebarTargets.rowMasks, 'data-apogee-row-mask-clear', true);
           syncAttrSet(

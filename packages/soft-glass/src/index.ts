@@ -27,6 +27,7 @@ export {
   parseCssColorToRgb01,
   type CoverUvTransform,
   type GpuGlassCompositorOptions,
+  type GpuScrollGroupUpdateOptions,
 } from './gpu-glass-compositor';
 export {
   SdfMapCache,
@@ -96,7 +97,7 @@ export {
   type SpecularMapParams,
 } from './sdf-maps';
 
-import { GpuGlassCompositor } from './gpu-glass-compositor';
+import { GpuGlassCompositor, type GpuScrollGroupUpdateOptions } from './gpu-glass-compositor';
 import { SvgGlassFilterEngine } from './svg-glass-filter';
 import type { SdfMapEncodingMode } from './sdf-maps';
 import {
@@ -342,12 +343,13 @@ export class SoftGlassEngine {
     groupId: string,
     offsetY: number,
     edgeFadeTopPx?: number,
-    edgeFadeBottomPx?: number
+    edgeFadeBottomPx?: number,
+    options?: GpuScrollGroupUpdateOptions
   ): void {
     if (this.disposed || !this.gpuGlass) {
       return;
     }
-    this.gpuGlass.setScrollGroupState(groupId, offsetY, edgeFadeTopPx, edgeFadeBottomPx);
+    this.gpuGlass.setScrollGroupState(groupId, offsetY, edgeFadeTopPx, edgeFadeBottomPx, options);
   }
 
   public clearGpuScrollGroup(groupId: string): void {
