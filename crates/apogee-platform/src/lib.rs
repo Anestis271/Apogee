@@ -1,3 +1,12 @@
+mod terminal_font;
+
+pub use terminal_font::{
+    parse_alacritty_font, parse_ghostty_font, parse_iterm2_xml_plist_font, parse_kitty_font,
+    parse_konsole_font, parse_konsolerc_default_profile, parse_vscode_terminal_font,
+    parse_windows_terminal_font, probe_system_terminal_font, sanitize_terminal_font_list,
+    strip_jsonc,
+};
+
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;

@@ -5,7 +5,10 @@ import type {
   ComposerParts,
   HostPointerSnapshot,
   HostSlotId,
+  HostTerminalHandle,
+  HostTerminalProcess,
   HostThemeTokenSnapshot,
+  HostXtermTerminal,
   PluginContext,
   PopupFadeHostDescriptor,
   RegionAFrame,
@@ -126,6 +129,76 @@ const DEFAULT_MONO_FALLBACKS = [
   'Cascadia Code',
   'ui-monospace',
   'SFMono-Regular',
+  'monospace',
+] as const;
+
+const TERMINAL_REJECTED_GENERIC_FAMILIES = new Set([
+  'monospace',
+  'sans-serif',
+  'serif',
+  'ui-monospace',
+  'ui-sans-serif',
+  'ui-serif',
+  'ui-rounded',
+  'system-ui',
+  '-apple-system',
+  'blinkmacsystemfont',
+  'cursive',
+  'fantasy',
+  'emoji',
+  'math',
+  'fangsong',
+  'inherit',
+  'initial',
+  'unset',
+  'revert',
+  'revert-layer',
+  'none',
+  'normal',
+  'default',
+  'auto',
+]);
+
+const SAFE_TERMINAL_FONT_RE = /^[\p{L}\p{N} _.\-+]+$/u;
+const MAX_TERMINAL_FONT_LEN = 128;
+const MAX_TERMINAL_FONT_FAMILIES = 8;
+
+const TERMINAL_FALLBACKS_WINDOWS = [
+  'Maple Mono NF CN',
+  'Maple Mono',
+  'JetBrains Mono',
+  'Cascadia Code',
+  'Cascadia Mono',
+  'Consolas',
+  'Noto Sans SC',
+  'Source Han Sans SC',
+  'ui-monospace',
+  'monospace',
+] as const;
+
+const TERMINAL_FALLBACKS_MACOS = [
+  'Maple Mono NF CN',
+  'Maple Mono',
+  'SF Mono',
+  'Menlo',
+  'JetBrains Mono',
+  'Cascadia Code',
+  '-apple-system',
+  'PingFang SC',
+  'ui-monospace',
+  'monospace',
+] as const;
+
+const TERMINAL_FALLBACKS_LINUX = [
+  'Maple Mono NF CN',
+  'Maple Mono',
+  'JetBrains Mono',
+  'Cascadia Code',
+  'DejaVu Sans Mono',
+  'Liberation Mono',
+  'Noto Sans CJK SC',
+  'Source Han Sans SC',
+  'ui-monospace',
   'monospace',
 ] as const;
 
@@ -402,6 +475,92 @@ function buildFontMonoStack(primaryRaw: string): string {
     push(part);
   }
   for (const fb of DEFAULT_MONO_FALLBACKS) {
+    push(fb);
+  }
+  return out.join(', ');
+}
+
+function sanitizeTerminalFontTokens(raw: string | null | undefined): string[] {
+  if (typeof raw !== 'string') return [];
+  const bounded = raw.slice(0, 1024);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of bounded.split(',')) {
+    if (out.length >= MAX_TERMINAL_FONT_FAMILIES) break;
+    let token = part.trim();
+    while (
+      token.length >= 2 &&
+      ((token.startsWith('"') && token.endsWith('"')) ||
+        (token.startsWith("'") && token.endsWith("'")))
+    ) {
+      token = token.slice(1, -1).trim();
+    }
+    if (!token || token.length > MAX_TERMINAL_FONT_LEN) continue;
+    if (!SAFE_TERMINAL_FONT_RE.test(token)) continue;
+    const key = token.toLowerCase();
+    if (TERMINAL_REJECTED_GENERIC_FAMILIES.has(key)) continue;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(token);
+  }
+  return out;
+}
+
+function resolveTerminalPlatform(platform?: string | null): 'macos' | 'linux' | 'windows' {
+  if (typeof platform === 'string' && platform.trim().length > 0) {
+    const p = platform.trim().toLowerCase();
+    if (p.includes('mac') || p.includes('darwin')) return 'macos';
+    if (p.includes('linux') || p.includes('bsd') || p.includes('unix')) return 'linux';
+    if (p.includes('win')) return 'windows';
+  }
+  if (isMacPlatform()) return 'macos';
+  if (typeof navigator !== 'undefined') {
+    const p = typeof navigator.platform === 'string' ? navigator.platform : '';
+    const ua = typeof navigator.userAgent === 'string' ? navigator.userAgent : '';
+    if (/linux/i.test(p) || /\blinux\b/i.test(ua)) return 'linux';
+  }
+  return 'windows';
+}
+
+/**
+ * Builds a concrete, Canvas2D/OffscreenCanvas-safe xterm.js `fontFamily` stack (NEVER emitting
+ * CSS custom properties like `var(...)`).
+ *
+ * Priority:
+ *   1. Sanitized `overrideFont` (`cfg.typography.terminalFontFamily`)
+ *   2. Sanitized `systemTerminalFont` (`capabilities.systemTerminalFont`)
+ *   3. Platform fallback (`Maple Mono NF CN` / `Maple Mono` + platform monospace first, then CJK
+ *      fallback strictly AFTER monospace, ending with `ui-monospace, monospace`).
+ */
+export function buildTerminalFontStack(
+  overrideFont?: string | null,
+  systemTerminalFont?: string | null,
+  platform?: string | null
+): string {
+  const overrideTokens = sanitizeTerminalFontTokens(overrideFont);
+  const primaryTokens =
+    overrideTokens.length > 0 ? overrideTokens : sanitizeTerminalFontTokens(systemTerminalFont);
+  const resolvedPlatform = resolveTerminalPlatform(platform);
+  const fallbacks =
+    resolvedPlatform === 'macos'
+      ? TERMINAL_FALLBACKS_MACOS
+      : resolvedPlatform === 'linux'
+        ? TERMINAL_FALLBACKS_LINUX
+        : TERMINAL_FALLBACKS_WINDOWS;
+
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (token: string) => {
+    const key = token.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(quoteFontToken(token));
+  };
+
+  for (const token of primaryTokens) {
+    push(token);
+  }
+  for (const fb of fallbacks) {
     push(fb);
   }
   return out.join(', ');
@@ -817,12 +976,13 @@ const themeOpticsPlugin: ApogeePlugin = {
     const activeSplitClipAnims = new Map<
       HTMLElement,
       {
-        anim: Animation;
+        anim: Animation | null;
         mode: 'maximizing' | 'restoring';
         axis: 'x' | 'y';
         fillEdge: AuxSplitOverlayDescriptor['fillEdge'];
         fullSizePx: number;
         frozenChildren: HTMLElement[];
+        completed: boolean;
       }
     >();
     const stampedRowFadeRows = new Set<HTMLElement>();
@@ -2895,10 +3055,12 @@ const themeOpticsPlugin: ApogeePlugin = {
       const prev = activeSplitClipAnims.get(el);
       if (!prev) return;
       activeSplitClipAnims.delete(el);
-      try {
-        prev.anim.cancel();
-      } catch {
-        // Ignore already-cancelled animations.
+      if (prev.anim && !prev.completed) {
+        try {
+          prev.anim.cancel();
+        } catch {
+          // Ignore already-cancelled animations.
+        }
       }
       cleanupSplitClipFreeze(el, prev.frozenChildren);
     };
@@ -3004,13 +3166,30 @@ const themeOpticsPlugin: ApogeePlugin = {
             fillEdge,
             fullSizePx,
             frozenChildren,
+            completed: false,
           });
         } else {
           const fromPx = stampedSplitOverlaid.has(overlaidPane)
             ? 0
-            : existing?.mode === 'maximizing'
-              ? measureSplitLiveVisiblePx(overlaidPane, slidingPane, fillEdge, fullSizePx, 0)
-              : 0;
+            : measureSplitLiveVisiblePx(overlaidPane, slidingPane, fillEdge, fullSizePx, 0);
+          if (fromPx >= fullSizePx - 1) {
+            cancelSplitClipAnim(overlaidPane);
+            if (stampedSplitOverlaid.has(overlaidPane)) {
+              overlaidPane.removeAttribute('data-apogee-split-overlaid');
+              stampedSplitOverlaid.delete(overlaidPane);
+              visibilityChanged = true;
+            }
+            activeSplitClipAnims.set(overlaidPane, {
+              anim: null,
+              mode: 'restoring',
+              axis,
+              fillEdge,
+              fullSizePx,
+              frozenChildren: [],
+              completed: true,
+            });
+            continue;
+          }
           cancelSplitClipAnim(overlaidPane);
           const frozenChildren = applySplitClipFreeze(overlaidPane, axis, fillEdge, fullSizePx);
           const anim = overlaidPane.animate(
@@ -3031,14 +3210,16 @@ const themeOpticsPlugin: ApogeePlugin = {
             fillEdge,
             fullSizePx,
             frozenChildren,
+            completed: false,
           };
           activeSplitClipAnims.set(overlaidPane, rec);
           anim.addEventListener?.(
             'finish',
             () => {
               if (activeSplitClipAnims.get(overlaidPane) === rec) {
-                activeSplitClipAnims.delete(overlaidPane);
+                rec.completed = true;
                 cleanupSplitClipFreeze(overlaidPane, rec.frozenChildren);
+                rec.frozenChildren = [];
               }
             },
             { once: true }
@@ -6153,7 +6334,15 @@ const themeOpticsPlugin: ApogeePlugin = {
             ],
           },
           (records) => {
-            if (signal.aborted || !stageEnabled()) return;
+            if (signal.aborted) return;
+            if (
+              (typeof ctx.host.hasTerminalMutation === 'function' &&
+                ctx.host.hasTerminalMutation(records)) ||
+              hasPendingTerminalRefit()
+            ) {
+              scheduleTerminalFontSync(false);
+            }
+            if (!stageEnabled()) return;
             const relevantRecords: MutationRecord[] = [];
             let hasChildList = false;
             let hasBrowserHoleAttr = false;
@@ -6558,7 +6747,19 @@ const themeOpticsPlugin: ApogeePlugin = {
       latestActivity = activity;
 
       if (cfg.typography.useLocalFonts && ctx.surfaceRole === 'primary') {
-        void ctx.fontLoader.loadAll();
+        void Promise.resolve(ctx.fontLoader.loadAll()).then((loaded) => {
+          if (!signal.aborted && Array.isArray(loaded) && loaded.length > 0) {
+            scheduleTerminalFontSync(true);
+          }
+        });
+      }
+
+      if (ctx.surfaceRole === 'primary') {
+        bindLayoutObservers();
+        const caps = ctx.getCapabilities?.() ?? null;
+        lastCapsTerminalFont = caps?.systemTerminalFont ?? null;
+        lastCapsPlatform = caps?.platform ?? null;
+        scheduleTerminalFontSync(false);
       }
 
       const runWrite = () => {
@@ -6643,6 +6844,402 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
     };
 
+    // Seamless automatic system terminal font synchronization for live xterm.js instances
+    // (side-panel terminal tabs + bottom terminal panels + split terminal panes).
+    interface TrackedTerminalEntry {
+      readonly deref: () => HostXtermTerminal | undefined;
+      containerEl: HTMLElement;
+      process: HostTerminalProcess;
+      pendingRefit: boolean;
+      rafId: number | null;
+      resizeAc: AbortController | null;
+    }
+
+    const originalTerminalFonts = new WeakMap<HostXtermTerminal, string>();
+    const trackedByTerminal = new WeakMap<HostXtermTerminal, TrackedTerminalEntry>();
+    const trackedTerminals = new Set<TrackedTerminalEntry>();
+    const initialCaps = ctx.getCapabilities?.() ?? null;
+    let lastCapsTerminalFont: string | null = initialCaps?.systemTerminalFont ?? null;
+    let lastCapsPlatform: string | null = initialCaps?.platform ?? null;
+    let terminalSyncQueued = false;
+    let terminalSyncForceRemeasure = false;
+
+    const cancelTrackedTerminalAsync = (entry: TrackedTerminalEntry) => {
+      if (entry.rafId !== null) {
+        const view = doc.defaultView ?? window;
+        const caf = view.cancelAnimationFrame ?? cancelAnimationFrame;
+        if (typeof caf === 'function') {
+          caf.call(view, entry.rafId);
+        }
+        entry.rafId = null;
+      }
+      if (entry.resizeAc) {
+        entry.resizeAc.abort();
+        entry.resizeAc = null;
+      }
+    };
+
+    const resolveActiveTerminalFontStack = (): string => {
+      const caps = ctx.getCapabilities?.() ?? null;
+      return buildTerminalFontStack(
+        latestCfg.typography.terminalFontFamily,
+        caps?.systemTerminalFont,
+        caps?.platform
+      );
+    };
+
+    const proposeTerminalDimensions = (
+      terminal: HostXtermTerminal,
+      parentEl: HTMLElement,
+      parentRect: DOMRect
+    ): { cols: number; rows: number } | null => {
+      const termEl = terminal.element;
+      if (!termEl || !termEl.isConnected) return null;
+
+      let cellW = 0;
+      let cellH = 0;
+      const coreCell = terminal._core?._renderService?.dimensions?.css?.cell;
+      if (
+        coreCell &&
+        Number.isFinite(coreCell.width) &&
+        coreCell.width > 0 &&
+        Number.isFinite(coreCell.height) &&
+        coreCell.height > 0
+      ) {
+        cellW = coreCell.width;
+        cellH = coreCell.height;
+      } else if (typeof ctx.host.measureTerminalScreenCellSize === 'function') {
+        const fallbackCell = ctx.host.measureTerminalScreenCellSize(terminal);
+        if (fallbackCell) {
+          cellW = fallbackCell.width;
+          cellH = fallbackCell.height;
+        }
+      }
+      if (!Number.isFinite(cellW) || cellW <= 0 || !Number.isFinite(cellH) || cellH <= 0) {
+        return null;
+      }
+
+      const view = doc.defaultView ?? window;
+      let padH = 0;
+      let padV = 0;
+      try {
+        const parentCs = view.getComputedStyle(parentEl);
+        const termCs = view.getComputedStyle(termEl);
+        padH =
+          (Number.parseFloat(parentCs.getPropertyValue('padding-left')) || 0) +
+          (Number.parseFloat(parentCs.getPropertyValue('padding-right')) || 0) +
+          (Number.parseFloat(termCs.getPropertyValue('padding-left')) || 0) +
+          (Number.parseFloat(termCs.getPropertyValue('padding-right')) || 0);
+        padV =
+          (Number.parseFloat(parentCs.getPropertyValue('padding-top')) || 0) +
+          (Number.parseFloat(parentCs.getPropertyValue('padding-bottom')) || 0) +
+          (Number.parseFloat(termCs.getPropertyValue('padding-top')) || 0) +
+          (Number.parseFloat(termCs.getPropertyValue('padding-bottom')) || 0);
+      } catch {
+        // Ignore restricted style reads.
+      }
+
+      const scrollback = terminal.options.scrollback;
+      const rulerWidth = terminal.options.overviewRuler?.width;
+      const scrollbarW =
+        scrollback === 0
+          ? 0
+          : typeof rulerWidth === 'number' && Number.isFinite(rulerWidth) && rulerWidth > 0
+            ? rulerWidth
+            : 14;
+
+      const availW = parentRect.width - padH - scrollbarW;
+      const availH = parentRect.height - padV;
+      if (!Number.isFinite(availW) || !Number.isFinite(availH)) return null;
+
+      const cols = Math.max(2, Math.floor(availW / cellW));
+      const rows = Math.max(1, Math.floor(availH / cellH));
+      if (!Number.isFinite(cols) || !Number.isFinite(rows)) return null;
+      return { cols, rows };
+    };
+
+    const runGuardedTerminalRefit = (
+      entry: TrackedTerminalEntry,
+      terminal: HostXtermTerminal,
+      allowPendingObserve: boolean
+    ): void => {
+      const termEl = terminal.element;
+      const parentEl = termEl?.parentElement ?? null;
+      if (!termEl || !termEl.isConnected || !parentEl || !parentEl.isConnected) {
+        return;
+      }
+
+      let parentRect: DOMRect | null = null;
+      try {
+        parentRect = parentEl.getBoundingClientRect();
+      } catch {
+        parentRect = null;
+      }
+
+      const isVisible =
+        parentEl.offsetParent !== null &&
+        parentRect !== null &&
+        Number.isFinite(parentRect.width) &&
+        Number.isFinite(parentRect.height) &&
+        parentRect.width >= 32 &&
+        parentRect.height >= 24;
+
+      if (!isVisible || !parentRect) {
+        entry.pendingRefit = true;
+        if (allowPendingObserve && !signal.aborted && !entry.resizeAc) {
+          const ac = new AbortController();
+          entry.resizeAc = ac;
+          signal.addEventListener('abort', () => ac.abort(), { once: true });
+          ctx.domHub.observeResize(
+            parentEl,
+            () => {
+              if (signal.aborted || !entry.pendingRefit) return;
+              const live = entry.deref();
+              if (!live) {
+                ac.abort();
+                if (entry.resizeAc === ac) entry.resizeAc = null;
+                return;
+              }
+              runGuardedTerminalRefit(entry, live, true);
+            },
+            ac.signal
+          );
+        }
+        return;
+      }
+
+      entry.pendingRefit = false;
+      if (entry.resizeAc) {
+        entry.resizeAc.abort();
+        entry.resizeAc = null;
+      }
+
+      const proposed = proposeTerminalDimensions(terminal, parentEl, parentRect);
+      if (!proposed) return;
+      if (proposed.cols === terminal.cols && proposed.rows === terminal.rows) return;
+
+      try {
+        terminal._core?._renderService?.clear?.();
+      } catch {
+        // Ignore internal render service errors.
+      }
+      try {
+        terminal.resize(proposed.cols, proposed.rows);
+      } catch {
+        // Ignore disposed terminal resize errors.
+      }
+      try {
+        entry.process.resize(proposed.cols, proposed.rows);
+      } catch {
+        // Ignore closed PTY process resize errors.
+      }
+    };
+
+    const forceTerminalFontRemeasure = (terminal: HostXtermTerminal, resolvedStack: string) => {
+      const measureFn = terminal._core?._charSizeService?.measure;
+      if (typeof measureFn === 'function') {
+        try {
+          measureFn.call(terminal._core?._charSizeService);
+        } catch {
+          // Ignore internal char-size service errors.
+        }
+        try {
+          terminal._core?._renderService?.handleCharSizeChanged?.();
+        } catch {
+          // Ignore internal render service errors.
+        }
+      } else {
+        // Public-API fallback when `_core` is unavailable: nudge OptionsService via trailing space
+        // so identical-value suppression (`rawOptions[k] !== next`) does not drop the re-measure.
+        try {
+          terminal.options.fontFamily = `${resolvedStack} `;
+          terminal.options.fontFamily = resolvedStack;
+        } catch {
+          // Ignore disposed terminal option writes.
+        }
+      }
+    };
+
+    const syncTerminalFonts = (forceRemeasure: boolean) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary') return;
+      if (typeof ctx.host.collectTerminalHandles !== 'function') return;
+
+      // Prune GC'd or detached entries so disposed terminals never leak.
+      for (const entry of Array.from(trackedTerminals)) {
+        const live = entry.deref();
+        if (!live || !entry.containerEl.isConnected) {
+          cancelTrackedTerminalAsync(entry);
+          trackedTerminals.delete(entry);
+        }
+      }
+
+      const handles: HostTerminalHandle[] = ctx.host.collectTerminalHandles();
+      if (handles.length === 0) return;
+
+      const resolvedStack = resolveActiveTerminalFontStack();
+      const view = doc.defaultView ?? window;
+      const raf = view.requestAnimationFrame ?? requestAnimationFrame;
+
+      for (const handle of handles) {
+        const { terminal, process, containerEl } = handle;
+        let entry = trackedByTerminal.get(terminal);
+        const isNewlyTracked = !entry;
+
+        if (!originalTerminalFonts.has(terminal)) {
+          const orig =
+            typeof terminal.options.fontFamily === 'string' && terminal.options.fontFamily.length > 0
+              ? terminal.options.fontFamily
+              : 'monospace';
+          originalTerminalFonts.set(terminal, orig);
+        }
+
+        if (!entry) {
+          const ref = typeof WeakRef === 'function' ? new WeakRef(terminal) : null;
+          entry = {
+            deref: () => (ref ? ref.deref() : terminal),
+            containerEl,
+            process,
+            pendingRefit: false,
+            rafId: null,
+            resizeAc: null,
+          };
+          trackedByTerminal.set(terminal, entry);
+          trackedTerminals.add(entry);
+        } else {
+          entry.containerEl = containerEl;
+          entry.process = process;
+        }
+
+        const fontChanged = terminal.options.fontFamily !== resolvedStack;
+        if (fontChanged) {
+          try {
+            terminal.options.fontFamily = resolvedStack;
+          } catch {
+            continue;
+          }
+          try {
+            terminal.refresh(0, Math.max(0, terminal.rows - 1));
+          } catch {
+            // Ignore refresh failures on disposed terminals.
+          }
+        } else if (forceRemeasure) {
+          forceTerminalFontRemeasure(terminal, resolvedStack);
+          try {
+            terminal.refresh(0, Math.max(0, terminal.rows - 1));
+          } catch {
+            // Ignore refresh failures on disposed terminals.
+          }
+        } else if (!entry.pendingRefit) {
+          continue;
+        }
+
+        if (isNewlyTracked && typeof raf === 'function') {
+          if (entry.rafId === null) {
+            const targetEntry = entry;
+            targetEntry.rafId = raf.call(view, () => {
+              targetEntry.rafId = null;
+              if (signal.aborted) return;
+              const live = targetEntry.deref();
+              if (!live || !targetEntry.containerEl.isConnected) return;
+              runGuardedTerminalRefit(targetEntry, live, true);
+            });
+          }
+        } else if (entry.rafId === null) {
+          runGuardedTerminalRefit(entry, terminal, true);
+        }
+      }
+    };
+
+    const scheduleTerminalFontSync = (forceRemeasure = false) => {
+      if (signal.aborted || ctx.surfaceRole !== 'primary') return;
+      if (forceRemeasure) terminalSyncForceRemeasure = true;
+      if (terminalSyncQueued) return;
+      terminalSyncQueued = true;
+      queueMicrotask(() => {
+        const force = terminalSyncForceRemeasure;
+        terminalSyncQueued = false;
+        terminalSyncForceRemeasure = false;
+        syncTerminalFonts(force);
+      });
+    };
+
+    const hasPendingTerminalRefit = (): boolean => {
+      for (const entry of trackedTerminals) {
+        if (entry.pendingRefit) return true;
+      }
+      return false;
+    };
+
+    const restoreAllTrackedTerminalFonts = () => {
+      terminalSyncQueued = false;
+      terminalSyncForceRemeasure = false;
+      for (const entry of Array.from(trackedTerminals)) {
+        cancelTrackedTerminalAsync(entry);
+        const terminal = entry.deref();
+        if (terminal && entry.containerEl.isConnected) {
+          const orig = originalTerminalFonts.get(terminal);
+          if (typeof orig === 'string') {
+            try {
+              if (terminal.options.fontFamily !== orig) {
+                terminal.options.fontFamily = orig;
+              }
+            } catch {
+              // Ignore disposed terminal option writes.
+            }
+            try {
+              terminal.refresh(0, Math.max(0, terminal.rows - 1));
+            } catch {
+              // Ignore refresh errors on teardown.
+            }
+            runGuardedTerminalRefit(entry, terminal, false);
+          }
+        }
+      }
+      trackedTerminals.clear();
+    };
+
+    if (ctx.surfaceRole === 'primary') {
+      if (typeof ctx.onStateChange === 'function') {
+        ctx.onStateChange(() => {
+          if (signal.aborted) return;
+          const caps = ctx.getCapabilities?.() ?? null;
+          const nextSysFont = caps?.systemTerminalFont ?? null;
+          const nextPlat = caps?.platform ?? null;
+          if (nextSysFont !== lastCapsTerminalFont || nextPlat !== lastCapsPlatform) {
+            lastCapsTerminalFont = nextSysFont;
+            lastCapsPlatform = nextPlat;
+            scheduleTerminalFontSync(false);
+          }
+        }, signal);
+      }
+
+      const fontSet = doc.fonts;
+      if (fontSet) {
+        if (typeof fontSet.addEventListener === 'function') {
+          try {
+            fontSet.addEventListener(
+              'loadingdone',
+              () => {
+                if (!signal.aborted) {
+                  scheduleTerminalFontSync(true);
+                }
+              },
+              { signal }
+            );
+          } catch {
+            // Ignore environments where FontFaceSet lacks EventTarget listener options.
+          }
+        }
+        if (fontSet.ready && typeof fontSet.ready.then === 'function') {
+          void fontSet.ready.then(() => {
+            if (!signal.aborted) {
+              scheduleTerminalFontSync(true);
+            }
+          });
+        }
+      }
+    }
+
     // Observe shell layout changes to re-stamp slots and refresh Soft Glass topology.
     // Rebindable so React locale remounts (`<Fragment key={locale}>`) never leave an orphaned observer.
     let observedShellEl: HTMLElement | null = null;
@@ -6685,6 +7282,13 @@ const themeOpticsPlugin: ApogeePlugin = {
         doc.body,
         { childList: true, subtree: false },
         (records) => {
+          if (signal.aborted) return;
+          if (
+            typeof ctx.host.hasTerminalMutation === 'function' &&
+            ctx.host.hasTerminalMutation(records)
+          ) {
+            scheduleTerminalFontSync(false);
+          }
           if (!stageEnabled()) return;
           const hasStageMount = records.some(
             (r) =>
@@ -7136,6 +7740,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
         detachShellObserver();
         detachLayoutObservers();
+        restoreAllTrackedTerminalFonts();
         teardownSoftGlassPipeline();
         clearSwarmStickyClips();
         clearRootTokens(doc);

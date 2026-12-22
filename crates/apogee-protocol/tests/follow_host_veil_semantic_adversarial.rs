@@ -41,6 +41,7 @@ fn populated_non_default_config() -> ApogeeConfig {
             prefer_vf_cjk: false,
             use_local_fonts: false,
             mono_family: "JetBrains Mono".to_string(),
+            terminal_font_family: None,
         },
         wallpaper: WallpaperConfig {
             source: WallpaperSource::StaticImage {
@@ -176,6 +177,7 @@ fn color_theme_mode_follow_host_defaults_and_json_roundtrip() {
             we_live_capture_supported: false,
             pure_rust_diff: true,
             subpanel_attach_supported: true,
+            system_terminal_font: None,
         },
         wallpaper: WallpaperStatus::default(),
     };

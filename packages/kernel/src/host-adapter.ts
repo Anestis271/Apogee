@@ -231,6 +231,7 @@ export interface SubPanelIframeTarget {
 export type SoftGlassTargetRole =
   | 'composer'
   | 'composer-context-bar'
+  | 'composer-tray-card'
   | 'takeover-card'
   | 'user-bubble'
   | 'changed-files-card'
@@ -314,6 +315,57 @@ export interface PopupFadeHostDescriptor {
 export interface SidebarAccentTargets {
   readonly accents: HTMLElement[];
   readonly rowMasks: HTMLElement[];
+}
+
+export interface HostTerminalProcess {
+  readonly terminalId?: string;
+  resize(cols: number, rows: number): void;
+}
+
+export interface HostXtermCoreRenderDimensions {
+  readonly css?: {
+    readonly cell?: {
+      readonly width: number;
+      readonly height: number;
+    };
+  };
+}
+
+export interface HostXtermCore {
+  readonly _charSizeService?: {
+    measure?(): void;
+  };
+  readonly _renderService?: {
+    readonly dimensions?: HostXtermCoreRenderDimensions;
+    clear?(): void;
+    handleCharSizeChanged?(): void;
+  };
+}
+
+export interface HostXtermOptions {
+  fontFamily?: string;
+  fontSize?: number;
+  scrollback?: number;
+  overviewRuler?: { width?: number } | null;
+  [key: string]: unknown;
+}
+
+export interface HostXtermTerminal {
+  readonly element?: HTMLElement | null;
+  readonly cols: number;
+  readonly rows: number;
+  readonly options: HostXtermOptions;
+  readonly _core?: HostXtermCore;
+  open(parent: HTMLElement): void;
+  resize(cols: number, rows: number): void;
+  refresh(start: number, end: number): void;
+  dispose(): void;
+}
+
+export interface HostTerminalHandle {
+  readonly containerEl: HTMLElement;
+  readonly terminal: HostXtermTerminal;
+  readonly process: HostTerminalProcess;
 }
 
 export interface HostDiagnostics {
@@ -404,6 +456,22 @@ const PLUGIN_THEME_HOME_MARKER_SEL = '.agy-home';
 const TAKEOVER_FRAME_SEL = '.agy-takeover-frame';
 const TAKEOVER_CARD_SEL = '.agy-takeover-card';
 const ARCHIVED_CHAT_BANNER_SEL = tid('archived-chat-banner');
+const COMPOSER_TRAY_CARD_EXPLICIT_SEL = [
+  tid('queued-messages-card'),
+  tid('input-box-notification-card'),
+  tid('dictation-native-audio-prompt'),
+  tid('remote-agents-admin-disabled-banner'),
+  tid('local-agents-admin-disabled-banner'),
+  tid('workflow-deprecation-banner'),
+  tid('location-composer-banner'),
+  tid('feature-banner'),
+].join(',');
+const COMPOSER_TRAY_CARD_SCOPED_SEL = `${tid('agent-input-box')} > .hidden-if-empty > .rounded-2xl.bg-card`;
+const COMPOSER_TRAY_CARD_SEL = `${COMPOSER_TRAY_CARD_EXPLICIT_SEL},${COMPOSER_TRAY_CARD_SCOPED_SEL}`;
+const TERMINAL_ACTIVE_SEL = tid('terminal-active');
+const TERMINAL_XTERM_SEL = '.xterm';
+const TERMINAL_SCREEN_SEL = '.xterm-screen';
+const TERMINAL_ANY_SEL = `${TERMINAL_ACTIVE_SEL},${TERMINAL_XTERM_SEL}`;
 const USER_BUBBLE_SEL = `${tid('user-message-bubble')},.agy-user-bubble`;
 const CHANGED_FILES_CARD_SEL = tid('changed-files-card');
 const CHANGED_FILES_CARD_HEADER_SEL = tid('changed-files-card-header');
@@ -459,6 +527,7 @@ const GLASS_PROTECTED_SURFACE_SEL = [
   TAKEOVER_FRAME_SEL,
   TAKEOVER_CARD_SEL,
   ARCHIVED_CHAT_BANNER_SEL,
+  COMPOSER_TRAY_CARD_SEL,
   USER_BUBBLE_SEL,
   CHANGED_FILES_CARD_SEL,
   ARTIFACT_CARD_SEL,
@@ -591,6 +660,8 @@ const AGENT_RESPONSE_STRUCTURAL_SEL = [
   CHANGED_FILES_CARD_SEL,
   ARTIFACT_CARD_SEL,
   USER_BUBBLE_SEL,
+  COMPOSER_TRAY_CARD_SEL,
+  TERMINAL_ANY_SEL,
   '.bg-background',
   'iframe',
   '[role="dialog"]',
@@ -3076,6 +3147,54 @@ export class HostAdapter {
         });
       }
 
+      // 1c. Composer Tray Cards (Queued Messages, notification/error cards, dictation prompt, admin/feature banners)
+      for (const card of this.doc.querySelectorAll<HTMLElement>(COMPOSER_TRAY_CARD_SEL)) {
+        let nestedInSeen = false;
+        let curAnc = card.parentElement;
+        while (curAnc) {
+          if (seen.has(curAnc)) {
+            nestedInSeen = true;
+            break;
+          }
+          curAnc = curAnc.parentElement;
+        }
+        if (nestedInSeen) continue;
+        const hasFadeInAnim =
+          card.classList.contains('animate-in') || card.classList.contains('fade-in');
+        const rect = canAccept(card, false, hasFadeInAnim, true);
+        if (rect === false) continue;
+        let scrollBodyElement: HTMLElement | null = null;
+        const st = this.safeComputedStyle(card);
+        const hasScrollableOverflow =
+          card.classList.contains('overflow-y-auto') ||
+          card.classList.contains('overflow-auto') ||
+          card.style.overflowY === 'auto' ||
+          card.style.overflowY === 'scroll' ||
+          st?.overflowY === 'auto' ||
+          st?.overflowY === 'scroll';
+        if (hasScrollableOverflow) {
+          const directChildren = Array.from(card.children).filter(
+            (c): c is HTMLElement => c instanceof HTMLElement && !c.closest(OWNED)
+          );
+          const textFg =
+            directChildren.find(
+              (c) => c.tagName === 'DIV' && c.classList.contains('text-foreground')
+            ) ?? directChildren.find((c) => c.classList.contains('text-foreground'));
+          if (textFg) {
+            scrollBodyElement = textFg;
+          }
+        }
+        seen.add(card);
+        out.push({
+          element: card,
+          role: 'composer-tray-card',
+          mountMode: 'leaf-plate',
+          radiusPx: this.sampleNativeRadiusPx(card, 16, rect),
+          disableSmoothHeight: true,
+          ...(scrollBodyElement ? { scrollBodyElement } : {}),
+        });
+      }
+
       const hasNonOwnedContent = (el: HTMLElement): boolean => {
         for (let node = el.firstChild; node; node = node.nextSibling) {
           if (node.nodeType === 1) {
@@ -4673,6 +4792,14 @@ export class HostAdapter {
     if (titleBar) roots.add(titleBar);
     const sidebar = this.getSlot('sidebar');
     if (sidebar) roots.add(sidebar);
+    try {
+      const bottomPanel = this.doc.querySelector<HTMLElement>(BOTTOM_TERMINAL_PANEL_SEL);
+      if (bottomPanel && bottomPanel.isConnected && !bottomPanel.closest(OWNED)) {
+        roots.add(bottomPanel);
+      }
+    } catch {
+      // Ignore query failures on detached documents.
+    }
     const shell = this.getSlot('shell');
     if (shell && roots.size === 0) roots.add(shell);
     // Deduplicate ancestor/descendant overlap (e.g. `.agy-sheet` containing `aux-pane-split`)
@@ -4816,6 +4943,155 @@ export class HostAdapter {
       // Ignore query errors on detached documents.
     }
     return out;
+  }
+
+  /**
+   * Discovers live Antigravity xterm.js terminal instances across both right side-panel terminal
+   * tabs and bottom terminal panels (including split terminal panes) by walking React's live
+   * `__reactFiber$*` tree and duck-typing the public xterm `Terminal` contract + PTY `process`.
+   */
+  collectTerminalHandles(): HostTerminalHandle[] {
+    const out: HostTerminalHandle[] = [];
+    const seenTerminals = new Set<HostXtermTerminal>();
+    const viewElCtor = this.doc.defaultView?.HTMLElement ?? HTMLElement;
+
+    const isXtermTerminal = (val: unknown, containerEl: HTMLElement): val is HostXtermTerminal => {
+      if (!val || typeof val !== 'object') return false;
+      const t = val as Record<string, unknown>;
+      if (
+        typeof t.open !== 'function' ||
+        typeof t.resize !== 'function' ||
+        typeof t.refresh !== 'function' ||
+        typeof t.dispose !== 'function'
+      ) {
+        return false;
+      }
+      if (typeof t.cols !== 'number' || typeof t.rows !== 'number') return false;
+      if (!t.options || typeof t.options !== 'object' || !('fontFamily' in t.options)) {
+        return false;
+      }
+      const termEl = t.element;
+      if (!(termEl instanceof viewElCtor || termEl instanceof HTMLElement)) {
+        return false;
+      }
+      return containerEl.contains(termEl);
+    };
+
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(TERMINAL_ACTIVE_SEL)) {
+        if (!el.isConnected || el.closest(OWNED)) continue;
+        const fiberKey = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
+        if (!fiberKey) continue;
+
+        let fiber: Record<string, unknown> | null =
+          ((el as unknown as Record<string, unknown>)[fiberKey] as Record<string, unknown> | null) ??
+          null;
+        let componentFiber: Record<string, unknown> | null = null;
+        let processObj: HostTerminalProcess | null = null;
+
+        for (let hop = 0; hop <= 6 && fiber && typeof fiber === 'object'; hop += 1) {
+          const props = fiber.memoizedProps as Record<string, unknown> | null | undefined;
+          const proc = props?.process as Record<string, unknown> | null | undefined;
+          if (proc && typeof proc === 'object' && typeof proc.resize === 'function') {
+            componentFiber = fiber;
+            processObj = proc as unknown as HostTerminalProcess;
+            break;
+          }
+          const next = fiber.return;
+          fiber = next && typeof next === 'object' ? (next as Record<string, unknown>) : null;
+        }
+        if (!componentFiber || !processObj) continue;
+
+        let hookNode: Record<string, unknown> | null =
+          (componentFiber.memoizedState as Record<string, unknown> | null | undefined) ?? null;
+        const visitedHooks = new Set<object>();
+        let matchedTerminal: HostXtermTerminal | null = null;
+
+        for (let i = 0; i < 40 && hookNode && typeof hookNode === 'object'; i += 1) {
+          if (visitedHooks.has(hookNode)) break;
+          visitedHooks.add(hookNode);
+          const stateVal = hookNode.memoizedState;
+          if (isXtermTerminal(stateVal, el)) {
+            matchedTerminal = stateVal;
+            break;
+          }
+          if (stateVal && typeof stateVal === 'object' && 'current' in stateVal) {
+            const curVal = (stateVal as { current?: unknown }).current;
+            if (isXtermTerminal(curVal, el)) {
+              matchedTerminal = curVal;
+              break;
+            }
+          }
+          const nextHook = hookNode.next;
+          hookNode =
+            nextHook && typeof nextHook === 'object'
+              ? (nextHook as Record<string, unknown>)
+              : null;
+        }
+
+        if (!matchedTerminal || seenTerminals.has(matchedTerminal)) continue;
+        seenTerminals.add(matchedTerminal);
+        out.push({
+          containerEl: el,
+          terminal: matchedTerminal,
+          process: processObj,
+        });
+      }
+    } catch {
+      // Ignore DOM/React fiber inspection errors on detached documents.
+    }
+
+    return out;
+  }
+
+  /**
+   * Measures a terminal's single-cell CSS width & height from `.xterm-screen` as a public-DOM
+   * fallback when `terminal._core._renderService.dimensions.css.cell` is unavailable.
+   */
+  measureTerminalScreenCellSize(
+    terminal: HostXtermTerminal
+  ): { width: number; height: number } | null {
+    const termEl = terminal.element;
+    if (!termEl || !termEl.isConnected) return null;
+    if (!Number.isFinite(terminal.cols) || terminal.cols <= 0) return null;
+    if (!Number.isFinite(terminal.rows) || terminal.rows <= 0) return null;
+    try {
+      const screenEl = termEl.querySelector<HTMLElement>(TERMINAL_SCREEN_SEL);
+      if (!screenEl) return null;
+      const rect = safeRect(screenEl);
+      if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+      const width = rect.width / terminal.cols;
+      const height = rect.height / terminal.rows;
+      if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
+        return null;
+      }
+      return { width, height };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Returns `true` when any `childList` mutation adds a terminal mount container or `.xterm` root
+   * (strictly ignoring high-frequency row/text churn inside an already-mounted terminal).
+   */
+  hasTerminalMutation(records: readonly MutationRecord[]): boolean {
+    try {
+      for (const rec of records) {
+        if (rec.type !== 'childList' || rec.addedNodes.length === 0) continue;
+        for (let i = 0; i < rec.addedNodes.length; i += 1) {
+          const node = rec.addedNodes[i];
+          if (!(node instanceof Element)) continue;
+          if (node.getAttribute('data-apogee-owned') === '1') continue;
+          if (node.matches(TERMINAL_ANY_SEL) || node.querySelector(TERMINAL_ANY_SEL) !== null) {
+            return true;
+          }
+        }
+      }
+    } catch {
+      return false;
+    }
+    return false;
   }
 
   /**

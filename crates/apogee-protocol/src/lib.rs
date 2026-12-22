@@ -170,6 +170,10 @@ pub struct TypographyConfig {
     pub use_local_fonts: bool,
     /// Primary monospace family for code & tabular-nums telemetry.
     pub mono_family: String,
+    /// Optional explicit terminal font family override (`None` = automatic seamless OS terminal match).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub terminal_font_family: Option<String>,
 }
 
 impl Default for TypographyConfig {
@@ -178,6 +182,7 @@ impl Default for TypographyConfig {
             prefer_vf_cjk: true,
             use_local_fonts: true,
             mono_family: "Maple Mono".to_string(),
+            terminal_font_family: None,
         }
     }
 }
@@ -592,6 +597,19 @@ impl ApogeeConfig {
             self.typography.mono_family = trimmed_mono.to_string();
         }
 
+        self.typography.terminal_font_family =
+            self.typography.terminal_font_family.as_deref().and_then(|raw| {
+                let trimmed = raw.trim();
+                if trimmed.is_empty()
+                    || trimmed.chars().count() > 512
+                    || trimmed.chars().any(|c| c.is_control())
+                {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            });
+
         self.wallpaper.readability_veil = clamp_range(
             self.wallpaper.readability_veil,
             0.0,
@@ -868,6 +886,9 @@ pub struct DaemonCapabilities {
     pub we_live_capture_supported: bool,
     pub pure_rust_diff: bool,
     pub subpanel_attach_supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub system_terminal_font: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1218,6 +1239,71 @@ mod tests {
             "D:\\loop.mp4"
         );
         assert_eq!(recovered.wallpaper.remembered_sources.static_image_path, "");
+    }
+
+    #[test]
+    fn terminal_font_protocol_sanitization_and_optional_wire_format() {
+        let def = TypographyConfig::default();
+        assert_eq!(def.terminal_font_family, None);
+        let def_json = serde_json::to_value(&def).expect("serialize default typography");
+        assert!(def_json.get("terminalFontFamily").is_none());
+
+        let mut cfg = parse_config_json(
+            r#"{
+                "schemaVersion": 4,
+                "typography": {
+                    "monoFamily": "Maple Mono",
+                    "terminalFontFamily": "   "
+                }
+            }"#,
+        );
+        assert_eq!(cfg.typography.terminal_font_family, None);
+
+        cfg.apply_patch(ApogeeConfigPatch {
+            typography: Some(TypographyConfig {
+                terminal_font_family: Some("  Maple Mono NF CN  ".to_string()),
+                ..TypographyConfig::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            cfg.typography.terminal_font_family.as_deref(),
+            Some("Maple Mono NF CN")
+        );
+
+        cfg.apply_patch(ApogeeConfigPatch {
+            typography: Some(TypographyConfig {
+                terminal_font_family: Some("Bad\nFont".to_string()),
+                ..TypographyConfig::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(cfg.typography.terminal_font_family, None);
+
+        let caps_none = DaemonCapabilities {
+            platform: "windows".to_string(),
+            wallpaper_worker_available: true,
+            we_workshop_supported: false,
+            we_live_capture_supported: false,
+            pure_rust_diff: true,
+            subpanel_attach_supported: true,
+            system_terminal_font: None,
+        };
+        let v_none = serde_json::to_value(&caps_none).expect("serialize caps none");
+        assert!(v_none.get("systemTerminalFont").is_none());
+
+        let caps_some = DaemonCapabilities {
+            system_terminal_font: Some("Maple Mono NF CN".to_string()),
+            ..caps_none
+        };
+        let v_some = serde_json::to_value(&caps_some).expect("serialize caps some");
+        assert_eq!(
+            v_some.get("systemTerminalFont").and_then(|v| v.as_str()),
+            Some("Maple Mono NF CN")
+        );
+        let decoded: DaemonCapabilities =
+            serde_json::from_value(v_some).expect("roundtrip caps some");
+        assert_eq!(decoded, caps_some);
     }
 
     #[test]

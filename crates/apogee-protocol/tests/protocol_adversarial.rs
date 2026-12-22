@@ -417,6 +417,7 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
             prefer_vf_cjk: false,
             use_local_fonts: false,
             mono_family: "   ".to_string(),
+            terminal_font_family: None,
         }),
         wallpaper: Some(WallpaperConfig {
             source: WallpaperSource::AuroraRipple,
@@ -443,6 +444,7 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
             prefer_vf_cjk: true,
             use_local_fonts: true,
             mono_family: "  Maple Mono NF CN  ".to_string(),
+            terminal_font_family: None,
         }),
         wallpaper: Some(WallpaperConfig {
             readability_veil: f32::NAN,
@@ -2457,6 +2459,7 @@ fn v4_color_scheme_partial_json_unknown_variants_and_wire_messages_strictly_vali
             we_live_capture_supported: supported,
             pure_rust_diff: true,
             subpanel_attach_supported: true,
+            system_terminal_font: None,
         };
         let v = serde_json::to_value(&caps).expect("serialize DaemonCapabilities");
         assert_eq!(

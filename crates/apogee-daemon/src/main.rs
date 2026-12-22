@@ -12,7 +12,7 @@ use apogee_git::compute_repo_file_diff;
 use apogee_platform::{
     ForegroundHostWindow, HostPointerSample, HostPointerTracker, config_dir, current_rss_kb,
     fonts_dir, init_process_dpi_awareness, is_safe_media_path, platform_id,
-    probe_foreground_host_window, write_file_atomic,
+    probe_foreground_host_window, probe_system_terminal_font, write_file_atomic,
 };
 use apogee_protocol::{
     AdaptivePalette, ApogeeConfig, ClientMessage, DaemonCapabilities, ServerMessage, SurfaceRole,
@@ -113,6 +113,7 @@ fn build_capabilities() -> DaemonCapabilities {
         we_live_capture_supported: false,
         pure_rust_diff: true,
         subpanel_attach_supported: true,
+        system_terminal_font: probe_system_terminal_font(),
     }
 }
 

@@ -929,6 +929,16 @@
 }
 
 /*
+ * Composer Tray Cards (Queued Messages, notification/error cards, dictation prompt, admin/feature banners):
+ * Suppress Tailwind opacity fade-in keyframes on leaf-plate hosts so mounting a tray card never creates
+ * a 200ms Chromium Backdrop Root blinding Soft Glass refraction.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='composer-tray-card'][data-apogee-glass-host='leaf-plate'] {
+  animation: none !important;
+}
+
+/*
  * Prevent phantom horizontal (and +6px vertical micro-) scrollbars on immediate `overflow-y-auto`
  * collapsible wrappers around inline Soft Glass cards (e.g. `worked-for-collapsible` around
  * `step-plan` / `changed-files-card` / `artifact-card`) triggered by `+6px` outward point-light bloom.

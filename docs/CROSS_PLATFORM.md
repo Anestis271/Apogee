@@ -19,6 +19,7 @@ This document is the single source of truth for **Windows / macOS / Linux** plat
 | **Window Chrome & Region A Soft Glass Geometry** | **Live-verified** (top-right window controls) | **Unverified** (top-left traffic lights + sidebar inset) | **Unverified** (CSD vs SSD decorations) | **Unverified** (CSD vs SSD decorations) | [host-adapter.ts](../packages/kernel/src/host-adapter.ts), [theme-optics](../packages/plugins/theme-optics/src/index.ts) |
 | **Console Global Hotkey (`Alt+Shift+A`)** | **Works** | **Broken (`Option+Shift+A` yields `e.key === 'Å'`)** + label hardcodes `Alt+Shift+A` | **Works** (subject to WM shortcut conflicts) | **Works** (subject to WM shortcut conflicts) | [console/src/index.tsx](../packages/plugins/console/src/index.tsx), [console/src/i18n.ts](../packages/plugins/console/src/i18n.ts) |
 | **Typography & CJK Font Stacks** | **Implemented** (`Noto Sans SC` VF + Win fallback) | **Implemented** (preserves native `PingFang SC`) | **Debt** (falls into Windows fallback stack `Segoe UI` / `Microsoft YaHei`) | **Debt** (falls into Windows fallback stack) | [host-adapter.ts](../packages/kernel/src/host-adapter.ts), [font-loader.ts](../packages/kernel/src/font-loader.ts) |
+| **System Terminal Font Probing (`probe_system_terminal_font`)** | **Implemented & live-verified** (Windows Terminal Store/Preview/Unpackaged JSONC + Alacritty + VS Code) | **Partial** (read-only Ghostty, Kitty, Alacritty, iTerm2 XML plist, VS Code; missing `bplist00` iTerm2 & `Terminal.app`; unverified) | **Partial** (read-only XDG Ghostty, Kitty, Alacritty, KDE Konsole INI, VS Code; missing GNOME Terminal / Ptyxis `dconf`/`gsettings`; unverified) | **Partial** (same XDG parsers; missing GNOME Terminal / Ptyxis `dconf`/`gsettings`; unverified) | [apogee-platform/src/terminal_font.rs](../crates/apogee-platform/src/terminal_font.rs), [theme-optics](../packages/plugins/theme-optics/src/index.ts) |
 | **Wallpaper Engine / Live Capture (M2)** | **Planned** (WGC + Steam Workshop) | **Planned** (ScreenCaptureKit; no native WE app on macOS) | **Planned** (PipeWire / `linux-wallpaperengine`) | **Planned** (PipeWire / `xdg-desktop-portal`) | [apogee-wallpaper/src/main.rs](../crates/apogee-wallpaper/src/main.rs), [apogee-daemon/src/main.rs](../crates/apogee-daemon/src/main.rs) |
 
 ---
@@ -79,6 +80,13 @@ This document is the single source of truth for **Windows / macOS / Linux** plat
 - **Debt**:
   - `is_safe_media_path` should expand `BLOCKED_SEGMENTS` to also block macOS/Linux credential stores (`/.local/share/keyrings/`, `/library/keychains/`, `/library/cookies/`, `/.netrc`, `/.git-credentials`).
   - `write_file_atomic` on Windows currently removes the target file before `fs::rename` (small crash window); consider `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` on Windows for true OS-level atomic replacement.
+
+### 3.5 System Terminal Font Probing (`probe_system_terminal_font`)
+- **Where**: [crates/apogee-platform/src/terminal_font.rs](../crates/apogee-platform/src/terminal_font.rs) (`probe_system_terminal_font`), [crates/apogee-daemon/src/main.rs](../crates/apogee-daemon/src/main.rs) (`DaemonCapabilities.system_terminal_font`), [packages/plugins/theme-optics/src/index.ts](../packages/plugins/theme-optics/src/index.ts) (`buildTerminalFontStack`).
+- **Current Status & Parity Debt**:
+  - **Windows**: **Implemented & live-verified** — bounded `512 KiB` read-only, zero-subprocess parsers covering Windows Terminal (Store / Preview / Unpackaged JSONC), Alacritty, and VS Code `settings.json`.
+  - **macOS**: **Implemented read-only parsers** for Ghostty, Kitty, Alacritty, iTerm2 XML plist, and VS Code. **Remaining parity debt**: binary `bplist00` iTerm2 plists (macOS default plist serialization format) and `Terminal.app` `NSKeyedArchiver` plists are not yet parsed, and macOS live verification is pending.
+  - **Linux**: **Implemented read-only XDG parsers** for Ghostty, Kitty, Alacritty, KDE Konsole INI (`konsolerc` default profile), and VS Code. **Remaining parity debt**: GNOME Terminal / Ptyxis `dconf`/`gsettings` probing is not yet implemented, and Linux live verification is pending.
 
 ---
 

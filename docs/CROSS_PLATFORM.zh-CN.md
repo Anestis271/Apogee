@@ -19,6 +19,7 @@
 | **窗口装饰与 Region A 柔光玻璃几何** | **已实机验证**（右上角窗口按钮） | **未实机验证**（左上角红绿灯与侧栏顶距） | **未实机验证**（CSD/SSD 装饰差异） | **未实机验证**（CSD/SSD 装饰差异） | [host-adapter.ts](../packages/kernel/src/host-adapter.ts)、[theme-optics](../packages/plugins/theme-optics/src/index.ts) |
 | **控制台全局快捷键（`Alt+Shift+A`）** | **正常** | **存在缺陷（`Option+Shift+A` 产出 `e.key === 'Å'`）**且提示文案写死 `Alt+Shift+A` | **正常**（视桌面快捷键占用而定） | **正常**（视桌面快捷键占用而定） | [console/src/index.tsx](../packages/plugins/console/src/index.tsx)、[console/src/i18n.ts](../packages/plugins/console/src/i18n.ts) |
 | **字体体系与中文字体回退栈** | **已实现**（`Noto Sans SC` VF + Win 回退） | **已实现**（保留原生 `PingFang SC`） | **欠债**（错误落入 Windows `Segoe UI` / `Microsoft YaHei` 回退栈） | **欠债**（落入 Windows 回退栈） | [host-adapter.ts](../packages/kernel/src/host-adapter.ts)、[font-loader.ts](../packages/kernel/src/font-loader.ts) |
+| **系统终端字体探测（`probe_system_terminal_font`）** | **已实现并实机验证**（Windows Terminal Store/Preview/Unpackaged JSONC + Alacritty + VS Code） | **部分实现**（只读解析 Ghostty、Kitty、Alacritty、iTerm2 XML plist、VS Code；缺 `bplist00` iTerm2 与 `Terminal.app`；待实机验证） | **部分实现**（只读 XDG 解析 Ghostty、Kitty、Alacritty、KDE Konsole INI、VS Code；缺 GNOME Terminal / Ptyxis `dconf`/`gsettings`；待实机验证） | **部分实现**（同 XDG 解析器；缺 GNOME Terminal / Ptyxis `dconf`/`gsettings`；待实机验证） | [apogee-platform/src/terminal_font.rs](../crates/apogee-platform/src/terminal_font.rs)、[theme-optics](../packages/plugins/theme-optics/src/index.ts) |
 | **Wallpaper Engine / 实时采集（M2）** | **规划中**（WGC + Steam 创意工坊） | **规划中**（ScreenCaptureKit；macOS 无原生 WE） | **规划中**（PipeWire / `linux-wallpaperengine`） | **规划中**（PipeWire / `xdg-desktop-portal`） | [apogee-wallpaper/src/main.rs](../crates/apogee-wallpaper/src/main.rs)、[apogee-daemon/src/main.rs](../crates/apogee-daemon/src/main.rs) |
 
 ---
@@ -78,6 +79,13 @@
 - **技术债**：
   - `is_safe_media_path` 应补全 macOS/Linux 凭证目录拦截（`/.local/share/keyrings/`、`/library/keychains/`、`/library/cookies/`、`/.netrc`、`/.git-credentials`）。
   - Windows 的 `write_file_atomic` 目前在 `rename` 前先 `remove_file`（存在极短崩溃窗口），后续可改用 `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` 实现真正 OS 级原子替换。
+
+### 3.5 系统终端字体探测（`probe_system_terminal_font`）
+- **代码位置**：[crates/apogee-platform/src/terminal_font.rs](../crates/apogee-platform/src/terminal_font.rs)（`probe_system_terminal_font`）、[crates/apogee-daemon/src/main.rs](../crates/apogee-daemon/src/main.rs)（`DaemonCapabilities.system_terminal_font`）、[packages/plugins/theme-optics/src/index.ts](../packages/plugins/theme-optics/src/index.ts)（`buildTerminalFontStack`）。
+- **现状与跨平台技术债**：
+  - **Windows**：**已实现并实机验证** —— `512 KiB` 有界只读、零子进程解析，覆盖 Windows Terminal（Store / Preview / Unpackaged JSONC）、Alacritty 与 VS Code `settings.json`。
+  - **macOS**：**已实现只读解析器**，覆盖 Ghostty、Kitty、Alacritty、iTerm2 XML plist 与 VS Code。**剩余对等技术债**：尚未解析二进制 `bplist00` 格式的 iTerm2 plist（macOS 默认存储格式）及 `Terminal.app` 的 `NSKeyedArchiver` plist，且待 macOS 实机验证。
+  - **Linux**：**已实现只读 XDG 解析器**，覆盖 Ghostty、Kitty、Alacritty、KDE Konsole INI（`konsolerc` 默认配置）与 VS Code。**剩余对等技术债**：尚未实现 GNOME Terminal / Ptyxis 的 `dconf`/`gsettings` 探测，且待 Linux 实机验证。
 
 ---
 
