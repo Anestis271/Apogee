@@ -31,10 +31,12 @@ import {
   buildUnifiedPointLightPatch,
   canFollowBackground,
   getSharedSoftGlassEngine,
+  isMediaBackedStage,
   isStageActive,
   releaseSharedSoftGlassEngine,
   resolveColorTheme,
   type HostColorScheme,
+  type HostThemeTokens,
   type ResolvedColorTheme,
   type SoftGlassEngine,
   type SurfaceHandle,
@@ -172,7 +174,8 @@ export function buildDefaultConfigResetPatch(current: ApogeeConfig): ApogeeConfi
     },
     wallpaper: {
       source: current.wallpaper.source,
-      opacity: 1.0,
+      readabilityVeil: 0.0,
+      pixelated: false,
       maxFps: 30,
       pauseOnBlur: false,
       pauseOnStreaming: false,
@@ -402,11 +405,32 @@ function buildSourceForKind(
   }
 }
 
+function readSafeHostTokens(ctx: PluginContext): HostThemeTokens | null {
+  return typeof ctx.host.readHostThemeTokens === 'function'
+    ? ctx.host.readHostThemeTokens()
+    : null;
+}
+
+function hostTokensSignature(tokens: HostThemeTokens | null): string {
+  if (!tokens) return '';
+  return [
+    tokens.background ?? '',
+    tokens.foreground ?? '',
+    tokens.primary ?? '',
+    tokens.primaryForeground ?? '',
+    tokens.link ?? '',
+    tokens.success ?? '',
+    tokens.warning ?? '',
+    tokens.error ?? '',
+    tokens.codeForeground ?? '',
+  ].join('|');
+}
+
 function applyResolvedHostTokens(hostEl: HTMLElement, resolved: ResolvedColorTheme): void {
   hostEl.setAttribute('data-scheme', resolved.scheme);
   hostEl.setAttribute(
     'data-color-theme',
-    resolved.source === 'follow-background' ? 'follow-background' : resolved.preset
+    resolved.source === 'preset' ? resolved.preset : resolved.source
   );
   hostEl.style.setProperty('--ap-surface-0', resolved.zoneA);
   hostEl.style.setProperty('--ap-surface-1', resolved.zoneB);
@@ -418,6 +442,10 @@ function applyResolvedHostTokens(hostEl: HTMLElement, resolved: ResolvedColorThe
   hostEl.style.setProperty('--ap-hairline', resolved.hairline);
   hostEl.style.setProperty('--ap-hairline-strong', resolved.hairlineStrong);
   hostEl.style.setProperty('--ap-top-sheen', resolved.topSheen);
+  hostEl.style.setProperty('--ap-success', resolved.success);
+  hostEl.style.setProperty('--ap-warning', resolved.warning);
+  hostEl.style.setProperty('--ap-error', resolved.error);
+  hostEl.style.setProperty('--ap-link', resolved.link);
 }
 
 const TRIGGER_STYLE_ID = 'apogee-console-trigger-css';
@@ -499,6 +527,8 @@ const consolePlugin: ApogeePlugin = {
     let lastSyncedMonoFamily = initialCfg.typography.monoFamily;
     let monoInputFocused = false;
     let lastObservedHostScheme: HostColorScheme = ctx.host.detectHostColorScheme();
+    const initialHostTokens = readSafeHostTokens(ctx);
+    let lastObservedHostTokensSig = hostTokensSignature(initialHostTokens);
     let preferredWeMode: WallpaperEngineCaptureMode =
       initialCfg.wallpaper.source.kind === 'wallpaper-engine-live'
         ? 'wallpaper-engine-live'
@@ -509,6 +539,9 @@ const consolePlugin: ApogeePlugin = {
     const [tab, setTab] = createSignal<TabId>('appearance');
     const [cfg, setCfg] = createSignal<ApogeeConfig>(initialCfg);
     const [hostScheme, setHostScheme] = createSignal<HostColorScheme>(lastObservedHostScheme);
+    const [hostTokensSig, setHostTokensSig] = createSignal<HostThemeTokens | null>(
+      initialHostTokens
+    );
     const [adaptiveSig, setAdaptiveSig] = createSignal<AdaptivePalette | null>(
       ctx.getAdaptivePalette()
     );
@@ -685,7 +718,12 @@ const consolePlugin: ApogeePlugin = {
         ownsEngineRef = true;
       }
       railEngine.updatePointLight(
-        buildUnifiedPointLightPatch(cfg(), ctx.host.detectHostColorScheme(), latestAdaptive)
+        buildUnifiedPointLightPatch(
+          cfg(),
+          ctx.host.detectHostColorScheme(),
+          latestAdaptive,
+          readSafeHostTokens(ctx)
+        )
       );
 
       if (!railHandle) {
@@ -857,8 +895,11 @@ const consolePlugin: ApogeePlugin = {
     const syncPaletteAttr = (nextCfg: ApogeeConfig) => {
       if (!hostEl) return;
       const scheme = ctx.host.detectHostColorScheme();
+      const hostTokens = readSafeHostTokens(ctx);
       lastObservedHostScheme = scheme;
+      lastObservedHostTokensSig = hostTokensSignature(hostTokens);
       setHostScheme(scheme);
+      setHostTokensSig(hostTokens);
       const effectiveTier = resolveEffectiveMotionTier(nextCfg.theme.motion, window);
       setMotionTier(effectiveTier);
       applyMotionTier(hostEl, effectiveTier);
@@ -870,7 +911,7 @@ const consolePlugin: ApogeePlugin = {
         hostEl.removeAttribute('data-stage-active');
       }
 
-      const resolved = resolveColorTheme(nextCfg, scheme, latestAdaptive);
+      const resolved = resolveColorTheme(nextCfg, scheme, latestAdaptive, hostTokens);
       applyResolvedHostTokens(hostEl, resolved);
     };
 
@@ -970,16 +1011,21 @@ const consolePlugin: ApogeePlugin = {
         const c = cfg;
         const msg = createMemo(() => getConsoleMessages(hostLocale().uiLocale));
         const resolvedTheme = createMemo(() =>
-          resolveColorTheme(c(), hostScheme(), adaptiveSig())
+          resolveColorTheme(c(), hostScheme(), adaptiveSig(), hostTokensSig())
         );
         const canFollowBg = createMemo(() => canFollowBackground(c().wallpaper.source));
-        const activeColorSelection = createMemo((): ColorThemePreset | 'follow-background' => {
-          const cs = c().theme.colorScheme;
-          if (cs.mode === 'follow-background' && canFollowBg()) {
-            return 'follow-background';
+        const activeColorSelection = createMemo(
+          (): ColorThemePreset | 'follow-host' | 'follow-background' => {
+            const cs = c().theme.colorScheme;
+            if (cs.mode === 'follow-host') {
+              return 'follow-host';
+            }
+            if (cs.mode === 'follow-background' && canFollowBg()) {
+              return 'follow-background';
+            }
+            return cs.preset;
           }
-          return cs.preset;
-        });
+        );
 
         const colorPresetOptions = createMemo(() => {
           const labels = msg().colorThemes;
@@ -993,6 +1039,25 @@ const consolePlugin: ApogeePlugin = {
               gradient: buildLinearGradientCss(tokens.uiGradientStops),
             };
           });
+        });
+
+        const followHostPreview = createMemo(() => {
+          const preview = resolveColorTheme(
+            {
+              ...c(),
+              theme: {
+                ...c().theme,
+                colorScheme: { mode: 'follow-host', preset: c().theme.colorScheme.preset },
+              },
+            },
+            hostScheme(),
+            null,
+            hostTokensSig()
+          );
+          return {
+            accent: preview.accent,
+            gradient: buildLinearGradientCss(preview.uiGradientStops),
+          };
         });
 
         const followBgPreview = createMemo(() => {
@@ -1557,6 +1622,40 @@ const consolePlugin: ApogeePlugin = {
                             )}
                           </For>
 
+                          <button
+                            type="button"
+                            class="ap-color-chip"
+                            data-apogee-color-option="follow-host"
+                            aria-pressed={activeColorSelection() === 'follow-host' ? 'true' : 'false'}
+                            onClick={() => {
+                              setFollowBgTooltipOpen(false);
+                              setFollowBgGuideOpen(false);
+                              ctx.patchConfig({
+                                theme: {
+                                  ...c().theme,
+                                  colorScheme: {
+                                    mode: 'follow-host',
+                                    preset: c().theme.colorScheme.preset,
+                                  },
+                                },
+                              });
+                            }}
+                          >
+                            <span class="ap-color-chip-head">
+                              <span
+                                class="ap-color-dot"
+                                style={{ background: followHostPreview().accent }}
+                                aria-hidden="true"
+                              />
+                              <span class="ap-color-label">{msg().colorThemes.followHost}</span>
+                            </span>
+                            <span
+                              class="ap-color-bar"
+                              style={{ background: followHostPreview().gradient }}
+                              aria-hidden="true"
+                            />
+                          </button>
+
                           <div class="ap-tooltip-wrap">
                             <Show when={!canFollowBg() && followBgTooltipOpen()}>
                               <div
@@ -1673,6 +1772,12 @@ const consolePlugin: ApogeePlugin = {
                             >
                               {msg().colorThemes.followBgGuideAction}
                             </button>
+                          </div>
+                        </Show>
+
+                        <Show when={resolvedTheme().source === 'follow-host'}>
+                          <div class="ap-hint-note" role="status">
+                            {msg().colorThemes.followHostHint}
                           </div>
                         </Show>
 
@@ -2072,20 +2177,6 @@ const consolePlugin: ApogeePlugin = {
                           </div>
                         </Show>
 
-                        <Show when={c().wallpaper.source.kind !== 'none'}>
-                          <RangeRow
-                            title={msg().stage.stageOpacity}
-                            valueLabel={`${Math.round(c().wallpaper.opacity * 100)}%`}
-                            min={0.1}
-                            max={1.0}
-                            step={0.05}
-                            value={c().wallpaper.opacity}
-                            onChange={(opacity) =>
-                              ctx.patchConfig({ wallpaper: { ...c().wallpaper, opacity } })
-                            }
-                          />
-                        </Show>
-
                         <Show
                           when={
                             c().wallpaper.source.kind === 'static-image' ||
@@ -2147,6 +2238,31 @@ const consolePlugin: ApogeePlugin = {
                               )}
                             </Show>
                           </div>
+                        </Show>
+
+                        <Show when={isMediaBackedStage(c().wallpaper.source)}>
+                          <RangeRow
+                            title={msg().stage.readabilityVeil}
+                            description={msg().stage.readabilityVeilDesc}
+                            valueLabel={`${Math.round(c().wallpaper.readabilityVeil * 100)}%`}
+                            min={0}
+                            max={0.85}
+                            step={0.05}
+                            value={c().wallpaper.readabilityVeil}
+                            onChange={(readabilityVeil) =>
+                              ctx.patchConfig({
+                                wallpaper: { ...c().wallpaper, readabilityVeil },
+                              })
+                            }
+                          />
+                          <ToggleRow
+                            title={msg().stage.pixelated}
+                            description={msg().stage.pixelatedDesc}
+                            checked={c().wallpaper.pixelated}
+                            onChange={(pixelated) =>
+                              ctx.patchConfig({ wallpaper: { ...c().wallpaper, pixelated } })
+                            }
+                          />
                         </Show>
 
                         <Show when={c().wallpaper.source.kind !== 'none'}>
@@ -2583,7 +2699,12 @@ const consolePlugin: ApogeePlugin = {
           else if (r.attributeName === 'style') styleDirty = true;
           else paletteDirty = true;
         }
-        if (paletteDirty || (styleDirty && ctx.host.detectHostColorScheme() !== lastObservedHostScheme)) {
+        if (
+          paletteDirty ||
+          (styleDirty &&
+            (ctx.host.detectHostColorScheme() !== lastObservedHostScheme ||
+              hostTokensSignature(readSafeHostTokens(ctx)) !== lastObservedHostTokensSig))
+        ) {
           syncPaletteAttr(ctx.getConfig());
           if (railMounted && railEl) syncRailGlass();
         }

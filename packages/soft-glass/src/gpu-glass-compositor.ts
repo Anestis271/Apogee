@@ -2767,16 +2767,26 @@ export class GpuGlassCompositor {
     srcH: number;
     isMedia: boolean;
     opacity: number;
+    pixelated: boolean;
     kind: string;
   } {
     const stage = this.doc.getElementById(STAGE_ELEMENT_ID);
     if (!stage) {
-      return { el: null, srcW: 0, srcH: 0, isMedia: false, opacity: 1, kind: 'none' };
+      return {
+        el: null,
+        srcW: 0,
+        srcH: 0,
+        isMedia: false,
+        opacity: 1,
+        pixelated: false,
+        kind: 'none',
+      };
     }
     const kind = stage.getAttribute('data-apogee-stage-kind') ?? 'unknown';
     const rawOp = stage.getAttribute('data-apogee-stage-opacity') ?? stage.style.opacity;
     const parsedOp = rawOp ? Number.parseFloat(rawOp) : 1;
     const opacity = Number.isFinite(parsedOp) ? clamp(parsedOp, 0, 1) : 1;
+    const pixelated = stage.getAttribute('data-apogee-stage-pixelated') === '1';
 
     const children = stage.children;
     for (let i = 0; i < children.length; i += 1) {
@@ -2785,7 +2795,15 @@ export class GpuGlassCompositor {
       if (tag === 'CANVAS') {
         const c = child as HTMLCanvasElement;
         if (c.width > 0 && c.height > 0) {
-          return { el: c, srcW: c.width, srcH: c.height, isMedia: false, opacity, kind };
+          return {
+            el: c,
+            srcW: c.width,
+            srcH: c.height,
+            isMedia: false,
+            opacity,
+            pixelated: false,
+            kind,
+          };
         }
       } else if (tag === 'IMG') {
         const img = child as HTMLImageElement;
@@ -2796,6 +2814,7 @@ export class GpuGlassCompositor {
             srcH: img.naturalHeight,
             isMedia: true,
             opacity,
+            pixelated,
             kind,
           };
         }
@@ -2808,12 +2827,21 @@ export class GpuGlassCompositor {
             srcH: vid.videoHeight,
             isMedia: true,
             opacity,
+            pixelated,
             kind,
           };
         }
       }
     }
-    return { el: null, srcW: 0, srcH: 0, isMedia: false, opacity, kind };
+    return {
+      el: null,
+      srcW: 0,
+      srcH: 0,
+      isMedia: false,
+      opacity,
+      pixelated: false,
+      kind,
+    };
   }
 
   private runKawasePass(
@@ -2864,6 +2892,9 @@ export class GpuGlassCompositor {
       try {
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, this.sourceTex);
+        const filterMode = src.pixelated && src.isMedia ? gl.NEAREST : gl.LINEAR;
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filterMode);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filterMode);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src.el);
         uploaded = true;

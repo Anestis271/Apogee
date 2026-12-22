@@ -1,5 +1,9 @@
 import type { ColorThemePreset } from '@apogee/protocol';
-import { COLOR_THEME_PRESETS, isColorThemePreset } from '@apogee/soft-glass';
+import {
+  COLOR_THEME_PRESETS,
+  isColorThemePreset,
+  type ResolvedStagePalette,
+} from '@apogee/soft-glass';
 import type { ResolvedAuroraColors, Rgb01, Rgb01Spectrum } from './types';
 
 function hexToRgb01(hex: string): Rgb01 {
@@ -57,7 +61,8 @@ export function resolveAuroraColors(
   preset: ColorThemePreset,
   monoFamily: string,
   root: HTMLElement = document.documentElement,
-  schemeOverride?: 'dark' | 'light'
+  schemeOverride?: 'dark' | 'light',
+  stageOverride?: ResolvedStagePalette
 ): ResolvedAuroraColors {
   const isLight =
     schemeOverride !== undefined
@@ -65,7 +70,7 @@ export function resolveAuroraColors(
       : root.getAttribute('data-apogee-scheme') === 'light';
   const fontFamily = buildMonoFontStack(monoFamily);
   const safePreset: ColorThemePreset = isColorThemePreset(preset) ? preset : 'prism';
-  const stage = COLOR_THEME_PRESETS[safePreset][isLight ? 'light' : 'dark'].stage;
+  const stage = stageOverride ?? COLOR_THEME_PRESETS[safePreset][isLight ? 'light' : 'dark'].stage;
   const spectrumStops = stage.spectrumStops.map((hex) => hexToRgb01(hex)) as unknown as Rgb01Spectrum;
 
   return {

@@ -21,8 +21,10 @@ export interface ConsoleMessages {
     readonly nebula: string;
     readonly amber: string;
     readonly mono: string;
+    readonly followHost: string;
     readonly followBackground: string;
     readonly schemeAria: string;
+    readonly followHostHint: string;
     readonly followBgDisabledTooltip: string;
     readonly followBgGuideDesc: string;
     readonly followBgGuideAction: string;
@@ -88,7 +90,10 @@ export interface ConsoleMessages {
   };
   readonly stage: {
     readonly stageSource: string;
-    readonly stageOpacity: string;
+    readonly readabilityVeil: string;
+    readonly readabilityVeilDesc: string;
+    readonly pixelated: string;
+    readonly pixelatedDesc: string;
     readonly localMediaPath: string;
     readonly localMediaAria: string;
     readonly localMediaPlaceholder: string;
@@ -174,8 +179,11 @@ const MESSAGES_EN: ConsoleMessages = {
     nebula: 'Nebula',
     amber: 'Amber',
     mono: 'Mono',
+    followHost: 'Follow Host',
     followBackground: 'Follow Background',
     schemeAria: 'Unified Color Scheme',
+    followHostHint:
+      'Derives glow & stage spectrum from Antigravity theme; native host accents stay untouched.',
     followBgDisabledTooltip: 'Select Static Image, Video Loop, or Wallpaper Engine in Stage first',
     followBgGuideDesc:
       'Follow Background derives accents and spectrum from a Static Image, Video Loop, or Wallpaper Engine stage.',
@@ -243,7 +251,10 @@ const MESSAGES_EN: ConsoleMessages = {
   },
   stage: {
     stageSource: 'Stage Source',
-    stageOpacity: 'Stage Opacity',
+    readabilityVeil: 'Readability Veil',
+    readabilityVeilDesc: 'Blend background tone over media to keep text crisp',
+    pixelated: 'Pixelated Rendering',
+    pixelatedDesc: 'Use crisp nearest-neighbor pixels for pixel-art wallpapers',
     localMediaPath: 'Local Media Path',
     localMediaAria: 'Local media path',
     localMediaPlaceholder: 'C:\\path\\to\\wallpaper.avif or .mp4',
@@ -329,8 +340,10 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
     nebula: '星云',
     amber: '琥珀',
     mono: '钛银',
+    followHost: '跟随宿主主题',
     followBackground: '跟随背景',
     schemeAria: '统一配色方案',
+    followHostHint: '沿用 Antigravity 宿主主题强调色并自动合成光效与极光光谱，不覆写宿主按钮色。',
     followBgDisabledTooltip: '请先在「舞台」中选择静态壁纸、动态视频或 Wallpaper Engine',
     followBgGuideDesc: '「跟随背景」需先在舞台中选用静态壁纸、动态视频或 Wallpaper Engine。',
     followBgGuideAction: '前往选择背景 →',
@@ -396,7 +409,10 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
   },
   stage: {
     stageSource: '背景源',
-    stageOpacity: '背景不透明度',
+    readabilityVeil: '可读性护盾',
+    readabilityVeilDesc: '在媒体壁纸上叠加底色蒙层以保障文字清晰可读',
+    pixelated: '像素风锐利渲染',
+    pixelatedDesc: '使用最近邻采样保持像素画壁纸的锐利边缘',
     localMediaPath: '本地媒体路径',
     localMediaAria: '本地媒体路径',
     localMediaPlaceholder: 'C:\\path\\to\\wallpaper.avif 或 .mp4',
@@ -482,8 +498,10 @@ const MESSAGES_ZH_TW: ConsoleMessages = {
     nebula: '星雲',
     amber: '琥珀',
     mono: '鈦銀',
+    followHost: '跟隨宿主主題',
     followBackground: '跟隨背景',
     schemeAria: '統一配色方案',
+    followHostHint: '沿用 Antigravity 宿主主題強調色並自動合成光效與極光光譜，不覆寫宿主按鈕色。',
     followBgDisabledTooltip: '請先在「舞台」中選擇靜態桌布、動態影片或 Wallpaper Engine',
     followBgGuideDesc: '「跟隨背景」需先在舞台中選用靜態桌布、動態影片或 Wallpaper Engine。',
     followBgGuideAction: '前往選擇背景 →',
@@ -549,7 +567,10 @@ const MESSAGES_ZH_TW: ConsoleMessages = {
   },
   stage: {
     stageSource: '背景來源',
-    stageOpacity: '背景不透明度',
+    readabilityVeil: '可讀性護盾',
+    readabilityVeilDesc: '在媒體桌布上疊加底色遮罩以確保文字清晰可讀',
+    pixelated: '像素風銳利渲染',
+    pixelatedDesc: '使用最近鄰取樣保持像素畫桌布的銳利邊緣',
     localMediaPath: '本機媒體路徑',
     localMediaAria: '本機媒體路徑',
     localMediaPlaceholder: 'C:\\path\\to\\wallpaper.avif 或 .mp4',

@@ -62,7 +62,8 @@ function makeDefaultConfig(): ApogeeConfig {
     },
     wallpaper: {
       source: { kind: 'aurora-ripple' },
-      opacity: 1,
+      readabilityVeil: 0,
+      pixelated: false,
       maxFps: 30,
       pauseOnBlur: true,
       pauseOnStreaming: true,
@@ -339,6 +340,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       'Nebula',
       'Amber',
       'Mono',
+      'Follow Host',
       'Follow Background',
     ]);
 
@@ -1576,10 +1578,10 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     }
   });
 
-  it('renders exactly 4 Stage Source chips, toggles contextual Aurora Ripple tuning & Stage Opacity cleanly, dispatches exact patchConfig payloads, and preserves auroraRipple across source switches', () => {
+  it('renders 5 Stage Source chips, toggles contextual Aurora Ripple tuning & media-only Readability Veil cleanly, dispatches exact patchConfig payloads, and preserves auroraRipple across source switches', () => {
     const initial = makeDefaultConfig();
     initial.wallpaper.source = { kind: 'aurora-ripple' };
-    initial.wallpaper.opacity = 0.85;
+    initial.wallpaper.readabilityVeil = 0.25;
     const h = createHarness(initial);
     harnesses.push(h);
     const ac = new AbortController();
@@ -1656,18 +1658,10 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       return sw!;
     };
 
-    // 2. When source === 'aurora-ripple': Stage Opacity is visible, Aurora Ripple section has 6 palettes + 4 sliders + 2 toggles
+    // 2. When source === 'aurora-ripple': Readability Veil is hidden (Aurora renders at 100%), Aurora Ripple section has 4 sliders + 3 toggles
     const stageSection = findSectionByTitle('Full-Bleed Stage')!;
     expect(stageSection).toBeDefined();
-    const opacitySlider = findRangeInSection(stageSection, 'Stage Opacity');
-    expect(opacitySlider.min).toBe('0.1');
-    expect(opacitySlider.max).toBe('1');
-    expect(opacitySlider.step).toBe('0.05');
-
-    opacitySlider.value = '0.65';
-    opacitySlider.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-    const opPatch = applyLatestPatchToHarness();
-    expect(opPatch.wallpaper?.opacity).toBeCloseTo(0.65, 4);
+    expect(stageSection.querySelector('input[type="range"]')).toBeNull();
 
     const auroraSection = findSectionByTitle('Aurora Ripple')!;
     expect(auroraSection).toBeDefined();
@@ -1727,13 +1721,21 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       interactiveHover: false,
     });
 
-    // 3. Switch to Static Image -> Aurora Ripple section hides, Stage Opacity remains visible, auroraRipple preserved
+    // 3. Switch to Static Image -> Aurora Ripple section hides, Readability Veil (0..0.85 step 0.05) + Pixelated toggle appear, auroraRipple preserved
     sourceChips[2].click();
     const staticPatch = applyLatestPatchToHarness();
     expect(staticPatch.wallpaper?.source).toEqual({ kind: 'static-image', path: '' });
     expect(staticPatch.wallpaper?.auroraRipple).toEqual(customizedAurora);
     expect(findSectionByTitle('Aurora Ripple')).toBeUndefined();
-    expect(findSectionByTitle('Full-Bleed Stage')!.querySelector('input[type="range"]')).not.toBeNull();
+    const mediaStageSection = findSectionByTitle('Full-Bleed Stage')!;
+    const veilSlider = findRangeInSection(mediaStageSection, 'Readability Veil');
+    expect(veilSlider.min).toBe('0');
+    expect(veilSlider.max).toBe('0.85');
+    expect(veilSlider.step).toBe('0.05');
+    veilSlider.value = '0.55';
+    veilSlider.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    const veilPatch = applyLatestPatchToHarness();
+    expect(veilPatch.wallpaper?.readabilityVeil).toBeCloseTo(0.55, 4);
     expect(shadow.querySelector('input[aria-label="Local media path"]')).not.toBeNull();
 
     // 4. Switch to None (Solid) -> BOTH Stage Opacity and Aurora Ripple section hide, auroraRipple preserved
@@ -1816,6 +1818,11 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           hairlineStrong: 'rgba(255,255,255,0.16)',
           gradientStart: '#5b8cff',
           gradientEnd: '#7dd8ff',
+          success: '#42d98e',
+          warning: '#f5b041',
+          error: '#f87171',
+          link: '#7aa7ff',
+          codeForeground: '#cfd9f0',
           uiGradientStops: mediaStops,
         },
         light: {
@@ -1831,6 +1838,11 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           hairlineStrong: 'rgba(18,20,24,0.16)',
           gradientStart: '#2d5bff',
           gradientEnd: '#5b8cff',
+          success: '#169c5b',
+          warning: '#b45309',
+          error: '#dc2626',
+          link: '#2563eb',
+          codeForeground: '#243b6b',
           uiGradientStops: mediaStops,
         },
         lightStops: mediaStops,
@@ -1882,7 +1894,8 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     const initial = makeDefaultConfig();
     initial.wallpaper = {
       source: { kind: 'aurora-ripple' },
-      opacity: 0.85,
+      readabilityVeil: 0.25,
+      pixelated: false,
       maxFps: 45,
       pauseOnBlur: false,
       pauseOnStreaming: false,
@@ -1972,7 +1985,8 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     expect(patch60).toEqual({
       wallpaper: {
         source: { kind: 'aurora-ripple' },
-        opacity: 0.85,
+        readabilityVeil: 0.25,
+        pixelated: false,
         maxFps: 45,
         pauseOnBlur: false,
         pauseOnStreaming: false,
@@ -2016,7 +2030,8 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       clickRipple: false,
       interactiveHover: false,
     });
-    expect(patch30.wallpaper?.opacity).toBe(0.85);
+    expect(patch30.wallpaper?.readabilityVeil).toBe(0.25);
+    expect(patch30.wallpaper?.pixelated).toBe(false);
     expect(patch30.wallpaper?.maxFps).toBe(45);
     expect(patch30.wallpaper?.pauseOnBlur).toBe(false);
     expect(patch30.wallpaper?.pauseOnStreaming).toBe(false);
@@ -2545,6 +2560,11 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           hairlineStrong: 'rgba(255, 255, 255, 0.16)',
           gradientStart: '#6fa8ff',
           gradientEnd: '#a07cff',
+          success: '#42d98e',
+          warning: '#f5b041',
+          error: '#f87171',
+          link: '#7aa7ff',
+          codeForeground: '#cfd9f0',
           uiGradientStops: ['#ff7a90', '#ffc45d', '#6be088', '#3ddfd4', '#6fa8ff', '#cf7dff'],
         },
         light: {
@@ -2560,6 +2580,11 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           hairlineStrong: 'rgba(15, 23, 42, 0.16)',
           gradientStart: '#2350d8',
           gradientEnd: '#6838d6',
+          success: '#169c5b',
+          warning: '#b45309',
+          error: '#dc2626',
+          link: '#2563eb',
+          codeForeground: '#243b6b',
           uiGradientStops: ['#b8334e', '#996400', '#187c42', '#007378', '#2350d8', '#7d2db8'],
         },
         lightStops: ['#ff7799', '#ffd166', '#80f58c', '#4eeae2', '#709eff', '#de7eff'],
@@ -2635,7 +2660,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
             )!;
             expect(group).not.toBeNull();
             const chips = Array.from(group.querySelectorAll<HTMLButtonElement>('button.ap-color-chip'));
-            expect(chips).toHaveLength(7);
+            expect(chips).toHaveLength(8);
 
             // First 6 chips: preset swatches each with an accent dot AND a gradient bar
             for (let i = 0; i < 6; i += 1) {
@@ -2654,8 +2679,13 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
               expect(hasAccentDot, `preset chip ${i} must render an accent dot`).toBe(true);
             }
 
-            // 7th chip: Follow Background MUST have aria-disabled="true" and MUST NOT have native disabled attr
-            const followBtn = chips[6];
+            // 7th chip: Follow Host (always enabled, never disabled)
+            const followHostBtn = chips[6];
+            expect(followHostBtn.getAttribute('data-apogee-color-option')).toBe('follow-host');
+            expect(followHostBtn.getAttribute('aria-disabled')).toBeNull();
+
+            // 8th chip: Follow Background MUST have aria-disabled="true" and MUST NOT have native disabled attr
+            const followBtn = chips[7];
             expect(followBtn.textContent).toContain(localeCase.followLabel);
             expect(followBtn.getAttribute('aria-disabled')).toBe('true');
             expect(followBtn.hasAttribute('disabled')).toBe(false);
@@ -2749,7 +2779,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
             `[role="group"][aria-label="${msgEn.colorThemes.schemeAria}"] button.ap-color-chip`
           )
         );
-        const followBtn = chips[6];
+        const followBtn = chips[7];
         expect(followBtn.getAttribute('aria-disabled'), `media ${src.kind} must not be aria-disabled`).toBeNull();
         expect(followBtn.disabled).toBe(false);
 
@@ -3011,7 +3041,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
 
           const followBtn = shadow.querySelectorAll<HTMLButtonElement>(
             `[role="group"][aria-label="${msgEn.colorThemes.schemeAria}"] button.ap-color-chip`
-          )[6];
+          )[7];
           followBtn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
 
           // Abort immediately while tooltip delay timer is pending
@@ -3040,7 +3070,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
 
           const followBtn = shadow.querySelectorAll<HTMLButtonElement>(
             `[role="group"][aria-label="${msgEn.colorThemes.schemeAria}"] button.ap-color-chip`
-          )[6];
+          )[7];
           followBtn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
           vi.advanceTimersByTime(600);
           expect(shadow.querySelector('[role="tooltip"]')).not.toBeNull();
@@ -3087,7 +3117,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
         const getFollowBtn = () =>
           shadow.querySelectorAll<HTMLButtonElement>(
             `[role="group"][aria-label="${msgEn.colorThemes.schemeAria}"] button.ap-color-chip`
-          )[6];
+          )[7];
 
         // 1. mouseenter followed immediately by mouseleave BEFORE delay expires -> tooltip MUST NEVER open
         getFollowBtn().dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
@@ -4112,7 +4142,8 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       initial.softGlass = { masterIntensity: 1.65, pureWhiteLight: true };
       initial.wallpaper = {
         source: { kind: 'aurora-ripple' },
-        opacity: 0.82,
+        readabilityVeil: 0.18,
+        pixelated: false,
         maxFps: 45,
         pauseOnBlur: false,
         pauseOnStreaming: false,
@@ -4476,7 +4507,8 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
         },
         wallpaper: {
           source,
-          opacity: 0.42,
+          readabilityVeil: 0.58,
+          pixelated: true,
           maxFps: 12,
           pauseOnBlur: true,
           pauseOnStreaming: true,
@@ -4607,7 +4639,8 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           ...EXPECTED_FACTORY_PATCH_WITHOUT_SOURCE,
           wallpaper: {
             source,
-            opacity: 1.0,
+            readabilityVeil: 0.0,
+            pixelated: false,
             maxFps: 30,
             pauseOnBlur: false,
             pauseOnStreaming: false,
@@ -4761,7 +4794,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
 
         const followBtn = shadow.querySelectorAll<HTMLButtonElement>(
           '[role="group"][aria-label="Unified Color Scheme"] button.ap-color-chip'
-        )[6];
+        )[7];
         expect(followBtn.getAttribute('aria-disabled')).toBe('true');
         followBtn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
         vi.advanceTimersByTime(600);

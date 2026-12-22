@@ -63,8 +63,9 @@ pub enum ColorThemePreset {
     Mono,
 }
 
-/// Selects whether Apogee's unified color system uses a built-in preset
-/// or extracts accents and spectrum stops automatically from the active media background.
+/// Selects whether Apogee's unified color system uses a built-in preset,
+/// extracts accents and spectrum stops automatically from the active media background,
+/// or follows Antigravity's native `/theme` / preset palette seamlessly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum ColorThemeMode {
@@ -75,6 +76,10 @@ pub enum ColorThemeMode {
     /// When the active stage is `None` or `AuroraRipple`, runtime deterministically falls back
     /// to `ColorSchemeConfig::preset` without circular color dependency.
     FollowBackground,
+    /// Yield host UI accent overrides to Antigravity's active native preset / `/theme` plugin
+    /// and derive harmonious 6-stop OKLCH lighting + Aurora Ripple palettes directly from the
+    /// host's live `--primary`, `--link`, and semantic status CSS variables.
+    FollowHost,
 }
 
 /// Unified color scheme preference pairing mode selection with the user's retained built-in preset.
@@ -101,6 +106,17 @@ pub struct PaletteTokenSet {
     pub hairline_strong: String,
     pub gradient_start: String,
     pub gradient_end: String,
+    /// WCAG AA calibrated semantic status & text accent tokens (`>= 3.0:1` status / `>= 4.5:1` text).
+    #[serde(default)]
+    pub success: String,
+    #[serde(default)]
+    pub warning: String,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub link: String,
+    #[serde(default)]
+    pub code_foreground: String,
     /// Six scheme-calibrated `#rrggbb` gradient stops for UI controls (Effort Slider, tracks, badges).
     #[serde(default)]
     pub ui_gradient_stops: Vec<String>,
@@ -338,7 +354,13 @@ pub struct RememberedStageSources {
 #[serde(default, rename_all = "camelCase")]
 pub struct WallpaperConfig {
     pub source: WallpaperSource,
-    pub opacity: f32,
+    /// Optional background-tinted readability veil (`0.0..=0.85`, default `0.0`) applied ONLY to
+    /// external media stages (`StaticImage`, `VideoLoop`, `WallpaperEngineBaked`, `WallpaperEngineLive`)
+    /// to protect text contrast over bright or busy wallpapers without dimming `AuroraRipple`.
+    pub readability_veil: f32,
+    /// Nearest-neighbor pixel-art scaling (`image-rendering: pixelated` + WebGL `GL_NEAREST`)
+    /// for external media stages (`false` by default).
+    pub pixelated: bool,
     pub max_fps: u8,
     pub pause_on_blur: bool,
     pub pause_on_streaming: bool,
@@ -358,7 +380,8 @@ impl Default for WallpaperConfig {
     fn default() -> Self {
         Self {
             source: WallpaperSource::None,
-            opacity: 1.0,
+            readability_veil: 0.0,
+            pixelated: false,
             max_fps: 30,
             pause_on_blur: false,
             pause_on_streaming: false,
@@ -569,7 +592,12 @@ impl ApogeeConfig {
             self.typography.mono_family = trimmed_mono.to_string();
         }
 
-        self.wallpaper.opacity = clamp_unit(self.wallpaper.opacity, default_wallpaper.opacity);
+        self.wallpaper.readability_veil = clamp_range(
+            self.wallpaper.readability_veil,
+            0.0,
+            0.85,
+            default_wallpaper.readability_veil,
+        );
         self.wallpaper.max_fps = self.wallpaper.max_fps.clamp(1, 60);
 
         let default_aurora = AuroraRippleConfig::default();
@@ -1047,7 +1075,8 @@ mod tests {
             }),
             wallpaper: Some(WallpaperConfig {
                 source: WallpaperSource::AuroraRipple,
-                opacity: -1.0,
+                readability_veil: 1.5,
+                pixelated: true,
                 max_fps: 240,
                 ..WallpaperConfig::default()
             }),
@@ -1059,7 +1088,8 @@ mod tests {
         assert!(cfg.soft_glass.pure_white_light);
         assert_eq!(cfg.typography.mono_family, "Maple Mono");
         assert!(cfg.wallpaper.is_stage_active());
-        assert_eq!(cfg.wallpaper.opacity, 0.0);
+        assert!((cfg.wallpaper.readability_veil - 0.85).abs() < 1e-6);
+        assert!(cfg.wallpaper.pixelated);
         assert_eq!(cfg.wallpaper.max_fps, 60);
 
         cfg.apply_patch(ApogeeConfigPatch {
@@ -1173,13 +1203,15 @@ mod tests {
             "schemaVersion": 4,
             "wallpaper": {
                 "source": { "kind": "video-loop", "path": "D:\\loop.mp4" },
-                "opacity": 0.75,
+                "readabilityVeil": 0.45,
+                "pixelated": true,
                 "maxFps": 45,
                 "rememberedSources": "not-an-object"
             }
         }"#;
         let recovered = parse_config_json(corrupt);
-        assert!((recovered.wallpaper.opacity - 0.75).abs() < 1e-6);
+        assert!((recovered.wallpaper.readability_veil - 0.45).abs() < 1e-6);
+        assert!(recovered.wallpaper.pixelated);
         assert_eq!(recovered.wallpaper.max_fps, 45);
         assert_eq!(
             recovered.wallpaper.remembered_sources.video_loop_path,

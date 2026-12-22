@@ -320,6 +320,7 @@ export function Segmented<T extends string>(props: {
 
 export function RangeRow(props: {
   title: string;
+  description?: string;
   valueLabel: string;
   min: number;
   max: number;
@@ -332,6 +333,7 @@ export function RangeRow(props: {
       <div class="ap-row-label">
         <span class="ap-row-title">{props.title}</span>
         <span class="ap-row-desc ap-mono">{props.valueLabel}</span>
+        {props.description ? <span class="ap-row-desc">{props.description}</span> : null}
       </div>
       <input
         type="range"

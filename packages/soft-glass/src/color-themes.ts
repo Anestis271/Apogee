@@ -14,6 +14,22 @@ import {
 export type HostColorScheme = 'dark' | 'light';
 export type SixColorStops = readonly [string, string, string, string, string, string];
 
+/**
+ * Snapshot of live Antigravity host CSS custom properties read from `html.style`
+ * (including native presets and `/theme` plugins) with zero DOM pixel readbacks.
+ */
+export interface HostThemeTokens {
+  readonly background?: string | null;
+  readonly foreground?: string | null;
+  readonly primary?: string | null;
+  readonly primaryForeground?: string | null;
+  readonly link?: string | null;
+  readonly success?: string | null;
+  readonly warning?: string | null;
+  readonly error?: string | null;
+  readonly codeForeground?: string | null;
+}
+
 export interface ResolvedStagePalette {
   readonly bgTop: string;
   readonly bgBottom: string;
@@ -41,6 +57,12 @@ export interface ColorThemeSchemeTokens {
   readonly accentSoft: string;
   readonly gradientStart: string;
   readonly gradientEnd: string;
+  /** WCAG AA calibrated semantic status & text accent tokens (`>= 3.0:1` status / `>= 4.5:1` text). */
+  readonly success: string;
+  readonly warning: string;
+  readonly error: string;
+  readonly link: string;
+  readonly codeForeground: string;
   readonly uiGradientStops: SixColorStops;
   readonly lightStops: SixColorStops;
   readonly stage: ResolvedStagePalette;
@@ -54,7 +76,7 @@ export interface ColorThemePresetDefinition {
 
 export interface ResolvedColorTheme extends ColorThemeSchemeTokens {
   readonly scheme: HostColorScheme;
-  readonly source: 'preset' | 'follow-background';
+  readonly source: 'preset' | 'follow-background' | 'follow-host';
   readonly preset: ColorThemePreset;
   readonly awaitingAdaptive: boolean;
   readonly isMonochromeAdaptive: boolean;
@@ -80,6 +102,11 @@ const DARK_NEUTRAL_BASE = Object.freeze({
   hairline: 'rgba(255, 255, 255, 0.085)',
   hairlineStrong: 'rgba(255, 255, 255, 0.15)',
   topSheen: 'rgba(255, 255, 255, 0.06)',
+  success: '#42d98e',
+  warning: '#f5b041',
+  error: '#f87171',
+  link: '#7aa7ff',
+  codeForeground: '#cfd9f0',
 });
 
 const LIGHT_NEUTRAL_BASE = Object.freeze({
@@ -91,6 +118,11 @@ const LIGHT_NEUTRAL_BASE = Object.freeze({
   hairline: 'rgba(15, 23, 42, 0.09)',
   hairlineStrong: 'rgba(15, 23, 42, 0.16)',
   topSheen: 'rgba(255, 255, 255, 0.55)',
+  success: '#12874e',
+  warning: '#b87206',
+  error: '#dc2626',
+  link: '#1d4ed8',
+  codeForeground: '#2d3f6b',
 });
 
 function freezeStops(stops: SixColorStops): SixColorStops {
@@ -234,6 +266,8 @@ export const COLOR_THEME_PRESETS: Readonly<Record<ColorThemePreset, ColorThemePr
         accent: '#38d9c0',
         onAccent: '#071316',
         accentSoft: 'rgba(56, 217, 192, 0.16)',
+        link: '#5eead4',
+        codeForeground: '#c7ece8',
         gradientStart: '#38d9c0',
         gradientEnd: '#a78bfa',
         uiGradientStops: ['#38d9c0', '#38bdf8', '#6e9bff', '#a78bfa', '#d87ae8', '#4fd6e8'],
@@ -255,6 +289,8 @@ export const COLOR_THEME_PRESETS: Readonly<Record<ColorThemePreset, ColorThemePr
         accent: '#0f766e',
         onAccent: '#ffffff',
         accentSoft: 'rgba(15, 118, 110, 0.11)',
+        link: '#0f766e',
+        codeForeground: '#185454',
         gradientStart: '#0d9488',
         gradientEnd: '#7c3aed',
         uiGradientStops: ['#0d9488', '#0284c7', '#2563eb', '#7c3aed', '#c026d3', '#0891b2'],
@@ -324,6 +360,8 @@ export const COLOR_THEME_PRESETS: Readonly<Record<ColorThemePreset, ColorThemePr
         accent: '#a78bfa',
         onAccent: '#0d0a16',
         accentSoft: 'rgba(167, 139, 250, 0.16)',
+        link: '#c4b5fd',
+        codeForeground: '#dfd6fa',
         gradientStart: '#7c83ff',
         gradientEnd: '#e46fd0',
         uiGradientStops: ['#7c83ff', '#a78bfa', '#e46fd0', '#f0a068', '#60b8ff', '#8b74ff'],
@@ -345,6 +383,8 @@ export const COLOR_THEME_PRESETS: Readonly<Record<ColorThemePreset, ColorThemePr
         accent: '#7c3aed',
         onAccent: '#ffffff',
         accentSoft: 'rgba(124, 58, 237, 0.11)',
+        link: '#6d28d9',
+        codeForeground: '#4c2885',
         gradientStart: '#4f46e5',
         gradientEnd: '#c026d3',
         uiGradientStops: ['#4f46e5', '#7c3aed', '#c026d3', '#d97706', '#0284c7', '#6d28d9'],
@@ -374,6 +414,8 @@ export const COLOR_THEME_PRESETS: Readonly<Record<ColorThemePreset, ColorThemePr
         accent: '#e8a855',
         onAccent: '#120d07',
         accentSoft: 'rgba(232, 168, 85, 0.16)',
+        link: '#f0b868',
+        codeForeground: '#ecd9bc',
         gradientStart: '#f0b36a',
         gradientEnd: '#e39660',
         uiGradientStops: ['#f0b36a', '#f6cd84', '#e39660', '#d8a878', '#e9be7c', '#f2aa6c'],
@@ -400,6 +442,8 @@ export const COLOR_THEME_PRESETS: Readonly<Record<ColorThemePreset, ColorThemePr
         accent: '#b45309',
         onAccent: '#ffffff',
         accentSoft: 'rgba(180, 83, 9, 0.11)',
+        link: '#9a4708',
+        codeForeground: '#6b3a12',
         gradientStart: '#b45309',
         gradientEnd: '#c2410c',
         uiGradientStops: ['#b45309', '#ca8a04', '#c2410c', '#9a6b3e', '#b87614', '#c2570e'],
@@ -424,6 +468,8 @@ export const COLOR_THEME_PRESETS: Readonly<Record<ColorThemePreset, ColorThemePr
         accent: '#cbd5e1',
         onAccent: '#0b0d11',
         accentSoft: 'rgba(203, 213, 225, 0.15)',
+        link: '#cbd5e1',
+        codeForeground: '#d8dee9',
         gradientStart: '#b8c4d4',
         gradientEnd: '#e2e8f0',
         uiGradientStops: ['#b8c4d4', '#d8e0ec', '#94a3b8', '#cbd5e1', '#aebbc9', '#e2e8f0'],
@@ -445,6 +491,8 @@ export const COLOR_THEME_PRESETS: Readonly<Record<ColorThemePreset, ColorThemePr
         accent: '#334155',
         onAccent: '#ffffff',
         accentSoft: 'rgba(51, 65, 85, 0.11)',
+        link: '#334155',
+        codeForeground: '#334155',
         gradientStart: '#475569',
         gradientEnd: '#1e293b',
         uiGradientStops: ['#475569', '#334155', '#64748b', '#3f4d61', '#526074', '#1e293b'],
@@ -500,10 +548,241 @@ export function canFollowBackground(source: WallpaperSource | null | undefined):
   return isMediaBackedStage(source);
 }
 
+/**
+ * Computes the effective Plane-0 media blend factor `[0.15..1]` from `WallpaperConfig`.
+ * - External media stages (`static-image`, `video-loop`, `wallpaper-engine-*`) apply
+ *   `readabilityVeil` (`0..0.85`), returning `1 - veil` so the media mixes cleanly over `--apogee-zone-b`.
+ * - `aurora-ripple` and `none` always return `1.0` (Aurora uses its own intensity sliders).
+ */
+export function computeEffectiveStageOpacity(
+  wallpaper: Pick<ApogeeConfig['wallpaper'], 'source' | 'readabilityVeil'> | null | undefined
+): number {
+  if (!wallpaper || !isMediaBackedStage(wallpaper.source)) {
+    return 1;
+  }
+  const rawVeil = wallpaper.readabilityVeil;
+  const veil =
+    typeof rawVeil === 'number' && Number.isFinite(rawVeil)
+      ? Math.max(0, Math.min(0.85, rawVeil))
+      : 0;
+  return Number((1 - veil).toFixed(4));
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function srgbToLinear(c: number): number {
+  const x = clamp01(c);
+  return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgb(c: number): number {
+  const x = clamp01(c);
+  return x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
+}
+
+/** Parses `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, or `rgb(...)` / `rgba(...)` into `[r,g,b]` (0..255). */
+export function parseCssColorToRgb255(raw: unknown): [number, number, number] | null {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim().toLowerCase();
+  if (!s) return null;
+  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/.test(s)) {
+    const body = s.slice(1);
+    if (body.length === 3 || body.length === 4) {
+      return [
+        parseInt(body[0] + body[0], 16),
+        parseInt(body[1] + body[1], 16),
+        parseInt(body[2] + body[2], 16),
+      ];
+    }
+    return [
+      parseInt(body.slice(0, 2), 16),
+      parseInt(body.slice(2, 4), 16),
+      parseInt(body.slice(4, 6), 16),
+    ];
+  }
+  const m =
+    /^rgba?\(\s*(\d+(?:\.\d+)?)\s*(?:,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*[\d.]+%?)?|\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)(?:\s*\/\s*[\d.]+%?)?)\s*\)$/.exec(
+      s
+    );
+  if (m) {
+    const r = Number.parseFloat(m[1]);
+    const g = Number.parseFloat(m[2] ?? m[4]);
+    const b = Number.parseFloat(m[3] ?? m[5]);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [
+        Math.round(Math.max(0, Math.min(255, r))),
+        Math.round(Math.max(0, Math.min(255, g))),
+        Math.round(Math.max(0, Math.min(255, b))),
+      ];
+    }
+  }
+  return null;
+}
+
+function rgb255ToHex(rgb: readonly [number, number, number]): string {
+  const toHex = (n: number) =>
+    Math.round(Math.max(0, Math.min(255, n)))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(rgb[0])}${toHex(rgb[1])}${toHex(rgb[2])}`;
+}
+
+export function relativeLuminanceRgb(rgb: readonly [number, number, number]): number {
+  const r = srgbToLinear(rgb[0] / 255);
+  const g = srgbToLinear(rgb[1] / 255);
+  const b = srgbToLinear(rgb[2] / 255);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** WCAG 2.1 contrast ratio (`1..21`) between two `#hex`/`rgb(...)` colors. */
+export function wcagContrastRatioCss(a: string, b: string): number {
+  const ra = parseCssColorToRgb255(a);
+  const rb = parseCssColorToRgb255(b);
+  if (!ra || !rb) return 1;
+  const la = relativeLuminanceRgb(ra);
+  const lb = relativeLuminanceRgb(rb);
+  const hi = Math.max(la, lb);
+  const lo = Math.min(la, lb);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** Exact Björn Ottosson sRGB `[0..255]` -> OKLCH `{ l, c, h }`. */
+export function rgb255ToOklch(rgb: readonly [number, number, number]): {
+  l: number;
+  c: number;
+  h: number;
+} {
+  const r = srgbToLinear(rgb[0] / 255);
+  const g = srgbToLinear(rgb[1] / 255);
+  const b = srgbToLinear(rgb[2] / 255);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  const a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const bAx = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  const C = Math.hypot(a, bAx);
+  const H = C <= 1e-9 ? 0 : ((Math.atan2(bAx, a) * 180) / Math.PI + 360) % 360;
+  return { l: L, c: C, h: H };
+}
+
+function oklchToLinearSrgb(L: number, C: number, hDeg: number): [number, number, number] {
+  const rad = (hDeg * Math.PI) / 180;
+  const a = C * Math.cos(rad);
+  const b = C * Math.sin(rad);
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+  const l = l_ * l_ * l_;
+  const m = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+  return [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ];
+}
+
+function inLinearGamut(rgb: readonly [number, number, number]): boolean {
+  const eps = 1e-6;
+  return (
+    rgb[0] >= -eps &&
+    rgb[0] <= 1 + eps &&
+    rgb[1] >= -eps &&
+    rgb[1] <= 1 + eps &&
+    rgb[2] >= -eps &&
+    rgb[2] <= 1 + eps
+  );
+}
+
+/** Gamut-maps OKLCH `(L, C, H)` into `#rrggbb` by bisecting chroma while strictly preserving `L` and `H`. */
+export function oklchToHexGamutMapped(lRaw: number, cRaw: number, hRaw: number): string {
+  const L = Number.isFinite(lRaw) ? clamp01(lRaw) : 0;
+  const C = Number.isFinite(cRaw) ? Math.max(0, cRaw) : 0;
+  const H = Number.isFinite(hRaw) ? ((hRaw % 360) + 360) % 360 : 0;
+  let lin = oklchToLinearSrgb(L, C, H);
+  if (C > 1e-9 && !inLinearGamut(lin)) {
+    let lo = 0;
+    let hi = C;
+    for (let i = 0; i < 20; i += 1) {
+      const mid = 0.5 * (lo + hi);
+      const test = oklchToLinearSrgb(L, mid, H);
+      if (inLinearGamut(test)) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    lin = oklchToLinearSrgb(L, lo, H);
+  }
+  return rgb255ToHex([
+    linearToSrgb(lin[0]) * 255,
+    linearToSrgb(lin[1]) * 255,
+    linearToSrgb(lin[2]) * 255,
+  ]);
+}
+
+function ensureWcagColor(
+  candidateHex: string | null,
+  fallbackHex: string,
+  bgHexA: string,
+  bgHexB: string,
+  isDark: boolean,
+  minContrast: number
+): string {
+  const rgbA = parseCssColorToRgb255(bgHexA);
+  const rgbB = parseCssColorToRgb255(bgHexB);
+  const seedRgb = parseCssColorToRgb255(candidateHex ?? '') ?? parseCssColorToRgb255(fallbackHex);
+  if (!seedRgb || !rgbA || !rgbB) {
+    return fallbackHex;
+  }
+  const candHex = rgb255ToHex(seedRgb);
+  if (
+    wcagContrastRatioCss(candHex, bgHexA) >= minContrast &&
+    wcagContrastRatioCss(candHex, bgHexB) >= minContrast
+  ) {
+    return candHex;
+  }
+  const lch = rgb255ToOklch(seedRgb);
+  const step = isDark ? 0.02 : -0.02;
+  let l = lch.l;
+  for (let i = 0; i < 48; i += 1) {
+    l = Math.max(0.14, Math.min(0.97, l + step));
+    const next = oklchToHexGamutMapped(l, lch.c, lch.h);
+    if (
+      wcagContrastRatioCss(next, bgHexA) >= minContrast &&
+      wcagContrastRatioCss(next, bgHexB) >= minContrast
+    ) {
+      return next;
+    }
+  }
+  if (
+    wcagContrastRatioCss(fallbackHex, bgHexA) >= minContrast &&
+    wcagContrastRatioCss(fallbackHex, bgHexB) >= minContrast
+  ) {
+    return fallbackHex;
+  }
+  return isDark ? '#f4f6fa' : '#11141c';
+}
+
+function hueDistanceDeg(a: number, b: number): number {
+  const d = (((a - b) % 360) + 360) % 360;
+  return Math.min(d, 360 - d);
+}
+
 function normalizeHex(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim().toLowerCase();
   return HEX_COLOR_RE.test(trimmed) ? trimmed : null;
+}
+
+function normalizeCssHex(raw: unknown): string | null {
+  const direct = normalizeHex(raw);
+  if (direct) return direct;
+  const rgb = parseCssColorToRgb255(raw);
+  return rgb ? rgb255ToHex(rgb) : null;
 }
 
 function normalizeSixStops(
@@ -545,28 +824,224 @@ function synthesizeStageFromAdaptive(
 }
 
 /**
+ * Synthesizes a complete unified Apogee color theme (6-stop luminous point-light spectrum,
+ * 6-stop UI gradient, Aurora Ripple stage recipe, and WCAG-AA semantic tokens) directly from
+ * Antigravity's live native preset / `/theme` CSS variables (`--primary`, `--link`, `--success`,
+ * `--warning`, `--error`, `--background`, `--foreground`).
+ */
+function synthesizeFollowHostTheme(
+  hostTokens: HostThemeTokens | null | undefined,
+  scheme: HostColorScheme,
+  fallback: ColorThemeSchemeTokens,
+  preset: ColorThemePreset
+): ResolvedColorTheme {
+  const isDark = scheme === 'dark';
+  const primaryRgb =
+    parseCssColorToRgb255(hostTokens?.primary) ?? parseCssColorToRgb255(fallback.accent)!;
+  const primaryHex = rgb255ToHex(primaryRgb);
+  const primaryLch = rgb255ToOklch(primaryRgb);
+  const isMono = primaryLch.c < 0.025;
+
+  // Optionally adopt host background polarity-safely so stage veil & Aurora backdrop stay seamless.
+  let zoneA = fallback.zoneA;
+  let zoneB = fallback.zoneB;
+  const bgRgb = parseCssColorToRgb255(hostTokens?.background);
+  if (bgRgb) {
+    const bgLum = relativeLuminanceRgb(bgRgb);
+    if ((isDark && bgLum < 0.22) || (!isDark && bgLum > 0.55)) {
+      const bgLch = rgb255ToOklch(bgRgb);
+      zoneA = rgb255ToHex(bgRgb);
+      zoneB = isDark
+        ? oklchToHexGamutMapped(Math.min(0.24, bgLch.l + 0.045), bgLch.c * 0.85, bgLch.h)
+        : oklchToHexGamutMapped(Math.max(0.88, bgLch.l - 0.032), bgLch.c * 0.85, bgLch.h);
+    }
+  }
+
+  const fgHex = normalizeCssHex(hostTokens?.foreground);
+  const ink =
+    fgHex && wcagContrastRatioCss(fgHex, zoneB) >= 4.5 ? fgHex : fallback.ink;
+
+  const linkSeedRgb = parseCssColorToRgb255(hostTokens?.link);
+  const linkLch = linkSeedRgb ? rgb255ToOklch(linkSeedRgb) : null;
+  const h1 = isMono ? 262 : primaryLch.h;
+  const h2 =
+    !isMono && linkLch && linkLch.c >= 0.025 && hueDistanceDeg(linkLch.h, h1) >= 18
+      ? linkLch.h
+      : (h1 + 36) % 360;
+
+  // Build 6 hue-ordered luminous stops for Plane-3 point-light & scheme-calibrated UI gradient stops
+  const offsets = [-54, -27, 0, 27, 54, 88];
+  const rawSeeds = offsets.map((off, idx) => {
+    const h = idx === 4 && !isMono ? h2 : (((h1 + off) % 360) + 360) % 360;
+    return { h, idx };
+  });
+
+  const lightPairs = rawSeeds.map(({ h, idx }) => {
+    const hex = isMono
+      ? oklchToHexGamutMapped(0.76 + idx * 0.014, 0.014, h)
+      : (() => {
+          const hueBias = h >= 55 && h <= 155 ? 0.024 : h >= 235 && h <= 305 ? -0.018 : 0;
+          const l = Math.max(0.74, Math.min(0.84, 0.785 + hueBias + (primaryLch.l - 0.55) * 0.05));
+          const c = Math.max(0.135, Math.min(0.195, 0.15 + Math.max(0, primaryLch.c - 0.08) * 0.25));
+          return oklchToHexGamutMapped(l, c, h);
+        })();
+    const actualH = rgb255ToOklch(parseCssColorToRgb255(hex)!).h;
+    return { actualH, hex };
+  });
+  lightPairs.sort((a, b) => a.actualH - b.actualH);
+  const lightStops = lightPairs.map((p) => p.hex) as unknown as SixColorStops;
+
+  const uiPairs = rawSeeds.map(({ h, idx }) => {
+    const hex = isMono
+      ? oklchToHexGamutMapped((isDark ? 0.65 : 0.43) + idx * 0.016, 0.012, h)
+      : isDark
+        ? oklchToHexGamutMapped(
+            Math.max(0.64, Math.min(0.75, 0.68 + (primaryLch.l - 0.52) * 0.05)),
+            Math.max(0.13, Math.min(0.175, 0.145 + Math.max(0, primaryLch.c - 0.08) * 0.2)),
+            h
+          )
+        : oklchToHexGamutMapped(
+            Math.max(
+              0.41,
+              Math.min(0.54, 0.49 - (h >= 55 && h <= 140 ? 0.045 : 0) + (primaryLch.l - 0.52) * 0.04)
+            ),
+            Math.max(0.13, Math.min(0.18, 0.145 + Math.max(0, primaryLch.c - 0.08) * 0.2)),
+            h
+          );
+    const actualH = rgb255ToOklch(parseCssColorToRgb255(hex)!).h;
+    return { actualH, hex };
+  });
+  uiPairs.sort((a, b) => a.actualH - b.actualH);
+  const uiGradientStops = uiPairs.map((p) => p.hex) as unknown as SixColorStops;
+
+  const onAccentRaw = normalizeCssHex(hostTokens?.primaryForeground);
+  const onAccent =
+    onAccentRaw && wcagContrastRatioCss(onAccentRaw, primaryHex) >= 4.5
+      ? onAccentRaw
+      : wcagContrastRatioCss('#090a0d', primaryHex) >= wcagContrastRatioCss('#ffffff', primaryHex)
+        ? '#090a0d'
+        : '#ffffff';
+
+  const success = ensureWcagColor(
+    normalizeCssHex(hostTokens?.success),
+    fallback.success,
+    zoneA,
+    zoneB,
+    isDark,
+    3.2
+  );
+  const warning = ensureWcagColor(
+    normalizeCssHex(hostTokens?.warning),
+    fallback.warning,
+    zoneA,
+    zoneB,
+    isDark,
+    3.2
+  );
+  const error = ensureWcagColor(
+    normalizeCssHex(hostTokens?.error),
+    fallback.error,
+    zoneA,
+    zoneB,
+    isDark,
+    3.2
+  );
+  const link = ensureWcagColor(
+    normalizeCssHex(hostTokens?.link) ?? primaryHex,
+    fallback.link,
+    zoneA,
+    zoneB,
+    isDark,
+    4.5
+  );
+  const codeForeground = ensureWcagColor(
+    normalizeCssHex(hostTokens?.codeForeground),
+    fallback.codeForeground,
+    zoneA,
+    zoneB,
+    isDark,
+    4.5
+  );
+
+  const accentSoft = `rgba(${primaryRgb[0]}, ${primaryRgb[1]}, ${primaryRgb[2]}, ${isDark ? 0.16 : 0.11})`;
+  const stage: ResolvedStagePalette = {
+    bgTop: zoneA,
+    bgBottom: isDark
+      ? oklchToHexGamutMapped(0.175, isMono ? 0.008 : 0.045, h1)
+      : oklchToHexGamutMapped(0.935, isMono ? 0.006 : 0.025, h1),
+    auroraCore: isDark
+      ? oklchToHexGamutMapped(0.86, isMono ? 0.02 : 0.11, h1)
+      : primaryHex,
+    dotShadow: isDark
+      ? oklchToHexGamutMapped(0.45, isMono ? 0.02 : 0.13, h2)
+      : oklchToHexGamutMapped(0.66, isMono ? 0.02 : 0.11, h2),
+    dotCrest: isDark ? lightStops[2] : primaryHex,
+    glyphInk: fallback.stage.glyphInk,
+    glyphWave: isDark ? lightStops[3] : primaryHex,
+    spectrumStops: isDark ? lightStops : uiGradientStops,
+    spectrumFlow: isMono ? 0.35 : 0.82,
+  };
+
+  return {
+    ...fallback,
+    scheme,
+    source: 'follow-host',
+    preset,
+    awaitingAdaptive: false,
+    isMonochromeAdaptive: isMono,
+    zoneA,
+    zoneB,
+    ink,
+    accent: primaryHex,
+    onAccent,
+    accentSoft,
+    gradientStart: uiGradientStops[0],
+    gradientEnd: uiGradientStops[5],
+    success,
+    warning,
+    error,
+    link,
+    codeForeground,
+    uiGradientStops,
+    lightStops,
+    stage,
+  };
+}
+
+/**
  * Resolves the active unified color theme from SSOT config, live host dark/light scheme,
- * and optional out-of-process OKLCH `AdaptivePalette`.
+ * optional out-of-process OKLCH `AdaptivePalette`, and optional live Antigravity `/theme` tokens.
  *
  * Guarantees:
  * - Zero circular color dependencies: when stage is `none` or `aurora-ripple`,
  *   `follow-background` deterministically resolves to `colorScheme.preset`.
  * - When `follow-background` is eligible but `adaptive` is not yet ready, falls back to
  *   `colorScheme.preset` with `awaitingAdaptive: true`.
+ * - When `follow-host` is active, yields host accent overrides and synthesizes harmonious 6-stop
+ *   OKLCH lighting + Aurora Ripple spectra directly from `hostTokens`.
  */
 export function resolveColorTheme(
   cfg: Pick<ApogeeConfig, 'theme' | 'wallpaper'> | null | undefined,
   hostScheme: HostColorScheme,
-  adaptive: AdaptivePalette | null
+  adaptive: AdaptivePalette | null,
+  hostTokens: HostThemeTokens | null = null
 ): ResolvedColorTheme {
   const scheme: HostColorScheme = hostScheme === 'light' ? 'light' : 'dark';
   const rawPreset = cfg?.theme?.colorScheme?.preset;
   const preset: ColorThemePreset = isColorThemePreset(rawPreset) ? rawPreset : 'prism';
-  const requestedMode = cfg?.theme?.colorScheme?.mode === 'follow-background'
-    ? 'follow-background'
-    : 'preset';
+  const rawMode = cfg?.theme?.colorScheme?.mode;
+  const requestedMode =
+    rawMode === 'follow-background'
+      ? 'follow-background'
+      : rawMode === 'follow-host'
+        ? 'follow-host'
+        : 'preset';
   const eligible = canFollowBackground(cfg?.wallpaper?.source);
   const presetTokens = COLOR_THEME_PRESETS[preset][scheme];
+
+  if (requestedMode === 'follow-host') {
+    return synthesizeFollowHostTheme(hostTokens, scheme, presetTokens, preset);
+  }
 
   if (requestedMode === 'follow-background' && eligible) {
     if (adaptive) {
@@ -580,14 +1055,17 @@ export function resolveColorTheme(
       const onAccent = normalizeHex(tok?.onAccent) ?? presetTokens.onAccent;
       const gradientStart = normalizeHex(tok?.gradientStart) ?? uiGradientStops[0];
       const gradientEnd = normalizeHex(tok?.gradientEnd) ?? uiGradientStops[5];
+      const zoneA = normalizeHex(tok?.zoneA) ?? presetTokens.zoneA;
+      const zoneB = normalizeHex(tok?.zoneB) ?? presetTokens.zoneB;
+      const isDark = scheme === 'dark';
       return {
         scheme,
         source: 'follow-background',
         preset,
         awaitingAdaptive: false,
         isMonochromeAdaptive: Boolean(adaptive.isMonochrome),
-        zoneA: normalizeHex(tok?.zoneA) ?? presetTokens.zoneA,
-        zoneB: normalizeHex(tok?.zoneB) ?? presetTokens.zoneB,
+        zoneA,
+        zoneB,
         elevated: normalizeHex(tok?.elevated) ?? presetTokens.elevated,
         ink: normalizeHex(tok?.ink) ?? presetTokens.ink,
         inkMuted: normalizeHex(tok?.inkMuted) ?? presetTokens.inkMuted,
@@ -599,6 +1077,18 @@ export function resolveColorTheme(
         accentSoft: tok?.accentSoft || presetTokens.accentSoft,
         gradientStart,
         gradientEnd,
+        success: ensureWcagColor(normalizeCssHex(tok?.success), presetTokens.success, zoneA, zoneB, isDark, 3.2),
+        warning: ensureWcagColor(normalizeCssHex(tok?.warning), presetTokens.warning, zoneA, zoneB, isDark, 3.2),
+        error: ensureWcagColor(normalizeCssHex(tok?.error), presetTokens.error, zoneA, zoneB, isDark, 3.2),
+        link: ensureWcagColor(normalizeCssHex(tok?.link) ?? accent, presetTokens.link, zoneA, zoneB, isDark, 4.5),
+        codeForeground: ensureWcagColor(
+          normalizeCssHex(tok?.codeForeground),
+          presetTokens.codeForeground,
+          zoneA,
+          zoneB,
+          isDark,
+          4.5
+        ),
         uiGradientStops,
         lightStops,
         stage: synthesizeStageFromAdaptive(tok, uiGradientStops, lightStops, scheme),
@@ -639,7 +1129,8 @@ export function buildLinearGradientCss(stops: readonly string[], angleDeg = 90):
 export function buildUnifiedPointLightPatch(
   cfg: Pick<ApogeeConfig, 'theme' | 'softGlass' | 'wallpaper'> | null | undefined,
   hostScheme: HostColorScheme,
-  adaptive: AdaptivePalette | null
+  adaptive: AdaptivePalette | null,
+  hostTokens: HostThemeTokens | null = null
 ): Partial<SoftGlassPointLightConfig> {
   const rawIntensity = cfg?.softGlass?.masterIntensity;
   const intensity =
@@ -661,7 +1152,7 @@ export function buildUnifiedPointLightPatch(
     };
   }
 
-  const resolved = resolveColorTheme(cfg, hostScheme, adaptive);
+  const resolved = resolveColorTheme(cfg, hostScheme, adaptive, hostTokens);
   const sectorStops: PointLightColorStop[] = resolved.lightStops.map((color, idx) => ({
     angleDeg: idx * 60,
     color,

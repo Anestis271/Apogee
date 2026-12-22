@@ -74,7 +74,8 @@ function makeDefaultConfig(overrides?: {
     },
     wallpaper: {
       source: { kind: 'aurora-ripple' },
-      opacity: 1,
+      readabilityVeil: 0,
+      pixelated: false,
       maxFps: 30,
       pauseOnBlur: true,
       pauseOnStreaming: true,
@@ -1582,6 +1583,11 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
             hairlineStrong: 'rgba(255,255,255,0.16)',
             gradientStart: '#5b8cff',
             gradientEnd: '#7dd8ff',
+            success: '#42d98e',
+            warning: '#f5b041',
+            error: '#f87171',
+            link: '#7aa7ff',
+            codeForeground: '#cfd9f0',
             uiGradientStops: ['#ff6b8b', '#ffca64', '#88f27a', '#4de8e0', '#6e9bff', '#d97bff'],
           },
           light: {
@@ -1597,6 +1603,11 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
             hairlineStrong: 'rgba(18,20,24,0.16)',
             gradientStart: '#2d5bff',
             gradientEnd: '#5b8cff',
+            success: '#169c5b',
+            warning: '#b45309',
+            error: '#dc2626',
+            link: '#2563eb',
+            codeForeground: '#243b6b',
             uiGradientStops: ['#d13962', '#b87400', '#20994f', '#008c99', '#2b5ce6', '#8d3fd1'],
           },
           lightStops: ['#ff6b8b', '#ffca64', '#88f27a', '#4de8e0', '#6e9bff', '#d97bff'],
@@ -3078,7 +3089,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
         const cfg1 = makeDefaultConfig({
           wallpaper: {
             source: { kind: 'static-image', path: 'C:/walls/a.png' },
-            opacity: 0.72,
+            readabilityVeil: 0.28,
           },
         });
         const h = createPluginHarness(cfg1);
@@ -3116,12 +3127,12 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
         expect(stageFrames[0].kind).toBe('static-image');
         expect(stageFrames[0].opacity).toBe('0.72');
 
-        // Opacity change on same URL updates data-apogee-stage-opacity & emits apogee:stage-frame without recreating <img>
+        // Readability veil change on same URL updates data-apogee-stage-opacity & emits apogee:stage-frame without recreating <img>
         stageFrames.length = 0;
         const cfgOpacity = makeDefaultConfig({
           wallpaper: {
             source: { kind: 'static-image', path: 'C:/walls/a.png' },
-            opacity: 0.45,
+            readabilityVeil: 0.55,
           },
         });
         h.setConfig(cfgOpacity);
@@ -3162,7 +3173,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
         // Switch to source: none -> clears children, stamps kind="none", emits apogee:stage-frame
         stageFrames.length = 0;
         const cfgNone = makeDefaultConfig({
-          wallpaper: { source: { kind: 'none' }, opacity: 0.45 },
+          wallpaper: { source: { kind: 'none' }, readabilityVeil: 0.55 },
         });
         h.setConfig(cfgNone);
         wallpaperPlugin.onConfig?.(cfgNone);
@@ -3335,7 +3346,7 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
         const videoCfg = makeDefaultConfig({
           wallpaper: {
             source: { kind: 'video-loop', path: 'C:/walls/loop.mp4' },
-            opacity: 0.88,
+            readabilityVeil: 0.12,
             pauseOnBlur: true,
             pauseOnStreaming: true,
           },
@@ -3384,12 +3395,12 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
         expect(stageFrames).toHaveLength(3);
         expect(v1.pendingRvfcCount()).toBe(1);
 
-        // Opacity change updates attribute & emits apogee:stage-frame without recreating <video>
+        // Readability veil change updates attribute & emits apogee:stage-frame without recreating <video>
         stageFrames.length = 0;
         const opacityCfg = makeDefaultConfig({
           wallpaper: {
             source: { kind: 'video-loop', path: 'C:/walls/loop.mp4' },
-            opacity: 0.55,
+            readabilityVeil: 0.45,
             pauseOnBlur: true,
             pauseOnStreaming: true,
           },
@@ -3423,7 +3434,9 @@ describe('Wallpaper Plugin & Unified Aurora Ripple — Adversarial Suite', () =>
         wallpaperPlugin.onActivity?.('active');
         expect(v1.pendingRvfcCount()).toBe(1);
         stageFrames.length = 0;
-        const noneCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' }, opacity: 0.55 } });
+        const noneCfg = makeDefaultConfig({
+          wallpaper: { source: { kind: 'none' }, readabilityVeil: 0.45 },
+        });
         h1.setConfig(noneCfg);
         wallpaperPlugin.onConfig?.(noneCfg);
         raf!.flushNext(16);

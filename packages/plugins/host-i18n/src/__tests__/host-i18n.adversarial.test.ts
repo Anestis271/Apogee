@@ -35,7 +35,8 @@ function makeConfig(i18nOverrides?: Partial<ApogeeConfig['i18n']>): ApogeeConfig
     },
     wallpaper: {
       source: { kind: 'none' },
-      opacity: 1,
+      readabilityVeil: 0,
+      pixelated: false,
       maxFps: 30,
       pauseOnBlur: true,
       pauseOnStreaming: true,

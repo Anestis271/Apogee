@@ -460,7 +460,7 @@
 }
 
 .ap-field-error {
-  color: #f87171;
+  color: var(--ap-error, #f87171);
   font-family: var(--ap-font-mono);
   font-size: calc(var(--ap-font-size, 13px) - 2px);
   line-height: var(--ap-line-height, 1.45);
@@ -468,7 +468,7 @@
 }
 
 :host([data-scheme='light']) .ap-field-error {
-  color: #dc2626;
+  color: var(--ap-error, #dc2626);
 }
 
 /* Unified Color Scheme Swatch Grid */
@@ -571,13 +571,14 @@
 
 .ap-tooltip-wrap {
   position: relative;
-  grid-column: 1 / -1;
 }
 
 .ap-tooltip {
   position: absolute;
-  left: 0;
+  left: auto;
   right: 0;
+  width: max(100%, 248px);
+  max-width: calc(200% + 6px);
   bottom: calc(100% + 6px);
   z-index: 20;
   padding: 6px 9px;

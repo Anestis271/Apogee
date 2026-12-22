@@ -521,6 +521,29 @@ fn resolve_accessible_accent(
     (acc, on_acc, fallback_l)
 }
 
+fn resolve_accessible_semantic(
+    target_l: f64,
+    max_c: f64,
+    hue_deg: f64,
+    bg_a: [u8; 3],
+    bg_b: [u8; 3],
+    is_dark: bool,
+    min_contrast: f64,
+) -> [u8; 3] {
+    let step = if is_dark { 0.015 } else { -0.015 };
+    let mut l = target_l;
+    for _ in 0..44 {
+        let cand = oklch_to_srgb_gamut_mapped(l, max_c, hue_deg);
+        if wcag_contrast_ratio(cand, bg_a) >= min_contrast
+            && wcag_contrast_ratio(cand, bg_b) >= min_contrast
+        {
+            return cand;
+        }
+        l = (l + step).clamp(0.18, 0.94);
+    }
+    oklch_to_srgb_gamut_mapped(if is_dark { 0.84 } else { 0.32 }, max_c * 0.75, hue_deg)
+}
+
 fn build_dark_tokens(h1: f64, h2: f64, is_mono: bool, ui_gradient_stops: Vec<String>) -> PaletteTokenSet {
     let zone_a = oklch_to_srgb_gamut_mapped(0.138, if is_mono { 0.0 } else { 0.010 }, h1);
     let zone_b = oklch_to_srgb_gamut_mapped(0.192, if is_mono { 0.0 } else { 0.014 }, h1);
@@ -533,6 +556,29 @@ fn build_dark_tokens(h1: f64, h2: f64, is_mono: bool, ui_gradient_stops: Vec<Str
     let (accent, on_accent, acc_l) =
         resolve_accessible_accent(0.68, acc_c, h1, zone_a, zone_a, true);
     let gradient_end = oklch_to_srgb_gamut_mapped(acc_l.clamp(0.64, 0.78), grad_c, h2);
+
+    let success = resolve_accessible_semantic(0.76, 0.145, 154.0, zone_a, zone_b, true, 3.2);
+    let warning = resolve_accessible_semantic(0.80, 0.145, 80.0, zone_a, zone_b, true, 3.2);
+    let error = resolve_accessible_semantic(0.70, 0.165, 24.0, zone_a, zone_b, true, 3.2);
+    let link_hue = if is_mono { FALLBACK_HUE_DEG } else { h1 };
+    let link = resolve_accessible_semantic(
+        0.74,
+        if is_mono { 0.04 } else { 0.135 },
+        link_hue,
+        zone_a,
+        zone_b,
+        true,
+        4.5,
+    );
+    let code_foreground = resolve_accessible_semantic(
+        0.82,
+        if is_mono { 0.01 } else { 0.06 },
+        h1,
+        zone_a,
+        zone_b,
+        true,
+        4.5,
+    );
 
     PaletteTokenSet {
         zone_a: rgb_to_hex(zone_a),
@@ -547,6 +593,11 @@ fn build_dark_tokens(h1: f64, h2: f64, is_mono: bool, ui_gradient_stops: Vec<Str
         hairline_strong: "rgba(255, 255, 255, 0.16)".to_string(),
         gradient_start: rgb_to_hex(accent),
         gradient_end: rgb_to_hex(gradient_end),
+        success: rgb_to_hex(success),
+        warning: rgb_to_hex(warning),
+        error: rgb_to_hex(error),
+        link: rgb_to_hex(link),
+        code_foreground: rgb_to_hex(code_foreground),
         ui_gradient_stops,
     }
 }
@@ -563,6 +614,29 @@ fn build_light_tokens(h1: f64, h2: f64, is_mono: bool, ui_gradient_stops: Vec<St
     let (accent, on_accent, acc_l) = resolve_accessible_accent(0.50, acc_c, h1, zone_a, ink, false);
     let gradient_end = oklch_to_srgb_gamut_mapped(acc_l.clamp(0.36, 0.56), grad_c, h2);
 
+    let success = resolve_accessible_semantic(0.54, 0.145, 154.0, zone_a, zone_b, false, 3.2);
+    let warning = resolve_accessible_semantic(0.58, 0.15, 76.0, zone_a, zone_b, false, 3.2);
+    let error = resolve_accessible_semantic(0.54, 0.185, 25.0, zone_a, zone_b, false, 3.2);
+    let link_hue = if is_mono { FALLBACK_HUE_DEG } else { h1 };
+    let link = resolve_accessible_semantic(
+        0.48,
+        if is_mono { 0.04 } else { 0.15 },
+        link_hue,
+        zone_a,
+        zone_b,
+        false,
+        4.5,
+    );
+    let code_foreground = resolve_accessible_semantic(
+        0.38,
+        if is_mono { 0.01 } else { 0.075 },
+        h1,
+        zone_a,
+        zone_b,
+        false,
+        4.5,
+    );
+
     PaletteTokenSet {
         zone_a: rgb_to_hex(zone_a),
         zone_b: rgb_to_hex(zone_b),
@@ -576,6 +650,11 @@ fn build_light_tokens(h1: f64, h2: f64, is_mono: bool, ui_gradient_stops: Vec<St
         hairline_strong: "rgba(18, 20, 24, 0.16)".to_string(),
         gradient_start: rgb_to_hex(accent),
         gradient_end: rgb_to_hex(gradient_end),
+        success: rgb_to_hex(success),
+        warning: rgb_to_hex(warning),
+        error: rgb_to_hex(error),
+        link: rgb_to_hex(link),
+        code_foreground: rgb_to_hex(code_foreground),
         ui_gradient_stops,
     }
 }

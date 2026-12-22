@@ -688,7 +688,8 @@ fn parse_config_json_isolates_malformed_remembered_sources_containers_and_fields
                 }},
                 "wallpaper": {{
                     "source": {{ "kind": "static-image", "path": "C:\\keep\\bg.avif" }},
-                    "opacity": 0.72,
+                    "readabilityVeil": 0.28,
+                    "pixelated": true,
                     "maxFps": 45,
                     "pauseOnBlur": false,
                     "pauseOnStreaming": false,
@@ -725,9 +726,10 @@ fn parse_config_json_isolates_malformed_remembered_sources_containers_and_fields
             "bad container {bad_container} must not clobber softGlass"
         );
         assert!(
-            (cfg.wallpaper.opacity - 0.72).abs() < 1e-6,
-            "bad container {bad_container} must preserve wallpaper.opacity"
+            (cfg.wallpaper.readability_veil - 0.28).abs() < 1e-6,
+            "bad container {bad_container} must preserve wallpaper.readability_veil"
         );
+        assert!(cfg.wallpaper.pixelated);
         assert_eq!(cfg.wallpaper.max_fps, 45);
         assert!(!cfg.wallpaper.pause_on_blur);
         assert!(!cfg.wallpaper.pause_on_streaming);
@@ -780,7 +782,7 @@ fn parse_config_json_isolates_malformed_remembered_sources_containers_and_fields
                     "schemaVersion": 4,
                     "wallpaper": {{
                         "source": {{ "kind": "aurora-ripple" }},
-                        "opacity": 0.85,
+                        "readabilityVeil": 0.15,
                         "auroraRipple": {{
                             "frameRate": "30",
                             "auroraIntensity": 0.6
@@ -795,8 +797,8 @@ fn parse_config_json_isolates_malformed_remembered_sources_containers_and_fields
 
             let cfg = parse_config_json(&raw);
             assert!(
-                (cfg.wallpaper.opacity - 0.85).abs() < 1e-6,
-                "malformed {target_key}={bad_val} must preserve wallpaper.opacity"
+                (cfg.wallpaper.readability_veil - 0.15).abs() < 1e-6,
+                "malformed {target_key}={bad_val} must preserve wallpaper.readability_veil"
             );
             assert_eq!(
                 cfg.wallpaper.aurora_ripple.frame_rate,
@@ -844,7 +846,7 @@ fn parse_config_json_isolates_malformed_remembered_sources_containers_and_fields
         "theme": { "colorScheme": { "mode": "preset", "preset": "amber" } },
         "wallpaper": {
             "source": { "kind": "video-loop", "path": "D:\\loop.mp4" },
-            "opacity": 0.65,
+            "readabilityVeil": 0.35,
             "maxFps": 9999,
             "auroraRipple": { "frameRate": "bogus-fps" },
             "rememberedSources": {
@@ -862,7 +864,7 @@ fn parse_config_json_isolates_malformed_remembered_sources_containers_and_fields
         },
         ..ThemeConfig::default()
     });
-    assert!((recovered.wallpaper.opacity - 0.65).abs() < 1e-6);
+    assert!((recovered.wallpaper.readability_veil - 0.35).abs() < 1e-6);
     assert_eq!(recovered.wallpaper.max_fps, 60);
     assert_eq!(recovered.wallpaper.aurora_ripple, AuroraRippleConfig::default());
     assert_eq!(

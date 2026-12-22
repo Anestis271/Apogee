@@ -75,7 +75,9 @@ export function createAuroraRippleEngine(
   let colors: ResolvedAuroraColors = resolveAuroraColors(
     cfg.colorPreset,
     cfg.monoFamily,
-    doc.documentElement
+    doc.documentElement,
+    undefined,
+    cfg.stagePalette
   );
 
   let widthCss = 0;
@@ -464,7 +466,13 @@ export function createAuroraRippleEngine(
     updateConfig(nextCfg: ResolvedAuroraConfig): void {
       if (disposed) return;
       const fontChanged = nextCfg.monoFamily !== cfg.monoFamily;
-      const paletteChanged = nextCfg.colorPreset !== cfg.colorPreset;
+      const stageOverrideKey = (sp?: ResolvedAuroraConfig['stagePalette']) =>
+        sp
+          ? `${sp.bgTop}|${sp.bgBottom}|${sp.auroraCore}|${sp.spectrumStops.join(',')}|${sp.spectrumFlow}`
+          : '';
+      const paletteChanged =
+        nextCfg.colorPreset !== cfg.colorPreset ||
+        stageOverrideKey(nextCfg.stagePalette) !== stageOverrideKey(cfg.stagePalette);
       const matrixOpacityChanged =
         Math.abs(nextCfg.matrixOpacity - cfg.matrixOpacity) > 0.0001;
       const becameStatic =
@@ -476,7 +484,13 @@ export function createAuroraRippleEngine(
         renderer?.invalidateAtlas();
       }
       if (paletteChanged || fontChanged) {
-        colors = resolveAuroraColors(cfg.colorPreset, cfg.monoFamily, doc.documentElement);
+        colors = resolveAuroraColors(
+          cfg.colorPreset,
+          cfg.monoFamily,
+          doc.documentElement,
+          undefined,
+          cfg.stagePalette
+        );
       }
       if (matrixOpacityChanged || paletteChanged || becameStatic) {
         cellBufferDirty = true;
@@ -513,7 +527,13 @@ export function createAuroraRippleEngine(
 
     refreshTheme(): void {
       if (disposed) return;
-      colors = resolveAuroraColors(cfg.colorPreset, cfg.monoFamily, doc.documentElement);
+      colors = resolveAuroraColors(
+        cfg.colorPreset,
+        cfg.monoFamily,
+        doc.documentElement,
+        undefined,
+        cfg.stagePalette
+      );
       cellBufferDirty = true;
       stale = true;
       if (suspended || resolveTargetFps() <= 0) {

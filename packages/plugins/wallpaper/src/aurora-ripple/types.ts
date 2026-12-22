@@ -4,7 +4,7 @@ import type {
   ColorThemePreset,
   MotionTier,
 } from '@apogee/protocol';
-import { isColorThemePreset } from '@apogee/soft-glass';
+import { isColorThemePreset, type ResolvedStagePalette } from '@apogee/soft-glass';
 
 /** Normalized RGB tuple in `[0, 1]` sRGB space for GPU uniforms and 2D fallback. */
 export type Rgb01 = readonly [number, number, number];
@@ -59,6 +59,7 @@ export interface StageImpulse {
 /** Sanitized runtime parameters passed into the Aurora Ripple engine. */
 export interface ResolvedAuroraConfig {
   readonly colorPreset: ColorThemePreset;
+  readonly stagePalette?: ResolvedStagePalette;
   readonly frameRate: AuroraFrameRate;
   readonly auroraIntensity: number;
   readonly dotWaveIntensity: number;
@@ -109,7 +110,8 @@ export function sanitizeAuroraConfig(
   rawColorPreset: ColorThemePreset | null | undefined,
   maxFps: number,
   motionTier: MotionTier,
-  monoFamily: string
+  monoFamily: string,
+  stagePalette?: ResolvedStagePalette
 ): ResolvedAuroraConfig {
   const clamp = (v: unknown, min: number, max: number, fallback: number): number => {
     if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
@@ -127,6 +129,7 @@ export function sanitizeAuroraConfig(
 
   return {
     colorPreset,
+    ...(stagePalette ? { stagePalette } : {}),
     frameRate,
     auroraIntensity: clamp(raw?.auroraIntensity, 0, 1.5, 0.3),
     dotWaveIntensity: clamp(raw?.dotWaveIntensity, 0, 1.5, 0.35),

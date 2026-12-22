@@ -4,6 +4,7 @@ import type {
   ComposerParts,
   HostPointerSnapshot,
   HostSlotId,
+  HostThemeTokenSnapshot,
   PluginContext,
   PopupFadeHostDescriptor,
   RegionAFrame,
@@ -97,6 +98,11 @@ const THEME_CSS_PROPS: readonly string[] = [
   '--apogee-light-stop-3',
   '--apogee-light-stop-4',
   '--apogee-light-stop-5',
+  '--apogee-success',
+  '--apogee-warning',
+  '--apogee-error',
+  '--apogee-link',
+  '--apogee-code-fg',
 ];
 
 const GENERIC_FONT_FAMILIES = new Set([
@@ -250,11 +256,12 @@ function resolveHiveHexCornerRadius(circumradius: number): number {
 function resolveHiveCellEdgeAccent(
   cell: SwarmHiveCellDescriptor,
   isLight: boolean,
-  accentHex: string
+  accentHex: string,
+  semantic?: { success?: string; warning?: string; error?: string }
 ): GpuGlassEdgeAccent | null {
-  const okColor = isLight ? '#169c5b' : '#42d98e';
-  const warnColor = isLight ? '#d97706' : '#f5b041';
-  const badColor = isLight ? '#dc2626' : '#f87171';
+  const okColor = semantic?.success || (isLight ? '#169c5b' : '#42d98e');
+  const warnColor = semantic?.warning || (isLight ? '#b87206' : '#f5b041');
+  const badColor = semantic?.error || (isLight ? '#dc2626' : '#f87171');
   const selColor = accentHex || (isLight ? '#2563eb' : '#5b8cff');
 
   if (cell.selected) {
@@ -777,6 +784,9 @@ const themeOpticsPlugin: ApogeePlugin = {
     const stampedStageClear = new Set<HTMLElement>();
     const stampedNoBgTransition = new Set<HTMLElement>();
     const stampedScrimClear = new Set<HTMLElement>();
+    const stampedHostWallpapers = new Set<HTMLElement>();
+    const stampedHostFrostedPills = new Set<HTMLElement>();
+    const stampedHostHomeGlowSheets = new Set<HTMLElement>();
     const stampedRegionBShells = new Set<HTMLElement>();
     const stampedRegionBBodies = new Set<HTMLElement>();
     const stampedSidePanelDividers = new Set<HTMLElement>();
@@ -843,6 +853,13 @@ const themeOpticsPlugin: ApogeePlugin = {
     let latestActivity: ActivityState = ctx.perf.state;
     let latestAdaptive: AdaptivePalette | null = ctx.getAdaptivePalette();
     let lastObservedHostScheme: 'dark' | 'light' = ctx.host.detectHostColorScheme();
+    const readHostTokensSafe = (): HostThemeTokenSnapshot | null =>
+      typeof ctx.host.readHostThemeTokens === 'function' ? ctx.host.readHostThemeTokens() : null;
+    const fingerprintHostTokens = (t: HostThemeTokenSnapshot | null): string =>
+      t
+        ? `${t.background ?? ''}|${t.foreground ?? ''}|${t.primary ?? ''}|${t.primaryForeground ?? ''}|${t.link ?? ''}|${t.success ?? ''}|${t.warning ?? ''}|${t.error ?? ''}|${t.codeForeground ?? ''}`
+        : '';
+    let lastHostTokenFingerprint = fingerprintHostTokens(readHostTokensSafe());
     const stageEnabled = (cfg: ApogeeConfig = latestCfg): boolean =>
       isStageActive(cfg.wallpaper?.source);
 
@@ -1186,7 +1203,12 @@ const themeOpticsPlugin: ApogeePlugin = {
 
     const syncEnginePointLight = (hostScheme: 'dark' | 'light') => {
       if (!softGlassEngine || softGlassEngine.isDisposed()) return;
-      const patch = buildUnifiedPointLightPatch(latestCfg, hostScheme, latestAdaptive);
+      const patch = buildUnifiedPointLightPatch(
+        latestCfg,
+        hostScheme,
+        latestAdaptive,
+        readHostTokensSafe()
+      );
       const patchKey = JSON.stringify(patch);
       if (patchKey !== lastPointLightPatchKey) {
         lastPointLightPatchKey = patchKey;
@@ -2985,9 +3007,13 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
 
         const isLightScheme = doc.documentElement?.getAttribute('data-apogee-scheme') === 'light';
-        const accentHex = (
-          doc.documentElement?.style.getPropertyValue('--apogee-accent') ?? ''
-        ).trim();
+        const rootSt = doc.documentElement?.style;
+        const accentHex = (rootSt?.getPropertyValue('--apogee-accent') ?? '').trim();
+        const hiveSemantic = {
+          success: (rootSt?.getPropertyValue('--apogee-success') ?? '').trim(),
+          warning: (rootSt?.getPropertyValue('--apogee-warning') ?? '').trim(),
+          error: (rootSt?.getPropertyValue('--apogee-error') ?? '').trim(),
+        };
 
         for (const cell of managed.lastCells) {
           const outerCornerR = resolveHiveHexCornerRadius(cell.circumradius);
@@ -2996,7 +3022,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           const width = Math.round(cell.width * 2) / 2;
           const height = Math.round(cell.height * 2) / 2;
           const id = `hive:${cell.cellKey}`;
-          const edgeAccent = resolveHiveCellEdgeAccent(cell, isLightScheme, accentHex);
+          const edgeAccent = resolveHiveCellEdgeAccent(cell, isLightScheme, accentHex, hiveSemantic);
           surfaces.push({
             id,
             left,
@@ -5028,6 +5054,9 @@ const themeOpticsPlugin: ApogeePlugin = {
       syncAttrSet(stampedStageClear, [], 'data-apogee-stage-clear', false);
       syncAttrSet(stampedNoBgTransition, [], 'data-apogee-no-bg-transition', false);
       syncAttrSet(stampedScrimClear, [], 'data-apogee-scrim-clear', false);
+      syncAttrSet(stampedHostWallpapers, [], 'data-apogee-host-wallpaper-hidden', false);
+      syncAttrSet(stampedHostFrostedPills, [], 'data-apogee-host-frosted-clear', false);
+      syncAttrSet(stampedHostHomeGlowSheets, [], 'data-apogee-host-home-glow-clear', false);
       syncAttrSet(stampedRegionBShells, [], 'data-apogee-region-b-shell', false);
       syncAttrSet(stampedRegionBBodies, [], 'data-apogee-region-b-body', false);
       syncAttrSet(stampedSidePanelDividers, [], 'data-apogee-side-panel-divider', false);
@@ -5404,6 +5433,10 @@ const themeOpticsPlugin: ApogeePlugin = {
         const clearTargets = ctx.host.collectCanvasBackdropClearTargets('primary');
         const noBgTransitionTargets = ctx.host.collectStageNoBgTransitionTargets();
         const scrimTargets = ctx.host.collectStageScrimOverlays();
+        const pluginThemeTargets =
+          typeof ctx.host.collectPluginThemeWallpaperTargets === 'function'
+            ? ctx.host.collectPluginThemeWallpaperTargets()
+            : { wallpapers: [], homeFrostedPills: [], homeGlowSheets: [] };
         const regionBTargets = ctx.host.collectRegionBBorderTargets();
         const unlockScrollers = ctx.host.collectBackdropUnlockScrollers();
         const topFadeViewports = ctx.host.collectConversationTopFadeViewports();
@@ -5431,6 +5464,24 @@ const themeOpticsPlugin: ApogeePlugin = {
           syncAttrSet(stampedStageClear, clearTargets, 'data-apogee-stage-clear', true);
           syncAttrSet(stampedNoBgTransition, noBgTransitionTargets, 'data-apogee-no-bg-transition', true);
           syncAttrSet(stampedScrimClear, scrimTargets, 'data-apogee-scrim-clear', true);
+          syncAttrSet(
+            stampedHostWallpapers,
+            pluginThemeTargets.wallpapers,
+            'data-apogee-host-wallpaper-hidden',
+            true
+          );
+          syncAttrSet(
+            stampedHostFrostedPills,
+            pluginThemeTargets.homeFrostedPills,
+            'data-apogee-host-frosted-clear',
+            true
+          );
+          syncAttrSet(
+            stampedHostHomeGlowSheets,
+            pluginThemeTargets.homeGlowSheets,
+            'data-apogee-host-home-glow-clear',
+            true
+          );
           syncAttrSet(stampedRegionBShells, regionBTargets.insetShells, 'data-apogee-region-b-shell', true);
           syncAttrSet(stampedRegionBBodies, regionBTargets.bodies, 'data-apogee-region-b-body', true);
           syncAttrSet(
@@ -5502,7 +5553,11 @@ const themeOpticsPlugin: ApogeePlugin = {
       setAttrIfChanged('data-apogee-active', '1');
       setAttrIfChanged(
         'data-apogee-color-theme',
-        resolved.source === 'follow-background' ? 'follow-background' : resolved.preset
+        resolved.source === 'follow-background'
+          ? 'follow-background'
+          : resolved.source === 'follow-host'
+            ? 'follow-host'
+            : resolved.preset
       );
       setAttrIfChanged('data-apogee-scheme', resolved.scheme);
       setAttrIfChanged('data-apogee-surface-role', surfaceRole);
@@ -5510,6 +5565,12 @@ const themeOpticsPlugin: ApogeePlugin = {
         'data-apogee-motion',
         resolveEffectiveMotionTier(cfg.theme.motion, targetDoc.defaultView)
       );
+
+      if (stageEnabled(cfg) && resolved.source !== 'follow-host') {
+        setAttrIfChanged('data-apogee-override-accent', '1');
+      } else {
+        removeAttrIfPresent('data-apogee-override-accent');
+      }
 
       if (stageActive) {
         setAttrIfChanged('data-apogee-stage-active', '1');
@@ -5545,6 +5606,11 @@ const themeOpticsPlugin: ApogeePlugin = {
         setPropIfChanged(`--apogee-gradient-stop-${i}`, resolved.uiGradientStops[i]);
         setPropIfChanged(`--apogee-light-stop-${i}`, resolved.lightStops[i]);
       }
+      setPropIfChanged('--apogee-success', resolved.success);
+      setPropIfChanged('--apogee-warning', resolved.warning);
+      setPropIfChanged('--apogee-error', resolved.error);
+      setPropIfChanged('--apogee-link', resolved.link);
+      setPropIfChanged('--apogee-code-fg', resolved.codeForeground);
 
       // Platform-aware VF typography custom properties
       setPropIfChanged(
@@ -5562,6 +5628,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       root.removeAttribute('data-apogee-scheme');
       root.removeAttribute('data-apogee-surface-role');
       root.removeAttribute('data-apogee-motion');
+      root.removeAttribute('data-apogee-override-accent');
       root.removeAttribute('data-apogee-stage-active');
       root.removeAttribute('data-apogee-stage-passthrough');
       if (ctx.surfaceRole === 'primary') {
@@ -5587,7 +5654,9 @@ const themeOpticsPlugin: ApogeePlugin = {
         if (signal.aborted) return;
         const hostScheme = ctx.host.detectHostColorScheme();
         lastObservedHostScheme = hostScheme;
-        const resolved = resolveColorTheme(cfg, hostScheme, latestAdaptive);
+        const hostTokens = readHostTokensSafe();
+        lastHostTokenFingerprint = fingerprintHostTokens(hostTokens);
+        const resolved = resolveColorTheme(cfg, hostScheme, latestAdaptive, hostTokens);
         const active = stageEnabled(cfg);
         const stageActive = ctx.surfaceRole === 'primary' && active;
 
@@ -5787,7 +5856,12 @@ const themeOpticsPlugin: ApogeePlugin = {
           applyVisualTargets(latestCfg, latestActivity);
         } else if (styleChanged) {
           const nextScheme = ctx.host.detectHostColorScheme();
-          if (nextScheme !== lastObservedHostScheme) {
+          const nextFp = fingerprintHostTokens(readHostTokensSafe());
+          if (
+            nextScheme !== lastObservedHostScheme ||
+            (latestCfg.theme.colorScheme?.mode === 'follow-host' &&
+              nextFp !== lastHostTokenFingerprint)
+          ) {
             applyVisualTargets(latestCfg, latestActivity);
           }
         }

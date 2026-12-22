@@ -20,6 +20,11 @@ fn sample_token_set(seed: &str) -> PaletteTokenSet {
         hairline_strong: "rgba(255, 255, 255, 0.16)".to_string(),
         gradient_start: format!("#{seed}08"),
         gradient_end: format!("#{seed}09"),
+        success: "#42d98e".to_string(),
+        warning: "#f5b041".to_string(),
+        error: "#f87171".to_string(),
+        link: format!("#{seed}06"),
+        code_foreground: "#d7e3ff".to_string(),
         ui_gradient_stops: vec![
             format!("#{seed}10"),
             format!("#{seed}11"),
@@ -53,9 +58,10 @@ fn assert_config_invariants(cfg: &ApogeeConfig) {
         "mono_family must not retain leading/trailing whitespace"
     );
     assert!(
-        cfg.wallpaper.opacity.is_finite() && (0.0..=1.0).contains(&cfg.wallpaper.opacity),
-        "wallpaper.opacity out of [0, 1]: {}",
-        cfg.wallpaper.opacity
+        cfg.wallpaper.readability_veil.is_finite()
+            && (0.0..=0.85).contains(&cfg.wallpaper.readability_veil),
+        "wallpaper.readability_veil out of [0, 0.85]: {}",
+        cfg.wallpaper.readability_veil
     );
     assert!(
         (1..=60).contains(&cfg.wallpaper.max_fps),
@@ -109,7 +115,8 @@ fn parse_v4_full_config_preserves_all_active_sections() {
         },
         "wallpaper": {
             "source": { "kind": "video-loop", "path": "C:/Media/bg.mp4" },
-            "opacity": 0.91,
+            "readabilityVeil": 0.35,
+            "pixelated": true,
             "maxFps": 45,
             "pauseOnBlur": false,
             "pauseOnStreaming": false
@@ -163,7 +170,8 @@ fn parse_v4_full_config_preserves_all_active_sections() {
             path: "C:/Media/bg.mp4".to_string()
         }
     );
-    assert!((cfg.wallpaper.opacity - 0.91).abs() < 1e-6);
+    assert!((cfg.wallpaper.readability_veil - 0.35).abs() < 1e-6);
+    assert!(cfg.wallpaper.pixelated);
     assert_eq!(cfg.wallpaper.max_fps, 45);
     assert!(!cfg.wallpaper.pause_on_blur);
     assert!(!cfg.wallpaper.pause_on_streaming);
@@ -323,7 +331,7 @@ fn parse_adversarial_numbers_and_blank_mono_family_are_clamped_and_sanitized() {
         },
         "wallpaper": {
             "source": { "kind": "aurora-ripple" },
-            "opacity": 1e308,
+            "readabilityVeil": 1e308,
             "maxFps": 0
         }
     }"#;
@@ -333,7 +341,7 @@ fn parse_adversarial_numbers_and_blank_mono_family_are_clamped_and_sanitized() {
     assert_eq!(cfg.soft_glass.master_intensity, 3.0);
     assert!(cfg.soft_glass.pure_white_light);
     assert_eq!(cfg.typography.mono_family, "Maple Mono");
-    assert_eq!(cfg.wallpaper.opacity, 1.0);
+    assert!((cfg.wallpaper.readability_veil - 0.85).abs() < 1e-6);
     assert_eq!(cfg.wallpaper.max_fps, 1);
 
     let extremes = r#"{
@@ -342,14 +350,14 @@ fn parse_adversarial_numbers_and_blank_mono_family_are_clamped_and_sanitized() {
             "masterIntensity": -1e308
         },
         "wallpaper": {
-            "opacity": -999.0,
+            "readabilityVeil": -999.0,
             "maxFps": 999
         }
     }"#;
     let cfg2 = parse_config_json(extremes);
     assert_config_invariants(&cfg2);
     assert_eq!(cfg2.soft_glass.master_intensity, 0.0);
-    assert_eq!(cfg2.wallpaper.opacity, 0.0);
+    assert_eq!(cfg2.wallpaper.readability_veil, 0.0);
     assert_eq!(cfg2.wallpaper.max_fps, 60);
 }
 
@@ -412,7 +420,7 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
         }),
         wallpaper: Some(WallpaperConfig {
             source: WallpaperSource::AuroraRipple,
-            opacity: f32::NEG_INFINITY,
+            readability_veil: f32::NEG_INFINITY,
             max_fps: 0,
             ..WallpaperConfig::default()
         }),
@@ -423,7 +431,7 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
     assert!((cfg.soft_glass.master_intensity - 1.65).abs() < 1e-6);
     assert!(cfg.soft_glass.pure_white_light);
     assert_eq!(cfg.typography.mono_family, "Maple Mono");
-    assert_eq!(cfg.wallpaper.opacity, 0.0);
+    assert_eq!(cfg.wallpaper.readability_veil, 0.0);
     assert_eq!(cfg.wallpaper.max_fps, 1);
 
     cfg.apply_patch(ApogeeConfigPatch {
@@ -437,7 +445,7 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
             mono_family: "  Maple Mono NF CN  ".to_string(),
         }),
         wallpaper: Some(WallpaperConfig {
-            opacity: f32::NAN,
+            readability_veil: f32::NAN,
             max_fps: u8::MAX,
             ..WallpaperConfig::default()
         }),
@@ -448,7 +456,10 @@ fn apply_patch_sanitizes_nan_infinity_and_extreme_bounds() {
     assert_eq!(cfg.soft_glass.master_intensity, 3.0);
     assert!(!cfg.soft_glass.pure_white_light);
     assert_eq!(cfg.typography.mono_family, "Maple Mono NF CN");
-    assert_eq!(cfg.wallpaper.opacity, WallpaperConfig::default().opacity);
+    assert_eq!(
+        cfg.wallpaper.readability_veil,
+        WallpaperConfig::default().readability_veil
+    );
     assert_eq!(cfg.wallpaper.max_fps, 60);
 
     cfg.apply_patch(ApogeeConfigPatch {
@@ -1083,7 +1094,7 @@ fn parse_recovers_malformed_nested_aurora_ripple_while_preserving_siblings() {
             "typography": { "monoFamily": "JetBrains Mono", "preferVfCjk": false },
             "wallpaper": {
                 "source": { "kind": "aurora-ripple" },
-                "opacity": 0.77,
+                "readabilityVeil": 0.23,
                 "maxFps": 24,
                 "pauseOnBlur": false,
                 "pauseOnStreaming": true,
@@ -1097,7 +1108,7 @@ fn parse_recovers_malformed_nested_aurora_ripple_while_preserving_siblings() {
         assert_config_invariants(&cfg);
         assert_eq!(cfg.wallpaper.aurora_ripple, AuroraRippleConfig::default());
         assert_eq!(cfg.wallpaper.source, WallpaperSource::AuroraRipple);
-        assert!((cfg.wallpaper.opacity - 0.77).abs() < 1e-6);
+        assert!((cfg.wallpaper.readability_veil - 0.23).abs() < 1e-6);
         assert_eq!(cfg.wallpaper.max_fps, 24);
         assert!(!cfg.wallpaper.pause_on_blur);
         assert!(cfg.wallpaper.pause_on_streaming);
@@ -1343,7 +1354,7 @@ fn migrate_malformed_aurora_frame_rate_recovers_aurora_defaults_while_preserving
                 },
                 "wallpaper": {
                     "source": raw_source,
-                    "opacity": 0.73,
+                    "readabilityVeil": 0.27,
                     "maxFps": 48,
                     "pauseOnBlur": false,
                     "pauseOnStreaming": false,
@@ -1377,7 +1388,7 @@ fn migrate_malformed_aurora_frame_rate_recovers_aurora_defaults_while_preserving
             );
             assert!(cfg.wallpaper.is_stage_active());
             assert_eq!(&cfg.wallpaper.source, expected_source);
-            assert!((cfg.wallpaper.opacity - 0.73).abs() < 1e-6);
+            assert!((cfg.wallpaper.readability_veil - 0.27).abs() < 1e-6);
             assert_eq!(cfg.wallpaper.max_fps, 48);
             assert!(!cfg.wallpaper.pause_on_blur);
             assert!(!cfg.wallpaper.pause_on_streaming);
@@ -2498,7 +2509,7 @@ fn aurora_edge_aurora_malformed_fallback_partial_default_and_patch_toggle() {
             "theme": { "colorScheme": { "mode": "preset", "preset": "nebula" }, "motion": "reduced" },
             "wallpaper": {
                 "source": { "kind": "aurora-ripple" },
-                "opacity": 0.84,
+                "readabilityVeil": 0.16,
                 "maxFps": 45,
                 "pauseOnBlur": false,
                 "pauseOnStreaming": false,
@@ -2518,7 +2529,7 @@ fn aurora_edge_aurora_malformed_fallback_partial_default_and_patch_toggle() {
             "theme": { "colorScheme": { "mode": "preset", "preset": "nebula" }, "motion": "reduced" },
             "wallpaper": {
                 "source": { "kind": "aurora-ripple" },
-                "opacity": 0.84,
+                "readabilityVeil": 0.16,
                 "maxFps": 45,
                 "pauseOnBlur": false,
                 "pauseOnStreaming": false,
@@ -2548,7 +2559,7 @@ fn aurora_edge_aurora_malformed_fallback_partial_default_and_patch_toggle() {
         assert!((cfg.wallpaper.aurora_ripple.motion_speed - 1.6).abs() < 1e-6);
         assert!(!cfg.wallpaper.aurora_ripple.click_ripple);
         assert!(!cfg.wallpaper.aurora_ripple.interactive_hover);
-        assert!((cfg.wallpaper.opacity - 0.84).abs() < 1e-6);
+        assert!((cfg.wallpaper.readability_veil - 0.16).abs() < 1e-6);
         assert_eq!(cfg.wallpaper.max_fps, 45);
         assert!(!cfg.wallpaper.pause_on_blur);
         assert!(!cfg.wallpaper.pause_on_streaming);
@@ -2593,7 +2604,7 @@ fn aurora_edge_aurora_malformed_fallback_partial_default_and_patch_toggle() {
             },
             "wallpaper": {
                 "source": { "kind": "aurora-ripple" },
-                "opacity": 0.79,
+                "readabilityVeil": 0.21,
                 "maxFps": 48,
                 "pauseOnBlur": false,
                 "pauseOnStreaming": false,
@@ -2627,7 +2638,7 @@ fn aurora_edge_aurora_malformed_fallback_partial_default_and_patch_toggle() {
         assert!(!cfg.wallpaper.aurora_ripple.edge_aurora);
         // Valid sibling fields inside wallpaper & all other sections MUST survive intact
         assert_eq!(cfg.wallpaper.source, WallpaperSource::AuroraRipple);
-        assert!((cfg.wallpaper.opacity - 0.79).abs() < 1e-6);
+        assert!((cfg.wallpaper.readability_veil - 0.21).abs() < 1e-6);
         assert_eq!(cfg.wallpaper.max_fps, 48);
         assert!(!cfg.wallpaper.pause_on_blur);
         assert!(!cfg.wallpaper.pause_on_streaming);
@@ -2668,7 +2679,7 @@ fn aurora_edge_aurora_malformed_fallback_partial_default_and_patch_toggle() {
     cfg.telemetry.enabled = false;
     cfg.workbench.chat_mode = true;
     cfg.wallpaper.source = WallpaperSource::AuroraRipple;
-    cfg.wallpaper.opacity = 0.86;
+    cfg.wallpaper.readability_veil = 0.14;
     cfg.wallpaper.max_fps = 42;
     cfg.wallpaper.pause_on_blur = false;
     cfg.wallpaper.pause_on_streaming = false;
@@ -2717,7 +2728,10 @@ fn aurora_edge_aurora_malformed_fallback_partial_default_and_patch_toggle() {
         cfg.wallpaper.aurora_ripple.interactive_hover,
         baseline.wallpaper.aurora_ripple.interactive_hover
     );
-    assert_eq!(cfg.wallpaper.opacity, baseline.wallpaper.opacity);
+    assert_eq!(
+        cfg.wallpaper.readability_veil,
+        baseline.wallpaper.readability_veil
+    );
     assert_eq!(cfg.wallpaper.max_fps, baseline.wallpaper.max_fps);
     assert_eq!(cfg.wallpaper.pause_on_blur, baseline.wallpaper.pause_on_blur);
     assert_eq!(cfg.wallpaper.pause_on_streaming, baseline.wallpaper.pause_on_streaming);
@@ -2736,7 +2750,7 @@ fn aurora_edge_aurora_malformed_fallback_partial_default_and_patch_toggle() {
         "patch": {
             "wallpaper": {
                 "source": { "kind": "aurora-ripple" },
-                "opacity": baseline.wallpaper.opacity,
+                "readabilityVeil": baseline.wallpaper.readability_veil,
                 "maxFps": baseline.wallpaper.max_fps,
                 "pauseOnBlur": baseline.wallpaper.pause_on_blur,
                 "pauseOnStreaming": baseline.wallpaper.pause_on_streaming,
@@ -2876,7 +2890,7 @@ fn aurora_dot_mode_permanently_removed_and_legacy_dot_mode_silently_ignored() {
                 },
                 "wallpaper": {
                     "source": raw_source,
-                    "opacity": 0.79,
+                    "readabilityVeil": 0.21,
                     "maxFps": 48,
                     "pauseOnBlur": false,
                     "pauseOnStreaming": false,
@@ -2924,7 +2938,7 @@ fn aurora_dot_mode_permanently_removed_and_legacy_dot_mode_silently_ignored() {
 
             // Sibling wallpaper fields & all root sections MUST survive intact
             assert_eq!(&cfg.wallpaper.source, expected_source);
-            assert!((cfg.wallpaper.opacity - 0.79).abs() < 1e-6);
+            assert!((cfg.wallpaper.readability_veil - 0.21).abs() < 1e-6);
             assert_eq!(cfg.wallpaper.max_fps, 48);
             assert!(!cfg.wallpaper.pause_on_blur);
             assert!(!cfg.wallpaper.pause_on_streaming);

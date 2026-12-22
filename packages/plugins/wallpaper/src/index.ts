@@ -1,7 +1,12 @@
 import type { ApogeePlugin, PluginContext } from '@apogee/kernel';
 import { observeReducedMotion, resolveEffectiveMotionTier } from '@apogee/motion';
 import type { ActivityState, ApogeeConfig, WallpaperStatus } from '@apogee/protocol';
-import { isStageActive } from '@apogee/soft-glass';
+import {
+  computeEffectiveStageOpacity,
+  isMediaBackedStage,
+  isStageActive,
+  resolveColorTheme,
+} from '@apogee/soft-glass';
 import {
   createAuroraRippleEngine,
   type AuroraRippleEngine,
@@ -176,14 +181,26 @@ const wallpaperPlugin: ApogeePlugin = {
       return resolveEffectiveMotionTier(latestCfg.theme.motion, window);
     };
 
-    const buildAuroraRuntimeCfg = () =>
-      sanitizeAuroraConfig(
+    const buildAuroraRuntimeCfg = () => {
+      const mode = latestCfg.theme.colorScheme?.mode;
+      const stagePalette =
+        mode === 'follow-host'
+          ? resolveColorTheme(
+              latestCfg,
+              ctx.host.detectHostColorScheme(),
+              ctx.getAdaptivePalette(),
+              ctx.host.readHostThemeTokens?.() ?? null
+            ).stage
+          : undefined;
+      return sanitizeAuroraConfig(
         latestCfg.wallpaper.auroraRipple,
         latestCfg.theme.colorScheme?.preset,
         latestCfg.wallpaper.maxFps,
         resolveEffectiveTier(),
-        latestCfg.typography.monoFamily
+        latestCfg.typography.monoFamily,
+        stagePalette
       );
+    };
 
     const teardownAurora = () => {
       if (auroraEngine) {
@@ -219,11 +236,24 @@ const wallpaperPlugin: ApogeePlugin = {
       ctx.domHub.scheduleWrite(() => {
         if (signal.aborted) return;
 
-        const opacityStr = String(latestCfg.wallpaper.opacity);
-        const opacityChanged = stage.style.opacity !== opacityStr;
-        stage.style.opacity = opacityStr;
-        stage.setAttribute('data-apogee-stage-opacity', opacityStr);
         const source = latestCfg.wallpaper.source;
+        const isMediaStage = isMediaBackedStage(source);
+        const effectiveOpacity = computeEffectiveStageOpacity(latestCfg.wallpaper);
+        const opacityStr = String(effectiveOpacity);
+        const prevOpacityAttr = stage.getAttribute('data-apogee-stage-opacity');
+        const opacityChanged = prevOpacityAttr !== opacityStr;
+        const pixelated = isMediaStage && Boolean(latestCfg.wallpaper.pixelated);
+        const prevPixelated = stage.getAttribute('data-apogee-stage-pixelated') === '1';
+        const pixelatedChanged = pixelated !== prevPixelated;
+
+        stage.style.opacity = '1';
+        stage.style.backgroundColor = isMediaStage ? 'var(--apogee-zone-b)' : '';
+        stage.setAttribute('data-apogee-stage-opacity', opacityStr);
+        if (pixelated) {
+          stage.setAttribute('data-apogee-stage-pixelated', '1');
+        } else {
+          stage.removeAttribute('data-apogee-stage-pixelated');
+        }
 
         if (source.kind === 'none') {
           teardownAurora();
@@ -274,9 +304,17 @@ const wallpaperPlugin: ApogeePlugin = {
         const backendTag = isImage ? 'image' : 'video';
         stage.setAttribute('data-apogee-stage-kind', isImage ? 'static-image' : 'video-loop');
 
+        const applyMediaPresentation = (el: HTMLImageElement | HTMLVideoElement) => {
+          el.style.opacity = opacityStr;
+          el.style.imageRendering = pixelated ? 'pixelated' : '';
+        };
+
         if (activeMode === 'media' && url === activeUrl && backendTag === activeBackend) {
+          if (mediaEl) {
+            applyMediaPresentation(mediaEl);
+          }
           syncVideoPlayback();
-          if (opacityChanged) {
+          if (opacityChanged || pixelatedChanged) {
             emitStageFrame();
           }
           return;
@@ -300,6 +338,7 @@ const wallpaperPlugin: ApogeePlugin = {
           img.decoding = 'async';
           img.alt = '';
           img.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;';
+          applyMediaPresentation(img);
           img.addEventListener('load', () => {
             if (!signal.aborted && mediaEl === img) emitStageFrame();
           });
@@ -317,6 +356,7 @@ const wallpaperPlugin: ApogeePlugin = {
           video.playsInline = true;
           video.preload = 'metadata';
           video.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;';
+          applyMediaPresentation(video);
           video.addEventListener('loadeddata', () => {
             if (!signal.aborted && mediaEl === video) emitStageFrame();
           });
@@ -386,14 +426,19 @@ const wallpaperPlugin: ApogeePlugin = {
       document.addEventListener('mouseleave', onPointerLeave, { passive: true, signal });
     }
 
-    // Re-read unified theme colors when theme-optics switches color theme or host dark/light scheme.
+    // Re-read unified theme colors when theme-optics switches color theme, scheme, or live `/theme` tokens.
     ctx.domHub.observeMutations(
       document.documentElement,
-      { attributes: true, attributeFilter: ['data-apogee-color-theme', 'data-apogee-scheme'] },
-      () => {
-        if (activeMode === 'aurora-ripple' && auroraEngine) {
-          auroraEngine.refreshTheme();
-        }
+      {
+        attributes: true,
+        attributeFilter: ['data-apogee-color-theme', 'data-apogee-scheme', 'style'],
+      },
+      (records) => {
+        if (activeMode !== 'aurora-ripple' || !auroraEngine) return;
+        const onlyStyle = records.every((r) => r.attributeName === 'style');
+        if (onlyStyle && latestCfg.theme.colorScheme?.mode !== 'follow-host') return;
+        auroraEngine.updateConfig(buildAuroraRuntimeCfg());
+        auroraEngine.refreshTheme();
       },
       signal
     );

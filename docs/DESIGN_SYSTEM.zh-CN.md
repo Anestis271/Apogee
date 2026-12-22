@@ -19,8 +19,8 @@
    - **90% 克制耐看**：低彩度中性表面、清晰锐利的光学折射、严格守住 WCAG 2.1 AA/AAA 文本对比度；拒绝霓虹跑马灯、彩虹发光双边框以及干扰阅读的常驻粒子特效。
    - **10% 高光触点**：将精致与仪式感集中在用户**主动操作瞬间** —— 随光标游走且静止自动休眠至 `0 FPS` 的柔光玻璃倒角光、**推理深度（Reasoning Effort）阻尼档位滑块**的物理弹簧刻度与短弧 OKLCH 渐变指示（拉至最高档 Max/Ultrathink 时短暂克制光感回弹）、`Smooth Caret`、轻柔 `Streaming Ink Fade`，以及生成时自动打盹（`0 FPS`）的可选像素伴侣。
 3. **四大光学控制维度**
-   - **配色方案（Color Scheme）**：深浅基底 100% 自动跟随 Antigravity 原生设置（控制台零重复深浅切换），叠加 6 套统一主题方案（`Prism`、`Aurora`、`Cobalt`、`Nebula`、`Amber`、`Mono` —— 每套自带深浅双校强调色与绑定 6 色标渐变）或面向媒体背景的进程外纯 Rust OKLCH `跟随背景（Follow Background）`。
-   - **背景（Stage）**：位于 Plane 0 贯穿全窗的 5 类背景源（`无背景`、`跟随配色方案 / Aurora Ripple`、`静态壁纸`、`本地视频`、`Wallpaper Engine`），统一受 `PerfGovernor` 调度治理。
+   - **配色方案（Color Scheme）**：深浅基底 100% 自动跟随 Antigravity 原生设置（控制台零重复深浅切换），对称 4×2 统一选择网格内置 6 套强调色 + 6 色标渐变 + WCAG AA 语义状态色方案（默认 `Prism`、`Aurora`、`Cobalt`、`Nebula`、`Amber`、`Mono`）、实时读取 Antigravity 原生/`/theme` 令牌合成光谱的「跟随宿主主题（`Follow Host`）」，以及面向媒体背景的进程外纯 Rust OKLCH `跟随背景（Follow Background）`。
+   - **背景（Stage）**：位于 Plane 0 贯穿全窗的 5 类背景源（`无背景`、`跟随配色方案 / Aurora Ripple`、`静态壁纸`、`本地视频`、`Wallpaper Engine`），统一受 `PerfGovernor` 调度治理；媒体源提供专属 `可读性护盾`（`0–85%`）与 `像素风锐利渲染` 控件，并与官方 `/theme` 壁纸无损共存。
    - **材质（Material — 柔光玻璃）**：基于共享 `@apogee/soft-glass` 的 SVG 折射柔光玻璃，**全部 37 项 `SOFT_GLASS_BASE_OPTICS` 参数锁定默认（零冗杂材质滑块）**，在 Plane 1（Region A L 形外框）与 Plane 2（原生 Antigravity 界面 + Shadow DOM 控制台）间严格执行零嵌套不变量。
    - **质感（Finish — 下沉原生层叠点光源与平铺高亮）**：原生层叠 WebGL2 `GlassPointLightEngine`（Plane 3）将柔光玻璃倒角与内部散射光严格置于**玻璃背板之上、文字/光标/图标与上层控件之下**，默认自动继承统一配色方案的 6 色标扇区渐变，仅暴露两项极简用户控制（`masterIntensity` + `pureWhiteLight` 纯白光源覆写开关），并规定承载于柔光玻璃之上的强调控件严格使用平铺半透明填充 + 原生发丝边框。
 
@@ -80,22 +80,24 @@
 
 所有 Stage 背景源均隔离运行在 **Plane 0（`#apogee-bg-stage`）**，并支持按需开启 `PerfGovernor` 在 `streaming`/`scrolling`（`pauseOnStreaming`，默认关闭）或 `blurred`/`hidden`（`pauseOnBlur`，默认关闭）时的 `0 FPS` 硬停帧：
 
-1. **无背景（`none`）**：纯净原生工作区（零舞台开销；直接取代旧的 `wallpaper.enabled` 冗余开关）。
-2. **跟随配色方案 — `Aurora Ripple`（`aurora-ripple`，fBm 涌动极光 + 共形半色调点阵 + 字符矩阵波纹）**：100% 净室单上下文 WebGL2 多遍程序化舞台（含 Canvas 2D 回退），直接受统一**配色方案**驱动（移除独立子色板）：
-   - *融合 fBm 涌动极光（底部主极光 + 可开关 Region A 顶/左短极光）*：采用 Quintic C2 旋转 3/4-octave fBm 构建涌动浪峰帘幕场（$D \in [0, 1]$ 几何包络 + 有符号浪峰信号 `crestSignal` + 垂向丝帘褶皱 `curtainRibbon` + 归一化极光高度 $h = y_{\text{warped}} / \text{localReach}$ 下的**统一 Chapman 大气辐射剖面** `radiance` $\propto \exp(1.38(1 - z - e^{-z}))$ —— 用单一 $C^\infty$ 连续物理方程直接生成带柔和起伏高亮核心带的极光本体（峰值亮度 `+20%`、零上下硬边界、无外贴独立条带），物理核心海拔 `hPeak * localReach` 与带宽 `hSpread * localReach`（约 `3.0×–3.3×` 跨度）天然随局部极光高度 `localReach` 同步缩放；基准高度校准为 `0.261` / 浪峰调制 `0.32` / 保底 `0.092`，使低谷高度提高 `+20%` 同时最高浪峰仍保持约 `33%` 后干净归零保护 Region B 阅读区），经由相位锁定的纯彩三段色阶（薄雾上缘 → 流动亮幕 → 高饱和纯彩 Chapman 核心带，消除跨色段相位漂移与 `coreLin` 掺白，配合最大通道锁色相软压防过曝发白）接入 6 套统一主题的自左向右横向光谱流动（`uSpectrum[6]` + `uSpectrumFlow`，`Mono` 保持纯粹消色差），同步保留可选开启（`edgeAurora`，默认关闭）的左侧栏与 30% 紧凑顶栏 fBm 短极光带供 Region A 柔光玻璃折射，并配备点击光学折射波纹与 3 通道 TPDF 抗断层抖动。
+1. **无背景（`none`）**：纯净原生工作区（零舞台开销；让渡宿主强调色并 100% 保留 Antigravity 官方 `/theme` 壁纸、首页毛玻璃标题与顶部光晕）。
+2. **跟随配色方案 — `Aurora Ripple`（`aurora-ripple`，fBm 涌动极光 + 共形半色调点阵 + 字符矩阵波纹）**：100% 净室单上下文 WebGL2 多遍程序化舞台（含 Canvas 2D 回退），直接受统一**配色方案**驱动（含「跟随宿主主题」实时合成光谱；移除独立子色板，恒以 `100%` 渲染、不叠加可读性护盾）：
+   - *融合 fBm 涌动极光（底部主极光 + 可开关 Region A 顶/左短极光）*：采用 Quintic C2 旋转 3/4-octave fBm 构建涌动浪峰帘幕场（$D \in [0, 1]$ 几何包络 + 有符号浪峰信号 `crestSignal` + 垂向丝帘褶皱 `curtainRibbon` + 归一化极光高度 $h = y_{\text{warped}} / \text{localReach}$ 下的**统一 Chapman 大气辐射剖面** `radiance` $\propto \exp(1.38(1 - z - e^{-z}))$ —— 用单一 $C^\infty$ 连续物理方程直接生成带柔和起伏高亮核心带的极光本体（峰值亮度 `+20%`、零上下硬边界、无外贴独立条带），物理核心海拔 `hPeak * localReach` 与带宽 `hSpread * localReach`（约 `3.0×–3.3×` 跨度）天然随局部极光高度 `localReach` 同步缩放；基准高度校准为 `0.261` / 浪峰调制 `0.32` / 保底 `0.092`，使低谷高度提高 `+20%` 同时最高浪峰仍保持约 `33%` 后干净归零保护 Region B 阅读区），经由相位锁定的纯彩三段色阶（薄雾上缘 → 流动亮幕 → 高饱和纯彩 Chapman 核心带，消除跨色段相位漂移与 `coreLin` 掺白，配合最大通道锁色相软压防过曝发白）接入统一主题的自左向右横向光谱流动（`uSpectrum[6]` + `uSpectrumFlow`，`Mono` 保持纯粹消色差），同步保留可选开启（`edgeAurora`，默认关闭）的左侧栏与 30% 紧凑顶栏 fBm 短极光带供 Region A 柔光玻璃折射，并配备点击光学折射波纹与 3 通道 TPDF 抗断层抖动。
    - *共形透视半色调点阵（`HALFTONE_DOT_FS`）*：零 VBO 单次采样全屏片元通道，上沿由极光密度阈值 `BAND_LOW = 0.07` 封顶、下沿由无平底截断的波浪下界 `lowerEdgeY ∈ [-3.8%, 8.8%]` 叠加 2D 旋转 `fbm3` 与极光帘褶雾化打散及 `10.8%` 宽幅凹曲线透明度/半径/色彩自然消融塑造，叠合浪峰聚拢权重 × `sqrt(auroraAlpha)` 零孤点约束仅在底部极光浪峰过渡带显形（Region A 侧/顶栏玻璃保持零颗粒通透）；固定采用自然透视拉丝共形扇形网格（`10.8 CSS px` 网格间距，纤细微点径比例 `0.038–0.183`）叠加反向微浪、单格周期向上蒸腾漂移、Nyquist 防摩尔纹衰减及深色提亮荧光 / 浅色高对比建筑墨色反相着色。
    - *字符矩阵与 2D 阻尼波动方程*：高分 HiDPI 等宽字母数字矩阵（`0-9a-zA-Z`，`7×15 px` 网格），叠加漂移分形云层掩膜并与底部 fBm 极光密度场及可开关边缘极光共享解析受光耦合；在控制台抽屉外点击窗口任意位置即可触发物理 2D 阻尼水波（$\partial^2 h/\partial t^2 = c^2 \nabla^2 h - \gamma \partial h/\partial t$），衰减落地后自动归零 `0 CPU`。
-   - *克制参数面板（`WallpaperConfig.auroraRipple`）*：`frameRate`（默认 `Native` 原生最高刷新率 / `60 FPS` / `30 FPS`，聚焦静止不降频，无变化帧零 CPU 跳过 `cellData` 上传）、`auroraIntensity`（`0–150%`，默认 `30%`）、`dotWaveIntensity`（`0–150%`，默认 `35%`，控制固定透视拉丝共形半色调点阵强度）、`matrixOpacity`（`0–100%`，默认 `40%`）、`motionSpeed`（`0–200%`，默认 `100%` 且基准速率按内部 `1.3×` 校准）、`edgeAurora`（侧栏与 30% 紧凑顶栏 Region A 短极光带开关，默认关闭）、`clickRipple`（默认开启）、`interactiveHover`（默认开启），以及通用 `wallpaper.opacity`、可选 `pauseOnStreaming` / `pauseOnBlur`（默认关闭）与控制台顶栏「恢复默认」一键还原参数按钮（不清空当前背景源及已记住媒体路径）。
-3. **静态壁纸（`static-image`）**：通过恒定内存流式 `/media/file` 展示本地图片，并解锁 `跟随背景` OKLCH 自动取色。
-4. **本地视频循环（`video-loop`）**：基于 HTTP `206 Range` 硬件解码播放本地 MP4/WebM/AV1，并从解码帧解锁 `跟随背景` OKLCH 自动取色。
-5. **Wallpaper Engine（`wallpaper-engine-baked` / `wallpaper-engine-live`）`[UI 与协议就绪；捕获引擎规划于 M2]`**：内置 `烘焙循环 / 实时捕获` 分段子模式、Workshop ID 与可选预烘焙路径；扫描 Steam 创意工坊（`431960`）；WE Video 壁纸直接流式播放或无损封装；WE Scene（`.pkg`）经由系统捕获（`windows-rs` WGC / `linux-wallpaperengine`）录帧，再调用用户 `PATH` 中的 `ffmpeg` 或 OS 原生硬件编码器烘焙交叉淡化循环（严禁打包 GPL `ffmpeg`）。macOS 无原生 WE 支持（控制台给出明确提示，使用静态/视频/跟随配色方案 Stage）。
+   - *克制参数面板（`WallpaperConfig.auroraRipple`）*：`frameRate`（默认 `Native` 原生最高刷新率 / `60 FPS` / `30 FPS`，聚焦静止不降频，无变化帧零 CPU 跳过 `cellData` 上传）、`auroraIntensity`（`0–150%`，默认 `30%`）、`dotWaveIntensity`（`0–150%`，默认 `35%`，控制固定透视拉丝共形半色调点阵强度）、`matrixOpacity`（`0–100%`，默认 `40%`）、`motionSpeed`（`0–200%`，默认 `100%` 且基准速率按内部 `1.3×` 校准）、`edgeAurora`（侧栏与 30% 紧凑顶栏 Region A 短极光带开关，默认关闭）、`clickRipple`（默认开启）、`interactiveHover`（默认开启），以及可选 `pauseOnStreaming` / `pauseOnBlur`（默认关闭）与控制台顶栏「恢复默认」一键还原参数按钮（不清空当前背景源及已记住媒体路径）。
+3. **静态壁纸（`static-image`）**：通过恒定内存流式 `/media/file` 展示本地图片，解锁 `跟随背景` OKLCH 自动取色、5% 步进连续 **`可读性护盾（Readability Veil）`**（`0–85%`，经 `effectiveOpacity = 1 - readabilityVeil` 在 `--apogee-zone-b` 底色上零额外 GPU Pass 叠加保护蒙层）与 **`像素风锐利渲染（Pixelated Rendering）`**（`image-rendering: pixelated` + `GpuGlassCompositor` `GL_NEAREST`）。
+4. **本地视频循环（`video-loop`）**：基于 HTTP `206 Range` 硬件解码播放本地 MP4/WebM/AV1，解锁 `跟随背景` OKLCH 自动取色、`可读性护盾` 与 `像素风锐利渲染`。
+5. **Wallpaper Engine（`wallpaper-engine-baked` / `wallpaper-engine-live`）`[UI 与协议就绪；捕获引擎规划于 M2]`**：内置 `烘焙循环 / 实时捕获` 分段子模式、Workshop ID 与可选预烘焙路径、`可读性护盾` 与 `像素风锐利渲染`；扫描 Steam 创意工坊（`431960`）；WE Video 壁纸直接流式播放或无损封装；WE Scene（`.pkg`）经由系统捕获（`windows-rs` WGC / `linux-wallpaperengine`）录帧，再调用用户 `PATH` 中的 `ffmpeg` 或 OS 原生硬件编码器烘焙交叉淡化循环（严禁打包 GPL `ffmpeg`）。macOS 无原生 WE 支持（控制台给出明确提示，使用静态/视频/跟随配色方案 Stage）。
 
 ---
 
 ## 4. 统一配色方案与自适应 OKLCH 引擎 `[已实现 — Schema v4；WE 实时规划于 M2]`
 
-### 4.1 宿主深浅自动跟随 + 6 套统一内置主题（`@apogee/soft-glass/color-themes.ts`）
-Apogee 控制台**不提供**冗余的深浅模式切换，始终实时追踪 Antigravity 原生深浅设置（`document.body` 类名、`html` 属性与 `style.colorScheme` 及 `prefers-color-scheme` 回退），为每套内置主题同步提供经 **WCAG 2.1 AA（`>= 4.5:1`）** 校验的深/浅双套强调色（通过无损 `!important` 样式表覆写宿主 `--primary`、`--cta`、`--ring`、`--link`、`--vscode-button-*` 与选区高亮）、适配深浅底色的 6 色标 UI 渐变（`--apogee-gradient`、`--apogee-gradient-stop-0..5`，直供后续 Effort 滑块与色卡预览）、6 色标高亮指针点光源光谱（`--apogee-light-stop-0..5`）以及同步的 `Aurora Ripple` 舞台配方：
+### 4.1 宿主深浅自动跟随、6 套统一内置主题与「跟随宿主主题」`/theme` 融合（`@apogee/soft-glass/color-themes.ts`）
+Apogee 控制台**不提供**冗余的深浅模式切换，始终实时追踪 Antigravity 原生深浅设置（`document.body` 类名、`html` 属性与 `style.colorScheme` 及 `prefers-color-scheme` 回退），为每套主题同步提供经 **WCAG 2.1 AA** 校验的深/浅双套强调色与语义状态色（`--apogee-accent`/`--apogee-on-accent`/`--apogee-link`/`--apogee-code-fg` `>= 4.5:1`，`--apogee-success`/`--apogee-warning`/`--apogee-error` `>= 3.2:1`，直供 Swarm 蜂巢棱边浸润与控制台错误提示）、适配深浅底色的 6 色标 UI 渐变（`--apogee-gradient`、`--apogee-gradient-stop-0..5`）、6 色标高亮指针点光源光谱（`--apogee-light-stop-0..5`）以及同步的 `Aurora Ripple` 舞台配方：
+
+- **宿主强调色主权与官方 `/theme` 协同让位**：Apogee 仅在 `:root[data-apogee-active='1'][data-apogee-override-accent='1']`（存在活跃背景舞台且非 `follow-host` 模式）时通过无损 `!important` 样式表覆写宿主 `--primary` / `--primary-foreground` / `--cta` / `--ring` / `--link` / `--vscode-button-*` 与选区高亮；当 `Stage = none` 或 `mode === 'follow-host'`（`ColorThemeMode::FollowHost`）时，Apogee 100% 让渡宿主原生按钮与链接强调色给 Antigravity 预设或 `/theme` 插件，并基于纯 TS OKLCH 色域映射算法实时从 `html.style` 宿主主色扩展 6 色标点光源与 `Aurora Ripple` 光谱（监听 `html[style]` 即刻热更新）。当 Apogee 舞台处于激活状态时，自动隐藏冲突的 `/theme` 壁纸容器（`[data-plugin-theme-wallpaper="home"|"chat"]`）、首页毛玻璃标题（`.home-greeting-title.home-greeting-frosted`）及顶部径向光晕，切回 `无背景` 或卸载时零残留完整恢复。
 
 | 主题 ID | 视觉气质 | 深色强调色 / 前景色 | 浅色强调色 / 前景色 | `Aurora Ripple` 光谱流动度 |
 | :--- | :--- | :--- | :--- | :--- |

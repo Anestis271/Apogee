@@ -40,6 +40,32 @@ export interface HostGeometryTokens {
   readonly fontMono: string;
 }
 
+/**
+ * Snapshot of live Antigravity host CSS variables injected inline onto `html.style`
+ * by native presets and official `/theme` plugins (never reading Apogee's own `--apogee-*` vars).
+ */
+export interface HostThemeTokenSnapshot {
+  readonly background: string | null;
+  readonly foreground: string | null;
+  readonly primary: string | null;
+  readonly primaryForeground: string | null;
+  readonly link: string | null;
+  readonly success: string | null;
+  readonly warning: string | null;
+  readonly error: string | null;
+  readonly codeForeground: string | null;
+}
+
+/**
+ * Official `/theme` wallpaper & decorative chrome nodes suppressed ONLY while Apogee's own
+ * Plane-0 stage is active (restored untouched whenever Apogee stage is `none`).
+ */
+export interface PluginThemeWallpaperTargets {
+  readonly wallpapers: HTMLElement[];
+  readonly homeFrostedPills: HTMLElement[];
+  readonly homeGlowSheets: HTMLElement[];
+}
+
 export interface RegionAFrame {
   readonly viewportWidth: number;
   readonly viewportHeight: number;
@@ -331,6 +357,11 @@ const COMPOSER_CONTEXT_BAR_SEL = tid('input-box-bottom-toolbar');
 const COMPOSER_SNOW_SEL = tid('holiday-snow-overlay');
 const COMPOSER_SNOW_DISMISS_SEL = tid('holiday-frost-dismiss-button');
 const COMPOSER_FROST_SEL = tid('holiday-frost-overlay');
+const PLUGIN_THEME_WALLPAPER_SEL =
+  '[data-plugin-theme-wallpaper="home"],[data-plugin-theme-wallpaper="chat"]';
+const PLUGIN_THEME_HOME_FROSTED_SEL = '.home-greeting-title.home-greeting-frosted';
+const PLUGIN_THEME_HOME_GLOW_SHEET_SEL = 'body[data-agy-home-glow] .agy-sheet';
+const PLUGIN_THEME_HOME_MARKER_SEL = '.agy-home';
 const TAKEOVER_FRAME_SEL = '.agy-takeover-frame';
 const TAKEOVER_CARD_SEL = '.agy-takeover-card';
 const ARCHIVED_CHAT_BANNER_SEL = tid('archived-chat-banner');
@@ -1133,6 +1164,63 @@ export class HostAdapter {
     } catch {
       return 'dark';
     }
+  }
+
+  /**
+   * Reads Antigravity's live inline theme CSS variables (`html.style`) injected by built-in
+   * presets or official `/theme` plugins so `FollowHost` can derive harmonious OKLCH optics
+   * without mutating host inline styles or reading pixels.
+   */
+  readHostThemeTokens(): HostThemeTokenSnapshot {
+    const h = this.doc.documentElement;
+    const st = h?.style;
+    const read = (prop: string): string | null => {
+      if (!st) return null;
+      const raw = st.getPropertyValue(prop)?.trim();
+      return raw && raw.length > 0 ? raw : null;
+    };
+    return {
+      background: read('--background'),
+      foreground: read('--foreground'),
+      primary: read('--primary'),
+      primaryForeground: read('--primary-foreground'),
+      link: read('--link'),
+      success: read('--success'),
+      warning: read('--warning'),
+      error: read('--error'),
+      codeForeground: read('--code-foreground'),
+    };
+  }
+
+  /**
+   * Collects official `/theme` wallpaper containers (`[data-plugin-theme-wallpaper="home"|"chat"]`,
+   * including their inner `Strong contrast` 55% veil), Home frosted greeting pills, and Home top
+   * radial glow sheets so `theme-optics` suppresses them cleanly ONLY when Apogee's Stage is active.
+   */
+  collectPluginThemeWallpaperTargets(): PluginThemeWallpaperTargets {
+    const wallpapers: HTMLElement[] = [];
+    const homeFrostedPills: HTMLElement[] = [];
+    const homeGlowSheets: HTMLElement[] = [];
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(PLUGIN_THEME_WALLPAPER_SEL)) {
+        if (!el.closest(OWNED)) {
+          wallpapers.push(el);
+        }
+      }
+      for (const el of this.doc.querySelectorAll<HTMLElement>(PLUGIN_THEME_HOME_FROSTED_SEL)) {
+        if (!el.closest(OWNED)) {
+          homeFrostedPills.push(el);
+        }
+      }
+      for (const sheet of this.doc.querySelectorAll<HTMLElement>(PLUGIN_THEME_HOME_GLOW_SHEET_SEL)) {
+        if (!sheet.closest(OWNED) && sheet.querySelector(PLUGIN_THEME_HOME_MARKER_SEL)) {
+          homeGlowSheets.push(sheet);
+        }
+      }
+    } catch {
+      // Ignore query failures.
+    }
+    return { wallpapers, homeFrostedPills, homeGlowSheets };
   }
 
   private safeComputedStyle(el: Element | null): CSSStyleDeclaration | null {

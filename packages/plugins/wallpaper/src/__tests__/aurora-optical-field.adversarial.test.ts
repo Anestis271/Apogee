@@ -395,7 +395,8 @@ function makeDefaultPluginConfig(overrides?: {
     typography: { preferVfCjk: true, useLocalFonts: true, monoFamily: 'Maple Mono' },
     wallpaper: {
       source: { kind: 'aurora-ripple' },
-      opacity: 1,
+      readabilityVeil: 0,
+      pixelated: false,
       maxFps: 30,
       pauseOnBlur: true,
       pauseOnStreaming: true,

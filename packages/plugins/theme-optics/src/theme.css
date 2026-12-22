@@ -43,24 +43,15 @@
   --apogee-light-stop-3: #4de8e0;
   --apogee-light-stop-4: #6e9bff;
   --apogee-light-stop-5: #d97bff;
+  --apogee-success: #42d98e;
+  --apogee-warning: #f5b041;
+  --apogee-error: #f87171;
+  --apogee-link: #7aa7ff;
+  --apogee-code-fg: #cfd9f0;
 
   /* Platform-aware VF Typography defaults (overridden dynamically from TypographyConfig) */
   --apogee-font-sans: 'Google Sans', 'Google Sans Text', 'Noto Sans SC', 'Noto Sans CJK SC', system-ui, sans-serif;
   --apogee-font-mono: 'Maple Mono', 'Maple Mono NF CN', 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, monospace;
-
-  /* Unified semantic accent overrides for Antigravity native controls (Send button, radios, switches,
-   * focus rings, links, selections) — beats host inline html.style without mutating host inline styles. */
-  --primary: var(--apogee-accent) !important;
-  --primary-foreground: var(--apogee-on-accent) !important;
-  --cta: var(--apogee-accent) !important;
-  --cta-foreground: var(--apogee-on-accent) !important;
-  --ring: var(--apogee-accent) !important;
-  --link: var(--apogee-accent) !important;
-  --vscode-focusBorder: var(--apogee-accent) !important;
-  --vscode-button-background: var(--apogee-accent) !important;
-  --vscode-button-foreground: var(--apogee-on-accent) !important;
-  --editor-selection-background: color-mix(in srgb, var(--apogee-accent) 36%, transparent) !important;
-  --editor-comment-selection-background: color-mix(in srgb, var(--apogee-accent) 22%, transparent) !important;
 
   /* Non-!important fallbacks for generic VS Code / webview consumers */
   --vscode-foreground: var(--apogee-ink);
@@ -109,6 +100,23 @@
   --font-mono: var(--apogee-font-mono);
 }
 
+:root[data-apogee-active='1'][data-apogee-override-accent='1'] {
+  /* Unified semantic accent overrides for Antigravity native controls (Send button, radios, switches,
+   * focus rings, links, selections) — active ONLY when Apogee owns the stage palette (yielded cleanly
+   * to official /theme & host presets in FollowHost mode or when Stage is none). */
+  --primary: var(--apogee-accent) !important;
+  --primary-foreground: var(--apogee-on-accent) !important;
+  --cta: var(--apogee-accent) !important;
+  --cta-foreground: var(--apogee-on-accent) !important;
+  --ring: var(--apogee-accent) !important;
+  --link: var(--apogee-link, var(--apogee-accent)) !important;
+  --vscode-focusBorder: var(--apogee-accent) !important;
+  --vscode-button-background: var(--apogee-accent) !important;
+  --vscode-button-foreground: var(--apogee-on-accent) !important;
+  --editor-selection-background: color-mix(in srgb, var(--apogee-accent) 36%, transparent) !important;
+  --editor-comment-selection-background: color-mix(in srgb, var(--apogee-accent) 22%, transparent) !important;
+}
+
 :root[data-apogee-active='1'][data-apogee-scheme='light'] {
   --apogee-zone-a: #f7f9fc;
   --apogee-zone-b: #eceff5;
@@ -123,6 +131,11 @@
   --apogee-top-sheen: rgba(255, 255, 255, 0.55);
   --apogee-gradient-start: #dc355d;
   --apogee-gradient-end: #9333ea;
+  --apogee-success: #12874e;
+  --apogee-warning: #b87206;
+  --apogee-error: #dc2626;
+  --apogee-link: #1d4ed8;
+  --apogee-code-fg: #2d3f6b;
 }
 
 /* Base VF typography inheritance without altering native layout metrics */
@@ -324,6 +337,23 @@
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-stage-clear='1'],
 :root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-scrim-clear='1'] {
   background-color: transparent !important;
+  background-image: none !important;
+}
+
+/* Official /theme wallpaper & decorative chrome suppression strictly while Apogee Stage is active;
+ * automatically restored untouched whenever Apogee Stage is set to `none`. */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-host-wallpaper-hidden='1'] {
+  display: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-host-frosted-clear='1'] {
+  backdrop-filter: none !important;
+  background-color: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-host-home-glow-clear='1'] {
   background-image: none !important;
 }
 
@@ -980,7 +1010,7 @@
 
 [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-filament-glow='1'] {
   fill: none;
-  stroke: #42d98e;
+  stroke: var(--apogee-success, #42d98e);
   stroke-width: 4.5;
   stroke-linejoin: round;
   stroke-linecap: round;
@@ -989,7 +1019,7 @@
 
 [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-filament='1'] {
   fill: none;
-  stroke: #42d98e;
+  stroke: var(--apogee-success, #42d98e);
   stroke-width: 1.4;
   stroke-linejoin: round;
   stroke-linecap: round;
@@ -1006,12 +1036,12 @@
 }
 
 :root[data-apogee-scheme='light'] [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-filament-glow='1'] {
-  stroke: #169c5b;
+  stroke: var(--apogee-success, #169c5b);
   opacity: 0.13;
 }
 
 :root[data-apogee-scheme='light'] [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-filament='1'] {
-  stroke: #169c5b;
+  stroke: var(--apogee-success, #169c5b);
 }
 
 [data-apogee-hive-prog-overlay='1'] [data-apogee-hive-sel-glow='1'] {
