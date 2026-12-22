@@ -278,6 +278,8 @@ export interface PopupFadeHostDescriptor {
   readonly instant: boolean;
   readonly side: PopupFadeSide;
   readonly hasInlinePositionTransform: boolean;
+  /** True for React conditional mount-only popovers without native `data-starting-style` lifecycle. */
+  readonly enterOnMount?: boolean;
 }
 
 export interface SidebarAccentTargets {
@@ -384,17 +386,32 @@ const MENU_POPUP_SEL = [
   '[data-radix-portal] [role="menu"]',
   '[data-floating-ui-portal] [role="menu"]',
 ].join(',');
+const SELECT_POPUP_SEL = '[data-select-popup]';
+const MENTION_MENU_SEL = '[role="listbox"][data-mention-menu]';
+const CHAT_MENTION_MENU_SEL = '[role="listbox"][data-chat-mention-menu]';
 const POPOVER_POPUP_SEL = [
   '[data-popover-popup].agy-overlay',
   '[data-popover-popup]',
   '[data-hover-card-popup].agy-overlay',
   '[data-hover-card-popup]',
+  `${SELECT_POPUP_SEL}.agy-overlay`,
+  SELECT_POPUP_SEL,
+  MENTION_MENU_SEL,
+  CHAT_MENTION_MENU_SEL,
 ].join(',');
 const RUNNING_ITEMS_CARD_SEL = tid('running-items-card');
+const FASTPICK_POPUP_SEL = [
+  `${tid('fastpick')}:not(.settings-modal-container):not([class*="rounded-none"])`,
+  '.agy-fastpick:not(.settings-modal-container):not([class*="rounded-none"])',
+].join(',');
+const QUICK_INPUT_POPUP_SEL =
+  '.quick-input-widget:not(.settings-modal-container):not([class*="rounded-none"])';
 const DIALOG_POPUP_SEL = [
   '[role="dialog"].agy-dialog:not(.settings-modal-container):not([class*="rounded-none"])',
   '[role="alertdialog"].agy-dialog:not(.settings-modal-container):not([class*="rounded-none"])',
   '[data-modal-shell].agy-dialog:not(.settings-modal-container):not([class*="rounded-none"])',
+  FASTPICK_POPUP_SEL,
+  QUICK_INPUT_POPUP_SEL,
 ].join(',');
 const PORTAL_ROOT_SEL = `[data-base-ui-portal],[data-radix-portal],[data-floating-ui-portal],${tid('modal-root')}`;
 const POPUP_ANY_SEL = `${OVERVIEW_HOST_SEL},${OVERVIEW_CARD_SEL},${MENU_POPUP_SEL},${POPOVER_POPUP_SEL},${DIALOG_POPUP_SEL}`;
@@ -414,7 +431,7 @@ const GLASS_PROTECTED_SURFACE_SEL = [
 ].join(',');
 const POPUP_ANIM_WRAPPER_SEL =
   '[data-starting-style],[data-ending-style],[data-apogee-popup-fade-host="ancestor"],.animate-slideIn,.animate-overview-panel';
-const PORTAL_CHILD_POPUP_SEL = `[role="menu"],[data-popover-popup],[data-hover-card-popup],[role="dialog"],[role="alertdialog"],${OVERVIEW_HOST_SEL}`;
+const PORTAL_CHILD_POPUP_SEL = `[role="menu"],[data-popover-popup],[data-hover-card-popup],${SELECT_POPUP_SEL},${MENTION_MENU_SEL},${CHAT_MENTION_MENU_SEL},[role="dialog"],[role="alertdialog"],${tid('fastpick')},.agy-fastpick,.quick-input-widget,${OVERVIEW_HOST_SEL}`;
 const POPUP_MUTATION_ATTRS = new Set([
   'data-starting-style',
   'data-ending-style',
@@ -517,7 +534,7 @@ const CANVAS_BACKDROP_STATIC_SEL = [
   tid('overview-panel-host'),
 ].join(',');
 const STAGE_PROTECTED_OVERLAY_SEL =
-  '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-popover-popup],[data-hover-card-popup],[role="tooltip"],.surface-opaque';
+  '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-popover-popup],[data-hover-card-popup],[data-select-popup],[role="tooltip"],.surface-opaque';
 const PROJECT_HEADER_SEL = tid('project-header');
 const SIDEBAR_BG_PATCH_SEL = `.bg-sidebar,${PROJECT_HEADER_SEL}`;
 const STAGE_BG_UTILITY_SEL = [
@@ -545,7 +562,7 @@ const PROTECTED_CONTROL_TAGS = new Set([
   'IFRAME',
 ]);
 const SCRIM_PROTECTED_ANCESTOR_SEL =
-  'button,input,textarea,select,pre,code,[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-popover-popup],[data-hover-card-popup],[role="tooltip"],[role="button"],[contenteditable]:not([contenteditable="false"])';
+  'button,input,textarea,select,pre,code,[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-popover-popup],[data-hover-card-popup],[data-select-popup],[role="tooltip"],[role="button"],[contenteditable]:not([contenteditable="false"])';
 const CHROME_SLOTS: readonly HostSlotId[] = [
   'titleBar',
   'activityBar',
@@ -2570,7 +2587,7 @@ export class HostAdapter {
       if (hasTruthyAttr(el, 'data-closed') || hasTruthyAttr(el, 'data-ending-style')) return true;
       if (el.getAttribute('data-state') === 'closed') return true;
       const closedAnc = el.closest<HTMLElement>(
-        '[role="menu"][data-closed]:not([data-closed="false"]),[data-popover-popup][data-closed]:not([data-closed="false"]),[data-hover-card-popup][data-closed]:not([data-closed="false"]),[role="menu"][data-state="closed"],[data-popover-popup][data-state="closed"],[data-hover-card-popup][data-state="closed"]'
+        '[role="menu"][data-closed]:not([data-closed="false"]),[data-popover-popup][data-closed]:not([data-closed="false"]),[data-hover-card-popup][data-closed]:not([data-closed="false"]),[data-select-popup][data-closed]:not([data-closed="false"]),[role="menu"][data-state="closed"],[data-popover-popup][data-state="closed"],[data-hover-card-popup][data-state="closed"],[data-select-popup][data-state="closed"]'
       );
       if (closedAnc && !isEndingAttachedPopup(closedAnc)) return true;
       return false;
@@ -2840,13 +2857,15 @@ export class HostAdapter {
         });
       }
 
-      // 5. Popovers & Hover Cards (Context Viewer, Running Subagents/Tasks Card, Hover Cards — ALWAYS leaf-plate)
+      // 5. Popovers, Select Dropdowns, Hover Cards & Composer Typeahead Mention Menus
       for (const popover of this.doc.querySelectorAll<HTMLElement>(POPOVER_POPUP_SEL)) {
         if (isClosedPopup(popover)) continue;
         const anim = isActivelyAnimatingPopup(popover);
         const rect = canAccept(popover, false, anim, anim);
         if (rect === false) continue;
         const isHoverCard = popover.hasAttribute('data-hover-card-popup');
+        const isMentionMenu = popover.matches(MENTION_MENU_SEL);
+        const isChatMentionMenu = popover.matches(CHAT_MENTION_MENU_SEL);
         let scrollBodyElement: HTMLElement | null = null;
         if (isHoverCard) {
           const st = this.safeComputedStyle(popover);
@@ -2866,31 +2885,59 @@ export class HostAdapter {
               scrollBodyElement = directChildren[0];
             }
           }
+        } else if (isMentionMenu) {
+          const directChildren = Array.from(popover.children).filter(
+            (c): c is HTMLElement => c instanceof HTMLElement && !c.closest(OWNED)
+          );
+          if (directChildren.length === 1 && directChildren[0].tagName === 'DIV') {
+            scrollBodyElement = directChildren[0];
+          }
         }
+        const fallbackPopoverRadius = isMentionMenu
+          ? 16
+          : isHoverCard || isChatMentionMenu
+            ? 12
+            : 8;
         seen.add(popover);
         out.push({
           element: popover,
           role: 'popover',
-          mountMode: 'leaf-plate',
-          radiusPx: this.sampleNativeRadiusPx(popover, isHoverCard ? 12 : 8, rect),
+          mountMode: isChatMentionMenu ? 'direct' : 'leaf-plate',
+          radiusPx: this.sampleNativeRadiusPx(popover, fallbackPopoverRadius, rect),
+          ...(isChatMentionMenu ? { disableSmoothHeight: true } : {}),
           ...(scrollBodyElement ? { scrollBodyElement } : {}),
         });
       }
 
-      // 5b. Floating Modal Dialogs (Confirm Undo, comments, MCP config, markdown table, etc.; excludes fullscreen Settings)
+      // 5b. Floating Modal Dialogs & FastPick / Quick Input palettes (excludes fullscreen Settings)
+      const isDialogTreeClosed = (el: HTMLElement): boolean => {
+        let cur: HTMLElement | null = el;
+        while (cur && cur !== this.doc.body && cur !== this.doc.documentElement) {
+          if (
+            cur === el ||
+            cur.matches('[role="dialog"],[role="alertdialog"],[data-modal-shell]')
+          ) {
+            if (
+              cur.hidden ||
+              hasTruthyAttr(cur, 'data-closed') ||
+              cur.getAttribute('data-state') === 'closed'
+            ) {
+              return true;
+            }
+          }
+          cur = cur.parentElement;
+        }
+        return false;
+      };
       for (const dialog of this.doc.querySelectorAll<HTMLElement>(DIALOG_POPUP_SEL)) {
-        if (
-          dialog.hidden ||
-          hasTruthyAttr(dialog, 'data-closed') ||
-          dialog.getAttribute('data-state') === 'closed'
-        ) {
+        if (dialog.closest('.settings-modal-container') !== null || isDialogTreeClosed(dialog)) {
           continue;
         }
         const rect = canAccept(dialog, false, true, true);
         if (rect === false) continue;
         let modalWrapper: HTMLElement | null = null;
         let anc = dialog.parentElement;
-        for (let depth = 0; depth < 2 && anc; depth += 1) {
+        for (let depth = 0; depth < 3 && anc; depth += 1) {
           if (anc === this.doc.body || anc === this.doc.documentElement || anc.closest(OWNED)) {
             break;
           }
@@ -2903,12 +2950,17 @@ export class HostAdapter {
           }
           anc = anc.parentElement;
         }
+        const fallbackDialogRadius = dialog.matches(FASTPICK_POPUP_SEL)
+          ? 12
+          : dialog.matches(QUICK_INPUT_POPUP_SEL)
+            ? 6
+            : 24;
         seen.add(dialog);
         out.push({
           element: dialog,
           role: 'dialog',
           mountMode: 'leaf-plate',
-          radiusPx: this.sampleNativeRadiusPx(dialog, 24, rect),
+          radiusPx: this.sampleNativeRadiusPx(dialog, fallbackDialogRadius, rect),
           modalWrapper,
         });
       }
@@ -3119,6 +3171,7 @@ export class HostAdapter {
       const raw = (
         el.getAttribute('data-side') ??
         el.parentElement?.getAttribute('data-side') ??
+        el.getAttribute('data-placement') ??
         ''
       )
         .trim()
@@ -3132,6 +3185,9 @@ export class HostAdapter {
       ) {
         return raw;
       }
+      if (el.classList.contains('bottom-full')) {
+        return 'top';
+      }
       return timing === 'overview' ? 'top-right' : 'bottom';
     };
 
@@ -3144,7 +3200,8 @@ export class HostAdapter {
     const addHost = (
       el: HTMLElement,
       timing: PopupFadeTiming,
-      mode: PopupFadeHostMode
+      mode: PopupFadeHostMode,
+      enterOnMount = false
     ): void => {
       if (seen.has(el) || !el.isConnected || el.closest(OWNED)) return;
       if (el === this.doc.body || el === this.doc.documentElement) return;
@@ -3157,6 +3214,7 @@ export class HostAdapter {
         instant: hasTruthyAttr(el, 'data-instant'),
         side: resolveSide(el, timing),
         hasInlinePositionTransform: hasInlinePositionTransform(el),
+        ...(enterOnMount ? { enterOnMount: true } : {}),
       });
     };
 
@@ -3174,7 +3232,7 @@ export class HostAdapter {
       if (hasTruthyAttr(el, 'data-closed') || hasTruthyAttr(el, 'data-ending-style')) return true;
       if (el.getAttribute('data-state') === 'closed') return true;
       const closedAnc = el.closest<HTMLElement>(
-        '[role="menu"][data-closed]:not([data-closed="false"]),[data-popover-popup][data-closed]:not([data-closed="false"]),[data-hover-card-popup][data-closed]:not([data-closed="false"]),[role="menu"][data-state="closed"],[data-popover-popup][data-state="closed"],[data-hover-card-popup][data-state="closed"]'
+        '[role="menu"][data-closed]:not([data-closed="false"]),[data-popover-popup][data-closed]:not([data-closed="false"]),[data-hover-card-popup][data-closed]:not([data-closed="false"]),[data-select-popup][data-closed]:not([data-closed="false"]),[role="menu"][data-state="closed"],[data-popover-popup][data-state="closed"],[data-hover-card-popup][data-state="closed"],[data-select-popup][data-state="closed"]'
       );
       if (closedAnc && !isEndingAttachedPopup(closedAnc)) return true;
       return false;
@@ -3244,7 +3302,8 @@ export class HostAdapter {
           if (!rect || rect.width < 8 || rect.height < 8) continue;
         }
 
-        addHost(popup, 'overlay', 'self');
+        const isReactMountOnlyPopup = popup.matches(`${MENTION_MENU_SEL},${CHAT_MENTION_MENU_SEL}`);
+        addHost(popup, 'overlay', 'self', isReactMountOnlyPopup);
 
         // Also neutralize any near non-popup wrapper (up to 2 ancestors inside portal) carrying
         // `data-starting-style` / `data-ending-style` / `.animate-slideIn` so it never forms a Backdrop Root.
@@ -4024,20 +4083,56 @@ export class HostAdapter {
    */
   collectNonGlassModalOccluders(): BoxRect[] {
     const out: BoxRect[] = [];
+    const hasTruthyAttr = (el: Element, attr: string): boolean =>
+      el.hasAttribute(attr) && el.getAttribute(attr) !== 'false';
+    const isDialogTreeClosed = (el: HTMLElement): boolean => {
+      let cur: HTMLElement | null = el;
+      while (cur && cur !== this.doc.body && cur !== this.doc.documentElement) {
+        if (
+          cur === el ||
+          cur.matches('[role="dialog"],[role="alertdialog"],[data-modal-shell]')
+        ) {
+          if (
+            cur.hidden ||
+            hasTruthyAttr(cur, 'data-closed') ||
+            cur.getAttribute('data-state') === 'closed'
+          ) {
+            return true;
+          }
+        }
+        cur = cur.parentElement;
+      }
+      return false;
+    };
     try {
       for (const el of this.doc.querySelectorAll<HTMLElement>(MODAL_OCCLUDER_SEL)) {
         if (el.closest(OWNED)) continue;
+        if (isDialogTreeClosed(el)) continue;
+        const hasEligibleGlassDialogChild =
+          el.closest('.settings-modal-container') === null &&
+          Array.from(el.querySelectorAll<HTMLElement>(DIALOG_POPUP_SEL)).some(
+            (child) =>
+              !child.closest(OWNED) &&
+              child.closest('.settings-modal-container') === null &&
+              !isDialogTreeClosed(child) &&
+              this.isVisibleInTree(child, 5, true, true)
+          );
         if (
-          el.matches(DIALOG_POPUP_SEL) ||
+          (el.matches(DIALOG_POPUP_SEL) && el.closest('.settings-modal-container') === null) ||
           el.matches(POPOVER_POPUP_SEL) ||
           el.getAttribute('data-apogee-glass-attached') === '1' ||
           el.hasAttribute('data-apogee-glass-host') ||
           el.hasAttribute('data-apogee-glass-role') ||
-          el.querySelector('[data-apogee-glass-plate="1"]') !== null
+          el.querySelector('[data-apogee-glass-plate="1"]') !== null ||
+          hasEligibleGlassDialogChild
         ) {
           continue;
         }
-        if (!this.isVisibleInTree(el)) continue;
+        const allowAnimatingZeroOpacity =
+          hasTruthyAttr(el, 'data-open') || el.closest('.animate-modalFadeIn') !== null;
+        if (!this.isVisibleInTree(el, 5, allowAnimatingZeroOpacity, allowAnimatingZeroOpacity)) {
+          continue;
+        }
         const rect = safeRect(el);
         if (!rect || rect.width < 8 || rect.height < 8) continue;
         out.push(rect);

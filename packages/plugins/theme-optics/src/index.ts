@@ -350,6 +350,7 @@ type PopupFadeAppliedPhase = 'starting' | 'entering' | 'ending' | 'steady';
 interface ManagedPopupFadeHost {
   readonly element: HTMLElement;
   phase: PopupFadeAppliedPhase;
+  enterRafId: number | null;
   timerId: ReturnType<typeof setTimeout> | null;
   settleAc: AbortController | null;
 }
@@ -3331,6 +3332,9 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
       }
       el.removeAttribute(attr);
+      if (field === 'scrollBodyEl') {
+        el.style.removeProperty('--apogee-glass-scroll-radius');
+      }
     };
 
     const detachManagedSurface = (entry: ManagedPlane2Surface) => {
@@ -4346,6 +4350,12 @@ const themeOpticsPlugin: ApogeePlugin = {
           if (Math.abs(existing.radiusPx - target.radiusPx) >= 0.5) {
             existing.radiusPx = target.radiusPx;
             existing.handle.updateParams({ cornerRadius: target.radiusPx });
+            if (existing.scrollBodyEl) {
+              existing.scrollBodyEl.style.setProperty(
+                '--apogee-glass-scroll-radius',
+                `${Math.max(0, target.radiusPx)}px`
+              );
+            }
           }
           if (existing.role === 'floating-button') {
             syncFloatingButtonHiddenAttr(existing, Boolean(target.hiddenByOpacity));
@@ -4387,6 +4397,10 @@ const themeOpticsPlugin: ApogeePlugin = {
             existing.scrollBodyEl = nextScrollBody;
             if (nextScrollBody) {
               nextScrollBody.setAttribute('data-apogee-glass-scroll-body', '1');
+              nextScrollBody.style.setProperty(
+                '--apogee-glass-scroll-radius',
+                `${Math.max(0, existing.radiusPx)}px`
+              );
             }
           }
           const nextOverflowUnlock = target.overflowUnlockElement ?? null;
@@ -4474,6 +4488,10 @@ const themeOpticsPlugin: ApogeePlugin = {
           const scrollBodyEl = target.scrollBodyElement ?? null;
           if (scrollBodyEl) {
             scrollBodyEl.setAttribute('data-apogee-glass-scroll-body', '1');
+            scrollBodyEl.style.setProperty(
+              '--apogee-glass-scroll-radius',
+              `${Math.max(0, target.radiusPx)}px`
+            );
           }
           const overflowUnlockEl = target.overflowUnlockElement ?? null;
           const overflowUnlockMode = overflowUnlockEl
@@ -4622,10 +4640,29 @@ const themeOpticsPlugin: ApogeePlugin = {
           };
           entryRef = entry;
           managedPlane2.set(target.element, entry);
+          const isDialogClosed = (el: HTMLElement): boolean => {
+            let cur: HTMLElement | null = el;
+            while (cur && cur !== doc.body && cur !== doc.documentElement) {
+              if (
+                cur === el ||
+                cur.matches('[role="dialog"],[role="alertdialog"],[data-modal-shell]')
+              ) {
+                if (
+                  cur.hidden ||
+                  (cur.hasAttribute('data-closed') && cur.getAttribute('data-closed') !== 'false') ||
+                  cur.getAttribute('data-state') === 'closed'
+                ) {
+                  return true;
+                }
+              }
+              cur = cur.parentElement;
+            }
+            return false;
+          };
           if (
             target.role === 'dialog' &&
             effectiveTier !== 'off' &&
-            !target.element.hasAttribute('data-closed')
+            !isDialogClosed(target.element)
           ) {
             const view = doc.defaultView ?? window;
             const raf = view.requestAnimationFrame ?? requestAnimationFrame;
@@ -4645,7 +4682,7 @@ const themeOpticsPlugin: ApogeePlugin = {
                   !stageEnabled() ||
                   managedPlane2.get(target.element) !== entry ||
                   !target.element.isConnected ||
-                  target.element.hasAttribute('data-closed')
+                  isDialogClosed(target.element)
                 ) {
                   clearDialogEnterState(entry);
                   return;
@@ -4768,6 +4805,14 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const clearPopupFadeSettle = (entry: ManagedPopupFadeHost) => {
+      if (entry.enterRafId !== null) {
+        const view = doc.defaultView ?? window;
+        const caf = view.cancelAnimationFrame ?? cancelAnimationFrame;
+        if (typeof caf === 'function') {
+          caf.call(view, entry.enterRafId);
+        }
+        entry.enterRafId = null;
+      }
       if (entry.timerId !== null) {
         clearTimeout(entry.timerId);
         entry.timerId = null;
@@ -4903,6 +4948,9 @@ const themeOpticsPlugin: ApogeePlugin = {
       for (const [el, entry] of managedPopupFadeHosts.entries()) {
         if (!el.isConnected) continue;
         const instant = hasTruthy(el, 'data-instant');
+        if (entry.enterRafId !== null && !instant && effectiveMotion !== 'off') {
+          continue;
+        }
         const reopening =
           hasTruthy(el, 'data-open') &&
           !hasTruthy(el, 'data-closed') &&
@@ -4982,14 +5030,84 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
 
         let entry = managedPopupFadeHosts.get(el);
+        const isFreshMount = !entry;
         if (!entry) {
           entry = {
             element: el,
             phase: 'steady',
+            enterRafId: null,
             timerId: null,
             settleAc: null,
           };
           managedPopupFadeHosts.set(el, entry);
+        }
+
+        if (
+          isFreshMount &&
+          desc.enterOnMount &&
+          desc.phase === 'steady' &&
+          !desc.instant &&
+          effectiveMotion !== 'off'
+        ) {
+          const view = doc.defaultView ?? window;
+          const raf = view.requestAnimationFrame ?? requestAnimationFrame;
+          if (typeof raf === 'function') {
+            applyPopupPhaseTransition(
+              entry,
+              el,
+              'starting',
+              false,
+              desc.timing,
+              desc.mode,
+              effectiveMotion
+            );
+            const mountEntry = entry;
+            mountEntry.enterRafId = raf.call(view, () => {
+              mountEntry.enterRafId = null;
+              if (
+                signal.aborted ||
+                !stageEnabled() ||
+                managedPopupFadeHosts.get(el) !== mountEntry ||
+                !el.isConnected
+              ) {
+                return;
+              }
+              const liveTier = resolveEffectiveMotionTier(
+                latestCfg.theme.motion,
+                doc.defaultView
+              );
+              const liveInstant =
+                el.hasAttribute('data-instant') && el.getAttribute('data-instant') !== 'false';
+              if (liveTier === 'off' || liveInstant) {
+                applyPopupPhaseTransition(
+                  mountEntry,
+                  el,
+                  'steady',
+                  true,
+                  desc.timing,
+                  desc.mode,
+                  liveTier
+                );
+                return;
+              }
+              // Commit starting pose before transitioning to `entering`.
+              void el.offsetWidth;
+              applyPopupPhaseTransition(
+                mountEntry,
+                el,
+                'steady',
+                false,
+                desc.timing,
+                desc.mode,
+                liveTier
+              );
+            });
+            continue;
+          }
+        }
+
+        if (entry.enterRafId !== null && !desc.instant && effectiveMotion !== 'off') {
+          continue;
         }
 
         applyPopupPhaseTransition(

@@ -719,6 +719,7 @@
   min-height: 0 !important;
   overflow-y: auto !important;
   overscroll-behavior: contain !important;
+  clip-path: inset(0 round var(--apogee-glass-scroll-radius, 0px)) !important;
 }
 
 /*
@@ -835,6 +836,13 @@
   [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-closed],
 :root[data-apogee-active='1'][data-apogee-stage-active='1']
   [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-closed]
+  > *,
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [role='dialog'][data-closed]
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [role='dialog'][data-closed]
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate']
   > * {
   animation: none !important;
   transition: none !important;
@@ -1100,6 +1108,11 @@
   opacity: 1 !important;
   transition-property: transform !important;
   will-change: auto !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-popup-fade-host][data-apogee-popup-motion='1'] {
+  animation: none !important;
 }
 
 /* Host spring enter & asymmetric fast exit curves (strictly zero-overshoot) */
