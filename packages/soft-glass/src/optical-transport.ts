@@ -1,52 +1,12 @@
 /**
  * Pure-TS analytical reference equations for Apogee Soft Glass optical transport upgrades
- * (1:1 parity with `gpu-glass-compositor.ts` & `point-light.ts` WebGL2 GLSL shaders):
+ * (1:1 parity with `gpu-glass-compositor.ts` WebGL2 GLSL shader):
  *
  * 1. Depth-varying bevel cone-spread pyramid lookup (`L1` crisp chamfer <-> `L2` silky interior)
  * 2. Beer-Lambert exponential optical-path absorption (`exp(-sigma * depth)`) + physical internal scatter
- * 3. Cursor-driven back-lit 3-channel prismatic refracted caustic streak on exterior backdrop wall
  */
 
 export type Rgb01 = readonly [number, number, number];
-
-export interface BackLitCausticInput {
-  /** Signed SDF depth in CSS px (`depth < 0` outside glass, `depth > 0` inside glass). */
-  readonly depth: number;
-  /** Anti-aliased silhouette coverage in `[0, 1]`. */
-  readonly cleanMask: number;
-  /** Outward-normal validity gate in `[0, 1]` (`0` on exclude cutouts / degenerate normals). */
-  readonly edgeMask: number;
-  /** Projection of `toLight2D` onto outward unit normal `Nout` (negative when back-lit). */
-  readonly dn: number;
-  /** Tangential distance along the edge (`>= 0`). */
-  readonly dt: number;
-  /** 2D Euclidean distance from fragment to cursor light (`>= 0`). */
-  readonly dist2D: number;
-  /** Virtual 3D light Z elevation in CSS px (default `96`). */
-  readonly lightZ: number;
-  /** Light falloff radius in CSS px (default `460`). */
-  readonly lightRadius: number;
-  /** Surface bevel roughness in `[0.04, 0.85]` (default `0.22`). */
-  readonly roughness: number;
-  /** Bevel specular intensity multiplier (default `1.25`). */
-  readonly bevelSpecular: number;
-  /** Effective cursor light intensity (`0` when suspended / `masterIntensity === 0`). */
-  readonly intensity: number;
-  /** `1` when cursor is inside the glass surface, `0` when outside. */
-  readonly lightInside: number;
-  /** Normalized `[r, g, b]` cursor light color in `[0, 1]`. */
-  readonly lightColor: Rgb01;
-}
-
-export interface BackLitCausticResult {
-  readonly rgb: [number, number, number];
-  /** Projected caustic focus distance outside the silhouette in CSS px (`0` when inactive). */
-  readonly focusDistPx: number;
-  /** Chromatic dispersion half-split in CSS px (`0` when inactive). */
-  readonly dispersionPx: number;
-  /** Peak scalar energy across RGB channels (`0` when inactive). */
-  readonly peakEnergy: number;
-}
 
 function clamp(v: number, min: number, max: number): number {
   if (!Number.isFinite(v)) return min;
@@ -160,107 +120,4 @@ export function evaluateBeerLambertGlassTint(
     clamp(beer1 + (lin1 - beer1) * liftMix, 0, 1),
     clamp(beer2 + (lin2 - beer2) * liftMix, 0, 1),
   ];
-}
-
-/**
- * Evaluates the 3-channel prismatic refracted caustic streak projected onto the virtual backdrop
- * wall strictly outside a back-lit glass silhouette (`-5.5 < depth < 0.0`, inside `uQuadPad = 6`).
- * Returns strict `[0, 0, 0]` inside the glass (`depth >= 0` or `cleanMask >= 0.999`), at or beyond
- * `depth <= -5.5`, when front-lit (`dn >= -0.5`), or when `intensity <= 0`.
- */
-export function evaluateBackLitRefractedCaustic(
-  input: BackLitCausticInput
-): BackLitCausticResult {
-  const {
-    depth,
-    cleanMask,
-    edgeMask,
-    dn,
-    dt,
-    dist2D,
-    lightZ,
-    lightRadius,
-    roughness,
-    bevelSpecular,
-    intensity,
-    lightInside,
-    lightColor,
-  } = input;
-
-  if (
-    !Number.isFinite(depth) ||
-    !Number.isFinite(cleanMask) ||
-    !Number.isFinite(edgeMask) ||
-    !Number.isFinite(dn) ||
-    !Number.isFinite(dt) ||
-    !Number.isFinite(dist2D) ||
-    !Number.isFinite(lightZ) ||
-    !Number.isFinite(lightRadius) ||
-    !Number.isFinite(roughness) ||
-    !Number.isFinite(bevelSpecular) ||
-    !Number.isFinite(intensity) ||
-    !Number.isFinite(lightInside) ||
-    depth >= 0 ||
-    depth <= -5.5 ||
-    edgeMask <= 0.5 ||
-    cleanMask >= 0.999 ||
-    dn >= -0.5 ||
-    intensity <= 0 ||
-    bevelSpecular <= 0
-  ) {
-    return { rgb: [0, 0, 0], focusDistPx: 0, dispersionPx: 0, peakEnergy: 0 };
-  }
-
-  const outDist = -depth;
-  const inDist = -dn;
-  const safeDt = Math.max(0, dt);
-  const safeZ = Math.max(1, lightZ);
-  const safeDist2D = Math.max(1, dist2D);
-  const sinTheta = inDist / Math.sqrt(inDist * inDist + safeDt * safeDt + safeZ * safeZ);
-  const dFocus = clamp(0.75 + 3.6 * sinTheta, 0.75, 3.15);
-  const disp = 0.38 * smoothstep(0.05, 0.55, sinTheta);
-  const sigC = 0.78 + (1.32 - 0.78) * clamp(roughness, 0.04, 0.85);
-  const fadeEnd = smoothstep(-5.5, -2.5, depth);
-  const maskTerm = (1 - clamp(cleanMask, 0, 1)) * fadeEnd * clamp(edgeMask, 0, 1);
-
-  const dR = (outDist - (dFocus + disp)) / sigC;
-  const dG = (outDist - dFocus) / sigC;
-  const dB = (outDist - Math.max(0.35, dFocus - disp)) / sigC;
-
-  const pR = Math.exp(-0.5 * dR * dR) * maskTerm;
-  const pG = Math.exp(-0.5 * dG * dG) * maskTerm;
-  const pB = Math.exp(-0.5 * dB * dB) * maskTerm;
-
-  const backAlign = Math.pow(clamp(inDist / safeDist2D, 0, 1), 1.65);
-  const rDist = clamp(1 - Math.max(0, dist2D) / Math.max(1, lightRadius * 1.15), 0, 1);
-  const distFalloff = Math.pow(rDist, 1.55);
-  const insideGate = 0.42 + (1.0 - 0.42) * clamp(lightInside, 0, 1);
-  const pathFocus = (1 - Math.exp(-inDist / 14.0)) * Math.exp(-inDist / 185.0);
-  const gain =
-    backAlign *
-    distFalloff *
-    pathFocus *
-    insideGate *
-    0.46 *
-    Math.min(1.6, Math.max(0, bevelSpecular)) *
-    Math.max(0, intensity);
-
-  const lcR = clamp(lightColor[0], 0, 1);
-  const lcG = clamp(lightColor[1], 0, 1);
-  const lcB = clamp(lightColor[2], 0, 1);
-
-  const tintR = lcR + (1.0 - lcR) * 0.18;
-  const tintG = lcG + (0.995 - lcG) * 0.18;
-  const tintB = lcB + (0.985 - lcB) * 0.18;
-
-  const r = tintR * pR * gain;
-  const g = tintG * pG * gain;
-  const b = tintB * pB * gain;
-
-  return {
-    rgb: [r, g, b],
-    focusDistPx: dFocus,
-    dispersionPx: disp,
-    peakEnergy: Math.max(r, g, b),
-  };
 }

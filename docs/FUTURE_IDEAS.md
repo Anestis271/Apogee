@@ -51,7 +51,6 @@
 
 ## 5. Already Absorbed into Production Soft Glass (Reference Log)
 
-For traceability, the three immediately applicable optical transport upgrades from the same R&D review are **already implemented** in `@apogee/soft-glass` (`optical-transport.ts`, `gpu-glass-compositor.ts`, `point-light.ts`):
+For traceability, the two immediately applicable optical transport upgrades from the same R&D review are **already implemented** in `@apogee/soft-glass` (`optical-transport.ts`, `gpu-glass-compositor.ts`):
 1. **Depth-Varying Bevel Cone-Spread Pyramid Lookup (`L1 ↔ L2`)**: Reuses the already-bound shared Dual-Kawase pyramid (`uTexRimLocal` $\sigma \approx 6.5$ tapering smoothly into `uTexInterior` $\sigma \approx 15$ by `0.72 × bevelWidth`) for crisper chamfered glass refraction with unchanged interior text frost.
 2. **Beer-Lambert Physical Optical-Path Absorption (`exp(-sigma * depth)`)**: Replaces flat linear tint mixing on colored glass tints, Swarm Hive semantic washes, and Edge-Lit Prism subsurface scattering, scaled by beveled slab thickness with calibrated internal scatter (preserving jewel-like clarity over bright backdrops and readability over deep darks).
-3. **Cursor-Driven Back-Lit Refracted Caustic Streak**: Evaluates a 3-channel prismatic Gaussian caustic focused onto the exterior backdrop wall (`-5.5 < depth < 0`, strictly inside `uQuadPad = 6`, zero hard clipping) identically across Tier-1 `GpuGlassCompositor` and Plane-3 `GlassPointLightEngine`.

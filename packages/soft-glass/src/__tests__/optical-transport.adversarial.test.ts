@@ -6,9 +6,7 @@ import {
   clearSoftGlassModuleCaches,
   computeBevelConeClarity,
   computeBevelOpticalThickness,
-  evaluateBackLitRefractedCaustic,
   evaluateBeerLambertGlassTint,
-  type BackLitCausticInput,
   type GpuGlassSurfaceDescriptor,
   type Rgb01,
 } from '../index';
@@ -399,16 +397,6 @@ function extractGlslFunction(src: string, fnName: string): string | null {
     }
   }
   return null;
-}
-
-function normalizeGlslCode(code: string): string {
-  return code
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .join('\n')
-    .replace(/\s+/g, ' ')
-    .trim();
 }
 
 /**
@@ -809,22 +797,6 @@ function findNonUniformDerivativeCalls(src: string): string[] {
   return violations;
 }
 
-function extractBalancedBlock(src: string, fromIdx: number): { start: number; end: number; text: string } | null {
-  const open = src.indexOf('{', fromIdx);
-  if (open < 0) return null;
-  let depth = 0;
-  for (let i = open; i < src.length; i += 1) {
-    if (src[i] === '{') depth += 1;
-    else if (src[i] === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        return { start: fromIdx, end: i, text: src.slice(fromIdx, i + 1) };
-      }
-    }
-  }
-  return null;
-}
-
 function chroma(rgb: Rgb01): number {
   return Math.max(rgb[0], rgb[1], rgb[2]) - Math.min(rgb[0], rgb[1], rgb[2]);
 }
@@ -839,25 +811,6 @@ function linearMixRgb(bg: Rgb01, tint: Rgb01, t: number): [number, number, numbe
     bg[1] + (tint[1] - bg[1]) * t,
     bg[2] + (tint[2] - bg[2]) * t,
   ];
-}
-
-function makeBackLitInput(overrides: Partial<BackLitCausticInput> = {}): BackLitCausticInput {
-  return {
-    depth: -1.8,
-    cleanMask: 0,
-    edgeMask: 1,
-    dn: -60,
-    dt: 0,
-    dist2D: 60,
-    lightZ: 96,
-    lightRadius: 460,
-    roughness: 0.22,
-    bevelSpecular: 1.25,
-    intensity: 1.65,
-    lightInside: 1,
-    lightColor: [1, 1, 1],
-    ...overrides,
-  };
 }
 
 function makeGpuSurface(
@@ -1303,354 +1256,10 @@ describe('Adversarial: Beer-Lambert Physical Optical-Path Absorption (evaluateBe
 });
 
 // ============================================================================
-// SUITE 3: CURSOR-DRIVEN BACK-LIT REFRACTED CAUSTIC STREAK
+// SUITE 3: LIVE WEBGL2 FRAGMENT SHADER VERIFICATION & SAFETY INVARIANTS
 // ============================================================================
 
-describe('Adversarial: Cursor-Driven Back-Lit Refracted Caustic Streak (evaluateBackLitRefractedCaustic)', () => {
-  it('enforces strict [0,0,0] spatial, silhouette, cutout, front-lit, and intensity boundaries inside uQuadPad = 6', () => {
-    // 1. Inside glass (depth >= 0)
-    for (const depth of [0, 1e-6, 0.5, 12, 500]) {
-      const res = evaluateBackLitRefractedCaustic(makeBackLitInput({ depth }));
-      expect(res).toEqual({ rgb: [0, 0, 0], focusDistPx: 0, dispersionPx: 0, peakEnergy: 0 });
-    }
-
-    // 2. Opaque silhouette coverage (cleanMask >= 0.999) even when depth < 0
-    for (const cleanMask of [0.999, 0.9995, 1.0, 2.5]) {
-      const res = evaluateBackLitRefractedCaustic(makeBackLitInput({ depth: -1.5, cleanMask }));
-      expect(res).toEqual({ rgb: [0, 0, 0], focusDistPx: 0, dispersionPx: 0, peakEnergy: 0 });
-    }
-
-    // 3. At and beyond depth <= -5.5 (strictly inside uQuadPad = 6.0)
-    for (const depth of [-5.5, -5.500001, -5.6, -6.0, -6.5, -100]) {
-      const res = evaluateBackLitRefractedCaustic(makeBackLitInput({ depth }));
-      expect(res).toEqual({ rgb: [0, 0, 0], focusDistPx: 0, dispersionPx: 0, peakEnergy: 0 });
-    }
-
-    // 4. Exclude cutouts / open edges (edgeMask <= 0.5)
-    for (const edgeMask of [0.5, 0.4999, 0.1, 0, -1]) {
-      const res = evaluateBackLitRefractedCaustic(makeBackLitInput({ edgeMask }));
-      expect(res).toEqual({ rgb: [0, 0, 0], focusDistPx: 0, dispersionPx: 0, peakEnergy: 0 });
-    }
-
-    // 5. Front-lit (dn >= -0.5)
-    for (const dn of [-0.5, -0.499, -0.1, 0, 0.5, 25, 200]) {
-      const res = evaluateBackLitRefractedCaustic(makeBackLitInput({ dn }));
-      expect(res).toEqual({ rgb: [0, 0, 0], focusDistPx: 0, dispersionPx: 0, peakEnergy: 0 });
-    }
-
-    // 6. Zero/negative intensity or bevelSpecular
-    for (const intensity of [0, -0, -0.01, -5]) {
-      const res = evaluateBackLitRefractedCaustic(makeBackLitInput({ intensity }));
-      expect(res).toEqual({ rgb: [0, 0, 0], focusDistPx: 0, dispersionPx: 0, peakEnergy: 0 });
-    }
-    for (const bevelSpecular of [0, -0, -0.5, -3]) {
-      const res = evaluateBackLitRefractedCaustic(makeBackLitInput({ bevelSpecular }));
-      expect(res).toEqual({ rgb: [0, 0, 0], focusDistPx: 0, dispersionPx: 0, peakEnergy: 0 });
-    }
-  });
-
-  it('decays smoothly and non-negatively approaching -5.5 with zero hard quad-clipping cliff', () => {
-    const atInner = evaluateBackLitRefractedCaustic(makeBackLitInput({ depth: -5.49 }));
-    const atCut = evaluateBackLitRefractedCaustic(makeBackLitInput({ depth: -5.5 }));
-    const atOuter = evaluateBackLitRefractedCaustic(makeBackLitInput({ depth: -5.51 }));
-
-    expect(atCut.rgb).toEqual([0, 0, 0]);
-    expect(atOuter.rgb).toEqual([0, 0, 0]);
-    expect(atInner.peakEnergy).toBeGreaterThanOrEqual(0);
-    // Smoothstep taper guarantees vanishingly small residual right before -5.5 (no sudden step jump)
-    expect(atInner.peakEnergy).toBeLessThan(1e-4);
-
-    // Dense sweep across exterior tail [-5.5, -3.6] is strictly non-negative and monotonically decaying outward
-    let prevPeak = Number.POSITIVE_INFINITY;
-    for (let i = 0; i <= 190; i += 1) {
-      const depth = -3.6 - (i / 190) * 1.9; // -3.6 -> -5.5
-      const res = evaluateBackLitRefractedCaustic(makeBackLitInput({ depth }));
-      for (const ch of res.rgb) {
-        expect(Number.isFinite(ch)).toBe(true);
-        expect(ch).toBeGreaterThanOrEqual(0);
-      }
-      expect(res.peakEnergy).toBeLessThanOrEqual(prevPeak + 1e-12);
-      prevPeak = res.peakEnergy;
-    }
-    expect(prevPeak).toBe(0);
-  });
-
-  it('projects focusDistPx monotonically with oblique incidence inside [0.75, 3.15] px and separates R/G/B prismatically', () => {
-    // 1. Monotonic focusDistPx projection bounded strictly in [0.75, 3.15]
-    const incidences = [0.6, 2, 10, 25, 50, 90, 150, 300, 1000, 1e6];
-    let prevFocus = 0;
-    for (const inDist of incidences) {
-      const res = evaluateBackLitRefractedCaustic(
-        makeBackLitInput({
-          depth: -1.8,
-          dn: -inDist,
-          dt: 0,
-          dist2D: Math.min(inDist, 400),
-          lightZ: 96,
-        })
-      );
-      expect(res.focusDistPx).toBeGreaterThanOrEqual(0.75);
-      expect(res.focusDistPx).toBeLessThanOrEqual(3.15);
-      expect(res.focusDistPx).toBeGreaterThanOrEqual(prevFocus);
-      prevFocus = res.focusDistPx;
-    }
-    // Strictly increases across the physical oblique-angle regime
-    const nearNormal = evaluateBackLitRefractedCaustic(makeBackLitInput({ dn: -2, dist2D: 2 }));
-    const oblique = evaluateBackLitRefractedCaustic(makeBackLitInput({ dn: -80, dist2D: 80 }));
-    expect(oblique.focusDistPx).toBeGreaterThan(nearNormal.focusDistPx);
-
-    // Extreme oblique saturation still strictly respects [0.75, 3.15]
-    const extremeOblique = evaluateBackLitRefractedCaustic(
-      makeBackLitInput({ dn: -1e6, dt: 0, dist2D: 100, lightZ: 1 })
-    );
-    expect(extremeOblique.focusDistPx).toBeLessThanOrEqual(3.15);
-    expect(extremeOblique.focusDistPx).toBeGreaterThanOrEqual(0.75);
-
-    // 2. Genuine 3-channel prismatic spatial separation under oblique incidence with neutral white light
-    const probe = evaluateBackLitRefractedCaustic(
-      makeBackLitInput({ dn: -90, dt: 0, dist2D: 90, lightZ: 96, lightColor: [1, 1, 1] })
-    );
-    expect(probe.dispersionPx).toBeGreaterThan(0.15);
-    const f = probe.focusDistPx;
-
-    // Farther outward from silhouette (focusDistPx + 0.8): Red > Green > Blue
-    const outerSide = evaluateBackLitRefractedCaustic(
-      makeBackLitInput({ depth: -(f + 0.8), dn: -90, dt: 0, dist2D: 90, lightColor: [1, 1, 1] })
-    );
-    expect(outerSide.rgb[0]).toBeGreaterThan(outerSide.rgb[1]);
-    expect(outerSide.rgb[1]).toBeGreaterThan(outerSide.rgb[2]);
-
-    // Closer inward toward silhouette (focusDistPx - 0.8): Blue > Green > Red
-    const innerSide = evaluateBackLitRefractedCaustic(
-      makeBackLitInput({ depth: -(f - 0.8), dn: -90, dt: 0, dist2D: 90, lightColor: [1, 1, 1] })
-    );
-    expect(innerSide.rgb[2]).toBeGreaterThan(innerSide.rgb[1]);
-    expect(innerSide.rgb[1]).toBeGreaterThan(innerSide.rgb[0]);
-
-    // Exact empirical peak ordering across outDist when all 3 peaks sit inside un-attenuated [-2.5, 0]
-    let maxR = -1, maxG = -1, maxB = -1;
-    let peakOutR = 0, peakOutG = 0, peakOutB = 0;
-    for (let i = 1; i <= 500; i += 1) {
-      const outDist = (i / 500) * 3.0;
-      const sample = evaluateBackLitRefractedCaustic(
-        makeBackLitInput({ depth: -outDist, dn: -40, dt: 0, dist2D: 40, lightZ: 96, lightColor: [1, 1, 1] })
-      );
-      if (sample.rgb[0] > maxR) { maxR = sample.rgb[0]; peakOutR = outDist; }
-      if (sample.rgb[1] > maxG) { maxG = sample.rgb[1]; peakOutG = outDist; }
-      if (sample.rgb[2] > maxB) { maxB = sample.rgb[2]; peakOutB = outDist; }
-    }
-    expect(peakOutR).toBeGreaterThan(peakOutG);
-    expect(peakOutG).toBeGreaterThan(peakOutB);
-  });
-
-  it('broadens caustic profile with higher roughness, strengthens for inside-glass cursors, decays to strict 0 at far distance, scales linearly with intensity, and respects lightColor / pureWhiteLight', () => {
-    // 1. Roughness broadening (wing-to-peak ratio & FWHM)
-    const measureWingRatio = (roughness: number): number => {
-      const base = makeBackLitInput({ dn: -35, dist2D: 35, roughness, lightColor: [1, 1, 1] });
-      const center = evaluateBackLitRefractedCaustic({ ...base, depth: -1.9 });
-      const f = center.focusDistPx;
-      const peakG = evaluateBackLitRefractedCaustic({ ...base, depth: -f }).rgb[1];
-      const wingG = evaluateBackLitRefractedCaustic({ ...base, depth: -(f - 1.1) }).rgb[1];
-      return wingG / peakG;
-    };
-    expect(measureWingRatio(0.75)).toBeGreaterThan(measureWingRatio(0.08));
-
-    // 2. Inside-glass cursor (lightInside = 1) strictly stronger than external opposing-side cursor (lightInside = 0)
-    const inside = evaluateBackLitRefractedCaustic(makeBackLitInput({ lightInside: 1 }));
-    const outside = evaluateBackLitRefractedCaustic(makeBackLitInput({ lightInside: 0 }));
-    expect(inside.peakEnergy).toBeGreaterThan(outside.peakEnergy);
-    expect(outside.peakEnergy).toBeGreaterThan(0);
-    expect(inside.rgb[1] / outside.rgb[1]).toBeCloseTo(1.0 / 0.42, 6);
-
-    // 3. Far-distance decay reaches strict 0 at and beyond dist2D >= lightRadius * 1.15
-    const radius = 460;
-    const near = evaluateBackLitRefractedCaustic(makeBackLitInput({ dist2D: 60, lightRadius: radius }));
-    const mid = evaluateBackLitRefractedCaustic(makeBackLitInput({ dist2D: 260, lightRadius: radius }));
-    const edge = evaluateBackLitRefractedCaustic(makeBackLitInput({ dist2D: radius * 1.15, lightRadius: radius }));
-    const beyond = evaluateBackLitRefractedCaustic(makeBackLitInput({ dist2D: radius * 1.5, lightRadius: radius }));
-    expect(near.peakEnergy).toBeGreaterThan(mid.peakEnergy);
-    expect(mid.peakEnergy).toBeGreaterThan(0);
-    expect(edge.rgb).toEqual([0, 0, 0]);
-    expect(beyond.rgb).toEqual([0, 0, 0]);
-
-    // 4. Exact linear scaling with intensity (masterIntensity)
-    const atOne = evaluateBackLitRefractedCaustic(makeBackLitInput({ intensity: 1.0 }));
-    const atHalf = evaluateBackLitRefractedCaustic(makeBackLitInput({ intensity: 0.5 }));
-    const atThree = evaluateBackLitRefractedCaustic(makeBackLitInput({ intensity: 3.0 }));
-    for (let c = 0; c < 3; c += 1) {
-      expect(atHalf.rgb[c]).toBeCloseTo(atOne.rgb[c] * 0.5, 12);
-      expect(atThree.rgb[c]).toBeCloseTo(atOne.rgb[c] * 3.0, 12);
-    }
-
-    // 5. pureWhiteLight ([1, 1, 1]) near-normal neutral crystalline white vs colored theme chroma
-    const nearNormalWhite = evaluateBackLitRefractedCaustic(
-      makeBackLitInput({ depth: -0.8, dn: -2, dist2D: 2, lightZ: 200, lightColor: [1, 1, 1] })
-    );
-    expect(nearNormalWhite.peakEnergy).toBeGreaterThan(0);
-    expect(chroma(nearNormalWhite.rgb) / nearNormalWhite.peakEnergy).toBeLessThan(0.01);
-
-    const emeraldProbe = evaluateBackLitRefractedCaustic(
-      makeBackLitInput({ depth: -1.8, dn: -40, dist2D: 40, lightColor: [0.22, 0.88, 0.55] })
-    );
-    const emeraldAtFocus = evaluateBackLitRefractedCaustic(
-      makeBackLitInput({
-        depth: -emeraldProbe.focusDistPx,
-        dn: -40,
-        dist2D: 40,
-        lightColor: [0.22, 0.88, 0.55],
-      })
-    );
-    expect(emeraldAtFocus.rgb[1]).toBeGreaterThan(emeraldAtFocus.rgb[0]);
-    expect(emeraldAtFocus.rgb[1]).toBeGreaterThan(emeraldAtFocus.rgb[2]);
-
-    const violetAtFocus = evaluateBackLitRefractedCaustic(
-      makeBackLitInput({
-        depth: -emeraldProbe.focusDistPx,
-        dn: -40,
-        dist2D: 40,
-        lightColor: [0.55, 0.3, 1.0],
-      })
-    );
-    expect(violetAtFocus.rgb[2]).toBeGreaterThan(violetAtFocus.rgb[0]);
-    expect(violetAtFocus.rgb[0]).toBeGreaterThan(violetAtFocus.rgb[1]);
-
-    // 6. Tangential offset dt decay (focused opposite cursor, not smearing uniformly along edge)
-    let prevDtPeak = Number.POSITIVE_INFINITY;
-    for (const dt of [0, 20, 60, 140, 260]) {
-      const res = evaluateBackLitRefractedCaustic(
-        makeBackLitInput({ dn: -50, dt, dist2D: Math.hypot(50, dt) })
-      );
-      expect(res.peakEnergy).toBeLessThanOrEqual(prevDtPeak);
-      prevDtPeak = res.peakEnergy;
-    }
-
-    // 7. cleanMask linear anti-aliasing taper to strict 0 at 0.999
-    const cm0 = evaluateBackLitRefractedCaustic(makeBackLitInput({ cleanMask: 0 }));
-    const cmHalf = evaluateBackLitRefractedCaustic(makeBackLitInput({ cleanMask: 0.5 }));
-    const cmEdge = evaluateBackLitRefractedCaustic(makeBackLitInput({ cleanMask: 0.999 }));
-    expect(cmHalf.rgb[1]).toBeCloseTo(cm0.rgb[1] * 0.5, 12);
-    expect(cmEdge.rgb).toEqual([0, 0, 0]);
-
-    // 8. bevelSpecular linear scaling capped safely at 1.6
-    const spec08 = evaluateBackLitRefractedCaustic(makeBackLitInput({ bevelSpecular: 0.8 }));
-    const spec16 = evaluateBackLitRefractedCaustic(makeBackLitInput({ bevelSpecular: 1.6 }));
-    const spec99 = evaluateBackLitRefractedCaustic(makeBackLitInput({ bevelSpecular: 99 }));
-    expect(spec16.rgb[1]).toBeCloseTo(spec08.rgb[1] * 2.0, 12);
-    expect(spec99.rgb).toEqual(spec16.rgb);
-
-    // 9. Path focus attenuation when cursor is far behind the edge vs near-edge back-lit
-    const nearBack = evaluateBackLitRefractedCaustic(makeBackLitInput({ dn: -45, dist2D: 45 }));
-    const farBack = evaluateBackLitRefractedCaustic(makeBackLitInput({ dn: -350, dist2D: 350 }));
-    expect(nearBack.peakEnergy).toBeGreaterThan(farBack.peakEnergy);
-  });
-
-  it('handles NaN, ±Infinity, negative geometry/light params, and huge intensity without throwing or returning NaN/negative values', () => {
-    const nonFinite = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
-    const numericFields: Array<keyof Omit<BackLitCausticInput, 'lightColor'>> = [
-      'depth',
-      'cleanMask',
-      'edgeMask',
-      'dn',
-      'dt',
-      'dist2D',
-      'lightZ',
-      'lightRadius',
-      'roughness',
-      'bevelSpecular',
-      'intensity',
-      'lightInside',
-    ];
-
-    for (const field of numericFields) {
-      for (const bad of nonFinite) {
-        const res = evaluateBackLitRefractedCaustic(makeBackLitInput({ [field]: bad }));
-        expect(res).toEqual({ rgb: [0, 0, 0], focusDistPx: 0, dispersionPx: 0, peakEnergy: 0 });
-      }
-    }
-
-    // Non-finite & out-of-range lightColor channels
-    for (const badColor of [
-      [Number.NaN, 1, 1],
-      [1, Number.POSITIVE_INFINITY, 1],
-      [1, 1, Number.NEGATIVE_INFINITY],
-      [-5, 999, -0.5],
-    ] as Rgb01[]) {
-      const res = evaluateBackLitRefractedCaustic(makeBackLitInput({ lightColor: badColor }));
-      for (const v of [...res.rgb, res.focusDistPx, res.dispersionPx, res.peakEnergy]) {
-        expect(Number.isFinite(v)).toBe(true);
-        expect(v).toBeGreaterThanOrEqual(0);
-      }
-    }
-
-    // Negative lightZ / lightRadius / dist2D / dt / cleanMask / roughness / lightInside and huge intensity
-    const hostileConfigs: Array<Partial<BackLitCausticInput>> = [
-      { lightZ: -100 },
-      { lightZ: 0 },
-      { lightRadius: -50 },
-      { lightRadius: 0 },
-      { dist2D: -30 },
-      { dist2D: 0 },
-      { dt: -80 },
-      { cleanMask: -5 },
-      { edgeMask: 5 },
-      { roughness: -10 },
-      { roughness: 100 },
-      { lightInside: -5 },
-      { lightInside: 10 },
-      { bevelSpecular: 1e6 },
-      { intensity: 1e6 },
-      { lightZ: -1, lightRadius: -1, dist2D: -1, dt: -1, intensity: 1e5, bevelSpecular: 1e5 },
-    ];
-    for (const cfg of hostileConfigs) {
-      const res = evaluateBackLitRefractedCaustic(makeBackLitInput(cfg));
-      for (const v of [...res.rgb, res.focusDistPx, res.dispersionPx, res.peakEnergy]) {
-        expect(Number.isFinite(v)).toBe(true);
-        expect(v).toBeGreaterThanOrEqual(0);
-      }
-      expect(res.peakEnergy).toBe(Math.max(res.rgb[0], res.rgb[1], res.rgb[2]));
-    }
-
-    // Input immutability + 200-iteration deterministic PRNG fuzzing
-    const frozenColor: [number, number, number] = [0.3, 0.8, 0.9];
-    evaluateBackLitRefractedCaustic(makeBackLitInput({ lightColor: frozenColor }));
-    expect(frozenColor).toEqual([0.3, 0.8, 0.9]);
-
-    let seed = 0x7f4a7c15;
-    const rand = (): number => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 0xffffffff;
-    };
-    for (let i = 0; i < 200; i += 1) {
-      const res = evaluateBackLitRefractedCaustic({
-        depth: -8 + rand() * 12,
-        cleanMask: -0.5 + rand() * 2,
-        edgeMask: -0.5 + rand() * 2,
-        dn: -400 + rand() * 500,
-        dt: -50 + rand() * 300,
-        dist2D: -20 + rand() * 650,
-        lightZ: -20 + rand() * 220,
-        lightRadius: -20 + rand() * 600,
-        roughness: -0.5 + rand() * 2,
-        bevelSpecular: -1 + rand() * 4,
-        intensity: -1 + rand() * 6,
-        lightInside: -0.5 + rand() * 2,
-        lightColor: [-1 + rand() * 3, -1 + rand() * 3, -1 + rand() * 3],
-      });
-      for (const v of [...res.rgb, res.focusDistPx, res.dispersionPx, res.peakEnergy]) {
-        expect(Number.isFinite(v)).toBe(true);
-        expect(v).toBeGreaterThanOrEqual(0);
-      }
-      expect(res.peakEnergy).toBe(Math.max(res.rgb[0], res.rgb[1], res.rgb[2]));
-      expect(res.focusDistPx === 0 || (res.focusDistPx >= 0.75 && res.focusDistPx <= 3.15)).toBe(true);
-    }
-  });
-});
-
-// ============================================================================
-// SUITE 4: LIVE WEBGL2 FRAGMENT SHADER VERIFICATION & CROSS-PLANE PARITY
-// ============================================================================
-
-describe('Adversarial: Live WebGL2 Fragment Shader Verification & Cross-Plane Parity', () => {
+describe('Adversarial: Live WebGL2 Fragment Shader Verification & Safety Invariants', () => {
   let raf: ManualRafHarness;
   const disposables: Array<{ dispose(): void }> = [];
   const track = <T extends { dispose(): void }>(item: T): T => {
@@ -1849,49 +1458,11 @@ describe('Adversarial: Live WebGL2 Fragment Shader Verification & Cross-Plane Pa
     expect(findNonUniformDerivativeCalls(badHelperDeriv).length).toBeGreaterThan(0);
   });
 
-  it('enforces 1:1 cross-plane evalBackLitRefractedCaustic parity, depth guard (-5.5..0), uQuadPad = 6, ESSL 3.00 safety, zero non-uniform derivatives, zero role/fallback leakage, and zero getImageData across BOTH engines', () => {
+  it('enforces uQuadPad = 6, provably non-negative pow() bases, ESSL 3.00 safety, zero non-uniform derivatives, and zero getImageData across BOTH engines', () => {
     const { spy, gpuFragSrc, pointLightFragSrc, gpuQuadPads, pointLightQuadPads } =
       captureBothLiveFragmentShaders();
     try {
-      // 1. Exact cross-plane evalBackLitRefractedCaustic parity
-      const gpuCausticFn = extractGlslFunction(gpuFragSrc, 'evalBackLitRefractedCaustic');
-      const plCausticFn = extractGlslFunction(pointLightFragSrc, 'evalBackLitRefractedCaustic');
-      expect(gpuCausticFn, 'GpuGlassCompositor must define evalBackLitRefractedCaustic').not.toBeNull();
-      expect(plCausticFn, 'GlassPointLightEngine must define evalBackLitRefractedCaustic').not.toBeNull();
-      expect(normalizeGlslCode(gpuCausticFn!)).toBe(normalizeGlslCode(plCausticFn!));
-
-      // Verify GpuGlassCompositor main() actually invokes evalBackLitRefractedCaustic and wires it into output
-      const gpuMain = extractGlslFunction(gpuFragSrc, 'main');
-      expect(gpuMain).not.toBeNull();
-      const gpuCausticCall = /\bevalBackLitRefractedCaustic\s*\(/.exec(gpuMain!);
-      expect(gpuCausticCall).not.toBeNull();
-      const gpuStmtStart = Math.max(
-        gpuMain!.lastIndexOf(';', gpuCausticCall!.index),
-        gpuMain!.lastIndexOf('{', gpuCausticCall!.index),
-        gpuMain!.lastIndexOf('}', gpuCausticCall!.index)
-      ) + 1;
-      const gpuStmtEnd = gpuMain!.indexOf(';', gpuCausticCall!.index);
-      const gpuCausticStmt = gpuMain!.slice(gpuStmtStart, gpuStmtEnd + 1).trim();
-      const gpuLhs = /^(?:vec3\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\+)?=/.exec(gpuCausticStmt);
-      if (gpuLhs) {
-        expect(gpuMain!.slice(gpuStmtEnd + 1)).toMatch(new RegExp(`\\b${gpuLhs[1]}\\b`));
-      }
-
-      // 2. Strict spatial boundary guard `depth >= 0.0 || depth <= -5.5` & 1:1 TS↔GLSL constant parity
-      expect(gpuCausticFn!).toMatch(/depth\s*>=\s*0\.0\s*\|\|\s*depth\s*<=\s*-5\.5/);
-      expect(gpuCausticFn!).toMatch(/smoothstep\s*\(\s*-5\.5\s*,\s*-2\.5\s*,\s*depth\s*\)/);
-      expect(gpuCausticFn!).toMatch(/dn\s*>=\s*-0\.5/);
-      expect(gpuCausticFn!).toMatch(/edgeMask\s*<=\s*0\.5/);
-      expect(gpuCausticFn!).toMatch(/cleanMask\s*>=\s*0\.999/);
-      for (const constant of [
-        '0.75', '3.6', '3.15', '0.38', '0.05', '0.55',
-        '0.78', '1.32', '0.35', '1.65', '1.15', '1.55',
-        '0.42', '14.0', '185.0', '0.46', '1.6', '0.18',
-      ]) {
-        expect(gpuCausticFn!, `evalBackLitRefractedCaustic missing TS parity constant ${constant}`).toContain(constant);
-      }
-
-      // Runtime uQuadPad uniform verified === 6 on BOTH engines (strictly enclosing -5.5 cutoff)
+      // 1. Runtime uQuadPad uniform verified === 6 on BOTH engines
       expect(gpuQuadPads.length).toBeGreaterThan(0);
       expect(pointLightQuadPads.length).toBeGreaterThan(0);
       for (const pad of gpuQuadPads) {
@@ -1901,7 +1472,8 @@ describe('Adversarial: Live WebGL2 Fragment Shader Verification & Cross-Plane Pa
         expect(pad).toBe(6);
       }
 
-      // 3. Provably non-negative pow(...) bases across BOTH fragment shaders (zero HLSL/ANGLE NaN hazard)
+      // 2. Provably non-negative pow(...) bases, zero struct ternaries, and zero non-uniform derivatives
+      //    across BOTH fragment shaders (zero HLSL/ANGLE NaN hazard)
       for (const [label, src] of [
         ['GpuGlassCompositor', gpuFragSrc],
         ['GlassPointLightEngine', pointLightFragSrc],
@@ -1916,121 +1488,20 @@ describe('Adversarial: Live WebGL2 Fragment Shader Verification & Cross-Plane Pa
           ).toBe(true);
         }
 
-        // 4. Zero ESSL 3.00 struct-valued ternary violations
+        // 3. Zero ESSL 3.00 struct-valued ternary violations
         expect(
           findStructTernaryViolations(src),
           `${label} contains illegal ESSL 3.00 struct-valued ternary`
         ).toEqual([]);
 
-        // 5. Zero dFdx/dFdy/fwidth calls inside non-uniform control flow (direct or inter-procedural)
+        // 4. Zero dFdx/dFdy/fwidth calls inside non-uniform control flow (direct or inter-procedural)
         expect(
           findNonUniformDerivativeCalls(src),
           `${label} invokes screen-space derivatives inside non-uniform branch`
         ).toEqual([]);
       }
 
-      // 6. Zero caustic leakage in GlassPointLightEngine into:
-      //    - uRenderRole == 2 (occlusion)
-      //    - uRenderRole == 1 (color-dodge)
-      //    - uShapeKind == 0 (non-analytical fallback)
-      const plMain = extractGlslFunction(pointLightFragSrc, 'main');
-      expect(plMain).not.toBeNull();
-      const plMainCode = plMain!;
-
-      // Caustic invocation must exist inside GlassPointLightEngine main()
-      const causticCallMatch = /\bevalBackLitRefractedCaustic\s*\(/.exec(plMainCode);
-      expect(
-        causticCallMatch,
-        'GlassPointLightEngine main() must invoke evalBackLitRefractedCaustic'
-      ).not.toBeNull();
-      const causticCallIdx = causticCallMatch!.index;
-      const stmtStart = Math.max(
-        plMainCode.lastIndexOf(';', causticCallIdx),
-        plMainCode.lastIndexOf('{', causticCallIdx),
-        plMainCode.lastIndexOf('}', causticCallIdx)
-      ) + 1;
-      const stmtEnd = plMainCode.indexOf(';', causticCallIdx);
-      const causticStmt = plMainCode.slice(stmtStart, stmtEnd + 1).trim();
-      const lhsMatch = /^(?:vec3\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(\+)?=/.exec(causticStmt);
-      const causticVar = lhsMatch ? lhsMatch[1] : null;
-      if (causticVar && !lhsMatch?.[2]) {
-        // Non-dead-code check: assigned caustic variable must actually be consumed in additive output
-        expect(plMainCode.slice(stmtEnd + 1)).toMatch(new RegExp(`\\b${causticVar}\\b`));
-      }
-
-      // Occlusion (uRenderRole == 2) must early-return strictly BEFORE caustic evaluation
-      const role2Match = /if\s*\(\s*uRenderRole\s*==\s*2\s*\)\s*\{/.exec(plMainCode);
-      expect(role2Match).not.toBeNull();
-      const role2Block = extractBalancedBlock(plMainCode, role2Match!.index)!;
-      expect(role2Block).not.toBeNull();
-      expect(role2Block.text).not.toMatch(/evalBackLitRefractedCaustic|caustic/i);
-      expect(role2Block.text).toMatch(/\breturn\s*;/);
-      expect(role2Block.end).toBeLessThan(causticCallIdx);
-
-      // Color-dodge (uRenderRole == 1) must NEVER receive back-lit caustic energy directly OR indirectly
-      const role1Match = /if\s*\(\s*uRenderRole\s*==\s*1\s*\)\s*\{/.exec(plMainCode);
-      expect(role1Match).not.toBeNull();
-      const role1Block = extractBalancedBlock(plMainCode, role1Match!.index)!;
-      expect(role1Block).not.toBeNull();
-      expect(role1Block.text).not.toMatch(/evalBackLitRefractedCaustic|caustic/i);
-      expect(role1Block.text).toMatch(/\breturn\s*;/);
-      if (causticCallIdx < role1Block.start) {
-        expect(causticVar, `Expected caustic statement to assign to a traceable variable: ${causticStmt}`).not.toBeNull();
-        expect(role1Block.text).not.toMatch(new RegExp(`\\b${causticVar}\\b`));
-        const betweenDeclAndRole1 = plMainCode.slice(stmtEnd + 1, role1Block.start);
-        expect(
-          betweenDeclAndRole1,
-          `caustic variable ${causticVar} must not leak into shared accumulators before uRenderRole == 1 returns`
-        ).not.toMatch(new RegExp(`\\b${causticVar}\\b`));
-      }
-
-      // uShapeKind == 0 fallback must NEVER invoke or reach back-lit caustic evaluation
-      const fallbackMatch = /if\s*\(\s*uShapeKind\s*==\s*0\s*\)\s*\{/.exec(plMainCode);
-      const causticContext = plMainCode.slice(Math.max(0, causticCallIdx - 220), Math.min(plMainCode.length, stmtEnd + 60));
-      const causticGatedByShapeInStmt = /uShapeKind\s*(?:!=\s*0|>\s*0)/.test(causticStmt);
-
-      // Find all enclosing `if (...) { ... }` blocks that contain causticCallIdx
-      const enclosingIfConds: string[] = [];
-      const ifRe = /\bif\s*\(([^)]+)\)\s*\{/g;
-      let im: RegExpExecArray | null;
-      while ((im = ifRe.exec(plMainCode)) !== null) {
-        const blk = extractBalancedBlock(plMainCode, im.index);
-        if (blk && causticCallIdx > blk.start && causticCallIdx < blk.end) {
-          enclosingIfConds.push(im[1].trim());
-        }
-      }
-      const gatedByEnclosingShapeIf = enclosingIfConds.some((c) => /uShapeKind\s*(?:!=\s*0|>\s*0)/.test(c));
-
-      if (fallbackMatch) {
-        const fallbackBlock = extractBalancedBlock(plMainCode, fallbackMatch.index)!;
-        expect(fallbackBlock).not.toBeNull();
-        expect(fallbackBlock.text).not.toMatch(/evalBackLitRefractedCaustic|caustic/i);
-        const hasEarlyReturn = /\breturn\s*;/.test(fallbackBlock.text);
-        const afterFallback = plMainCode.slice(fallbackBlock.end + 1).trimStart();
-        const hasElseGuard = afterFallback.startsWith('else');
-        const insideFallbackElse =
-          hasElseGuard &&
-          (() => {
-            const eb = extractBalancedBlock(plMainCode, fallbackBlock.end + 1);
-            return eb !== null && causticCallIdx > eb.start && causticCallIdx < eb.end;
-          })();
-        const safeFromFallback =
-          (hasEarlyReturn && fallbackBlock.end < causticCallIdx) ||
-          insideFallbackElse ||
-          gatedByEnclosingShapeIf ||
-          causticGatedByShapeInStmt;
-        expect(
-          safeFromFallback,
-          `Back-lit caustic may leak into uShapeKind == 0 fallback! Enclosing ifs: [${enclosingIfConds.join(' | ')}], context:\n${causticContext}`
-        ).toBe(true);
-      } else {
-        expect(
-          gatedByEnclosingShapeIf || causticGatedByShapeInStmt,
-          `Caustic call in GlassPointLightEngine must be gated away from uShapeKind == 0 fallback! Enclosing ifs: [${enclosingIfConds.join(' | ')}], context:\n${causticContext}`
-        ).toBe(true);
-      }
-
-      // Zero getImageData calls on renderer main thread
+      // 5. Zero getImageData calls on renderer main thread
       expect(spy.getImageDataCalls()).toBe(0);
     } finally {
       spy.restore();

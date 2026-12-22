@@ -49,9 +49,8 @@
 
 ---
 
-## 5. 本轮已直接吸纳落地的 3 项光学精华（追溯记录）
+## 5. 本轮已直接吸纳落地的 2 项光学精华（追溯记录）
 
-以下 3 项源自同一轮技术调研的高价值光学传输升级**已直接落地**到 `@apogee/soft-glass`（`optical-transport.ts`、`gpu-glass-compositor.ts`、`point-light.ts`）：
+以下 2 项源自同一轮技术调研的高价值光学传输升级**已直接落地**到 `@apogee/soft-glass`（`optical-transport.ts`、`gpu-glass-compositor.ts`）：
 1. **倒角变锥角粗糙度金字塔采样（`L1 ↔ L2`）**：复用已绑定的共享 Dual-Kawase 金字塔（`uTexRimLocal` $\sigma \approx 6.5$ 沿凸倒角平滑过渡至 `uTexInterior` $\sigma \approx 15$，至 `0.72 × bevelWidth` 完全收敛），令外缘斜边折射更清透锐利且文字阅读腹心柔光不变。
 2. **Beer-Lambert 物理光程吸收（`exp(-sigma * depth)`）**：在有色玻璃染色、Swarm 蜂巢语义底晕与光学棱边次表面散射中以物理指数吸收 + 标定内部散射取代扁平线性 `mix`，并结合倒角厚度剖面，消除亮背景下的发灰牛奶感同时保住暗背景清晰度。
-3. **光标驱动的背光侧折射焦散亮丝（Back-Lit Refracted Caustic）**：在背光玻璃外缘（`-5.5 < depth < 0`，严格收敛于 `uQuadPad = 6` 内零硬切）解析投射 3 通道棱镜色散高斯焦散带，并在 Tier-1 `GpuGlassCompositor` 与 Plane-3 `GlassPointLightEngine` 双平面保持 100% 光学对称。
