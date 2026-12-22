@@ -88,6 +88,20 @@ export interface ConsoleMessages {
     readonly streamingInkFade: string;
     readonly streamingInkFadeDesc: string;
   };
+  readonly fontSync: {
+    readonly title: string;
+    readonly syncingTitle: string;
+    readonly failedTitle: string;
+    readonly desc: string;
+    readonly downloadAction: string;
+    readonly downloadingAction: string;
+    readonly retryAction: string;
+    readonly phaseDownloading: string;
+    readonly phaseVerifying: string;
+    readonly phaseExtracting: string;
+    readonly mirrorHint: string;
+    readonly unknownError: string;
+  };
   readonly stage: {
     readonly stageSource: string;
     readonly readabilityVeil: string;
@@ -249,6 +263,20 @@ const MESSAGES_EN: ConsoleMessages = {
     streamingInkFade: 'Streaming Ink Fade',
     streamingInkFadeDesc: 'CSS.highlights zero-DOM-mutation text fade',
   },
+  fontSync: {
+    title: 'Recommended Fonts Missing',
+    syncingTitle: 'Syncing Recommended Fonts',
+    failedTitle: 'Font Sync Failed',
+    desc: 'Download offline font bundles into the local Apogee/fonts directory.',
+    downloadAction: 'Download Fonts',
+    downloadingAction: 'Downloading…',
+    retryAction: 'Retry',
+    phaseDownloading: 'Downloading',
+    phaseVerifying: 'Verifying SHA-256',
+    phaseExtracting: 'Extracting',
+    mirrorHint: 'CLI / Mirror: apogee-daemon fonts sync --mirror <url>',
+    unknownError: 'Download failed. Check your connection or try a mirror.',
+  },
   stage: {
     stageSource: 'Stage Source',
     readabilityVeil: 'Readability Veil',
@@ -407,6 +435,20 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
     streamingInkFade: '流式墨水渐显',
     streamingInkFadeDesc: '基于 CSS.highlights 的零 DOM 变更文本渐显',
   },
+  fontSync: {
+    title: '缺少推荐字体',
+    syncingTitle: '正在同步推荐字体',
+    failedTitle: '字体同步失败',
+    desc: '可一键下载离线字体包到本地 Apogee/fonts 目录。',
+    downloadAction: '下载缺失字体',
+    downloadingAction: '正在下载…',
+    retryAction: '重试',
+    phaseDownloading: '正在下载',
+    phaseVerifying: '正在校验 SHA-256',
+    phaseExtracting: '正在解压',
+    mirrorHint: '镜像 / CLI：apogee-daemon fonts sync --mirror <url>',
+    unknownError: '下载失败，请检查网络连接或使用镜像源重试。',
+  },
   stage: {
     stageSource: '背景源',
     readabilityVeil: '可读性护盾',
@@ -564,6 +606,20 @@ const MESSAGES_ZH_TW: ConsoleMessages = {
     smoothCaretDesc: 'GPU 變換驅動的平滑輸入游標追蹤',
     streamingInkFade: '串流墨水漸顯',
     streamingInkFadeDesc: '基於 CSS.highlights 的零 DOM 變更文字漸顯',
+  },
+  fontSync: {
+    title: '缺少推薦字體',
+    syncingTitle: '正在同步推薦字體',
+    failedTitle: '字體同步失敗',
+    desc: '可一鍵下載離線字體包至本機 Apogee/fonts 目錄。',
+    downloadAction: '下載缺失字體',
+    downloadingAction: '正在下載…',
+    retryAction: '重試',
+    phaseDownloading: '正在下載',
+    phaseVerifying: '正在校驗 SHA-256',
+    phaseExtracting: '正在解壓',
+    mirrorHint: '鏡像 / CLI：apogee-daemon fonts sync --mirror <url>',
+    unknownError: '下載失敗，請檢查網路連線或使用鏡像來源重試。',
   },
   stage: {
     stageSource: '背景來源',

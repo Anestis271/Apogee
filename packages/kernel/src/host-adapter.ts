@@ -167,6 +167,9 @@ export interface ImmediateStageFastTargets {
   readonly convViewports: HTMLElement[];
   readonly regionBBodies: HTMLElement[];
   readonly composerOuters: HTMLElement[];
+  readonly composerSnows?: HTMLElement[];
+  readonly composerSnowDismisses?: HTMLElement[];
+  readonly composerFrosts?: HTMLElement[];
   readonly floatingPresences?: HTMLElement[];
   readonly reviewStickyWraps?: HTMLElement[];
   readonly reviewStickyHeaders?: HTMLElement[];
@@ -444,6 +447,7 @@ const COMPOSER_FLOATING_PILL_SEL = '.agy-floating-composer-pill';
 const COMPOSER_FLOATING_WRAPPER_SEL = `${tid('aux-pane-floating-composer')},.agy-floating-composer-expanded`;
 const COMPOSER_FLOATING_SHELF_SEL = `${tid('aux-pane-floating-composer-shelf')},.agy-floating-composer-shelf-wrap`;
 const COMPOSER_FLOATING_PRESENCE_SEL = `${tid('aux-pane-floating-composer-presence')},.agy-floating-composer-presence`;
+const COMPOSER_FLOATING_ANY_SEL = `${COMPOSER_FLOATING_WRAPPER_SEL},${COMPOSER_FLOATING_PRESENCE_SEL},${COMPOSER_FLOATING_PILL_SEL},${COMPOSER_OUTER_SEL}[data-mode="collapsed"]`;
 const COMPOSER_CONTEXT_BAR_SEL = tid('input-box-bottom-toolbar');
 const COMPOSER_SNOW_SEL = tid('holiday-snow-overlay');
 const COMPOSER_SNOW_DISMISS_SEL = tid('holiday-frost-dismiss-button');
@@ -2304,6 +2308,9 @@ export class HostAdapter {
     const convViewports = new Set<HTMLElement>();
     const regionBBodies = new Set<HTMLElement>();
     const composerOuters = new Set<HTMLElement>();
+    const composerSnows = new Set<HTMLElement>();
+    const composerSnowDismisses = new Set<HTMLElement>();
+    const composerFrosts = new Set<HTMLElement>();
     const floatingPresences = new Set<HTMLElement>();
     const reviewStickyWraps = new Set<HTMLElement>();
     const reviewStickyHeaders = new Set<HTMLElement>();
@@ -2489,6 +2496,39 @@ export class HostAdapter {
         }
       }
 
+      const isEligibleComposerAccessory = (el: HTMLElement): boolean =>
+        !el.closest(OWNED) &&
+        !el.closest(BROWSER_HOLE_ACTIVE_SEL) &&
+        !el.matches(COMPOSER_FLOATING_ANY_SEL) &&
+        el.closest(COMPOSER_FLOATING_ANY_SEL) === null;
+
+      if (root.matches(COMPOSER_SNOW_SEL) && isEligibleComposerAccessory(root)) {
+        composerSnows.add(root);
+      }
+      for (const el of root.querySelectorAll<HTMLElement>(COMPOSER_SNOW_SEL)) {
+        if (isEligibleComposerAccessory(el)) {
+          composerSnows.add(el);
+        }
+      }
+
+      if (root.matches(COMPOSER_SNOW_DISMISS_SEL) && isEligibleComposerAccessory(root)) {
+        composerSnowDismisses.add(root);
+      }
+      for (const el of root.querySelectorAll<HTMLElement>(COMPOSER_SNOW_DISMISS_SEL)) {
+        if (isEligibleComposerAccessory(el)) {
+          composerSnowDismisses.add(el);
+        }
+      }
+
+      if (root.matches(COMPOSER_FROST_SEL) && isEligibleComposerAccessory(root)) {
+        composerFrosts.add(root);
+      }
+      for (const el of root.querySelectorAll<HTMLElement>(COMPOSER_FROST_SEL)) {
+        if (isEligibleComposerAccessory(el)) {
+          composerFrosts.add(el);
+        }
+      }
+
       if (root.matches(COMPOSER_FLOATING_PRESENCE_SEL) && !root.closest(BROWSER_HOLE_ACTIVE_SEL)) {
         floatingPresences.add(root);
       }
@@ -2551,6 +2591,11 @@ export class HostAdapter {
       convViewports: Array.from(convViewports),
       regionBBodies: Array.from(regionBBodies),
       composerOuters: Array.from(composerOuters),
+      ...(composerSnows.size > 0 ? { composerSnows: Array.from(composerSnows) } : {}),
+      ...(composerSnowDismisses.size > 0
+        ? { composerSnowDismisses: Array.from(composerSnowDismisses) }
+        : {}),
+      ...(composerFrosts.size > 0 ? { composerFrosts: Array.from(composerFrosts) } : {}),
       ...(floatingPresences.size > 0
         ? { floatingPresences: Array.from(floatingPresences) }
         : {}),

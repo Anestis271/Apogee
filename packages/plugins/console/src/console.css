@@ -749,6 +749,7 @@
 :host([data-apogee-motion='reduced']) .ap-light-chip:active,
 :host([data-apogee-motion='reduced']) .ap-color-chip:active,
 :host([data-apogee-motion='reduced']) .ap-inline-guide-btn:active,
+:host([data-apogee-motion='reduced']) .ap-font-sync-btn:active,
 :host([data-apogee-motion='reduced']) .ap-source-chip:active,
 :host([data-apogee-motion='off']) .ap-reset-btn:active,
 :host([data-apogee-motion='off']) .ap-close:active,
@@ -756,6 +757,7 @@
 :host([data-apogee-motion='off']) .ap-light-chip:active,
 :host([data-apogee-motion='off']) .ap-color-chip:active,
 :host([data-apogee-motion='off']) .ap-inline-guide-btn:active,
+:host([data-apogee-motion='off']) .ap-font-sync-btn:active,
 :host([data-apogee-motion='off']) .ap-source-chip:active {
   transform: none;
 }
@@ -802,4 +804,136 @@
 .ap-kv-v {
   color: var(--ap-ink-primary);
   text-align: right;
+}
+
+/* On-demand missing recommended fonts hint card (flat-on-glass, zero nested Soft Glass) */
+.ap-font-sync-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--ap-hairline-strong);
+  border-radius: var(--ap-radius-ctrl, 6px);
+  background: color-mix(in srgb, var(--ap-surface-0) 48%, transparent);
+  color: var(--ap-ink-muted);
+  font-size: calc(var(--ap-font-size, 13px) - 2px);
+  line-height: 1.45;
+}
+
+.ap-font-sync-card[data-apogee-font-sync-phase='failed'] {
+  border-color: color-mix(in srgb, var(--ap-error, #f87171) 48%, var(--ap-hairline-strong));
+}
+
+.ap-font-sync-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ap-font-sync-title {
+  color: var(--ap-ink-primary);
+  font-weight: 600;
+  font-size: calc(var(--ap-font-size, 13px) - 1.5px);
+}
+
+.ap-font-sync-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ap-font-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--ap-hairline);
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--ap-surface-0) 40%, transparent);
+  color: var(--ap-ink-primary);
+  font-family: var(--ap-font-mono);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+.ap-font-sync-size {
+  color: var(--ap-ink-muted);
+}
+
+.ap-font-sync-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ap-ink-primary);
+  font-family: var(--ap-font-mono);
+  font-size: 10.5px;
+}
+
+.ap-font-sync-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--ap-hairline);
+  overflow: hidden;
+}
+
+.ap-font-sync-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--ap-accent);
+  transition: width var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1));
+}
+
+:host([data-apogee-motion='off']) .ap-font-sync-fill {
+  transition: none;
+}
+
+.ap-font-sync-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ap-font-sync-btn {
+  appearance: none;
+  min-height: calc(var(--ap-ctrl-height, 28px) - 2px);
+  padding: 4px 11px;
+  border: 1px solid var(--ap-accent);
+  border-radius: var(--ap-radius-ctrl, 6px);
+  background: var(--ap-accent);
+  color: var(--ap-on-accent);
+  font-family: var(--ap-font-sans);
+  font-size: calc(var(--ap-font-size, 13px) - 2px);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    opacity var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
+    transform var(--ap-dur-press, 190ms) var(--ap-ease-press, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.ap-font-sync-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.ap-font-sync-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.ap-font-sync-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.ap-font-sync-mirror {
+  color: var(--ap-ink-faint);
+  font-family: var(--ap-font-mono);
+  font-size: 10px;
+  line-height: 1.4;
+  word-break: break-all;
 }

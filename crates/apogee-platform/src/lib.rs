@@ -1,5 +1,10 @@
+mod installed_fonts;
 mod terminal_font;
 
+pub use installed_fonts::{
+    InstalledFontSource, InstalledFontStatus, RECOMMENDED_FONT_CATALOG,
+    matches_recommended_font_stem, probe_recommended_fonts, probe_recommended_fonts_in_dirs,
+};
 pub use terminal_font::{
     parse_alacritty_font, parse_ghostty_font, parse_iterm2_xml_plist_font, parse_kitty_font,
     parse_konsole_font, parse_konsolerc_default_profile, parse_vscode_terminal_font,

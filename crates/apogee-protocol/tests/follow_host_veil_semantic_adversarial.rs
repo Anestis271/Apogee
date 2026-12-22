@@ -178,6 +178,7 @@ fn color_theme_mode_follow_host_defaults_and_json_roundtrip() {
             pure_rust_diff: true,
             subpanel_attach_supported: true,
             system_terminal_font: None,
+            recommended_fonts: None,
         },
         wallpaper: WallpaperStatus::default(),
     };

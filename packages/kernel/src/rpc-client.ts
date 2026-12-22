@@ -1,6 +1,7 @@
-import type { ClientMessage, ServerMessage, SurfaceRole } from '@apogee/protocol';
+import type { ClientMessage, FontSyncState, ServerMessage, SurfaceRole } from '@apogee/protocol';
 
 type ServerListener = (msg: ServerMessage) => void;
+export type FontSyncStatusListener = (state: FontSyncState) => void;
 
 export interface GatewayConfig {
   readonly origin: string;
@@ -20,6 +21,8 @@ export class RpcClient {
   private reconnectAttempts = 0;
   private reconnectTimer = 0;
   private readonly listeners = new Set<ServerListener>();
+  private readonly fontSyncListeners = new Set<FontSyncStatusListener>();
+  private fontSyncState: FontSyncState | null = null;
   private readonly outbox: ClientMessage[] = [];
   private readonly fallbackWindowId: string;
 
@@ -56,6 +59,11 @@ export class RpcClient {
       if (typeof evt.data !== 'string') return;
       try {
         const msg = JSON.parse(evt.data) as ServerMessage;
+        if (msg.type === 'font_sync_status') {
+          const { type: _type, ...state } = msg;
+          this.fontSyncState = state;
+          for (const fn of this.fontSyncListeners) fn(state);
+        }
         for (const fn of this.listeners) fn(msg);
       } catch (err) {
         console.warn('[Apogee/RPC] malformed server message:', err);
@@ -86,6 +94,22 @@ export class RpcClient {
     return unsub;
   }
 
+  getFontSyncState(): FontSyncState | null {
+    return this.fontSyncState;
+  }
+
+  onFontSyncStatus(fn: FontSyncStatusListener, signal?: AbortSignal): () => void {
+    this.fontSyncListeners.add(fn);
+    const unsub = () => this.fontSyncListeners.delete(fn);
+    signal?.addEventListener('abort', unsub, { once: true });
+    return unsub;
+  }
+
+  syncFonts(mirror?: string): void {
+    const trimmed = mirror?.trim();
+    this.send(trimmed ? { type: 'sync_fonts', mirror: trimmed } : { type: 'sync_fonts' });
+  }
+
   buildMediaUrl(relativePath: string): string {
     const sep = relativePath.includes('?') ? '&' : '?';
     return `${this.cfg.origin}${relativePath}${sep}token=${encodeURIComponent(this.cfg.token)}`;
@@ -97,6 +121,8 @@ export class RpcClient {
     this.ws?.close();
     this.ws = null;
     this.listeners.clear();
+    this.fontSyncListeners.clear();
+    this.fontSyncState = null;
     this.outbox.length = 0;
   }
 }

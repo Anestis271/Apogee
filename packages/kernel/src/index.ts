@@ -93,7 +93,7 @@ import {
 import { GatewayModuleLoader } from './module-loader';
 import { PerfGovernor, matchesHostWindowTitle } from './perf-governor';
 import { PluginRegistry, type ApogeePlugin, type PluginContext } from './plugin-registry';
-import { RpcClient, type GatewayConfig } from './rpc-client';
+import { RpcClient, type FontSyncStatusListener, type GatewayConfig } from './rpc-client';
 
 export type {
   ApogeePlugin,
@@ -106,6 +106,7 @@ export type {
   ChromeI18nPlaceholder,
   ComposerParts,
   FontManifestItem,
+  FontSyncStatusListener,
   GatewayConfig,
   HostDiagnostics,
   HostGeometryTokens,
@@ -365,6 +366,9 @@ export function bootApogee(gateway: GatewayConfig): void {
     getWallpaperStatus: () => wallpaperStatus,
     getAdaptivePalette: () => adaptivePalette,
     getTelemetry: () => telemetry,
+    getFontSyncState: () => rpc.getFontSyncState(),
+    onFontSyncStatus: (fn, signal) => rpc.onFontSyncStatus(fn, signal),
+    syncFonts: (mirror?: string) => rpc.syncFonts(mirror),
     getHostLocale: () => hostLocaleState,
     reportHostLocale: (patch: Partial<HostLocaleState>) => {
       if (patch.mode === 'off') {
@@ -470,6 +474,20 @@ export function bootApogee(gateway: GatewayConfig): void {
         break;
       case 'telemetry_snapshot':
         telemetry = msg.snapshot;
+        notifyState();
+        break;
+      case 'font_sync_status':
+        if (capabilities && Array.isArray(msg.fonts)) {
+          capabilities = {
+            ...capabilities,
+            recommendedFonts: msg.fonts,
+          };
+        }
+        if (surfaceRole === 'primary' && msg.phase === 'completed') {
+          void fontLoader.loadAll().then(() => {
+            if (!tornDown) notifyState();
+          });
+        }
         notifyState();
         break;
       case 'host_focus_changed':

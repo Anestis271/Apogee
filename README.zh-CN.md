@@ -48,6 +48,17 @@ $env:RUSTFLAGS="-D warnings"; cargo test --workspace
 cargo build --release
 ```
 
+### 可选按需缺失字体同步（离线优先）
+Apogee 绝不在 `apogee-daemon` 内嵌数十 MB 的 CJK 字体，当操作系统已安装推荐字体时**零网络请求**（且渲染器全程**零外部 CDN 请求**）。若缺失 `Maple Mono NF CN` 或 `Noto Sans SC`（Windows/Linux；macOS 恒为 `NotNeeded` 以保留原生 `PingFang SC`），控制台会自动展示缺失字体同步提示（已安装时严格隐藏），亦可通过 CLI 显式触发：
+
+```powershell
+# 检查操作系统与本地 Apogee 字体状态（零网络）
+apogee-daemon fonts status
+
+# 下载并校验锁定版本的 SIL OFL-1.1 字体发布包（安装前强制 SHA-256 校验）
+apogee-daemon fonts sync [--mirror <https-url>] [--force]
+```
+
 ### 国内网络镜像加速提示（UTC+8 环境）
 - **Cargo（`crates.io` 稀疏索引镜像）**：
   ```powershell
@@ -57,6 +68,7 @@ cargo build --release
   ```powershell
   npm ci --registry=https://mirrors.cloud.tencent.com/npm/ --no-audit --no-fund
   ```
+- **字体同步（`APOGEE_FONT_MIRROR`）**：设置 `APOGEE_FONT_MIRROR=https://<your-https-mirror>`（或传入 `--mirror <https-url>`）加速 `apogee-daemon fonts sync`；全程仍强制 HTTPS 与锁定 SHA-256 校验。
 
 ---
 

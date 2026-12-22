@@ -877,6 +877,57 @@ impl ActivityState {
     }
 }
 
+/// Installation source/status of a recommended Apogee typography family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum FontInstallSource {
+    System,
+    LocalDir,
+    NotNeeded,
+    Missing,
+}
+
+/// Detection result for a single recommended font family.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RecommendedFontStatus {
+    pub id: String,
+    pub family: String,
+    pub source: FontInstallSource,
+    pub download_mb: u32,
+}
+
+/// Execution phase of an explicit, user-triggered missing font sync operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum FontSyncPhase {
+    #[default]
+    Idle,
+    Downloading,
+    Verifying,
+    Extracting,
+    Completed,
+    Failed,
+}
+
+/// Live progress and completion state for explicit on-demand recommended font syncing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FontSyncState {
+    pub phase: FontSyncPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub active_font_id: Option<String>,
+    #[ts(type = "number")]
+    pub bytes_downloaded: u64,
+    #[ts(type = "number")]
+    pub bytes_total: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+    pub fonts: Vec<RecommendedFontStatus>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DaemonCapabilities {
@@ -889,6 +940,9 @@ pub struct DaemonCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub system_terminal_font: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recommended_fonts: Option<Vec<RecommendedFontStatus>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -999,6 +1053,11 @@ pub enum ClientMessage {
         #[ts(type = "number")]
         seq: u64,
     },
+    SyncFonts {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        mirror: Option<String>,
+    },
 }
 
 /// Messages sent from Rust Daemon -> Renderer Kernel over `/ws`.
@@ -1060,6 +1119,7 @@ pub enum ServerMessage {
     Shutdown {
         reason: String,
     },
+    FontSyncStatus(FontSyncState),
 }
 
 #[cfg(test)]
@@ -1288,6 +1348,7 @@ mod tests {
             pure_rust_diff: true,
             subpanel_attach_supported: true,
             system_terminal_font: None,
+            recommended_fonts: None,
         };
         let v_none = serde_json::to_value(&caps_none).expect("serialize caps none");
         assert!(v_none.get("systemTerminalFont").is_none());
@@ -1355,6 +1416,10 @@ mod tests {
         ApogeeConfig::export_all_to(&out_dir).expect("export ApogeeConfig");
         ApogeeConfigPatch::export_all_to(&out_dir).expect("export ApogeeConfigPatch");
         ActivityState::export_all_to(&out_dir).expect("export ActivityState");
+        FontInstallSource::export_all_to(&out_dir).expect("export FontInstallSource");
+        RecommendedFontStatus::export_all_to(&out_dir).expect("export RecommendedFontStatus");
+        FontSyncPhase::export_all_to(&out_dir).expect("export FontSyncPhase");
+        FontSyncState::export_all_to(&out_dir).expect("export FontSyncState");
         DaemonCapabilities::export_all_to(&out_dir).expect("export DaemonCapabilities");
         WallpaperStatus::export_all_to(&out_dir).expect("export WallpaperStatus");
         QuotaWindow::export_all_to(&out_dir).expect("export QuotaWindow");

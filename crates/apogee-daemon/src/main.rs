@@ -5,6 +5,9 @@ use apogee_cdp::{
     discover_active_endpoint, discover_active_port, list_raw_targets,
 };
 use apogee_daemon::activity::WindowActivityAggregator;
+use apogee_daemon::font_sync::{
+    SyncOptions, probe_recommended_fonts_protocol, sync_missing_fonts,
+};
 use apogee_daemon::fonts::{build_font_manifest_response, build_font_response};
 use apogee_daemon::media::build_media_response;
 use apogee_daemon::security::{AuthQuery, verify_loopback_request};
@@ -15,8 +18,8 @@ use apogee_platform::{
     probe_foreground_host_window, probe_system_terminal_font, write_file_atomic,
 };
 use apogee_protocol::{
-    AdaptivePalette, ApogeeConfig, ClientMessage, DaemonCapabilities, ServerMessage, SurfaceRole,
-    WallpaperConfig, parse_config_json,
+    AdaptivePalette, ApogeeConfig, ClientMessage, DaemonCapabilities, FontInstallSource,
+    FontSyncPhase, FontSyncState, ServerMessage, SurfaceRole, WallpaperConfig, parse_config_json,
 };
 use apogee_telemetry::TelemetryCollector;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
@@ -30,9 +33,9 @@ use rust_embed::Embed;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, RwLock, broadcast, watch};
 use tracing::{info, warn};
@@ -58,6 +61,8 @@ struct AppState {
     broadcast_tx: broadcast::Sender<ServerMessage>,
     dev_assets_dir: Option<PathBuf>,
     fonts_dir: PathBuf,
+    font_sync_active: AtomicBool,
+    latest_font_sync: RwLock<Option<FontSyncState>>,
 }
 
 fn resolve_fonts_dir() -> PathBuf {
@@ -105,7 +110,7 @@ fn save_config(path: &PathBuf, cfg: &ApogeeConfig) {
     }
 }
 
-fn build_capabilities() -> DaemonCapabilities {
+fn build_capabilities(local_fonts_dir: &Path) -> DaemonCapabilities {
     DaemonCapabilities {
         platform: platform_id().to_string(),
         wallpaper_worker_available: WallpaperSupervisor::worker_binary_path().is_some(),
@@ -114,6 +119,149 @@ fn build_capabilities() -> DaemonCapabilities {
         pure_rust_diff: true,
         subpanel_attach_supported: true,
         system_terminal_font: probe_system_terminal_font(),
+        recommended_fonts: Some(probe_recommended_fonts_protocol(local_fonts_dir)),
+    }
+}
+
+struct FontSyncFlagGuard {
+    state: Arc<AppState>,
+}
+
+impl Drop for FontSyncFlagGuard {
+    fn drop(&mut self) {
+        self.state.font_sync_active.store(false, Ordering::Release);
+    }
+}
+
+fn font_source_label(source: FontInstallSource) -> &'static str {
+    match source {
+        FontInstallSource::System => "system",
+        FontInstallSource::LocalDir => "local-dir",
+        FontInstallSource::NotNeeded => "not-needed",
+        FontInstallSource::Missing => "missing",
+    }
+}
+
+fn run_fonts_cli(args: &[String]) {
+    let local_fonts = resolve_fonts_dir();
+    match args.get(2).map(|s| s.as_str()) {
+        Some("status") => {
+            let as_json = args[3..].iter().any(|a| a == "--json");
+            let statuses = probe_recommended_fonts_protocol(&local_fonts);
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "platform": platform_id(),
+                        "fontsDir": local_fonts,
+                        "recommendedFonts": statuses,
+                    }))
+                    .unwrap()
+                );
+            } else {
+                println!("Apogee recommended fonts (local dir: {})", local_fonts.display());
+                println!("{:<20} {:<20} {:<12} {:>8}", "ID", "FAMILY", "STATUS", "SIZE");
+                for font in &statuses {
+                    let size_str = if font.source == FontInstallSource::NotNeeded {
+                        "-".to_string()
+                    } else {
+                        format!("~{} MB", font.download_mb)
+                    };
+                    println!(
+                        "{:<20} {:<20} {:<12} {:>8}",
+                        font.id,
+                        font.family,
+                        font_source_label(font.source),
+                        size_str
+                    );
+                }
+            }
+        }
+        Some("sync") => {
+            let mut mirror: Option<String> = None;
+            let mut force = false;
+            let mut idx = 3;
+            while idx < args.len() {
+                let arg = args[idx].as_str();
+                if arg == "--force" {
+                    force = true;
+                    idx += 1;
+                } else if arg == "--mirror" {
+                    let Some(val) = args.get(idx + 1) else {
+                        eprintln!("error: --mirror requires an https:// URL argument");
+                        std::process::exit(2);
+                    };
+                    mirror = Some(val.clone());
+                    idx += 2;
+                } else if let Some(val) = arg.strip_prefix("--mirror=") {
+                    mirror = Some(val.to_string());
+                    idx += 1;
+                } else {
+                    eprintln!("error: unknown argument '{arg}'");
+                    eprintln!("usage: apogee-daemon fonts sync [--mirror <https-url>] [--force]");
+                    std::process::exit(2);
+                }
+            }
+
+            let mut last_phase: Option<(FontSyncPhase, Option<String>)> = None;
+            let res = sync_missing_fonts(
+                &local_fonts,
+                SyncOptions { mirror, force },
+                |st| {
+                    let key = (st.phase, st.active_font_id.clone());
+                    match st.phase {
+                        FontSyncPhase::Downloading => {
+                            let pct = if st.bytes_total > 0 {
+                                (st.bytes_downloaded.saturating_mul(100)) / st.bytes_total
+                            } else {
+                                0
+                            };
+                            let id = st.active_font_id.as_deref().unwrap_or("fonts");
+                            eprintln!(
+                                "[fonts] downloading {id}: {:.1} / {:.1} MiB ({pct}%)",
+                                st.bytes_downloaded as f64 / (1024.0 * 1024.0),
+                                st.bytes_total as f64 / (1024.0 * 1024.0),
+                            );
+                        }
+                        FontSyncPhase::Verifying if last_phase.as_ref() != Some(&key) => {
+                            let id = st.active_font_id.as_deref().unwrap_or("fonts");
+                            eprintln!("[fonts] verifying SHA-256 for {id}...");
+                        }
+                        FontSyncPhase::Extracting if last_phase.as_ref() != Some(&key) => {
+                            let id = st.active_font_id.as_deref().unwrap_or("fonts");
+                            eprintln!("[fonts] extracting allowlisted weights for {id}...");
+                        }
+                        _ => {}
+                    }
+                    last_phase = Some(key);
+                },
+            );
+
+            match res {
+                Ok(final_state) => {
+                    if final_state.bytes_total == 0 {
+                        println!("All recommended fonts are already satisfied (0 bytes downloaded).");
+                    } else {
+                        println!(
+                            "Font sync completed ({:.1} MiB verified & installed into {}).",
+                            final_state.bytes_downloaded as f64 / (1024.0 * 1024.0),
+                            local_fonts.display()
+                        );
+                    }
+                    for font in &final_state.fonts {
+                        println!("  - {:<18} {}", font.id, font_source_label(font.source));
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Font sync failed: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        _ => {
+            eprintln!("usage: apogee-daemon fonts <status [--json] | sync [--mirror <https-url>] [--force]>");
+            std::process::exit(2);
+        }
     }
 }
 
@@ -242,7 +390,7 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
             daemon_version: env!("CARGO_PKG_VERSION").to_string(),
             boot_epoch: state.boot_epoch,
             config: cfg,
-            capabilities: build_capabilities(),
+            capabilities: build_capabilities(&state.fonts_dir),
             wallpaper: wp,
         }
     };
@@ -490,6 +638,83 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
                         daemon_rss_kb: current_rss_kb(),
                     })
                     .await;
+            }
+            ClientMessage::SyncFonts { mirror } => {
+                if state
+                    .font_sync_active
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    let current = state
+                        .latest_font_sync
+                        .read()
+                        .await
+                        .clone()
+                        .unwrap_or_else(|| FontSyncState {
+                            phase: FontSyncPhase::Downloading,
+                            active_font_id: None,
+                            bytes_downloaded: 0,
+                            bytes_total: 0,
+                            error: None,
+                            fonts: probe_recommended_fonts_protocol(&state.fonts_dir),
+                        });
+                    let _ = direct_tx
+                        .send(ServerMessage::FontSyncStatus(current))
+                        .await;
+                    continue;
+                }
+
+                let state_sync = Arc::clone(&state);
+                let fonts_dir = state.fonts_dir.clone();
+                tokio::spawn(async move {
+                    let _flag_guard = FontSyncFlagGuard {
+                        state: Arc::clone(&state_sync),
+                    };
+                    let (prog_tx, mut prog_rx) =
+                        tokio::sync::mpsc::unbounded_channel::<FontSyncState>();
+
+                    let state_fwd = Arc::clone(&state_sync);
+                    let forward_handle = tokio::spawn(async move {
+                        while let Some(sync_state) = prog_rx.recv().await {
+                            *state_fwd.latest_font_sync.write().await = Some(sync_state.clone());
+                            let _ = state_fwd
+                                .broadcast_tx
+                                .send(ServerMessage::FontSyncStatus(sync_state));
+                        }
+                    });
+
+                    let blocking_res = tokio::task::spawn_blocking(move || {
+                        sync_missing_fonts(
+                            &fonts_dir,
+                            SyncOptions {
+                                mirror,
+                                force: false,
+                            },
+                            move |sync_state| {
+                                let _ = prog_tx.send(sync_state);
+                            },
+                        )
+                    })
+                    .await;
+
+                    let _ = forward_handle.await;
+
+                    if let Err(join_err) = blocking_res {
+                        warn!("font sync worker task panicked: {join_err}");
+                        let failed = FontSyncState {
+                            phase: FontSyncPhase::Failed,
+                            active_font_id: None,
+                            bytes_downloaded: 0,
+                            bytes_total: 0,
+                            error: Some("internal font sync worker failure".to_string()),
+                            fonts: probe_recommended_fonts_protocol(&state_sync.fonts_dir),
+                        };
+                        *state_sync.latest_font_sync.write().await = Some(failed.clone());
+                        let _ = state_sync
+                            .broadcast_tx
+                            .send(ServerMessage::FontSyncStatus(failed));
+                    }
+                });
             }
         }
     }
@@ -858,10 +1083,14 @@ async fn main() {
                     "fontsDir": local_fonts,
                     "activeCdpPort": discover_active_port(),
                     "daemonRssKb": current_rss_kb(),
-                    "capabilities": build_capabilities(),
+                    "capabilities": build_capabilities(&local_fonts),
                 }))
                 .unwrap()
             );
+            return;
+        }
+        Some("fonts") => {
+            run_fonts_cli(&args);
             return;
         }
         _ => {}
@@ -911,6 +1140,8 @@ async fn main() {
         broadcast_tx: broadcast_tx.clone(),
         dev_assets_dir,
         fonts_dir: local_fonts_dir,
+        font_sync_active: AtomicBool::new(false),
+        latest_font_sync: RwLock::new(None),
     });
 
     // Forward worker wallpaper status & adaptive palette updates to all connected renderer windows.

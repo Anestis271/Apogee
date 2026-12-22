@@ -4,6 +4,7 @@ import type {
   ApogeeConfig,
   ApogeeConfigPatch,
   DaemonCapabilities,
+  FontSyncState,
   PluginId,
   PluginTier,
   SurfaceRole,
@@ -16,7 +17,7 @@ import type { HostAdapter, HostDiagnostics } from './host-adapter';
 import type { HostLocaleApi, HostLocaleState } from './host-locale';
 import type { HostPointerHub } from './host-pointer';
 import type { PerfGovernor } from './perf-governor';
-import type { RpcClient } from './rpc-client';
+import type { FontSyncStatusListener, RpcClient } from './rpc-client';
 
 export interface PluginContext {
   readonly host: HostAdapter;
@@ -33,6 +34,9 @@ export interface PluginContext {
   getWallpaperStatus(): WallpaperStatus;
   getAdaptivePalette(): AdaptivePalette | null;
   getTelemetry(): TelemetrySnapshot | null;
+  getFontSyncState?(): FontSyncState | null;
+  onFontSyncStatus?(fn: FontSyncStatusListener, signal?: AbortSignal): () => void;
+  syncFonts?(mirror?: string): void;
   getHostLocale?(): HostLocaleState;
   reportHostLocale?(patch: Partial<HostLocaleState>): void;
   getActivePlugins(): readonly PluginId[];

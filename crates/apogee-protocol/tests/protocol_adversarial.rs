@@ -2460,6 +2460,7 @@ fn v4_color_scheme_partial_json_unknown_variants_and_wire_messages_strictly_vali
             pure_rust_diff: true,
             subpanel_attach_supported: true,
             system_terminal_font: None,
+            recommended_fonts: None,
         };
         let v = serde_json::to_value(&caps).expect("serialize DaemonCapabilities");
         assert_eq!(

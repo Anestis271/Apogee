@@ -147,10 +147,11 @@ Apogee 控制台**不提供**冗余的深浅模式切换，始终实时追踪 An
 - **Canvas2D 安全字体栈与实时 xterm/PTY 重算**：`theme-optics` 通过 `buildTerminalFontStack()` 构造具体 Canvas2D 安全字体栈（绝不向 xterm 的 `OffscreenCanvas` `CharSizeService` 传递 `var(...)`，并将 `'Maple Mono NF CN'` 与 `monospace` 置于 CJK 回退之前），经 `HostAdapter.collectTerminalHandles()` React Fiber 发现实时 xterm 实例与 PTY 句柄，运行时写入 `terminal.options.fontFamily` + 强制 `document.fonts` 重测 + 执行可见性守卫的 `dFc` 等价重算与 PTY `process.resize(cols, rows)`，全程零 `app.asar` 修改且卸载无损还原。
 
 ### 离线字体交付规则 `[Implemented]`
-- **严禁通过 `rust-embed` 内嵌 CJK VF 字体**：`Noto Sans SC` / `Noto Serif SC` 单个 VF WOFF2 文件达 8–16 MB，内嵌会直接击穿 `apogee-daemon` 的 `8–15 MB RSS` 与轻量单二进制目标。
-- **优先命中 OS 已安装的 VF 字体**（在 Windows 上通过显式字重声明规避 `local()` 误绑静态 Regular 产生伪粗体的问题）。
-- **外置可选本地字体目录**：通过独立的恒定内存流式路由 `/fonts/*`（带预计算 ETag 缓存）按需加载用户放置在 `~/.config/apogee/fonts/`（`%APPDATA%\Apogee\fonts\`）中的离线 WOFF2 VF 字体包 —— **运行时零外网 CDN 请求**。
-- **CSP 兼容加载（`LocalFontLoader`）**：通过带 `X-Apogee-Token` 请求头的 `fetch()` → `ArrayBuffer` → `new FontFace(...)` + `document.fonts.add(...)` 注册本地字体，既绕开严格 `font-src` CSP 限制，又避免在静态 CSS 中硬编码每启动轮换的 `?token=` 导致缓存失效。
+- **严禁通过 `rust-embed` 内嵌 CJK VF 字体**：`Noto Sans SC` / `Noto Serif SC` 单个 VF 文件达 8–17 MB，内嵌会直接击穿 `apogee-daemon` 的 `8–15 MB RSS` 与轻量单二进制目标。
+- **优先命中 OS 已安装的 VF 字体**（在 Windows 上通过显式字重声明规避 `local()` 误绑静态 Regular 产生伪粗体的问题；macOS 对 `Noto Sans SC` 恒判定为 `NotNeeded` 以保留系统原生 `PingFang SC`）。
+- **Option-A 显式按需缺失字体同步（零静默下载）**：当全部推荐字体已由操作系统或本地 Apogee 字体目录满足时，`apogee-daemon` 执行**零网络请求**，控制台中的缺失字体提示卡片亦**严格隐藏**。仅当存在缺失字体时，用户可经控制台一键卡片或 CLI `apogee-daemon fonts sync [--mirror <https-url>] [--force]`（支持 `APOGEE_FONT_MIRROR`）显式触发下载锁定版本的 SIL OFL-1.1 字体 —— `NotoSansSC-VF.ttf` 与从 `MapleMono-NF-CN-unhinted.zip` 中按白名单选择性提取的 `MapleMono-NF-CN-{Regular,Italic,Medium,Bold}.ttf` —— 在原子安装至 `~/.config/apogee/fonts/`（`%APPDATA%\Apogee\fonts\`）前强制完成 SHA-256 校验。
+- **外置可选本地字体目录**：通过独立的恒定内存流式路由 `/fonts/*`（带预计算 ETag 缓存）按需加载同步或手动放置在 `~/.config/apogee/fonts/`（`%APPDATA%\Apogee\fonts\`）中的离线字体包 —— **渲染器零外网 CDN 请求**。
+- **CSP 兼容加载与热重载（`LocalFontLoader`）**：通过带 `X-Apogee-Token` 请求头的 `fetch()` → `ArrayBuffer` → `new FontFace(...)` + `document.fonts.add(...)` 注册本地字体，既绕开严格 `font-src` CSP 限制、避免在静态 CSS 中硬编码每启动轮换的 `?token=` 导致缓存失效，也在按需字体同步完成后自动调用 `LocalFontLoader.loadAll()` 热重载生效。
 
 ---
 

@@ -170,6 +170,7 @@ fn daemon_capabilities_system_terminal_font_skip_serializing_and_roundtrip() {
         pure_rust_diff: true,
         subpanel_attach_supported: true,
         system_terminal_font: None,
+        recommended_fonts: None,
     };
 
     // None -> key MUST be omitted

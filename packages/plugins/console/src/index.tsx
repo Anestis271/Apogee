@@ -12,7 +12,10 @@ import type {
   AuroraFrameRate,
   AuroraRippleConfig,
   ColorThemePreset,
+  FontSyncPhase,
+  FontSyncState,
   MotionTier,
+  RecommendedFontStatus,
   RememberedStageSources,
   WallpaperSource,
 } from '@apogee/protocol';
@@ -561,6 +564,16 @@ const consolePlugin: ApogeePlugin = {
     const [activity, setActivity] = createSignal(ctx.perf.state);
     const [wpStatus, setWpStatus] = createSignal(ctx.getWallpaperStatus());
     const [telemetry, setTelemetry] = createSignal(ctx.getTelemetry());
+    const [fontSyncState, setFontSyncState] = createSignal<FontSyncState | null>(
+      ctx.getFontSyncState?.() ?? null
+    );
+    const [recommendedFonts, setRecommendedFonts] = createSignal<readonly RecommendedFontStatus[]>(
+      (() => {
+        const synced = ctx.getFontSyncState?.()?.fonts;
+        if (synced && synced.length > 0) return synced;
+        return ctx.getCapabilities()?.recommendedFonts ?? [];
+      })()
+    );
     const [diag, setDiag] = createSignal(ctx.getDiagnostics());
     const initialRegionAFrame = ctx.host.measureRegionAFrame();
     const [regionAFrame, setRegionAFrame] = createSignal<RegionAFrame | null>(initialRegionAFrame);
@@ -982,6 +995,16 @@ const consolePlugin: ApogeePlugin = {
       }
     };
 
+    const syncFontStatus = (nextState?: FontSyncState | null) => {
+      const state = nextState !== undefined ? nextState : (ctx.getFontSyncState?.() ?? null);
+      setFontSyncState(state);
+      const nextFonts =
+        state && state.fonts.length > 0
+          ? state.fonts
+          : (ctx.getCapabilities()?.recommendedFonts ?? []);
+      setRecommendedFonts(nextFonts);
+    };
+
     const syncAll = () => {
       const nextCfg = ctx.getConfig();
       const nextLocale = readHostLocaleState(ctx, nextCfg);
@@ -994,6 +1017,7 @@ const consolePlugin: ApogeePlugin = {
       setActivity(ctx.perf.state);
       setWpStatus(ctx.getWallpaperStatus());
       setTelemetry(ctx.getTelemetry());
+      syncFontStatus();
       setDiag(ctx.getDiagnostics());
       syncPaletteAttr(nextCfg);
       if (railMounted && railEl) {
@@ -1004,6 +1028,10 @@ const consolePlugin: ApogeePlugin = {
     };
 
     ctx.onStateChange(syncAll, signal);
+    ctx.onFontSyncStatus?.((nextState) => {
+      if (signal.aborted) return;
+      syncFontStatus(nextState);
+    }, signal);
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && e.shiftKey && e.key.toLowerCase() === 'a') {
@@ -1177,6 +1205,65 @@ const consolePlugin: ApogeePlugin = {
           const capPlatform = ctx.getCapabilities()?.platform;
           if (capPlatform) return capPlatform === 'macos';
           return /mac/i.test(navigator.platform || navigator.userAgent || '');
+        });
+        const effectiveRecommendedFonts = createMemo((): readonly RecommendedFontStatus[] => {
+          const st = fontSyncState();
+          if (st && st.fonts.length > 0) return st.fonts;
+          return recommendedFonts();
+        });
+        const missingFonts = createMemo(() =>
+          effectiveRecommendedFonts().filter((f) => f.source === 'missing')
+        );
+        const fontSyncPhase = createMemo((): FontSyncPhase => fontSyncState()?.phase ?? 'idle');
+        const isFontSyncActive = createMemo(() => {
+          const p = fontSyncPhase();
+          return p === 'downloading' || p === 'verifying' || p === 'extracting';
+        });
+        const showFontSyncCard = createMemo(() => {
+          const p = fontSyncPhase();
+          if (p === 'downloading' || p === 'verifying' || p === 'extracting' || p === 'failed') {
+            return true;
+          }
+          return missingFonts().length > 0;
+        });
+        const fontSyncProgressPct = createMemo(() => {
+          const st = fontSyncState();
+          if (!st) return 0;
+          if (st.phase === 'verifying' || st.phase === 'extracting') return 100;
+          if (st.bytesTotal > 0) {
+            return Math.max(0, Math.min(100, Math.round((st.bytesDownloaded / st.bytesTotal) * 100)));
+          }
+          return 0;
+        });
+        const fontSyncStatusLabel = createMemo(() => {
+          const st = fontSyncState();
+          const fs = msg().fontSync;
+          if (!st) return '';
+          const phaseText =
+            st.phase === 'verifying'
+              ? fs.phaseVerifying
+              : st.phase === 'extracting'
+                ? fs.phaseExtracting
+                : fs.phaseDownloading;
+          const activeFont = st.activeFontId
+            ? (effectiveRecommendedFonts().find((f) => f.id === st.activeFontId)?.family ??
+              st.activeFontId)
+            : '';
+          return activeFont ? `${phaseText} · ${activeFont}` : phaseText;
+        });
+        const fontSyncBytesLabel = createMemo(() => {
+          const st = fontSyncState();
+          if (!st) return '';
+          if (st.phase === 'verifying' || st.phase === 'extracting') return '100%';
+          if (st.bytesTotal > 0) {
+            const dlMb = (st.bytesDownloaded / (1024 * 1024)).toFixed(1);
+            const totalMb = (st.bytesTotal / (1024 * 1024)).toFixed(1);
+            return `${dlMb} / ${totalMb} MB (${fontSyncProgressPct()}%)`;
+          }
+          if (st.bytesDownloaded > 0) {
+            return `${(st.bytesDownloaded / (1024 * 1024)).toFixed(1)} MB`;
+          }
+          return `${fontSyncProgressPct()}%`;
         });
         const tabItems = createMemo((): readonly (readonly [TabId, string])[] => {
           const t = msg().tabs;
@@ -1942,6 +2029,85 @@ const consolePlugin: ApogeePlugin = {
                             })
                           }
                         />
+                        <Show when={showFontSyncCard()}>
+                          <div
+                            class="ap-font-sync-card"
+                            data-apogee-font-sync-card="1"
+                            data-apogee-font-sync-phase={fontSyncPhase()}
+                            role="region"
+                            aria-label={msg().fontSync.title}
+                          >
+                            <div class="ap-font-sync-head">
+                              <span class="ap-font-sync-title">
+                                {fontSyncPhase() === 'failed'
+                                  ? msg().fontSync.failedTitle
+                                  : isFontSyncActive()
+                                    ? msg().fontSync.syncingTitle
+                                    : msg().fontSync.title}
+                              </span>
+                            </div>
+
+                            <Show when={missingFonts().length > 0}>
+                              <ul class="ap-font-sync-list">
+                                <For each={missingFonts()}>
+                                  {(font) => (
+                                    <li class="ap-font-sync-pill" data-apogee-missing-font={font.id}>
+                                      <span>{font.family}</span>
+                                      <span class="ap-font-sync-size">(~{font.downloadMb} MB)</span>
+                                    </li>
+                                  )}
+                                </For>
+                              </ul>
+                            </Show>
+
+                            <Show when={!isFontSyncActive() && fontSyncPhase() !== 'failed'}>
+                              <span>{msg().fontSync.desc}</span>
+                            </Show>
+
+                            <Show when={isFontSyncActive()}>
+                              <div class="ap-font-sync-status" role="status">
+                                <span>{fontSyncStatusLabel()}</span>
+                                <span>{fontSyncBytesLabel()}</span>
+                              </div>
+                              <div
+                                class="ap-font-sync-track"
+                                data-apogee-font-sync-progress="1"
+                                role="progressbar"
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-valuenow={fontSyncProgressPct()}
+                              >
+                                <div
+                                  class="ap-font-sync-fill"
+                                  style={{ width: `${fontSyncProgressPct()}%` }}
+                                />
+                              </div>
+                            </Show>
+
+                            <Show when={fontSyncPhase() === 'failed'}>
+                              <span class="ap-field-error" role="alert">
+                                {fontSyncState()?.error?.trim() || msg().fontSync.unknownError}
+                              </span>
+                              <span class="ap-font-sync-mirror">{msg().fontSync.mirrorHint}</span>
+                            </Show>
+
+                            <div class="ap-font-sync-actions">
+                              <button
+                                type="button"
+                                class="ap-font-sync-btn"
+                                data-apogee-font-sync-action="1"
+                                disabled={isFontSyncActive()}
+                                onClick={() => ctx.syncFonts?.()}
+                              >
+                                {isFontSyncActive()
+                                  ? msg().fontSync.downloadingAction
+                                  : fontSyncPhase() === 'failed'
+                                    ? msg().fontSync.retryAction
+                                    : msg().fontSync.downloadAction}
+                              </button>
+                            </div>
+                          </div>
+                        </Show>
                       </HairlineSection>
 
                       <HairlineSection title={msg().sections.opticalPipeline}>

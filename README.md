@@ -46,6 +46,17 @@ $env:RUSTFLAGS="-D warnings"; cargo test --workspace
 cargo build --release
 ```
 
+### Optional On-Demand Missing Font Sync (Offline-First)
+Apogee never embeds multi-megabyte CJK fonts in `apogee-daemon` and performs **zero network requests** when your OS already has the recommended fonts installed (and **zero renderer CDN fetches** at all times). If `Maple Mono NF CN` or `Noto Sans SC` (Windows/Linux; `NotNeeded` on macOS to preserve native `PingFang SC`) is missing, Apogee shows a conditional prompt inside the Console (strictly hidden when already installed) or lets you sync explicitly via CLI:
+
+```powershell
+# Inspect OS + local Apogee font status (zero network)
+apogee-daemon fonts status
+
+# Download & verify pinned SIL OFL-1.1 releases (SHA-256 verified before install)
+apogee-daemon fonts sync [--mirror <https-url>] [--force]
+```
+
 ### Local Network Mirror Notes (China UTC+8 Environment)
 - **Cargo (`crates.io` sparse mirror)**:
   ```powershell
@@ -55,6 +66,7 @@ cargo build --release
   ```powershell
   npm ci --registry=https://mirrors.cloud.tencent.com/npm/ --no-audit --no-fund
   ```
+- **Font Sync (`APOGEE_FONT_MIRROR`)**: Set `APOGEE_FONT_MIRROR=https://<your-https-mirror>` (or pass `--mirror <https-url>`) to accelerate `apogee-daemon fonts sync`; HTTPS-only and pinned SHA-256 verification remain strictly enforced.
 
 ---
 

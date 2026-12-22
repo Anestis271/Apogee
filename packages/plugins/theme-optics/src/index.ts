@@ -2760,6 +2760,30 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
         stampedComposerOuters.add(el);
       }
+      if (fast.composerSnows) {
+        for (const el of fast.composerSnows) {
+          if (el.getAttribute('data-apogee-composer-snow') !== '1') {
+            el.setAttribute('data-apogee-composer-snow', '1');
+          }
+          stampedComposerSnows.add(el);
+        }
+      }
+      if (fast.composerSnowDismisses) {
+        for (const el of fast.composerSnowDismisses) {
+          if (el.getAttribute('data-apogee-composer-snow-dismiss') !== '1') {
+            el.setAttribute('data-apogee-composer-snow-dismiss', '1');
+          }
+          stampedComposerSnowDismisses.add(el);
+        }
+      }
+      if (fast.composerFrosts) {
+        for (const el of fast.composerFrosts) {
+          if (el.getAttribute('data-apogee-composer-frost') !== '1') {
+            el.setAttribute('data-apogee-composer-frost', '1');
+          }
+          stampedComposerFrosts.add(el);
+        }
+      }
       if (fast.floatingPresences) {
         for (const el of fast.floatingPresences) {
           if (el.getAttribute('data-apogee-floating-presence') !== '1') {
@@ -7210,6 +7234,18 @@ const themeOpticsPlugin: ApogeePlugin = {
             lastCapsPlatform = nextPlat;
             scheduleTerminalFontSync(false);
           }
+        }, signal);
+      }
+
+      if (typeof ctx.onFontSyncStatus === 'function') {
+        ctx.onFontSyncStatus((syncState) => {
+          if (signal.aborted || syncState.phase !== 'completed') return;
+          if (!latestCfg.typography.useLocalFonts) return;
+          void Promise.resolve(ctx.fontLoader.loadAll()).then((loaded) => {
+            if (!signal.aborted && Array.isArray(loaded) && loaded.length > 0) {
+              scheduleTerminalFontSync(true);
+            }
+          });
         }, signal);
       }
 
