@@ -325,14 +325,19 @@ describe('theme-optics Plane-2 inline panels & floating dialogs (adversarial bla
   });
 
   describe('2. Dialog exclusions, non-glass occluders & browser-hole/owned skips', () => {
-    it('excludes .settings-modal-container, rounded-none .agy-dialog, and plain [role="dialog"] from Soft Glass and forwards their rects as point-light occluders while excluding open glass .agy-dialog', () => {
+    it('attaches single-shell Soft Glass to floating rounded .agy-dialog.settings-modal-container while excluding rounded-none Settings, rounded-none .agy-dialog, and plain [role="dialog"] as point-light occluders', () => {
       mountBaseWorkbench();
 
-      const settingsModal = document.createElement('div');
-      settingsModal.setAttribute('role', 'dialog');
-      settingsModal.className = 'agy-dialog settings-modal-container';
-      settingsModal.style.borderRadius = '12px';
-      mockRect(settingsModal, { top: 40, left: 100, width: 1200, height: 840 });
+      const sharpSettingsModal = document.createElement('div');
+      sharpSettingsModal.setAttribute('role', 'dialog');
+      sharpSettingsModal.className = 'agy-dialog settings-modal-container rounded-none';
+      mockRect(sharpSettingsModal, { top: 40, left: 100, width: 1200, height: 840 });
+
+      const floatingSettingsModal = document.createElement('div');
+      floatingSettingsModal.setAttribute('role', 'dialog');
+      floatingSettingsModal.className = 'agy-dialog settings-modal-container rounded-2xl';
+      floatingSettingsModal.style.borderRadius = '24px';
+      mockRect(floatingSettingsModal, { top: 100, left: 260, width: 1024, height: 800 });
 
       const roundedNoneModal = document.createElement('div');
       roundedNoneModal.setAttribute('role', 'dialog');
@@ -349,7 +354,13 @@ describe('theme-optics Plane-2 inline panels & floating dialogs (adversarial bla
       glassModal.style.borderRadius = '16px';
       mockRect(glassModal, { top: 240, left: 520, width: 480, height: 220 });
 
-      document.body.append(settingsModal, roundedNoneModal, plainModal, glassModal);
+      document.body.append(
+        sharpSettingsModal,
+        floatingSettingsModal,
+        roundedNoneModal,
+        plainModal,
+        glassModal
+      );
 
       const occluderSpy = vi.spyOn(SoftGlassEngine.prototype, 'setPointLightOccluderRects');
 
@@ -358,8 +369,10 @@ describe('theme-optics Plane-2 inline panels & floating dialogs (adversarial bla
       themeOpticsPlugin.mount(h.ctx, ac.signal);
       raf!.flushAll();
 
-      expect(settingsModal.getAttribute('data-apogee-glass-host')).toBeNull();
-      expect(getOwnLeafPlate(settingsModal)).toBeNull();
+      expect(sharpSettingsModal.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(getOwnLeafPlate(sharpSettingsModal)).toBeNull();
+      expect(floatingSettingsModal.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(getOwnLeafPlate(floatingSettingsModal)).not.toBeNull();
       expect(roundedNoneModal.getAttribute('data-apogee-glass-host')).toBeNull();
       expect(getOwnLeafPlate(roundedNoneModal)).toBeNull();
       expect(plainModal.getAttribute('data-apogee-glass-host')).toBeNull();
@@ -377,6 +390,7 @@ describe('theme-optics Plane-2 inline panels & floating dialogs (adversarial bla
           { top: 180, left: 300, width: 420, height: 240 },
         ])
       );
+      expect(lastRects).not.toContainEqual({ top: 100, left: 260, width: 1024, height: 800 });
       expect(lastRects).not.toContainEqual({ top: 240, left: 520, width: 480, height: 220 });
     });
 

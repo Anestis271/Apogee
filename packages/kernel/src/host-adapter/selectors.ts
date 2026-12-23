@@ -109,6 +109,33 @@ export const AGENT_BROWSER_BANNER_SEL = tid('agent-browser-cross-window-banner')
 export const TOOLBAR_CLEAR_SEL = `${MEDIA_VIEWPORT_TOOLBAR_SEL},${AGENT_BROWSER_BANNER_SEL}`;
 export const MEDIA_ZOOM_CONTROLS_SEL = tid('media-zoom-controls');
 export const FILE_VIEWER_RECONNECTING_BANNER_SEL = tid('file-viewer-reconnecting-banner');
+export const SIDECARS_VIEW_SEL = tid('sidecars-view');
+export const NEW_SIDECAR_MODAL_SEL = tid('new-sidecar-modal');
+export const REMOTE_AUTOMATION_CARD_SEL = tid('remote-automation-chat-card');
+export const AUTOMATION_HEADER_CONTROL_SEL = `${tid('sidecar-create-with-prompt')},${tid('sidecar-new-button')}`;
+export const AUTOMATION_TRIGGER_ANCHOR_SEL = `${tid('automation-schedule-editor')},${tid('new-sidecar-add-trigger')}`;
+export const AUTOMATION_PROMPT_TEXTAREA_SEL = `textarea${tid('new-sidecar-prompt')}`;
+export const PLUGIN_DETAIL_SEL = tid('plugin-detail');
+export const PLUGINS_TABS_SEL = tid('plugins-tabs');
+export const PLUGINS_ENV_SWITCHER_SEL = tid('customizations-environment-switcher');
+export const PLUGINS_SEARCH_INPUT_SEL = tid('customizations-search');
+export const PLUGINS_SEARCH_FIELD_SEL = '.agy-field';
+export const PLUGINS_FILTER_BTN_SEL = tid('marketplace-filter-button');
+export const PLUGINS_MARKETPLACE_SEL = tid('customizations-marketplace');
+export const PLUGINS_INSTALLED_SEL = tid('customizations-installed');
+export const PLUGINS_PAGE_MARKER_SEL = [
+  PLUGIN_DETAIL_SEL,
+  PLUGINS_TABS_SEL,
+  PLUGINS_MARKETPLACE_SEL,
+  PLUGINS_INSTALLED_SEL,
+  PLUGINS_SEARCH_INPUT_SEL,
+].join(',');
+export const PLUGINS_SPOTLIGHT_CARD_SEL = `${tid('featured-carousel')} .agy-spotlight-card,.agy-spotlight-host > .agy-spotlight-card`;
+export const PLUGINS_SPOTLIGHT_STAGE_SEL = '.agy-spotlight-stage';
+export const PLUGINS_SPOTLIGHT_TILE_SEL = '.agy-spotlight-sway-shell';
+export const PLUGIN_SUGGESTED_PROMPT_LIST_SEL = tid('plugin-suggested-prompt-list');
+export const PAGE_GLASS_EXCLUDED_ANCESTOR_SEL =
+  '[role="dialog"],[role="alertdialog"],.settings-modal-container';
 export const OVERVIEW_HOST_SEL = [
   tid('overview-panel-host-sibling'),
   tid('overview-panel-host-gutter'),
@@ -147,6 +174,15 @@ export const POPOVER_POPUP_SEL = [
   COMMENT_CARD_SEL,
 ].join(',');
 export const RUNNING_ITEMS_CARD_SEL = tid('running-items-card');
+export const SETTINGS_MODAL_SEL = '.settings-modal-container';
+export const SETTINGS_SIDEBAR_SEL = tid('settings-sidebar');
+export const SETTINGS_EXCLUDED_SUBTREE_SEL = `${OWNED},${BROWSER_HOLE_ACTIVE_SEL},[data-has-browser-hole="true"]`;
+export const FASTPICK_OR_QUICK_INPUT_RAW_SEL = `${tid('fastpick')},.agy-fastpick,.quick-input-widget`;
+export const SETTINGS_GLASS_DIALOG_SEL = [
+  '[role="dialog"].agy-dialog.settings-modal-container:not([class*="rounded-none"])',
+  '[role="alertdialog"].agy-dialog.settings-modal-container:not([class*="rounded-none"])',
+  '[data-modal-shell].agy-dialog.settings-modal-container:not([class*="rounded-none"])',
+].join(',');
 export const FASTPICK_POPUP_SEL = [
   `${tid('fastpick')}:not(.settings-modal-container):not([class*="rounded-none"])`,
   '.agy-fastpick:not(.settings-modal-container):not([class*="rounded-none"])',
@@ -154,9 +190,9 @@ export const FASTPICK_POPUP_SEL = [
 export const QUICK_INPUT_POPUP_SEL =
   '.quick-input-widget:not(.settings-modal-container):not([class*="rounded-none"])';
 export const DIALOG_POPUP_SEL = [
-  '[role="dialog"].agy-dialog:not(.settings-modal-container):not([class*="rounded-none"])',
-  '[role="alertdialog"].agy-dialog:not(.settings-modal-container):not([class*="rounded-none"])',
-  '[data-modal-shell].agy-dialog:not(.settings-modal-container):not([class*="rounded-none"])',
+  '[role="dialog"].agy-dialog:not([class*="rounded-none"])',
+  '[role="alertdialog"].agy-dialog:not([class*="rounded-none"])',
+  '[data-modal-shell].agy-dialog:not([class*="rounded-none"])',
   FASTPICK_POPUP_SEL,
   QUICK_INPUT_POPUP_SEL,
 ].join(',');
@@ -178,6 +214,13 @@ export const GLASS_PROTECTED_SURFACE_SEL = [
   OVERVIEW_HOST_SEL,
   DIALOG_POPUP_SEL,
   COMMENT_SURFACE_SEL,
+  REMOTE_AUTOMATION_CARD_SEL,
+  AUTOMATION_HEADER_CONTROL_SEL,
+  PLUGINS_TABS_SEL,
+  PLUGINS_ENV_SWITCHER_SEL,
+  PLUGINS_FILTER_BTN_SEL,
+  PLUGINS_SPOTLIGHT_CARD_SEL,
+  PLUGIN_SUGGESTED_PROMPT_LIST_SEL,
 ].join(',');
 export const POPUP_ANIM_WRAPPER_SEL =
   '[data-starting-style],[data-ending-style],[data-apogee-popup-fade-host="ancestor"],.animate-slideIn,.animate-overview-panel';
@@ -261,6 +304,8 @@ export const SIDEBAR_ACCENT_SEL = [
   `${tid('conversation-row-sidebar')}[data-active="true"]`,
   `${tid('conversation-row-sidebar')}[aria-current="page"]`,
   tid('new-conversation-button'),
+  `${tid('automations-button')}.bg-sidebar-secondary`,
+  `${tid('plugins-button')}.bg-sidebar-secondary`,
 ].join(',');
 export const ROW_MASK_OVERLAY_SEL = [
   `${tid('conversation-row-sidebar')} .agy-row-actions`,
@@ -341,6 +386,10 @@ export const CANVAS_BACKDROP_STATIC_SEL = [
   tid('bottom-terminal-panel-sidebar'),
   tid('conversation-view'),
   `${tid('conversation-view')} .bg-background`,
+  SIDECARS_VIEW_SEL,
+  `${SIDECARS_VIEW_SEL} .bg-background`,
+  PLUGIN_DETAIL_SEL,
+  `${PLUGIN_DETAIL_SEL} .bg-background`,
   `${SIDE_PANEL_BODY_SEL} .bg-background`,
   COMMENT_BOX_ROW_SEL,
   tid('fork-banner-deleted-parent'),
@@ -348,11 +397,15 @@ export const CANVAS_BACKDROP_STATIC_SEL = [
   tid('overview-panel-host'),
 ].join(',');
 export const STAGE_PROTECTED_OVERLAY_SEL =
-  '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-popover-popup],[data-hover-card-popup],[data-select-popup],[role="tooltip"],.surface-opaque';
+  '[role="dialog"],[role="alertdialog"],.settings-modal-container,[role="menu"],[role="listbox"],[data-popover-popup],[data-hover-card-popup],[data-select-popup],[role="tooltip"],.surface-opaque';
 export const PROJECT_HEADER_SEL = tid('project-header');
 export const SIDEBAR_BG_PATCH_SEL = `.bg-sidebar,${PROJECT_HEADER_SEL}`;
 export const STAGE_BG_UTILITY_SEL = [
   `${tid('conversation-view')} .bg-background`,
+  SIDECARS_VIEW_SEL,
+  `${SIDECARS_VIEW_SEL} .bg-background`,
+  PLUGIN_DETAIL_SEL,
+  `${PLUGIN_DETAIL_SEL} .bg-background`,
   `${SIDE_PANEL_BODY_SEL} .bg-background`,
   COMMENT_BOX_ROW_SEL,
   tid('fork-banner-deleted-parent'),

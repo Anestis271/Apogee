@@ -441,11 +441,17 @@ describe('HostAdapter FastPick, Quick Input, Base UI Select & Composer Mention P
       });
       fpAttached.panel.setAttribute('data-apogee-glass-host', 'leaf-plate');
 
-      // 5. Opaque Settings modal (.settings-modal-container) -> MUST remain an occluder
+      // 5. Opaque fullscreen/sharp Settings modal (.settings-modal-container.rounded-none) -> MUST remain an occluder
       const settingsModal = document.createElement('div');
       settingsModal.setAttribute('role', 'dialog');
-      settingsModal.className = 'agy-dialog settings-modal-container';
+      settingsModal.className = 'agy-dialog settings-modal-container rounded-none';
       mockRect(settingsModal, { top: 30, left: 60, width: 1320, height: 840 });
+
+      // 5b. Floating rounded Settings modal -> eligible glass dialog, excluded from non-glass occluders
+      const floatingSettingsModal = document.createElement('div');
+      floatingSettingsModal.setAttribute('role', 'dialog');
+      floatingSettingsModal.className = 'agy-dialog settings-modal-container rounded-2xl';
+      mockRect(floatingSettingsModal, { top: 106, left: 303, width: 1024, height: 851 });
 
       // 6. Unknown opaque [role="dialog"] without glass descendants -> MUST remain an occluder
       const unknownDialog = document.createElement('div');
@@ -471,6 +477,7 @@ describe('HostAdapter FastPick, Quick Input, Base UI Select & Composer Mention P
         qiFrame0.root,
         fpAttached.root,
         settingsModal,
+        floatingSettingsModal,
         unknownDialog,
         rejectedShell.root
       );
@@ -485,6 +492,7 @@ describe('HostAdapter FastPick, Quick Input, Base UI Select & Composer Mention P
       expect(occluders).not.toContainEqual({ top: 90, left: 410, width: 600, height: 380 });
       expect(occluders).not.toContainEqual({ top: 40, left: 430, width: 580, height: 300 });
       expect(occluders).not.toContainEqual({ top: 100, left: 420, width: 600, height: 360 });
+      expect(occluders).not.toContainEqual({ top: 106, left: 303, width: 1024, height: 851 });
       expect(occluders).toHaveLength(3);
     });
 

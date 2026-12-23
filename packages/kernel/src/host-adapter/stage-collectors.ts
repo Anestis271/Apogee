@@ -29,6 +29,8 @@ import {
   COMPOSER_SNOW_DISMISS_SEL,
   COMPOSER_SNOW_SEL,
   CONVERSATION_TOP_FADE_VIEWPORT_SEL,
+  DIALOG_TREE_ANCESTOR_SEL,
+  FASTPICK_OR_QUICK_INPUT_RAW_SEL,
   FILE_VIEWER_RECONNECTING_BANNER_SEL,
   GLASS_PROTECTED_SURFACE_SEL,
   INSET_SHELL_SEL,
@@ -36,14 +38,24 @@ import {
   MEDIA_ZOOM_CONTROLS_SEL,
   MODAL_OCCLUDER_SEL,
   OWNED,
+  PAGE_GLASS_EXCLUDED_ANCESTOR_SEL,
+  PLUGINS_PAGE_MARKER_SEL,
+  PLUGINS_SPOTLIGHT_CARD_SEL,
+  PLUGINS_SPOTLIGHT_STAGE_SEL,
+  PLUGINS_SPOTLIGHT_TILE_SEL,
+  PLUGIN_DETAIL_SEL,
   PROJECT_HEADER_SEL,
   PROTECTED_CONTROL_TAGS,
   PROTECTED_SEL,
   REGION_B_BODY_SEL,
   SCRIM_PROTECTED_ANCESTOR_SEL,
+  SETTINGS_EXCLUDED_SUBTREE_SEL,
+  SETTINGS_GLASS_DIALOG_SEL,
+  SETTINGS_MODAL_SEL,
   SHEET_SEL,
   SIDEBAR_ACCENT_SEL,
   SIDEBAR_BG_PATCH_SEL,
+  SIDECARS_VIEW_SEL,
   SIDE_PANEL_BODY_SEL,
   SIDE_PANEL_STICKY_HEADER_LOCAL_SEL,
   SIDE_PANEL_STICKY_HEADER_SEL,
@@ -63,8 +75,10 @@ import type {
   CodeBlockChromeTargets,
   ComposerParts,
   ImmediateStageFastTargets,
+  PageScrollViewportDescriptor,
   RegionBBorderTargets,
   SidePanelStickyHeaderTargets,
+  SpotlightChromeTargets,
   ViewerChromeTargets,
 } from './types';
 
@@ -102,14 +116,190 @@ function isStageProtected(el: HTMLElement, body: HTMLElement, docEl: HTMLElement
   return isStageStructurallyProtected(el, body, docEl) || PROTECTED_CONTROL_TAGS.has(el.tagName);
 }
 
+function isStickyBgElement(el: HTMLElement): boolean {
+  return el.classList.contains('sticky') || el.style.position === 'sticky';
+}
+
 function isStaticCanvasClearEligible(
   el: HTMLElement,
   body: HTMLElement,
   docEl: HTMLElement
 ): boolean {
-  return (
-    el.closest(SIDE_PANEL_STICKY_PROTECTED_SEL) === null && !isStageProtected(el, body, docEl)
-  );
+  if (el.closest(SIDE_PANEL_STICKY_PROTECTED_SEL) !== null) return false;
+  if (el.classList.contains('bg-background') && isStickyBgElement(el)) return false;
+  return !isStageProtected(el, body, docEl);
+}
+
+function isVerticalScrollerEl(
+  ctx: HostAdapterContext,
+  el: HTMLElement,
+  opts: StageClassifyOptions
+): boolean {
+  if (
+    el.classList.contains('overflow-y-auto') ||
+    el.classList.contains('overflow-auto') ||
+    el.classList.contains('overflow-y-scroll') ||
+    el.style.overflowY === 'auto' ||
+    el.style.overflowY === 'scroll' ||
+    el.style.overflow === 'auto' ||
+    el.style.overflow === 'scroll'
+  ) {
+    return true;
+  }
+  if (opts.allowComputedStyle) {
+    const ovY = ctx.safeComputedStyle(el)?.overflowY;
+    return ovY === 'auto' || ovY === 'scroll';
+  }
+  return false;
+}
+
+function findPluginsPageRootsInScope(
+  ctx: HostAdapterContext,
+  scope: ParentNode,
+  body: HTMLElement,
+  docEl: HTMLElement
+): HTMLElement[] {
+  const roots = new Set<HTMLElement>();
+  const considerMarker = (marker: HTMLElement) => {
+    if (
+      !marker.isConnected ||
+      marker.closest(OWNED) !== null ||
+      marker.closest(BROWSER_HOLE_ACTIVE_SEL) !== null ||
+      marker.closest(PAGE_GLASS_EXCLUDED_ANCESTOR_SEL) !== null
+    ) {
+      return;
+    }
+    if (marker.matches(PLUGIN_DETAIL_SEL)) {
+      if (isStaticCanvasClearEligible(marker, body, docEl)) {
+        roots.add(marker);
+      }
+      return;
+    }
+    let outermostBg: HTMLElement | null = null;
+    let cur: HTMLElement | null = marker.parentElement;
+    while (cur && cur !== body && cur !== docEl) {
+      if (
+        cur.matches(MAIN_BODY_SEL) ||
+        cur.matches(SIDE_PANEL_BODY_SEL) ||
+        cur.matches(SHEET_SEL)
+      ) {
+        break;
+      }
+      if (cur.classList.contains('bg-background') && !isStickyBgElement(cur)) {
+        outermostBg = cur;
+      }
+      cur = cur.parentElement;
+    }
+    if (outermostBg && isStaticCanvasClearEligible(outermostBg, body, docEl)) {
+      roots.add(outermostBg);
+    }
+  };
+
+  if (scope instanceof HTMLElement) {
+    runIsolated(ctx, () => {
+      if (scope.matches(PLUGINS_PAGE_MARKER_SEL)) considerMarker(scope);
+    });
+  }
+  queryAllIsolated(ctx, scope, PLUGINS_PAGE_MARKER_SEL, considerMarker);
+  return Array.from(roots);
+}
+
+function collectPageScrollViewportsForRoots(
+  ctx: HostAdapterContext,
+  pageRoots: readonly HTMLElement[],
+  opts: StageClassifyOptions
+): PageScrollViewportDescriptor[] {
+  const out: PageScrollViewportDescriptor[] = [];
+  const seenScrollers = new Set<HTMLElement>();
+  for (const pageRoot of pageRoots) {
+    runIsolated(ctx, () => {
+      if (
+        !pageRoot.isConnected ||
+        pageRoot.closest(OWNED) !== null ||
+        pageRoot.closest(BROWSER_HOLE_ACTIVE_SEL) !== null ||
+        pageRoot.closest(PAGE_GLASS_EXCLUDED_ANCESTOR_SEL) !== null
+      ) {
+        return;
+      }
+      for (const child of Array.from(pageRoot.children)) {
+        if (
+          !(child instanceof HTMLElement) ||
+          seenScrollers.has(child) ||
+          child.closest(OWNED) !== null ||
+          child.closest(BROWSER_HOLE_ACTIVE_SEL) !== null ||
+          child.closest(PAGE_GLASS_EXCLUDED_ANCESTOR_SEL) !== null
+        ) {
+          continue;
+        }
+        if (!isVerticalScrollerEl(ctx, child, opts)) continue;
+        let stickyHeader: HTMLElement | null = null;
+        for (const scChild of Array.from(child.children)) {
+          if (
+            scChild instanceof HTMLElement &&
+            scChild.closest(OWNED) === null &&
+            scChild.closest(BROWSER_HOLE_ACTIVE_SEL) === null &&
+            scChild.closest(PAGE_GLASS_EXCLUDED_ANCESTOR_SEL) === null &&
+            scChild.classList.contains('bg-background') &&
+            (isStickyBgElement(scChild) ||
+              (opts.allowComputedStyle && ctx.safeComputedStyle(scChild)?.position === 'sticky'))
+          ) {
+            stickyHeader = scChild;
+            break;
+          }
+        }
+        seenScrollers.add(child);
+        out.push({ scroller: child, stickyHeader });
+      }
+    });
+  }
+  return out;
+}
+
+function collectSpotlightChromeInScope(
+  ctx: HostAdapterContext,
+  scope: ParentNode,
+  stages: Set<HTMLElement>,
+  backdrops: Set<HTMLElement>,
+  tiles: Set<HTMLElement>
+): void {
+  const visitCard = (card: HTMLElement) => {
+    if (
+      !card.isConnected ||
+      card.closest(OWNED) !== null ||
+      card.closest(BROWSER_HOLE_ACTIVE_SEL) !== null ||
+      card.closest(PAGE_GLASS_EXCLUDED_ANCESTOR_SEL) !== null
+    ) {
+      return;
+    }
+    queryAllIsolated(ctx, card, PLUGINS_SPOTLIGHT_STAGE_SEL, (stage) => {
+      if (stage.closest(OWNED) !== null || stage.closest(BROWSER_HOLE_ACTIVE_SEL) !== null) return;
+      stages.add(stage);
+      for (const child of Array.from(stage.children)) {
+        if (
+          child instanceof HTMLElement &&
+          child.tagName === 'DIV' &&
+          child.closest(OWNED) === null &&
+          child.closest(BROWSER_HOLE_ACTIVE_SEL) === null &&
+          child.classList.contains('absolute') &&
+          child.classList.contains('inset-0') &&
+          (child.classList.contains('-z-10') || child.style.zIndex === '-10')
+        ) {
+          backdrops.add(child);
+        }
+      }
+      queryAllIsolated(ctx, stage, PLUGINS_SPOTLIGHT_TILE_SEL, (tile) => {
+        if (tile.closest(OWNED) === null && tile.closest(BROWSER_HOLE_ACTIVE_SEL) === null) {
+          tiles.add(tile);
+        }
+      });
+    });
+  };
+  if (scope instanceof HTMLElement) {
+    runIsolated(ctx, () => {
+      if (scope.matches(PLUGINS_SPOTLIGHT_CARD_SEL)) visitCard(scope);
+    });
+  }
+  queryAllIsolated(ctx, scope, PLUGINS_SPOTLIGHT_CARD_SEL, visitCard);
 }
 
 function isBrowserHoleSiblingEligible(
@@ -152,16 +342,59 @@ function isStageNoBgTransitionEligible(
   docEl: HTMLElement
 ): boolean {
   if (el.closest(SIDE_PANEL_STICKY_PROTECTED_SEL) !== null) return false;
+  if (el.classList.contains('bg-background') && isStickyBgElement(el)) return false;
   return isSidebarBgPatchEligible(el, body, docEl);
 }
 
-function isToggleGroupEligible(el: HTMLElement, requireConnected: boolean): boolean {
+function isEligibleGlassSettingsShell(
+  ctx: HostAdapterContext,
+  settingsEl: HTMLElement,
+  allowComputedStyle: boolean
+): boolean {
+  if (!settingsEl.matches(SETTINGS_GLASS_DIALOG_SEL)) return false;
+  if (settingsEl.matches(FASTPICK_OR_QUICK_INPUT_RAW_SEL)) return false;
+  if (settingsEl.parentElement?.closest(SETTINGS_MODAL_SEL) !== null) return false;
+  if (settingsEl.closest(SETTINGS_EXCLUDED_SUBTREE_SEL) !== null) return false;
+  let cur: HTMLElement | null = settingsEl;
+  while (cur && cur.tagName !== 'BODY' && cur.tagName !== 'HTML') {
+    if (cur === settingsEl || cur.matches(DIALOG_TREE_ANCESTOR_SEL)) {
+      if (
+        cur.hidden ||
+        hasTruthyAttr(cur, 'data-closed') ||
+        cur.getAttribute('data-state') === 'closed' ||
+        cur.style.display === 'none'
+      ) {
+        return false;
+      }
+    }
+    cur = cur.parentElement;
+  }
+  if (allowComputedStyle && !ctx.isVisibleInTree(settingsEl, 5, true, true)) {
+    return false;
+  }
+  return true;
+}
+
+function isToggleGroupEligible(
+  ctx: HostAdapterContext,
+  el: HTMLElement,
+  requireConnected: boolean,
+  allowComputedStyle: boolean
+): boolean {
   if (requireConnected && !el.isConnected) return false;
-  return (
-    el.closest(OWNED) === null &&
-    el.closest(BROWSER_HOLE_ACTIVE_SEL) === null &&
-    el.closest('.settings-modal-container') === null
-  );
+  if (el.closest(OWNED) !== null || el.closest(BROWSER_HOLE_ACTIVE_SEL) !== null) {
+    return false;
+  }
+  const settingsAnc = el.closest<HTMLElement>(SETTINGS_MODAL_SEL);
+  if (settingsAnc !== null) {
+    if (!isEligibleGlassSettingsShell(ctx, settingsAnc, allowComputedStyle)) {
+      return false;
+    }
+    if (el.closest('[data-has-browser-hole="true"]') !== null) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isViewerChromeEligible(el: HTMLElement, requireConnected: boolean): boolean {
@@ -368,6 +601,16 @@ export function collectCanvasBackdropClearTargets(
       out.add(el);
     }
   });
+
+  // 1a. Plugins page outer `.bg-background` roots & nested non-sticky `.bg-background` wrappers
+  for (const pageRoot of findPluginsPageRootsInScope(ctx, ctx.doc, body, docEl)) {
+    out.add(pageRoot);
+    queryAllIsolated(ctx, pageRoot, '.bg-background', (bgEl) => {
+      if (isStaticCanvasClearEligible(bgEl, body, docEl)) {
+        out.add(bgEl);
+      }
+    });
+  }
 
   // 1b. Non-absolute/non-fixed direct siblings inside active `.browser-hole-ancestor` (e.g. URL toolbar)
   queryAllIsolated(ctx, ctx.doc, BROWSER_HOLE_ANCESTOR_SIBLING_SEL, (el) => {
@@ -605,7 +848,52 @@ export function collectStageNoBgTransitionTargets(ctx: HostAdapterContext): HTML
       out.add(el);
     }
   });
+  for (const pageRoot of findPluginsPageRootsInScope(ctx, ctx.doc, body, docEl)) {
+    if (isStageNoBgTransitionEligible(pageRoot, body, docEl)) {
+      out.add(pageRoot);
+    }
+    queryAllIsolated(ctx, pageRoot, '.bg-background', (bgEl) => {
+      if (!isStickyBgElement(bgEl) && isStageNoBgTransitionEligible(bgEl, body, docEl)) {
+        out.add(bgEl);
+      }
+    });
+  }
   return Array.from(out);
+}
+
+export function collectPageScrollViewports(
+  ctx: HostAdapterContext
+): PageScrollViewportDescriptor[] {
+  const body = ctx.doc.body;
+  const docEl = ctx.doc.documentElement;
+  if (!body) return [];
+  const roots = new Set<HTMLElement>();
+  queryAllIsolated(ctx, ctx.doc, SIDECARS_VIEW_SEL, (el) => {
+    if (
+      el.isConnected &&
+      el.closest(OWNED) === null &&
+      el.closest(BROWSER_HOLE_ACTIVE_SEL) === null &&
+      el.closest(PAGE_GLASS_EXCLUDED_ANCESTOR_SEL) === null
+    ) {
+      roots.add(el);
+    }
+  });
+  for (const pageRoot of findPluginsPageRootsInScope(ctx, ctx.doc, body, docEl)) {
+    roots.add(pageRoot);
+  }
+  return collectPageScrollViewportsForRoots(ctx, Array.from(roots), FULL_PATH_OPTS);
+}
+
+export function collectSpotlightChrome(ctx: HostAdapterContext): SpotlightChromeTargets {
+  const stages = new Set<HTMLElement>();
+  const backdrops = new Set<HTMLElement>();
+  const tiles = new Set<HTMLElement>();
+  collectSpotlightChromeInScope(ctx, ctx.doc, stages, backdrops, tiles);
+  return {
+    stages: Array.from(stages),
+    backdrops: Array.from(backdrops),
+    tiles: Array.from(tiles),
+  };
 }
 
 /**
@@ -634,6 +922,10 @@ export function collectImmediateStageFastTargets(
   const floatingWells = new Set<HTMLElement>();
   const stickyBanners = new Set<HTMLElement>();
   const toggleGroups = new Set<HTMLElement>();
+  const pageStickyHeaders = new Set<HTMLElement>();
+  const spotlightStages = new Set<HTMLElement>();
+  const spotlightBackdrops = new Set<HTMLElement>();
+  const spotlightTiles = new Set<HTMLElement>();
 
   const body = ctx.doc.body;
   const docEl = ctx.doc.documentElement;
@@ -694,7 +986,7 @@ export function collectImmediateStageFastTargets(
     if (skipRoot) return;
 
     visitSelfAndDescendants(root, TOGGLE_GROUP_SEL, (el) => {
-      if (isToggleGroupEligible(el, false)) {
+      if (isToggleGroupEligible(ctx, el, false, false)) {
         toggleGroups.add(el);
       }
     });
@@ -723,6 +1015,46 @@ export function collectImmediateStageFastTargets(
     });
 
     visitSelfAndDescendants(root, CANVAS_BACKDROP_STATIC_SEL, addStaticClear);
+
+    // Automation & Plugins page roots + sticky headers + Spotlight chrome (zero-flash pre-stamp)
+    const fastPageRoots = new Set<HTMLElement>(findPluginsPageRootsInScope(ctx, root, body, docEl));
+    visitSelfAndDescendants(root, SIDECARS_VIEW_SEL, (el) => {
+      if (el.closest(PAGE_GLASS_EXCLUDED_ANCESTOR_SEL) === null) {
+        fastPageRoots.add(el);
+      }
+    });
+    for (const pageRoot of fastPageRoots) {
+      addStaticClear(pageRoot);
+      if (isStageNoBgTransitionEligible(pageRoot, body, docEl)) {
+        noBgTransition.add(pageRoot);
+      }
+      queryAllIsolated(ctx, pageRoot, '.bg-background', (bgEl) => {
+        if (!isStickyBgElement(bgEl)) {
+          addStaticClear(bgEl);
+          if (isStageNoBgTransitionEligible(bgEl, body, docEl)) {
+            noBgTransition.add(bgEl);
+          }
+        }
+      });
+    }
+    if (fastPageRoots.size > 0) {
+      for (const vp of collectPageScrollViewportsForRoots(
+        ctx,
+        Array.from(fastPageRoots),
+        FAST_PATH_OPTS
+      )) {
+        if (vp.stickyHeader) {
+          pageStickyHeaders.add(vp.stickyHeader);
+        }
+      }
+    }
+    collectSpotlightChromeInScope(
+      ctx,
+      root,
+      spotlightStages,
+      spotlightBackdrops,
+      spotlightTiles
+    );
 
     // Scoped ancestor-independent checks when `root` is mounted inside an existing `aux-pane-split`
     // or `[data-side-panel-body]` (where `root.querySelectorAll('ancestor descendant')` would miss).
@@ -871,6 +1203,12 @@ export function collectImmediateStageFastTargets(
     ...(floatingWells.size > 0 ? { floatingWells: Array.from(floatingWells) } : {}),
     ...(stickyBanners.size > 0 ? { stickyBanners: Array.from(stickyBanners) } : {}),
     ...(toggleGroups.size > 0 ? { toggleGroups: Array.from(toggleGroups) } : {}),
+    ...(pageStickyHeaders.size > 0 ? { pageStickyHeaders: Array.from(pageStickyHeaders) } : {}),
+    ...(spotlightStages.size > 0 ? { spotlightStages: Array.from(spotlightStages) } : {}),
+    ...(spotlightBackdrops.size > 0
+      ? { spotlightBackdrops: Array.from(spotlightBackdrops) }
+      : {}),
+    ...(spotlightTiles.size > 0 ? { spotlightTiles: Array.from(spotlightTiles) } : {}),
   };
 }
 
@@ -910,7 +1248,7 @@ export function collectCodeBlockChrome(ctx: HostAdapterContext): CodeBlockChrome
   });
 
   queryAllIsolated(ctx, ctx.doc, TOGGLE_GROUP_SEL, (tg) => {
-    if (isToggleGroupEligible(tg, true)) {
+    if (isToggleGroupEligible(ctx, tg, true, true)) {
       toggleGroups.add(tg);
     }
   });

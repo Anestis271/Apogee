@@ -41,6 +41,7 @@ const VIEWPORT_CULLED_ROLES: ReadonlySet<SoftGlassTargetRole> = new Set([
   'step-plan',
   'code-block',
   'swarm-card',
+  'page-card',
 ]);
 
 function compensateSeedWidthForScrollbarGutter(
@@ -250,6 +251,57 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
       });
     }
 
+    const pageVpSnapshots: Array<{
+      scroller: HTMLElement;
+      stickyHeader: HTMLElement | null;
+      groupId: string;
+      clipRect: GpuGlassClipRect;
+      scrollTop: number;
+    }> = [];
+    for (const meta of rt.getObservedPageViewports()) {
+      if (!meta.scroller.isConnected) continue;
+      let sr: DOMRect;
+      try {
+        sr = meta.scroller.getBoundingClientRect();
+      } catch {
+        continue;
+      }
+      if (
+        !Number.isFinite(sr.width) ||
+        !Number.isFinite(sr.height) ||
+        sr.width <= 0 ||
+        sr.height <= 0
+      ) {
+        continue;
+      }
+      let clipTop = sr.top;
+      if (meta.stickyHeader && meta.stickyHeader.isConnected) {
+        try {
+          const shr = meta.stickyHeader.getBoundingClientRect();
+          if (Number.isFinite(shr.bottom) && shr.bottom > clipTop) {
+            clipTop = Math.min(sr.bottom, shr.bottom);
+          }
+        } catch {
+          // Ignore detached sticky rect reads.
+        }
+      }
+      const rawScroll = meta.scroller.scrollTop || 0;
+      const scrollTop = Number.isFinite(rawScroll) ? Math.max(0, rawScroll) : 0;
+      meta.scrollTop = scrollTop;
+      pageVpSnapshots.push({
+        scroller: meta.scroller,
+        stickyHeader: meta.stickyHeader,
+        groupId: meta.groupId,
+        clipRect: {
+          left: sr.left,
+          top: clipTop,
+          right: sr.right,
+          bottom: sr.bottom,
+        },
+        scrollTop,
+      });
+    }
+
     const next: GpuGlassSurfaceDescriptor[] = [];
     const usedScrollGroups = new Map<
       string,
@@ -312,22 +364,68 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
           zOrder: 6,
         });
       } else {
-        next.push({
-          id: card.id,
-          owner: 'primary-cards',
-          left: r.left,
-          top: r.top,
-          width: r.width,
-          height: r.height,
-          shape: { kind: 'rect' },
-          cornerRadius: card.radiusPx,
-          squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
-          blitCanvas: card.blitCanvas,
-          borderLeftPx: card.borderLeftPx > 0 ? card.borderLeftPx : undefined,
-          borderTopPx: card.borderTopPx > 0 ? card.borderTopPx : undefined,
-          pointLight: true,
-          zOrder: 10,
-        });
+        let enclosingPageVp:
+          | {
+              scroller: HTMLElement;
+              stickyHeader: HTMLElement | null;
+              groupId: string;
+              clipRect: GpuGlassClipRect;
+              scrollTop: number;
+            }
+          | undefined;
+        for (const snap of pageVpSnapshots) {
+          if (
+            snap.scroller.contains(card.hostEl) &&
+            !(snap.stickyHeader && snap.stickyHeader.contains(card.hostEl))
+          ) {
+            enclosingPageVp = snap;
+            break;
+          }
+        }
+        if (enclosingPageVp) {
+          usedScrollGroups.set(enclosingPageVp.groupId, {
+            scrollTop: enclosingPageVp.scrollTop,
+            effTopPx: 0,
+            effBottomPx: 0,
+          });
+          next.push({
+            id: card.id,
+            owner: 'primary-cards',
+            left: r.left,
+            top: r.top + enclosingPageVp.scrollTop,
+            width: r.width,
+            height: r.height,
+            shape: { kind: 'rect' },
+            cornerRadius: card.radiusPx,
+            squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
+            clipRect: enclosingPageVp.clipRect,
+            edgeFadeTopPx: 0,
+            edgeFadeBottomPx: 0,
+            scrollGroupId: enclosingPageVp.groupId,
+            blitCanvas: card.blitCanvas,
+            borderLeftPx: card.borderLeftPx > 0 ? card.borderLeftPx : undefined,
+            borderTopPx: card.borderTopPx > 0 ? card.borderTopPx : undefined,
+            pointLight: true,
+            zOrder: 6,
+          });
+        } else {
+          next.push({
+            id: card.id,
+            owner: 'primary-cards',
+            left: r.left,
+            top: r.top,
+            width: r.width,
+            height: r.height,
+            shape: { kind: 'rect' },
+            cornerRadius: card.radiusPx,
+            squircleExponent: AGY_NATIVE_CIRCULAR_SQUIRCLE,
+            blitCanvas: card.blitCanvas,
+            borderLeftPx: card.borderLeftPx > 0 ? card.borderLeftPx : undefined,
+            borderTopPx: card.borderTopPx > 0 ? card.borderTopPx : undefined,
+            pointLight: true,
+            zOrder: 10,
+          });
+        }
       }
     }
     for (const [groupId, g] of usedScrollGroups) {
@@ -338,6 +436,17 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
       });
     }
     rt.softGlassEngine.replaceGpuOwnerSurfaces('primary-cards', next, undefined, immediate);
+  };
+
+  const releaseGpuInnerClear = (el: HTMLElement | null, excluding?: ManagedGpuCard) => {
+    if (!el) return;
+    for (const other of managedGpuCards.values()) {
+      if (other !== excluding && other.innerClearEl === el) return;
+    }
+    for (const other of managedPlane2.values()) {
+      if (other.innerClearEl === el) return;
+    }
+    el.removeAttribute('data-apogee-glass-inner-clear');
   };
 
   const releaseGpuOverflowUnlock = (el: HTMLElement | null, excluding?: ManagedGpuCard) => {
@@ -362,7 +471,9 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
     } catch {
       // Ignore already-disposed SmoothHeight handle.
     }
+    releaseGpuInnerClear(entry.innerClearEl, entry);
     releaseGpuOverflowUnlock(entry.overflowUnlockEl, entry);
+    entry.innerClearEl = null;
     if (entry.blitCanvas && entry.blitCanvas.parentElement) {
       entry.blitCanvas.remove();
     }
@@ -403,6 +514,13 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
     entry.hostEl.removeAttribute('data-apogee-dialog-phase');
   };
 
+  const computeSettingsBodyRadiusPx = (host: HTMLElement, radiusPx: number): number => {
+    const cs = doc.defaultView?.getComputedStyle(host);
+    const bL = cs ? Number.parseFloat(cs.borderLeftWidth || '0') || 0 : 0;
+    const inset = Number.isFinite(bL) && bL > 0 && bL <= 4 ? bL : 0;
+    return Number(Math.max(0, radiusPx - inset).toFixed(2));
+  };
+
   const releaseSurfaceAuxAttr = (
     el: HTMLElement | null,
     attr:
@@ -413,7 +531,10 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
       | 'data-apogee-floating-shelf'
       | 'data-apogee-floating-presence'
       | 'data-apogee-comment-editor'
-      | 'data-apogee-comment-container',
+      | 'data-apogee-comment-container'
+      | 'data-apogee-settings-body'
+      | 'data-apogee-settings-sidebar'
+      | 'data-apogee-settings-sidebar-sticky',
     field:
       | 'innerClearEl'
       | 'modalWrapperEl'
@@ -422,7 +543,10 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
       | 'floatingShelfEl'
       | 'floatingPresenceEl'
       | 'commentEditorEl'
-      | 'commentContainerEl',
+      | 'commentContainerEl'
+      | 'settingsBodyEl'
+      | 'settingsSidebarEl'
+      | 'settingsSidebarStickyEl',
     excluding: ManagedPlane2Surface
   ) => {
     if (!el) return;
@@ -432,6 +556,11 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
     for (const other of managedPlane2.values()) {
       if (other !== excluding && other[field] === el) return;
     }
+    if (field === 'innerClearEl') {
+      for (const other of managedGpuCards.values()) {
+        if (other.innerClearEl === el) return;
+      }
+    }
     if (field === 'overflowUnlockEl') {
       for (const other of managedGpuCards.values()) {
         if (other.overflowUnlockEl === el) return;
@@ -440,6 +569,8 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
     el.removeAttribute(attr);
     if (field === 'scrollBodyEl') {
       el.style.removeProperty('--apogee-glass-scroll-radius');
+    } else if (field === 'settingsBodyEl') {
+      el.style.removeProperty('--apogee-settings-radius');
     }
   };
 
@@ -484,6 +615,24 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
       'commentContainerEl',
       entry
     );
+    releaseSurfaceAuxAttr(
+      entry.settingsBodyEl,
+      'data-apogee-settings-body',
+      'settingsBodyEl',
+      entry
+    );
+    releaseSurfaceAuxAttr(
+      entry.settingsSidebarEl,
+      'data-apogee-settings-sidebar',
+      'settingsSidebarEl',
+      entry
+    );
+    releaseSurfaceAuxAttr(
+      entry.settingsSidebarStickyEl,
+      'data-apogee-settings-sidebar-sticky',
+      'settingsSidebarStickyEl',
+      entry
+    );
     entry.innerClearEl = null;
     entry.modalWrapperEl = null;
     entry.scrollBodyEl = null;
@@ -493,6 +642,9 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
     entry.floatingPresenceEl = null;
     entry.commentEditorEl = null;
     entry.commentContainerEl = null;
+    entry.settingsBodyEl = null;
+    entry.settingsSidebarEl = null;
+    entry.settingsSidebarStickyEl = null;
     try {
       entry.smoothHeight?.dispose();
     } catch {
@@ -671,12 +823,22 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
           target.role === 'changed-files-card' ||
           target.role === 'artifact-card' ||
           target.role === 'step-plan' ||
-          target.role === 'code-block');
+          target.role === 'code-block' ||
+          target.role === 'page-card' ||
+          target.role === 'page-control');
 
       const existing = managedGpuCards.get(target.element);
       if (existing) {
         if (Math.abs(existing.radiusPx - target.radiusPx) >= 0.5) {
           existing.radiusPx = target.radiusPx;
+        }
+        const nextInnerClear = target.innerClearElement ?? null;
+        if (existing.innerClearEl !== nextInnerClear) {
+          releaseGpuInnerClear(existing.innerClearEl, existing);
+          existing.innerClearEl = nextInnerClear;
+          if (nextInnerClear) {
+            nextInnerClear.setAttribute('data-apogee-glass-inner-clear', '1');
+          }
         }
         if (wantsInFlowBlit) {
           const nextOverflowUnlock = target.overflowUnlockElement ?? null;
@@ -762,6 +924,11 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
         target.element.prepend(blitCanvas);
       }
 
+      const innerClearEl = target.innerClearElement ?? null;
+      if (innerClearEl) {
+        innerClearEl.setAttribute('data-apogee-glass-inner-clear', '1');
+      }
+
       const smoothHeightAllowed = !target.disableSmoothHeight;
       const wantsSmoothHeight =
         smoothHeightAllowed &&
@@ -769,7 +936,8 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
           target.role === 'changed-files-card' ||
           target.role === 'artifact-card' ||
           target.role === 'step-plan' ||
-          target.role === 'code-block');
+          target.role === 'code-block' ||
+          target.role === 'page-card');
       let entryRef: ManagedGpuCard | null = null;
       let smoothHeight: SmoothHeightHandle | null = null;
 
@@ -861,6 +1029,7 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
         blitCanvas,
         borderLeftPx,
         borderTopPx,
+        innerClearEl,
         overflowUnlockEl,
         overflowUnlockMode,
         smoothHeightAllowed,
@@ -893,6 +1062,12 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
             existing.scrollBodyEl.style.setProperty(
               '--apogee-glass-scroll-radius',
               `${Math.max(0, target.radiusPx)}px`
+            );
+          }
+          if (existing.settingsBodyEl) {
+            existing.settingsBodyEl.style.setProperty(
+              '--apogee-settings-radius',
+              `${computeSettingsBodyRadiusPx(existing.hostEl, target.radiusPx)}px`
             );
           }
         }
@@ -1024,6 +1199,60 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
             nextCommentContainer.setAttribute('data-apogee-comment-container', '1');
           }
         }
+        const nextSettingsBody = target.settingsBodyElement ?? null;
+        if (existing.settingsBodyEl !== nextSettingsBody) {
+          releaseSurfaceAuxAttr(
+            existing.settingsBodyEl,
+            'data-apogee-settings-body',
+            'settingsBodyEl',
+            existing
+          );
+          existing.settingsBodyEl = nextSettingsBody;
+          if (nextSettingsBody) {
+            nextSettingsBody.setAttribute('data-apogee-settings-body', '1');
+          }
+        }
+        if (existing.settingsBodyEl) {
+          const nextSettingsRadius = `${computeSettingsBodyRadiusPx(
+            existing.hostEl,
+            existing.radiusPx
+          )}px`;
+          if (
+            existing.settingsBodyEl.style.getPropertyValue('--apogee-settings-radius') !==
+            nextSettingsRadius
+          ) {
+            existing.settingsBodyEl.style.setProperty(
+              '--apogee-settings-radius',
+              nextSettingsRadius
+            );
+          }
+        }
+        const nextSettingsSidebar = target.settingsSidebarElement ?? null;
+        if (existing.settingsSidebarEl !== nextSettingsSidebar) {
+          releaseSurfaceAuxAttr(
+            existing.settingsSidebarEl,
+            'data-apogee-settings-sidebar',
+            'settingsSidebarEl',
+            existing
+          );
+          existing.settingsSidebarEl = nextSettingsSidebar;
+          if (nextSettingsSidebar) {
+            nextSettingsSidebar.setAttribute('data-apogee-settings-sidebar', '1');
+          }
+        }
+        const nextSettingsSidebarSticky = target.settingsSidebarStickyElement ?? null;
+        if (existing.settingsSidebarStickyEl !== nextSettingsSidebarSticky) {
+          releaseSurfaceAuxAttr(
+            existing.settingsSidebarStickyEl,
+            'data-apogee-settings-sidebar-sticky',
+            'settingsSidebarStickyEl',
+            existing
+          );
+          existing.settingsSidebarStickyEl = nextSettingsSidebarSticky;
+          if (nextSettingsSidebarSticky) {
+            nextSettingsSidebarSticky.setAttribute('data-apogee-settings-sidebar-sticky', '1');
+          }
+        }
         const nextIsFloatingComposer = Boolean(target.isFloatingComposer);
         if (existing.isFloatingComposer !== nextIsFloatingComposer) {
           existing.isFloatingComposer = nextIsFloatingComposer;
@@ -1129,6 +1358,22 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
         if (commentContainerEl) {
           commentContainerEl.setAttribute('data-apogee-comment-container', '1');
         }
+        const settingsBodyEl = target.settingsBodyElement ?? null;
+        if (settingsBodyEl) {
+          settingsBodyEl.setAttribute('data-apogee-settings-body', '1');
+          settingsBodyEl.style.setProperty(
+            '--apogee-settings-radius',
+            `${computeSettingsBodyRadiusPx(target.element, target.radiusPx)}px`
+          );
+        }
+        const settingsSidebarEl = target.settingsSidebarElement ?? null;
+        if (settingsSidebarEl) {
+          settingsSidebarEl.setAttribute('data-apogee-settings-sidebar', '1');
+        }
+        const settingsSidebarStickyEl = target.settingsSidebarStickyElement ?? null;
+        if (settingsSidebarStickyEl) {
+          settingsSidebarStickyEl.setAttribute('data-apogee-settings-sidebar-sticky', '1');
+        }
 
         const plate = doc.createElement('div');
         plate.setAttribute('data-apogee-owned', '1');
@@ -1146,6 +1391,7 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
             target.role === 'artifact-card' ||
             target.role === 'step-plan' ||
             target.role === 'code-block' ||
+            target.role === 'page-card' ||
             target.role === 'dialog' ||
             target.role === 'menu' ||
             target.role === 'popover' ||
@@ -1266,6 +1512,9 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
           floatingPresenceEl,
           commentEditorEl,
           commentContainerEl,
+          settingsBodyEl,
+          settingsSidebarEl,
+          settingsSidebarStickyEl,
           isFloatingComposer: Boolean(target.isFloatingComposer),
           mountedWithInlineRelative,
           dialogEnterRafId: null,
@@ -1386,6 +1635,9 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
           floatingPresenceEl: null,
           commentEditorEl: null,
           commentContainerEl: null,
+          settingsBodyEl: null,
+          settingsSidebarEl: null,
+          settingsSidebarStickyEl: null,
           isFloatingComposer: false,
           mountedWithInlineRelative: false,
           dialogEnterRafId: null,

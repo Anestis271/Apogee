@@ -2,6 +2,7 @@ import type { PopupFadeHostDescriptor } from '@apogee/kernel';
 import type { MotionTier } from '@apogee/protocol';
 import { CUBIC_PRESETS, SPRING_PRESETS, resolveEffectiveMotionTier } from '@apogee/motion';
 import {
+  ATTR_TOGGLE_GROUP,
   isOwnedOnlyChildListMutation,
   sameElementList,
   toggleAttr,
@@ -470,6 +471,9 @@ export function createPopupFadesController(rt: ThemeOpticsRuntime): PopupFadesCo
       const changed = rt.reconcilePlane2SoftGlass(targets, {
         deferUnchangedGpuGeom: auxTransitioning,
       });
+      if (changed || rt.stamps.bucket(ATTR_TOGGLE_GROUP).size > 0) {
+        rt.stamps.sync(ATTR_TOGGLE_GROUP, ctx.host.collectCodeBlockChrome().toggleGroups, true);
+      }
       syncPopupFadeHosts(fadeHosts);
       if (engine) {
         engine.setPointLightOccluderRects(occluders);
@@ -501,7 +505,10 @@ export function createPopupFadesController(rt: ThemeOpticsRuntime): PopupFadesCo
       const occluders = ctx.host.collectNonGlassModalOccluders();
       ctx.domHub.scheduleWrite(() => {
         if (signal.aborted || !rt.stageEnabled()) return;
-        rt.reconcilePlane2SoftGlass(targets);
+        const changed = rt.reconcilePlane2SoftGlass(targets);
+        if (changed || rt.stamps.bucket(ATTR_TOGGLE_GROUP).size > 0) {
+          rt.stamps.sync(ATTR_TOGGLE_GROUP, ctx.host.collectCodeBlockChrome().toggleGroups, true);
+        }
         syncPopupFadeHosts(fadeHosts);
         rt.softGlassEngine?.setPointLightOccluderRects(occluders);
       });
@@ -544,6 +551,9 @@ export function createPopupFadesController(rt: ThemeOpticsRuntime): PopupFadesCo
             relevantRecords.push(rec);
           }
           if (relevantRecords.length === 0) return;
+          if (relevantRecords.some((r) => r.type === 'childList' && r.addedNodes.length > 0)) {
+            rt.applyImmediateFastTargets(relevantRecords);
+          }
           // Synchronously reconcile popup mounts/transitions in the microtask BEFORE Chromium's
           // first paint; defer unrelated portal noise (e.g. tooltip style moves) to rAF.
           if (ctx.host.hasPopupMutation(relevantRecords)) {

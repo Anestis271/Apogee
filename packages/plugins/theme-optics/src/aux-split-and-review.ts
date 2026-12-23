@@ -14,12 +14,16 @@ import {
   ATTR_FLOATING_PRESENCE,
   ATTR_FLOATING_WELL,
   ATTR_NO_BG_TRANSITION,
+  ATTR_PAGE_STICKY,
   ATTR_REGION_B_BODY,
   ATTR_REVIEW_STICKY_HEADER,
   ATTR_REVIEW_STICKY_INNER,
   ATTR_REVIEW_STICKY_WRAP,
   ATTR_SIDE_PANEL_DIVIDER,
   ATTR_SPLIT_OVERLAID,
+  ATTR_SPOTLIGHT_BACKDROP,
+  ATTR_SPOTLIGHT_STAGE,
+  ATTR_SPOTLIGHT_TILE,
   ATTR_STAGE_CLEAR,
   ATTR_STICKY_BANNER,
   ATTR_TOGGLE_GROUP,
@@ -277,6 +281,18 @@ export function createAuxSplitAndReviewController(
 
   const stampedSplitOverlaid = stamps.bucket(ATTR_SPLIT_OVERLAID);
   const stampedReviewStickyHeaders = stamps.bucket(ATTR_REVIEW_STICKY_HEADER);
+  const stampedPageStickyHeaders = stamps.bucket(ATTR_PAGE_STICKY);
+
+  const collectAllTrackedStickyHeaders = (): HTMLElement[] => {
+    const out = new Set<HTMLElement>();
+    for (const el of stampedReviewStickyHeaders) {
+      if (el.isConnected) out.add(el);
+    }
+    for (const el of stampedPageStickyHeaders) {
+      if (el.isConnected) out.add(el);
+    }
+    return Array.from(out);
+  };
 
   let observedBrowserHoleResizeEls: HTMLElement[] = [];
   let browserHoleResizeAc: AbortController | null = null;
@@ -670,8 +686,37 @@ export function createAuxSplitAndReviewController(
         stampedReviewStickyHeaders.add(el);
       }
       if (addedStickyHeader && rt.softGlassEngine?.isGpuGlassActive()) {
-        reconcileReviewStickyCanvases(Array.from(stampedReviewStickyHeaders));
+        reconcileReviewStickyCanvases(collectAllTrackedStickyHeaders());
         syncPrimaryReviewStickyCanvases(true);
+      }
+    }
+    if (fast.pageStickyHeaders) {
+      let addedPageSticky = false;
+      for (const el of fast.pageStickyHeaders) {
+        if (el.getAttribute(ATTR_PAGE_STICKY) !== '1') {
+          el.setAttribute(ATTR_PAGE_STICKY, '1');
+          addedPageSticky = true;
+        }
+        stampedPageStickyHeaders.add(el);
+      }
+      if (addedPageSticky && rt.softGlassEngine?.isGpuGlassActive()) {
+        reconcileReviewStickyCanvases(collectAllTrackedStickyHeaders());
+        syncPrimaryReviewStickyCanvases(true);
+      }
+    }
+    if (fast.spotlightStages) {
+      for (const el of fast.spotlightStages) {
+        stamps.stamp(ATTR_SPOTLIGHT_STAGE, el);
+      }
+    }
+    if (fast.spotlightBackdrops) {
+      for (const el of fast.spotlightBackdrops) {
+        stamps.stamp(ATTR_SPOTLIGHT_BACKDROP, el);
+      }
+    }
+    if (fast.spotlightTiles) {
+      for (const el of fast.spotlightTiles) {
+        stamps.stamp(ATTR_SPOTLIGHT_TILE, el);
       }
     }
     if (fast.reviewStickyInners) {

@@ -386,13 +386,19 @@ describe('HostAdapter Soft Glass Plane-2 panel families (adversarial black-box)'
       });
     });
 
-    it('excludes .settings-modal-container and rounded-none .agy-dialog from Soft Glass while keeping them and plain [role="dialog"] in collectNonGlassModalOccluders(), and excludes open glass .agy-dialog on Frame 0', () => {
-      // 1. Settings modal (.settings-modal-container)
-      const settingsDialog = document.createElement('div');
-      settingsDialog.setAttribute('role', 'dialog');
-      settingsDialog.className = 'agy-dialog settings-modal-container';
-      settingsDialog.style.borderRadius = '12px';
-      mockRect(settingsDialog, { top: 40, left: 80, width: 1280, height: 820 });
+    it('accepts floating rounded .agy-dialog.settings-modal-container as single-shell Soft Glass while excluding rounded-none Settings, rounded-none .agy-dialog, and plain [role="dialog"] into collectNonGlassModalOccluders(), and excludes open glass dialogs on Frame 0', () => {
+      // 1a. Fullscreen/sharp Settings modal (.settings-modal-container.rounded-none) -> excluded & occluder
+      const sharpSettingsDialog = document.createElement('div');
+      sharpSettingsDialog.setAttribute('role', 'dialog');
+      sharpSettingsDialog.className = 'agy-dialog settings-modal-container rounded-none';
+      mockRect(sharpSettingsDialog, { top: 40, left: 80, width: 1280, height: 820 });
+
+      // 1b. Floating rounded Settings modal (.agy-dialog.settings-modal-container) -> single-shell Soft Glass
+      const floatingSettingsDialog = document.createElement('div');
+      floatingSettingsDialog.setAttribute('role', 'dialog');
+      floatingSettingsDialog.className = 'agy-dialog settings-modal-container rounded-2xl';
+      floatingSettingsDialog.style.borderRadius = '24px';
+      mockRect(floatingSettingsDialog, { top: 100, left: 260, width: 1024, height: 800 });
 
       // 2. Fullscreen / sharp-cornered rounded-none dialog
       const roundedNoneDialog = document.createElement('div');
@@ -427,7 +433,8 @@ describe('HostAdapter Soft Glass Plane-2 panel families (adversarial black-box)'
       mockRect(glassAlert, { top: 260, left: 500, width: 400, height: 180 });
 
       document.body.append(
-        settingsDialog,
+        sharpSettingsDialog,
+        floatingSettingsDialog,
         roundedNoneDialog,
         roundedNoneAlert,
         plainDialog,
@@ -436,7 +443,13 @@ describe('HostAdapter Soft Glass Plane-2 panel families (adversarial black-box)'
       );
 
       const glassTargets = host.collectSoftGlassTargets('primary');
-      expect(findTarget(glassTargets, settingsDialog)).toBeUndefined();
+      expect(findTarget(glassTargets, sharpSettingsDialog)).toBeUndefined();
+      expect(findTarget(glassTargets, floatingSettingsDialog)).toMatchObject({
+        role: 'dialog',
+        mountMode: 'leaf-plate',
+        disableSmoothHeight: true,
+        radiusPx: 24,
+      });
       expect(findTarget(glassTargets, roundedNoneDialog)).toBeUndefined();
       expect(findTarget(glassTargets, roundedNoneAlert)).toBeUndefined();
       expect(findTarget(glassTargets, plainDialog)).toBeUndefined();
@@ -452,7 +465,8 @@ describe('HostAdapter Soft Glass Plane-2 panel families (adversarial black-box)'
           { top: 150, left: 250, width: 420, height: 260 },
         ])
       );
-      // Open glass dialogs MUST be excluded from occluders even on Frame 0 before attachment
+      // Open glass dialogs (including floating rounded Settings) MUST be excluded from occluders even on Frame 0
+      expect(occluders).not.toContainEqual({ top: 100, left: 260, width: 1024, height: 800 });
       expect(occluders).not.toContainEqual({ top: 220, left: 480, width: 460, height: 220 });
       expect(occluders).not.toContainEqual({ top: 260, left: 500, width: 400, height: 180 });
       expect(occluders).toHaveLength(4);

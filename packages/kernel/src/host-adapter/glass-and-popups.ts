@@ -5,6 +5,9 @@ import type { HostAdapterContext } from './context';
 import {
   ARCHIVED_CHAT_BANNER_SEL,
   ARTIFACT_CARD_SEL,
+  AUTOMATION_HEADER_CONTROL_SEL,
+  AUTOMATION_PROMPT_TEXTAREA_SEL,
+  AUTOMATION_TRIGGER_ANCHOR_SEL,
   BACKDROP_UNLOCK_SCROLLER_SEL,
   BROWSER_HOLE_ACTIVE_SEL,
   CHANGED_FILES_CARD_HEADER_SEL,
@@ -25,17 +28,28 @@ import {
   DETACHED_POPUP_SEL,
   DIALOG_POPUP_SEL,
   DIALOG_TREE_ANCESTOR_SEL,
+  FASTPICK_OR_QUICK_INPUT_RAW_SEL,
   FASTPICK_POPUP_SEL,
   FLOATING_SCROLL_BTN_SEL,
   GLASS_PROTECTED_SURFACE_SEL,
   MENTION_MENU_SEL,
   MENU_POPUP_SEL,
   MODAL_OCCLUDER_SEL,
+  NEW_SIDECAR_MODAL_SEL,
   OBSERVED_HOST_ATTRIBUTES,
   OVERVIEW_CARD_SEL,
   OVERVIEW_HOST_SEL,
   OVERVIEW_PANEL_SEL,
   OWNED,
+  PAGE_GLASS_EXCLUDED_ANCESTOR_SEL,
+  PLUGINS_ENV_SWITCHER_SEL,
+  PLUGINS_FILTER_BTN_SEL,
+  PLUGINS_SEARCH_FIELD_SEL,
+  PLUGINS_SEARCH_INPUT_SEL,
+  PLUGINS_SPOTLIGHT_CARD_SEL,
+  PLUGINS_TABS_SEL,
+  PLUGIN_DETAIL_SEL,
+  PLUGIN_SUGGESTED_PROMPT_LIST_SEL,
   POPOVER_POPUP_SEL,
   POPUP_ANIM_WRAPPER_SEL,
   POPUP_ANY_SEL,
@@ -43,7 +57,12 @@ import {
   PORTAL_CHILD_POPUP_SEL,
   PORTAL_ROOT_SEL,
   QUICK_INPUT_POPUP_SEL,
+  REMOTE_AUTOMATION_CARD_SEL,
   RUNNING_ITEMS_CARD_SEL,
+  SETTINGS_EXCLUDED_SUBTREE_SEL,
+  SETTINGS_MODAL_SEL,
+  SETTINGS_SIDEBAR_SEL,
+  SIDECARS_VIEW_SEL,
   SIDE_PANEL_BODY_SEL,
   STAGE_PROTECTED_OVERLAY_SEL,
   STEP_PLAN_SEL,
@@ -365,6 +384,15 @@ export function collectSoftGlassTargets(
   const seen = new Set<HTMLElement>();
   const hasLayout = ctx.hasActiveLayoutEngine();
 
+  const hasLaidOutAncestor = (el: HTMLElement): boolean => {
+    let cur = el.parentElement;
+    while (cur && cur !== ctx.doc.documentElement) {
+      if (safeRect(cur) !== null) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+
   const canAccept = (
     el: HTMLElement,
     requireNonZeroRect: boolean,
@@ -376,7 +404,9 @@ export function collectSoftGlassTargets(
       return false;
     }
     const rect = safeRect(el);
-    if ((requireNonZeroRect || hasLayout) && (!rect || rect.width < 8 || rect.height < 8)) {
+    if (rect !== null) {
+      if (rect.width < 8 || rect.height < 8) return false;
+    } else if (requireNonZeroRect || hasLayout || hasLaidOutAncestor(el)) {
       return false;
     }
     return rect;
@@ -615,6 +645,7 @@ export function collectSoftGlassTargets(
 
   // 2. User Message Bubbles (regular user messages, Proceeded/Auto-Proceeded pills, Rewind request bubbles)
   queryAllIsolated(ctx, ctx.doc, USER_BUBBLE_SEL, (bubble) => {
+    if (bubble.closest(SETTINGS_MODAL_SEL) !== null) return;
     // Never inject a leaf-plate into Antigravity's empty `.agy-user-bubble` placeholder
     // inside `.agy-user-bubble-frame` (which Tailwind hides via `&:has(>.agy-user-bubble-frame>:empty)`).
     if (
@@ -637,7 +668,7 @@ export function collectSoftGlassTargets(
 
   // 2b. Inline Changed Files Cards (collapsed summary bar & expanded file list)
   queryAllIsolated(ctx, ctx.doc, CHANGED_FILES_CARD_SEL, (card) => {
-    if (card.closest(BROWSER_HOLE_ACTIVE_SEL)) return;
+    if (card.closest(BROWSER_HOLE_ACTIVE_SEL) || card.closest(SETTINGS_MODAL_SEL) !== null) return;
     const rect = canAccept(card, false);
     if (rect === false) return;
     const header = card.querySelector<HTMLElement>(CHANGED_FILES_CARD_HEADER_SEL);
@@ -661,7 +692,7 @@ export function collectSoftGlassTargets(
 
   // 2c. Inline Artifact / Implementation Plan Cards (with or without Proceed action button)
   queryAllIsolated(ctx, ctx.doc, ARTIFACT_CARD_SEL, (card) => {
-    if (card.closest(BROWSER_HOLE_ACTIVE_SEL)) return;
+    if (card.closest(BROWSER_HOLE_ACTIVE_SEL) || card.closest(SETTINGS_MODAL_SEL) !== null) return;
     const rect = canAccept(card, false);
     if (rect === false) return;
     const overflowUnlock = findInlineCardOverflowContainer(ctx, card);
@@ -683,7 +714,7 @@ export function collectSoftGlassTargets(
 
   // 2d. Inline Step Plan / Checklist Cards (`update_steps` live & expanded checklist panels)
   queryAllIsolated(ctx, ctx.doc, STEP_PLAN_SEL, (card) => {
-    if (card.closest(BROWSER_HOLE_ACTIVE_SEL)) return;
+    if (card.closest(BROWSER_HOLE_ACTIVE_SEL) || card.closest(SETTINGS_MODAL_SEL) !== null) return;
     const rect = canAccept(card, false);
     if (rect === false) return;
     const overflowUnlock = findInlineCardOverflowContainer(ctx, card);
@@ -736,6 +767,186 @@ export function collectSoftGlassTargets(
         : {}),
     });
   });
+
+  // 2f. Automation & Plugins Page Curated Soft Glass Controls & Hero Cards
+  // Strictly bounded (never unbounded plugin marketplace grids) & strictly non-nested:
+  // collect all page candidates first, sort strictly outer-DOM-ancestors-first, then accept so
+  // nested controls/cards in any permutation can never produce nested Soft Glass descriptors.
+  interface PendingPageGlassCandidate {
+    readonly element: HTMLElement;
+    readonly role: 'page-card' | 'page-control';
+    readonly fallbackRadius: number;
+    readonly radiusSource?: HTMLElement;
+    readonly disableSmoothHeight: boolean;
+    readonly innerClearElement?: HTMLElement | null;
+  }
+  const pageCandidates: PendingPageGlassCandidate[] = [];
+  const queuedPageEls = new Set<HTMLElement>();
+
+  const queuePageCandidate = (cand: PendingPageGlassCandidate) => {
+    if (queuedPageEls.has(cand.element)) return;
+    if (cand.element.closest(PAGE_GLASS_EXCLUDED_ANCESTOR_SEL) !== null) return;
+    queuedPageEls.add(cand.element);
+    pageCandidates.push(cand);
+  };
+
+  // Automation remote-setup hero callout card
+  queryAllIsolated(ctx, ctx.doc, REMOTE_AUTOMATION_CARD_SEL, (card) => {
+    if (card.closest(SIDECARS_VIEW_SEL) === null) return;
+    queuePageCandidate({
+      element: card,
+      role: 'page-card',
+      fallbackRadius: 12,
+      disableSmoothHeight: true,
+    });
+  });
+
+  // Automation Create/Edit Triggers card & Instructions textarea wrapper
+  queryAllIsolated(ctx, ctx.doc, NEW_SIDECAR_MODAL_SEL, (modal) => {
+    if (
+      modal.closest(OWNED) !== null ||
+      modal.closest(BROWSER_HOLE_ACTIVE_SEL) !== null ||
+      modal.closest(PAGE_GLASS_EXCLUDED_ANCESTOR_SEL) !== null
+    ) {
+      return;
+    }
+    queryAllIsolated(ctx, modal, AUTOMATION_TRIGGER_ANCHOR_SEL, (anchor) => {
+      if (anchor.closest(OWNED) !== null) return;
+      let card: HTMLElement | null = null;
+      let cur = anchor.parentElement;
+      while (cur && cur !== modal && cur.tagName !== 'SECTION') {
+        if (cur.classList.contains('rounded-xl') && cur.classList.contains('border')) {
+          card = cur;
+          break;
+        }
+        cur = cur.parentElement;
+      }
+      if (!card) return;
+      queuePageCandidate({
+        element: card,
+        role: 'page-card',
+        fallbackRadius: 12,
+        disableSmoothHeight: false,
+      });
+    });
+
+    queryAllIsolated(ctx, modal, AUTOMATION_PROMPT_TEXTAREA_SEL, (textarea) => {
+      if (textarea.tagName !== 'TEXTAREA' || textarea.closest(OWNED) !== null) return;
+      const parent = textarea.parentElement;
+      if (
+        !parent ||
+        parent.tagName !== 'DIV' ||
+        parent === modal ||
+        parent.closest(OWNED) !== null ||
+        parent.closest(BROWSER_HOLE_ACTIVE_SEL) !== null
+      ) {
+        return;
+      }
+      const nonOwnedChildren = Array.from(parent.children).filter(
+        (c) => c.getAttribute('data-apogee-owned') !== '1'
+      );
+      if (nonOwnedChildren.length !== 1 || nonOwnedChildren[0] !== textarea) return;
+      queuePageCandidate({
+        element: parent,
+        role: 'page-card',
+        fallbackRadius: 12,
+        radiusSource: textarea,
+        disableSmoothHeight: true,
+        innerClearElement: textarea,
+      });
+    });
+  });
+
+  // Plugins Marketplace Featured Spotlight hero card
+  queryAllIsolated(ctx, ctx.doc, PLUGINS_SPOTLIGHT_CARD_SEL, (card) => {
+    queuePageCandidate({
+      element: card,
+      role: 'page-card',
+      fallbackRadius: 24,
+      disableSmoothHeight: true,
+    });
+  });
+
+  // Plugin Detail suggested prompt starter card
+  queryAllIsolated(ctx, ctx.doc, PLUGIN_SUGGESTED_PROMPT_LIST_SEL, (card) => {
+    if (card.closest(PLUGIN_DETAIL_SEL) === null) return;
+    queuePageCandidate({
+      element: card,
+      role: 'page-card',
+      fallbackRadius: 16,
+      disableSmoothHeight: true,
+    });
+  });
+
+  // Automation header pill buttons (`Create with prompt`, `New`)
+  queryAllIsolated(ctx, ctx.doc, AUTOMATION_HEADER_CONTROL_SEL, (btn) => {
+    if (btn.closest(SIDECARS_VIEW_SEL) === null) return;
+    queuePageCandidate({
+      element: btn,
+      role: 'page-control',
+      fallbackRadius: 16,
+      disableSmoothHeight: true,
+    });
+  });
+
+  // Plugins sticky header pill controls: tabs, environment switcher, filter button, search field
+  queryAllIsolated(
+    ctx,
+    ctx.doc,
+    `${PLUGINS_TABS_SEL},${PLUGINS_ENV_SWITCHER_SEL},${PLUGINS_FILTER_BTN_SEL}`,
+    (ctrl) => {
+      queuePageCandidate({
+        element: ctrl,
+        role: 'page-control',
+        fallbackRadius: 16,
+        disableSmoothHeight: true,
+      });
+    }
+  );
+
+  queryAllIsolated(ctx, ctx.doc, PLUGINS_SEARCH_INPUT_SEL, (input) => {
+    const field = input.closest<HTMLElement>(PLUGINS_SEARCH_FIELD_SEL);
+    if (!field) return;
+    queuePageCandidate({
+      element: field,
+      role: 'page-control',
+      fallbackRadius: 16,
+      disableSmoothHeight: true,
+    });
+  });
+
+  const computeDomDepth = (el: HTMLElement): number => {
+    let depth = 0;
+    let cur: HTMLElement | null = el.parentElement;
+    while (cur) {
+      depth += 1;
+      cur = cur.parentElement;
+    }
+    return depth;
+  };
+
+  pageCandidates
+    .map((cand, index) => ({ cand, depth: computeDomDepth(cand.element), index }))
+    .sort((a, b) => a.depth - b.depth || a.index - b.index)
+    .forEach(({ cand }) => {
+      if (isInsideAccepted(cand.element)) return;
+      const rect = canAccept(cand.element, false);
+      if (rect === false) return;
+      seen.add(cand.element);
+      out.push({
+        element: cand.element,
+        role: cand.role,
+        mountMode: 'leaf-plate',
+        radiusPx: ctx.sampleNativeRadiusPx(
+          cand.radiusSource ?? cand.element,
+          cand.fallbackRadius,
+          rect
+        ),
+        disableSmoothHeight: cand.disableSmoothHeight,
+        ...(cand.innerClearElement ? { innerClearElement: cand.innerClearElement } : {}),
+        gpuGlassEligible: true,
+      });
+    });
 
   // 3. Overview Panel (`single` vs `cards` strictly mutually exclusive)
   queryAllIsolated(ctx, ctx.doc, OVERVIEW_HOST_SEL, (host) => {
@@ -870,15 +1081,28 @@ export function collectSoftGlassTargets(
     });
   });
 
-  // 5b. Floating Modal Dialogs & FastPick / Quick Input palettes (excludes fullscreen Settings)
+  // 5b. Floating Modal Dialogs (including floating rounded Settings shell) & FastPick / Quick Input palettes
+  // Strictly excludes fullscreen/sharp `rounded-none` shells and any dialog nested inside `.settings-modal-container`.
   queryAllIsolated(ctx, ctx.doc, DIALOG_POPUP_SEL, (dialog) => {
-    if (dialog.closest('.settings-modal-container') !== null || isDialogClosed(ctx.doc, dialog)) {
+    if (
+      dialog.parentElement?.closest(SETTINGS_MODAL_SEL) !== null ||
+      isDialogClosed(ctx.doc, dialog)
+    ) {
       return;
+    }
+    const isSettingsModal = dialog.matches(SETTINGS_MODAL_SEL);
+    if (isSettingsModal) {
+      if (
+        dialog.matches(FASTPICK_OR_QUICK_INPUT_RAW_SEL) ||
+        dialog.closest(SETTINGS_EXCLUDED_SUBTREE_SEL) !== null
+      ) {
+        return;
+      }
     }
     const rect = canAccept(dialog, false, true, true);
     if (rect === false) return;
     let modalWrapper: HTMLElement | null = null;
-    let anc = dialog.parentElement;
+    let anc: HTMLElement | null = dialog.parentElement;
     for (let depth = 0; depth < 3 && anc; depth += 1) {
       if (anc === ctx.doc.body || anc === ctx.doc.documentElement || anc.closest(OWNED)) {
         break;
@@ -892,6 +1116,52 @@ export function collectSoftGlassTargets(
       }
       anc = anc.parentElement;
     }
+
+    let settingsBodyElement: HTMLElement | null = null;
+    let settingsSidebarElement: HTMLElement | null = null;
+    let settingsSidebarStickyElement: HTMLElement | null = null;
+    if (isSettingsModal) {
+      for (const candidate of dialog.querySelectorAll<HTMLElement>(SETTINGS_SIDEBAR_SEL)) {
+        if (candidate.closest(SETTINGS_EXCLUDED_SUBTREE_SEL) !== null) continue;
+        settingsSidebarElement = candidate;
+        break;
+      }
+      if (settingsSidebarElement) {
+        let cur: HTMLElement | null = settingsSidebarElement.parentElement;
+        while (cur && cur !== dialog) {
+          if (
+            cur.classList.contains('bg-background') &&
+            cur.closest(SETTINGS_EXCLUDED_SUBTREE_SEL) === null
+          ) {
+            settingsBodyElement = cur;
+          }
+          cur = cur.parentElement;
+        }
+        for (const candidate of settingsSidebarElement.querySelectorAll<HTMLElement>('.bg-sidebar')) {
+          if (candidate.closest(SETTINGS_EXCLUDED_SUBTREE_SEL) !== null) continue;
+          if (candidate.classList.contains('sticky') || candidate.style.position === 'sticky') {
+            settingsSidebarStickyElement = candidate;
+            break;
+          }
+        }
+      }
+      if (!settingsBodyElement) {
+        for (const candidate of dialog.querySelectorAll<HTMLElement>('div.bg-background')) {
+          if (
+            candidate === dialog ||
+            candidate.closest(SETTINGS_EXCLUDED_SUBTREE_SEL) !== null ||
+            candidate.closest('button,input,select,textarea') !== null ||
+            candidate.classList.contains('sticky') ||
+            candidate.style.position === 'sticky'
+          ) {
+            continue;
+          }
+          settingsBodyElement = candidate;
+          break;
+        }
+      }
+    }
+
     const fallbackDialogRadius = dialog.matches(FASTPICK_POPUP_SEL)
       ? 12
       : dialog.matches(QUICK_INPUT_POPUP_SEL)
@@ -902,8 +1172,12 @@ export function collectSoftGlassTargets(
       element: dialog,
       role: 'dialog',
       mountMode: 'leaf-plate',
-      radiusPx: ctx.sampleNativeRadiusPx(dialog, fallbackDialogRadius, rect),
+      radiusPx: ctx.sampleNativeRadiusPx(dialog, fallbackDialogRadius, rect, isSettingsModal),
       modalWrapper,
+      ...(isSettingsModal ? { disableSmoothHeight: true } : {}),
+      ...(settingsBodyElement ? { settingsBodyElement } : {}),
+      ...(settingsSidebarElement ? { settingsSidebarElement } : {}),
+      ...(settingsSidebarStickyElement ? { settingsSidebarStickyElement } : {}),
     });
   });
 
@@ -1135,20 +1409,29 @@ export function hasPopupMutation(
 
 export function collectNonGlassModalOccluders(ctx: HostAdapterContext): BoxRect[] {
   const out: BoxRect[] = [];
+  const isEligibleGlassDialogNode = (node: HTMLElement): boolean =>
+    node.matches(DIALOG_POPUP_SEL) &&
+    node.parentElement?.closest(SETTINGS_MODAL_SEL) === null &&
+    !(
+      node.matches(SETTINGS_MODAL_SEL) &&
+      (node.matches(FASTPICK_OR_QUICK_INPUT_RAW_SEL) ||
+        node.closest(SETTINGS_EXCLUDED_SUBTREE_SEL) !== null)
+    );
+
   queryAllIsolated(ctx, ctx.doc, MODAL_OCCLUDER_SEL, (el) => {
     if (el.closest(OWNED)) return;
     if (isDialogClosed(ctx.doc, el)) return;
     const hasEligibleGlassDialogChild =
-      el.closest('.settings-modal-container') === null &&
+      el.closest(SETTINGS_MODAL_SEL) === null &&
       Array.from(el.querySelectorAll<HTMLElement>(DIALOG_POPUP_SEL)).some(
         (child) =>
           !child.closest(OWNED) &&
-          child.closest('.settings-modal-container') === null &&
+          isEligibleGlassDialogNode(child) &&
           !isDialogClosed(ctx.doc, child) &&
           ctx.isVisibleInTree(child, 5, true, true)
       );
     if (
-      (el.matches(DIALOG_POPUP_SEL) && el.closest('.settings-modal-container') === null) ||
+      isEligibleGlassDialogNode(el) ||
       el.matches(POPOVER_POPUP_SEL) ||
       el.getAttribute('data-apogee-glass-attached') === '1' ||
       el.hasAttribute('data-apogee-glass-host') ||

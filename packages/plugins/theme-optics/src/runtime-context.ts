@@ -70,6 +70,9 @@ export interface ManagedPlane2Surface {
   floatingPresenceEl: HTMLElement | null;
   commentEditorEl: HTMLElement | null;
   commentContainerEl: HTMLElement | null;
+  settingsBodyEl: HTMLElement | null;
+  settingsSidebarEl: HTMLElement | null;
+  settingsSidebarStickyEl: HTMLElement | null;
   isFloatingComposer: boolean;
   mountedWithInlineRelative: boolean;
   dialogEnterRafId: number | null;
@@ -97,6 +100,15 @@ export interface ManagedConvFadeViewport {
   contentEl: HTMLElement | null;
 }
 
+export interface ManagedPageScrollViewport {
+  readonly scroller: HTMLElement;
+  stickyHeader: HTMLElement | null;
+  readonly groupId: string;
+  scrollTop: number;
+  contentEl: HTMLElement | null;
+  stuck: boolean;
+}
+
 export interface ManagedGpuCard {
   readonly id: string;
   readonly hostEl: HTMLElement;
@@ -104,6 +116,7 @@ export interface ManagedGpuCard {
   readonly blitCanvas: HTMLCanvasElement | null;
   readonly borderLeftPx: number;
   readonly borderTopPx: number;
+  innerClearEl: HTMLElement | null;
   overflowUnlockEl: HTMLElement | null;
   overflowUnlockMode: 'visible' | 'clip-x' | null;
   readonly smoothHeightAllowed: boolean;
@@ -219,6 +232,7 @@ export interface ThemeOpticsRuntime {
   readonly managedHiveStages: Map<HTMLElement, ManagedHiveStage>;
   readonly managedPopupFadeHosts: Map<HTMLElement, ManagedPopupFadeHost>;
   readonly managedConvViewports: Map<HTMLElement, ManagedConvFadeViewport>;
+  readonly managedPageViewports: Map<HTMLElement, ManagedPageScrollViewport>;
   readonly managedReviewStickyCanvases: Map<HTMLElement, ManagedReviewStickyCanvas>;
   readonly managedSwarmClips: Map<HTMLElement, ManagedSwarmClip>;
   readonly activeSplitClipAnims: Map<HTMLElement, ActiveSplitClipAnim>;
@@ -275,6 +289,7 @@ export interface ThemeOpticsRuntime {
     refreshGlassCache?: boolean
   ): void;
   getObservedTopFadeViewports(): readonly HTMLElement[];
+  getObservedPageViewports(): readonly ManagedPageScrollViewport[];
   cancelSubPanelPublishRaf(): void;
   clearFloatingButtonSuspendTimer(entry: ManagedPlane2Surface): void;
   syncFloatingButtonHiddenAttr(entry: ManagedPlane2Surface, hidden: boolean): void;

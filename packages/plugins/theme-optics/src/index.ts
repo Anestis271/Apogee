@@ -21,6 +21,8 @@ import {
   ATTR_HOST_HOME_GLOW_CLEAR,
   ATTR_HOST_WALLPAPER_HIDDEN,
   ATTR_NO_BG_TRANSITION,
+  ATTR_PAGE_STICKY,
+  ATTR_PAGE_STICKY_STUCK,
   ATTR_REGION_B_BODY,
   ATTR_REGION_B_SHELL,
   ATTR_REVIEW_STICKY_HEADER,
@@ -31,6 +33,9 @@ import {
   ATTR_SIDEBAR_ACCENT,
   ATTR_SIDEBAR_STICKY_CLEAR,
   ATTR_SIDE_PANEL_DIVIDER,
+  ATTR_SPOTLIGHT_BACKDROP,
+  ATTR_SPOTLIGHT_STAGE,
+  ATTR_SPOTLIGHT_TILE,
   ATTR_STAGE_CLEAR,
   ATTR_STICKY_BANNER,
   ATTR_SURFACE,
@@ -55,6 +60,7 @@ import {
   ensureStyleElement,
   syncSurfaceBindings,
 } from './fonts-and-tokens';
+import { createPageScrollViewportsController } from './page-scroll-viewports';
 import { createPlane2Reconciler } from './plane2-reconciler';
 import { createPopupFadesController } from './popup-fades';
 import { computeRegionASidebarArmX, createRegionAController } from './region-a';
@@ -66,6 +72,7 @@ import {
   type ManagedConvFadeViewport,
   type ManagedGpuCard,
   type ManagedHiveStage,
+  type ManagedPageScrollViewport,
   type ManagedPlane2Surface,
   type ManagedPopupFadeHost,
   type ManagedReviewStickyCanvas,
@@ -88,6 +95,11 @@ const TEARDOWN_SIMPLE_ATTRS: readonly string[] = [
   ATTR_TOOLBAR_CLEAR,
   ATTR_FLOATING_WELL,
   ATTR_STICKY_BANNER,
+  ATTR_PAGE_STICKY,
+  ATTR_PAGE_STICKY_STUCK,
+  ATTR_SPOTLIGHT_STAGE,
+  ATTR_SPOTLIGHT_BACKDROP,
+  ATTR_SPOTLIGHT_TILE,
   ATTR_STAGE_CLEAR,
   ATTR_NO_BG_TRANSITION,
   ATTR_SCRIM_CLEAR,
@@ -157,6 +169,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       managedHiveStages: new Map<HTMLElement, ManagedHiveStage>(),
       managedPopupFadeHosts: new Map<HTMLElement, ManagedPopupFadeHost>(),
       managedConvViewports: new Map<HTMLElement, ManagedConvFadeViewport>(),
+      managedPageViewports: new Map<HTMLElement, ManagedPageScrollViewport>(),
       managedReviewStickyCanvases: new Map<HTMLElement, ManagedReviewStickyCanvas>(),
       managedSwarmClips: new Map<HTMLElement, ManagedSwarmClip>(),
       activeSplitClipAnims: new Map<HTMLElement, ActiveSplitClipAnim>(),
@@ -209,6 +222,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       syncConversationTopFades: (viewports, refreshGlassCache) =>
         convFades.syncConversationTopFades(viewports, refreshGlassCache),
       getObservedTopFadeViewports: () => convFades.getObservedTopFadeViewports(),
+      getObservedPageViewports: () => pageScrollViewports.getObservedPageViewports(),
       cancelSubPanelPublishRaf: () => subpanelBridge.cancelSubPanelPublishRaf(),
       clearFloatingButtonSuspendTimer: (entry) =>
         popupFades.clearFloatingButtonSuspendTimer(entry),
@@ -237,6 +251,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     const terminalFontSync = createTerminalFontSyncController(rt);
     const regionA = createRegionAController(rt);
     const convFades = createConversationFadesController(rt);
+    const pageScrollViewports = createPageScrollViewportsController(rt);
     const composerAndSidebar = createComposerAndSidebarController(rt);
     const auxSplitAndReview = createAuxSplitAndReviewController(rt);
     const popupFades = createPopupFadesController(rt);
@@ -397,6 +412,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       stamps.clearAttrs(TEARDOWN_SIMPLE_ATTRS);
       composerAndSidebar.clearAllRowFades();
       convFades.clearConversationTopFades();
+      pageScrollViewports.clearPageScrollViewports();
       syncGpuGlassActiveRootAttr(false);
       composerAndSidebar.detachSidebarModifierObservers();
       composerAndSidebar.clearSidebarModifierMirrors();
@@ -576,6 +592,8 @@ const themeOpticsPlugin: ApogeePlugin = {
         const rowFades = ctx.host.collectSidebarRowFades();
         const stickyHeaders = ctx.host.collectSidebarStickyHeaders();
         const reviewStickyHeaders = ctx.host.collectSidePanelStickyHeaders();
+        const pageViewports = ctx.host.collectPageScrollViewports();
+        const spotlightChrome = ctx.host.collectSpotlightChrome();
         const codeBlockChrome = ctx.host.collectCodeBlockChrome();
         const viewerChrome = ctx.host.collectViewerChromeTargets();
         const modifierScopes = ctx.host.collectSidebarModifierScopes();
@@ -613,13 +631,23 @@ const themeOpticsPlugin: ApogeePlugin = {
           stamps.sync(ATTR_REVIEW_STICKY_WRAP, reviewStickyHeaders.wraps, true);
           stamps.sync(ATTR_REVIEW_STICKY_HEADER, reviewStickyHeaders.headers, true);
           stamps.sync(ATTR_REVIEW_STICKY_INNER, reviewStickyHeaders.inners, true);
+          const pageStickyHeaders = pageViewports
+            .map((v) => v.stickyHeader)
+            .filter((el): el is HTMLElement => el !== null);
+          stamps.sync(ATTR_PAGE_STICKY, pageStickyHeaders, true);
+          stamps.sync(ATTR_SPOTLIGHT_STAGE, spotlightChrome.stages, true);
+          stamps.sync(ATTR_SPOTLIGHT_BACKDROP, spotlightChrome.backdrops, true);
+          stamps.sync(ATTR_SPOTLIGHT_TILE, spotlightChrome.tiles, true);
           stamps.sync(ATTR_CODE_HEADER, codeBlockChrome.headers, true);
           stamps.sync(ATTR_CODE_NESTED, codeBlockChrome.nestedSurfaces, true);
           stamps.sync(ATTR_TOGGLE_GROUP, codeBlockChrome.toggleGroups, true);
           stamps.sync(ATTR_TOOLBAR_CLEAR, viewerChrome.toolbarClears, true);
           stamps.sync(ATTR_FLOATING_WELL, viewerChrome.floatingWells, true);
           stamps.sync(ATTR_STICKY_BANNER, viewerChrome.stickyBanners, true);
-          auxSplitAndReview.reconcileReviewStickyCanvases(reviewStickyHeaders.headers);
+          auxSplitAndReview.reconcileReviewStickyCanvases([
+            ...reviewStickyHeaders.headers,
+            ...pageStickyHeaders,
+          ]);
           auxSplitAndReview.syncPrimaryReviewStickyCanvases(false);
           auxSplitAndReview.syncAuxSplitOverlayPanes();
           composerAndSidebar.applySidebarRowFades(rowFades);
@@ -629,6 +657,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           composerAndSidebar.applyComposerAdaptation(composerPartsList);
           regionA.syncRegionAGlass(regionAFrame);
           convFades.bindConversationTopFadeObservers(topFadeViewports);
+          pageScrollViewports.bindPageScrollViewportObservers(pageViewports);
           plane2.reconcilePlane2SoftGlass(softGlassTargets);
           convFades.syncConversationTopFades(topFadeViewports, true);
           popupFades.syncPopupFadeHosts(popupFadeHosts);
@@ -796,6 +825,9 @@ const themeOpticsPlugin: ApogeePlugin = {
               });
             }
             auxSplitAndReview.scheduleBrowserHoleCutoutSync();
+          }
+          if (records.some((r) => r.type === 'childList' && r.addedNodes.length > 0)) {
+            auxSplitAndReview.applyImmediateFastTargets(records);
           }
           if (ctx.host.hasPopupMutation(records)) {
             popupFades.syncPopupsNow();

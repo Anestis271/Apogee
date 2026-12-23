@@ -171,6 +171,21 @@ export interface ImmediateStageFastTargets {
   readonly floatingWells?: HTMLElement[];
   readonly stickyBanners?: HTMLElement[];
   readonly toggleGroups?: HTMLElement[];
+  readonly pageStickyHeaders?: HTMLElement[];
+  readonly spotlightStages?: HTMLElement[];
+  readonly spotlightBackdrops?: HTMLElement[];
+  readonly spotlightTiles?: HTMLElement[];
+}
+
+export interface PageScrollViewportDescriptor {
+  readonly scroller: HTMLElement;
+  readonly stickyHeader: HTMLElement | null;
+}
+
+export interface SpotlightChromeTargets {
+  readonly stages: HTMLElement[];
+  readonly backdrops: HTMLElement[];
+  readonly tiles: HTMLElement[];
 }
 
 export interface CodeBlockChromeTargets {
@@ -255,7 +270,9 @@ export type SoftGlassTargetRole =
   | 'popover'
   | 'dialog'
   | 'floating-button'
-  | 'swarm-card';
+  | 'swarm-card'
+  | 'page-card'
+  | 'page-control';
 
 export type SoftGlassMountMode = 'direct' | 'leaf-plate';
 
@@ -318,6 +335,16 @@ export interface SoftGlassTargetDescriptor {
    * popovers; unlocked to `isolation: auto; z-index: 0` while preserving its stacking context.
    */
   readonly commentContainerElement?: HTMLElement | null;
+  /**
+   * Optional inner full-size `.bg-background` body inside a floating rounded Settings modal
+   * (`.settings-modal-container`), cleared to a translucent readability veil and clipped
+   * concentrically via `clip-path` so the outer `leaf-plate` host keeps `overflow: visible`.
+   */
+  readonly settingsBodyElement?: HTMLElement | null;
+  /** Optional left navigation sidebar (`[data-testid="settings-sidebar"]`) inside a glass Settings modal. */
+  readonly settingsSidebarElement?: HTMLElement | null;
+  /** Optional sticky search header (`.sticky.bg-sidebar`) inside a glass Settings sidebar. */
+  readonly settingsSidebarStickyElement?: HTMLElement | null;
 }
 
 export type PopupFadeTiming = 'overview' | 'overlay';

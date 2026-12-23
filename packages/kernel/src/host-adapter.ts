@@ -82,9 +82,11 @@ import {
   collectConversationTopFadeViewports,
   collectFloatingComposerPresences,
   collectImmediateStageFastTargets,
+  collectPageScrollViewports,
   collectRegionBBorderTargets,
   collectSidePanelDividers,
   collectSidePanelStickyHeaders,
+  collectSpotlightChrome,
   collectStageNoBgTransitionTargets,
   collectStageScrimOverlays,
   collectViewerChromeTargets,
@@ -103,6 +105,7 @@ import type {
   HostXtermTerminal,
   ImmediateStageFastTargets,
   ObservedHostAttributes,
+  PageScrollViewportDescriptor,
   PluginThemeWallpaperTargets,
   PopupFadeHostDescriptor,
   PopupPhaseSnapshot,
@@ -113,6 +116,7 @@ import type {
   SidebarRowFadeDescriptor,
   SidePanelStickyHeaderTargets,
   SoftGlassTargetDescriptor,
+  SpotlightChromeTargets,
   SubPanelIframeTarget,
   SwarmHiveStageDescriptor,
   SwarmStickyClipTargets,
@@ -137,6 +141,7 @@ export type {
   HostXtermTerminal,
   ImmediateStageFastTargets,
   ObservedHostAttributes,
+  PageScrollViewportDescriptor,
   PluginThemeWallpaperTargets,
   PopupFadeHostDescriptor,
   PopupFadeHostMode,
@@ -153,6 +158,7 @@ export type {
   SoftGlassMountMode,
   SoftGlassTargetDescriptor,
   SoftGlassTargetRole,
+  SpotlightChromeTargets,
   SubPanelIframeTarget,
   SwarmHiveCellDescriptor,
   SwarmHiveStageDescriptor,
@@ -603,6 +609,14 @@ export class HostAdapter {
 
   collectViewerChromeTargets(): ViewerChromeTargets {
     return collectViewerChromeTargets(this.ctx);
+  }
+
+  collectPageScrollViewports(): PageScrollViewportDescriptor[] {
+    return collectPageScrollViewports(this.ctx);
+  }
+
+  collectSpotlightChrome(): SpotlightChromeTargets {
+    return collectSpotlightChrome(this.ctx);
   }
 
   collectStageScrimOverlays(): HTMLElement[] {

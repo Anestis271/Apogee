@@ -447,7 +447,7 @@ describe('theme-optics FastPick, Quick Input, Base UI Select & Composer Mention 
       }
     });
 
-    it('excludes FastPick enclosing [role="dialog"] from setPointLightOccluderRects while forwarding opaque .settings-modal-container and unknown [role="dialog"], and rejects fullscreen/rounded-none variants', () => {
+    it('excludes FastPick and floating rounded Settings from setPointLightOccluderRects while forwarding opaque rounded-none Settings and unknown [role="dialog"], and rejects fullscreen/rounded-none variants', () => {
       mountBaseWorkbench();
 
       const fp = buildFastPickModal({
@@ -459,17 +459,29 @@ describe('theme-optics FastPick, Quick Input, Base UI Select & Composer Mention 
         extraClasses: 'rounded-none',
         rect: { top: 100, left: 120, width: 320, height: 220 },
       });
-      const settingsModal = document.createElement('div');
-      settingsModal.setAttribute('role', 'dialog');
-      settingsModal.className = 'agy-dialog settings-modal-container';
-      mockRect(settingsModal, { top: 40, left: 60, width: 1480, height: 880 });
+      const sharpSettingsModal = document.createElement('div');
+      sharpSettingsModal.setAttribute('role', 'dialog');
+      sharpSettingsModal.className = 'agy-dialog settings-modal-container rounded-none';
+      mockRect(sharpSettingsModal, { top: 40, left: 60, width: 1480, height: 880 });
+
+      const floatingSettingsModal = document.createElement('div');
+      floatingSettingsModal.setAttribute('role', 'dialog');
+      floatingSettingsModal.className = 'agy-dialog settings-modal-container rounded-2xl';
+      floatingSettingsModal.style.borderRadius = '24px';
+      mockRect(floatingSettingsModal, { top: 106, left: 303, width: 1024, height: 851 });
 
       const unknownModal = document.createElement('div');
       unknownModal.setAttribute('role', 'dialog');
       unknownModal.className = 'opaque-custom-modal';
       mockRect(unknownModal, { top: 260, left: 100, width: 360, height: 200 });
 
-      document.body.append(fp.root, rejectedSharpFp.root, settingsModal, unknownModal);
+      document.body.append(
+        fp.root,
+        rejectedSharpFp.root,
+        sharpSettingsModal,
+        floatingSettingsModal,
+        unknownModal
+      );
 
       const occluderSpy = vi.spyOn(SoftGlassEngine.prototype, 'setPointLightOccluderRects');
 
@@ -479,8 +491,9 @@ describe('theme-optics FastPick, Quick Input, Base UI Select & Composer Mention 
       raf!.flushAll();
 
       expect(fp.panel.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+      expect(floatingSettingsModal.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
       expect(rejectedSharpFp.panel.getAttribute('data-apogee-glass-host')).toBeNull();
-      expect(settingsModal.getAttribute('data-apogee-glass-host')).toBeNull();
+      expect(sharpSettingsModal.getAttribute('data-apogee-glass-host')).toBeNull();
 
       expect(occluderSpy).toHaveBeenCalled();
       const lastOccluders = occluderSpy.mock.calls.at(-1)?.[0] ?? [];
@@ -489,6 +502,7 @@ describe('theme-optics FastPick, Quick Input, Base UI Select & Composer Mention 
       // Enclosing [role="dialog"] of a rejected sharp (rounded-none) FastPick is an opaque non-glass modal!
       expect(lastOccluders).toContainEqual({ top: 100, left: 120, width: 320, height: 220 });
       expect(lastOccluders).not.toContainEqual({ top: 96, left: 500, width: 600, height: 380 });
+      expect(lastOccluders).not.toContainEqual({ top: 106, left: 303, width: 1024, height: 851 });
     });
 
     it('honors MotionTier (precision / reduced / off) and SmoothHeight on FastPick', async () => {
