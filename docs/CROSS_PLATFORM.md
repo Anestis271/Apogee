@@ -1,4 +1,4 @@
-# Apogee (远地点) — Cross-Platform Adaptation & Debt Register
+# Apogee — Cross-Platform Adaptation & Debt Register
 
 > **English (SSOT)** | [简体中文](./CROSS_PLATFORM.zh-CN.md)
 

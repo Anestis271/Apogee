@@ -1,8 +1,15 @@
-# Apogee（远地点）
+<p align="center">
+  <img src="./assets/wordmark.svg" alt="Apogee" width="300" />
+</p>
 
-> [English](./README.md) | **简体中文**
+<p align="center">
+  <a href="./README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong>
+</p>
 
-**面向 Google Antigravity 的高性能、强解耦光学 UI 与工作台增强套件 —— 100% 净室 MIT 开源实现，采用 Rust 单二进制内核 + TypeScript（SolidJS）极薄微内核，跨 Windows / macOS / Linux。**
+<p align="center">
+  <strong>面向 Google Antigravity 的高性能、强解耦光学 UI 与工作台增强套件</strong><br />
+  100% 净室 MIT 开源实现，采用 Rust 单二进制内核 + TypeScript（SolidJS）极薄微内核，跨 Windows / macOS / Linux。
+</p>
 
 ---
 

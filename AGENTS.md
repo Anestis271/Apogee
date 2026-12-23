@@ -1,4 +1,4 @@
-# AGENTS.md — Operational Guide for AI Agents in Apogee (远地点)
+# AGENTS.md — Operational Guide for AI Agents in Apogee
 
 ## 1. Documentation Priority & Bilingual Sync
 - **Read English SSOT docs first** (on demand for your task's domain): `README.md`, `docs/ARCHITECTURE.md`, `docs/DESIGN_SYSTEM.md`. Never use `.zh-CN.md` as the source of truth.

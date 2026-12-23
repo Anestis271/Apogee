@@ -1328,7 +1328,7 @@ describe('matchesHostWindowTitle (adversarial)', () => {
     expect(matchesHostWindowTitle('Apogee...', 'Apogee')).toBe(true);
     expect(matchesHostWindowTitle('Apogee', 'Apogee\u2026')).toBe(true);
     // CJK 4-char truncated prefix
-    expect(matchesHostWindowTitle('远地点项\u2026', '远地点项目 - Antigravity')).toBe(true);
+    expect(matchesHostWindowTitle('测试项目\u2026', '测试项目空间 - Antigravity')).toBe(true);
   });
 
   it('blocks short-prefix spoofing (< 4 chars before ellipsis) symmetrically against non-identical titles', () => {

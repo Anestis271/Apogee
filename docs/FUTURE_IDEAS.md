@@ -1,4 +1,4 @@
-# Apogee (远地点) Future Ideas & Optical R&D Backlog
+# Apogee Future Ideas & Optical R&D Backlog
 
 > **English** | [简体中文](./FUTURE_IDEAS.zh-CN.md)
 >

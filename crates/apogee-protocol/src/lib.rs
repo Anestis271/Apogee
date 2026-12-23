@@ -482,7 +482,7 @@ impl Default for WorkbenchConfig {
     }
 }
 
-/// Root SSOT configuration for Apogee (远地点).
+/// Root SSOT configuration for Apogee.
 /// Explicitly excludes third-party AI API keys/endpoints, context vial, and 3D keyboard picker.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(default, rename_all = "camelCase")]

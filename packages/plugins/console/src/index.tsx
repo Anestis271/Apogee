@@ -48,6 +48,7 @@ import {
   mountShadowSolid,
 } from '@apogee/ui-kit';
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
+import { ApogeeTitlebarIcon, ApogeeWordmark, createTitlebarLogoSvg } from './brand-logo';
 import consoleCss from './console.css?inline';
 import { QUICK_LOCALE_OPTIONS, getConsoleMessages } from './i18n';
 import { AppearanceTab } from './tabs/AppearanceTab';
@@ -305,11 +306,6 @@ const EMBEDDED_TRIGGER_CSS = `
   border-radius: 9999px;
   background: transparent;
   color: var(--secondary-foreground, var(--apogee-ink-muted, #bcbdc6));
-  font-family: var(--apogee-font-sans, system-ui, sans-serif);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: 0;
   cursor: pointer;
   user-select: none;
   outline: none;
@@ -319,13 +315,29 @@ const EMBEDDED_TRIGGER_CSS = `
     background-color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
     color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1));
 }
+[data-apogee-trigger='1'] [data-apogee-logo='icon'] {
+  display: block;
+  width: 17px;
+  height: 17px;
+  pointer-events: none;
+}
+[data-apogee-trigger='1'] [data-apogee-logo-orb='1'] {
+  fill: currentColor;
+  transition: fill var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1));
+}
 [data-apogee-trigger='1']:hover {
   background: color-mix(in srgb, currentColor 12%, transparent);
   color: var(--foreground, var(--apogee-ink, #ffffff));
 }
+[data-apogee-trigger='1']:hover [data-apogee-logo-orb='1'] {
+  fill: var(--apogee-accent, #5b8cff);
+}
 [data-apogee-trigger='1'][aria-expanded='true'] {
   background: var(--apogee-accent-soft, rgba(91, 140, 255, 0.16));
   color: var(--apogee-accent, #5b8cff);
+}
+[data-apogee-trigger='1'][aria-expanded='true'] [data-apogee-logo-orb='1'] {
+  fill: var(--apogee-accent, #5b8cff);
 }
 [data-apogee-trigger='1']:focus-visible {
   outline: 2px solid var(--apogee-accent, #5b8cff);
@@ -346,8 +358,8 @@ function ensureTriggerStyle(): HTMLStyleElement {
 }
 
 /**
- * Apogee Console (远地点控制中心) — Native-geometry-mirrored Shadow DOM Soft Glass rail
- * triggered by a native-embedded `A` titlebar button (`-webkit-app-region: no-drag`).
+ * Apogee Console — Native-geometry-mirrored Shadow DOM Soft Glass rail
+ * triggered by a native-embedded Apogee monogram titlebar button (`-webkit-app-region: no-drag`).
  * Exposes the unified Color Scheme grid, minimal Soft Glass controls
  * (Master Intensity + Pure White Light), and unified 5-source Stage selector.
  */
@@ -452,7 +464,7 @@ const consolePlugin: ApogeePlugin = {
     embeddedBtn.setAttribute('aria-label', initialMsg.triggerAria);
     embeddedBtn.setAttribute('aria-expanded', 'false');
     embeddedBtn.title = initialMsg.triggerTitle;
-    embeddedBtn.textContent = 'A';
+    embeddedBtn.appendChild(createTitlebarLogoSvg());
 
     const syncTriggerLocalization = (nextLocale: HostLocaleState) => {
       const m = getConsoleMessages(nextLocale.uiLocale);
@@ -1400,7 +1412,7 @@ const consolePlugin: ApogeePlugin = {
                 onClick={() => setConsoleOpen(true)}
                 title={msg().triggerTitle}
               >
-                <span>A</span>
+                <ApogeeTitlebarIcon />
               </button>
             </Show>
 
@@ -1438,9 +1450,8 @@ const consolePlugin: ApogeePlugin = {
                 />
                 <div class="ap-rail-inner">
                 <header class="ap-header">
-                  <div class="ap-brand">
-                    <span class="ap-brand-title">Apogee</span>
-                    <span class="ap-brand-cn">{msg().brandSub}</span>
+                  <div class="ap-brand" role="img" aria-label="Apogee">
+                    <ApogeeWordmark />
                   </div>
                   <div class="ap-header-actions">
                     <button

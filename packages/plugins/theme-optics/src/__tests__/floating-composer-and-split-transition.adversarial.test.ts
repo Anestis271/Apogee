@@ -1049,7 +1049,7 @@ describe('Maximized-Pane Floating Composer, Leaf-Plate Anti-Escape, Split-Transi
       const embeddedBtn = initialToolbar.querySelector<HTMLButtonElement>('[data-apogee-trigger="1"]');
       expect(embeddedBtn).not.toBeNull();
       expect(embeddedBtn!.isConnected).toBe(true);
-      expect(embeddedBtn!.textContent).toBe('A');
+      expect(embeddedBtn!.querySelector('svg[data-apogee-logo="icon"]')).not.toBeNull();
 
       anchorSpy.mockClear();
 
@@ -1111,7 +1111,7 @@ describe('Maximized-Pane Floating Composer, Leaf-Plate Anti-Escape, Split-Transi
       );
       expect(reattachedBtn).not.toBeNull();
       expect(reattachedBtn!.isConnected).toBe(true);
-      expect(reattachedBtn!.textContent).toBe('A');
+      expect(reattachedBtn!.querySelector('svg[data-apogee-logo="icon"]')).not.toBeNull();
       expect(Array.from(replacementToolbar.children)).toEqual([newMoreBtn, reattachedBtn]);
 
       // Zero-residue teardown & zero post-abort rescans

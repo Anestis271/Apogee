@@ -1411,7 +1411,7 @@ fn migrate_malformed_aurora_frame_rate_recovers_aurora_defaults_while_preserving
 fn host_focus_changed_wire_format_roundtrip_and_default_title_deserialization() {
     let cases = [
         (true, Some("WebGL2 vs WebGPU Comparis...".to_string())),
-        (true, Some("远地点 — Apogee\u{2026}".to_string())),
+        (true, Some("工作区 — Apogee\u{2026}".to_string())),
         (true, Some(String::new())),
         (true, None),
         (false, None),
@@ -1888,7 +1888,7 @@ fn host_pointer_moved_wire_format_roundtrip_defaults_rejection_and_ts_binding() 
             client_y_phys: 360,
             client_w_phys: 2560,
             client_h_phys: 1440,
-            window_title: Some("Apogee — 远地点 - Antigravity".to_string()),
+            window_title: Some("Apogee — 工作区 - Antigravity".to_string()),
         },
         ServerMessage::HostPointerMoved {
             inside: false,

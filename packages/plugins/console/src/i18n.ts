@@ -3,7 +3,6 @@ import type { ApogeeUiLocale, HostI18nMode } from '@apogee/kernel';
 export interface ConsoleMessages {
   readonly triggerAria: string;
   readonly triggerTitle: string;
-  readonly brandSub: string;
   readonly resetDefaults: string;
   readonly resetDefaultsTitle: string;
   readonly resetDefaultsDone: string;
@@ -175,7 +174,6 @@ export interface ConsoleMessages {
 const MESSAGES_EN: ConsoleMessages = {
   triggerAria: 'Apogee Console',
   triggerTitle: 'Apogee Console (Alt+Shift+A)',
-  brandSub: '远地点',
   resetDefaults: 'Reset',
   resetDefaultsTitle: 'Restore default Apogee parameters',
   resetDefaultsDone: 'Restored',
@@ -350,7 +348,6 @@ const MESSAGES_EN: ConsoleMessages = {
 const MESSAGES_ZH_CN: ConsoleMessages = {
   triggerAria: 'Apogee 控制台',
   triggerTitle: 'Apogee 控制台 (Alt+Shift+A)',
-  brandSub: '远地点',
   resetDefaults: '恢复默认',
   resetDefaultsTitle: '恢复所有 Apogee 默认参数',
   resetDefaultsDone: '已恢复',
@@ -522,7 +519,6 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
 const MESSAGES_ZH_TW: ConsoleMessages = {
   triggerAria: 'Apogee 控制台',
   triggerTitle: 'Apogee 控制台 (Alt+Shift+A)',
-  brandSub: '遠地點',
   resetDefaults: '恢復預設',
   resetDefaultsTitle: '恢復所有 Apogee 預設參數',
   resetDefaultsDone: '已恢復',

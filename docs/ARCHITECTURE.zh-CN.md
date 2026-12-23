@@ -1,4 +1,4 @@
-# Apogee（远地点）架构与协议规范
+# Apogee 架构与协议规范
 
 > [English](./ARCHITECTURE.md) | **简体中文**
 >

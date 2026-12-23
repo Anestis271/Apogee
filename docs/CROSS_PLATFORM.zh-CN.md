@@ -1,4 +1,4 @@
-# Apogee（远地点）— 跨平台适配与技术债清单
+# Apogee — 跨平台适配与技术债清单
 
 > [English (SSOT)](./CROSS_PLATFORM.md) | **简体中文**
 

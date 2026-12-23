@@ -1,7 +1,8 @@
 {
   "name": "apogee",
-  "displayName": "Apogee (远地点)",
+  "displayName": "Apogee",
   "description": "High-performance, decoupled optical UI & workbench suite for Antigravity — Rust native core + SolidJS microkernel.",
+  "logo": "assets/logo.svg",
   "version": "0.1.0",
   "license": "MIT"
 }

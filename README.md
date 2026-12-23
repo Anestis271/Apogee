@@ -1,8 +1,15 @@
-# Apogee (远地点)
+<p align="center">
+  <img src="./assets/wordmark.svg" alt="Apogee" width="300" />
+</p>
 
-> **English** | [简体中文](./README.zh-CN.md)
+<p align="center">
+  <strong>English</strong> &nbsp;|&nbsp; <a href="./README.zh-CN.md">简体中文</a>
+</p>
 
-**High-performance, strictly decoupled optical UI & workbench suite for Google Antigravity — 100% clean-room MIT implementation in Rust + TypeScript (SolidJS), cross-platform (Windows / macOS / Linux).**
+<p align="center">
+  <strong>High-performance, strictly decoupled optical UI &amp; workbench suite for Google Antigravity</strong><br />
+  100% clean-room MIT implementation in Rust + TypeScript (SolidJS), cross-platform (Windows / macOS / Linux).
+</p>
 
 ---
 

@@ -1,4 +1,4 @@
-# Apogee（远地点）未来构想与光学技术储备待办
+# Apogee 未来构想与光学技术储备待办
 
 > [English](./FUTURE_IDEAS.md) | **简体中文**
 >

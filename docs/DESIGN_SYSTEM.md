@@ -1,4 +1,4 @@
-# Apogee (远地点) Visual Design System
+# Apogee Visual Design System
 
 > **English** | [简体中文](./DESIGN_SYSTEM.zh-CN.md)
 >
@@ -14,7 +14,7 @@
 1. **Native Geometry Inheritance (Do Not Break Host Geometry)**:
    - Apogee **never** flattens, distorts, or overrides Antigravity's structural geometry (`border-radius`, control heights, spacing scale, inner corner fillets, or layout flow).
    - Every Apogee-injected surface (`Apogee Console`, `Effort Slider`, `Telemetry HUD`, `Omni Viewer`, etc.) MUST mirror Antigravity's native geometry tokens (panel/card/button radii, font scale, control heights, spacing cadence) via `HostAdapter` token sampling with calibrated static fallbacks so all extensions feel first-party.
-   - **Native-Embedded Titlebar Trigger**: `Apogee Console` embeds a single-letter `A` icon button (`-webkit-app-region: no-drag`, matching native `28×28px` circular titlebar button geometry) directly into Antigravity's titlebar action group (rightmost beside `⋮` / Overview toggle, persisting on New Conversation), while the Console drawer `.ap-rail` stays isolated inside Shadow DOM.
+   - **Native-Embedded Titlebar Trigger**: `Apogee Console` embeds the `24×24` monochrome Apogee monogram SVG button (`-webkit-app-region: no-drag`, matching native `28×28px` circular titlebar button geometry, illuminating the apogee orb with the active accent on hover/open) directly into Antigravity's titlebar action group (rightmost beside `⋮` / Overview toggle, persisting on New Conversation), while the Console drawer `.ap-rail` stays isolated inside Shadow DOM and displays the integrated `APOGEE` vector wordmark in its header.
 2. **Restrained 90% / Signature 10% Rhythm**:
    - **90% Quiet Architecture**: Low-chroma tonal surfaces, optically crisp refraction, WCAG 2.1 AA/AAA text legibility, zero neon marquees, zero rainbow glowing borders, and zero distracting ambient noise over reading surfaces.
    - **10% Intentional Micro-Moments**: Expressive delight is reserved for active user interactions — cursor-tracked Soft Glass bevel light that sleeps at `0 FPS` when still, tactile spring detents and short-arc OKLCH gradient feedback on the **Reasoning Effort Slider** (with a brief restrained pulse at Max/Ultrathink), **Smooth Caret**, subtle **Streaming Ink Fade**, and an optional **Pixel Companion** that sleeps at `0 FPS` during generation.

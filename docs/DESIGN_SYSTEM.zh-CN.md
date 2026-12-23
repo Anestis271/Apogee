@@ -1,4 +1,4 @@
-# Apogee（远地点）视觉设计规范
+# Apogee 视觉设计规范
 
 > [English](./DESIGN_SYSTEM.md) | **简体中文**
 >
@@ -14,7 +14,7 @@
 1. **原生几何继承（不破坏宿主几何）**
    - Apogee **绝不**强行压平、扭曲或破坏 Antigravity 的原生几何体系（圆角、控件高度、间距阶梯、内倒角与布局流）。
    - 所有由 Apogee 注入的扩展 UI（`Apogee Console`、`Effort Slider`、`Telemetry HUD`、`Omni Viewer` 等）**必须完全对齐 Antigravity 自身的几何规范**（面板/卡片/按钮圆角、字号阶梯、控件高度、留白节奏），通过 `HostAdapter` 采样宿主 Token 并配合实机校准静态兜底，让插件如同原厂内置功能。
-   - **原生嵌入式标题栏触发按钮**：`Apogee Console` 将单字母 `A` 图标按钮（`-webkit-app-region: no-drag`，对齐宿主原生 `28×28px` 圆形标题栏按钮样式）直接嵌入 Antigravity 标题栏右侧操作组（紧邻 `⋮` / Overview 开关最右侧，并在新建对话页面持久化保持），而 Console 抽屉 `.ap-rail` 仍完整隔离在 Shadow DOM 内。
+   - **原生嵌入式标题栏触发按钮**：`Apogee Console` 将 `24×24` 单色 Apogee 字母标 SVG 按钮（`-webkit-app-region: no-drag`，对齐宿主原生 `28×28px` 圆形标题栏按钮样式，悬停与展开时点亮主题强调色圆点）直接嵌入 Antigravity 标题栏右侧操作组（紧邻 `⋮` / Overview 开关最右侧，并在新建对话页面持久化保持），而 Console 抽屉 `.ap-rail` 仍完整隔离在 Shadow DOM 内，并在顶栏展示一体化 `APOGEE` 矢量词标。
 2. **90% 静默克制 + 10% 交互微惊喜**
    - **90% 克制耐看**：低彩度中性表面、清晰锐利的光学折射、严格守住 WCAG 2.1 AA/AAA 文本对比度；拒绝霓虹跑马灯、彩虹发光双边框以及干扰阅读的常驻粒子特效。
    - **10% 高光触点**：将精致与仪式感集中在用户**主动操作瞬间** —— 随光标游走且静止自动休眠至 `0 FPS` 的柔光玻璃倒角光、**推理深度（Reasoning Effort）阻尼档位滑块**的物理弹簧刻度与短弧 OKLCH 渐变指示（拉至最高档 Max/Ultrathink 时短暂克制光感回弹）、`Smooth Caret`、轻柔 `Streaming Ink Fade`，以及生成时自动打盹（`0 FPS`）的可选像素伴侣。

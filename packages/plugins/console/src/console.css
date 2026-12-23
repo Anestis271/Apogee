@@ -1,5 +1,5 @@
 /*
- * Apogee Console (远地点控制中心) — Native Geometry Inherited Shadow DOM Soft Glass Rail
+ * Apogee Console — Native Geometry Inherited Shadow DOM Soft Glass Rail
  */
 
 :host([data-browser-occluder='true']) {
@@ -51,6 +51,22 @@
   border-color: var(--ap-accent);
   color: var(--ap-ink-primary);
   background: var(--ap-surface-hover);
+}
+
+.ap-trigger-logo {
+  display: block;
+  width: 17px;
+  height: 17px;
+  pointer-events: none;
+}
+
+.ap-trigger-logo [data-apogee-logo-orb='1'] {
+  fill: currentColor;
+  transition: fill var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.ap-trigger:hover .ap-trigger-logo [data-apogee-logo-orb='1'] {
+  fill: var(--ap-accent);
 }
 
 .ap-rail {
@@ -199,21 +215,28 @@
 }
 
 .ap-brand {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  color: var(--ap-ink-primary);
+  user-select: none;
 }
 
-.ap-brand-title {
-  font-weight: 600;
-  font-size: var(--ap-font-size, 13px);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+.ap-brand-wordmark {
+  display: block;
+  height: 21px;
+  width: auto;
+  flex-shrink: 0;
+  pointer-events: none;
 }
 
-.ap-brand-cn {
-  color: var(--ap-ink-muted);
-  font-size: calc(var(--ap-font-size, 13px) - 1.5px);
+.ap-brand-wordmark [data-apogee-logo-orb='1'] {
+  transition: fill var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1));
+}
+
+:host([data-apogee-motion='off']) .ap-trigger-logo [data-apogee-logo-orb='1'],
+:host([data-apogee-motion='off']) .ap-brand-wordmark [data-apogee-logo-orb='1'] {
+  transition: none;
 }
 
 .ap-header-actions {

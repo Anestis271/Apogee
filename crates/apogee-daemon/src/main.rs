@@ -1349,7 +1349,7 @@ async fn main() {
     info!(
         origin = %gateway_origin,
         rss_kb = current_rss_kb(),
-        "Apogee (远地点) daemon listening on loopback"
+        "Apogee daemon listening on loopback"
     );
 
     let shutdown_targets = Arc::clone(&attached_targets);

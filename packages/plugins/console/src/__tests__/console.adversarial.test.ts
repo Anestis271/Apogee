@@ -302,7 +302,13 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
 
     const btn = toolbar.querySelector<HTMLButtonElement>('[data-apogee-trigger="1"]');
     expect(btn).not.toBeNull();
-    expect(btn!.textContent).toBe('A');
+    const triggerSvg = btn!.querySelector<SVGSVGElement>('svg[data-apogee-logo="icon"]');
+    expect(triggerSvg).not.toBeNull();
+    expect(triggerSvg!.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(triggerSvg!.getAttribute('aria-hidden')).toBe('true');
+    expect(triggerSvg!.querySelectorAll('path')).toHaveLength(2);
+    expect(triggerSvg!.querySelector('circle[data-apogee-logo-orb="1"]')).not.toBeNull();
+    expect(btn!.textContent).toBe('');
     expect(Array.from(toolbar.children)).toEqual([moreBtn, overviewBtn, btn]);
     expect(getSharedSoftGlassRefCount(document)).toBe(0);
 
@@ -466,7 +472,15 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     const shadow = consoleHost.shadowRoot!;
     const fallbackTrigger = shadow.querySelector<HTMLButtonElement>('button.ap-trigger');
     expect(fallbackTrigger).not.toBeNull();
-    expect(fallbackTrigger!.textContent?.trim()).toBe('A');
+    const fallbackSvg = fallbackTrigger!.querySelector<SVGSVGElement>(
+      'svg.ap-trigger-logo[data-apogee-logo="icon"]'
+    );
+    expect(fallbackSvg).not.toBeNull();
+    expect(fallbackSvg!.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(fallbackSvg!.getAttribute('aria-hidden')).toBe('true');
+    expect(fallbackSvg!.querySelectorAll('path')).toHaveLength(2);
+    expect(fallbackSvg!.querySelector('circle[data-apogee-logo-orb="1"]')).not.toBeNull();
+    expect(fallbackTrigger!.textContent?.trim()).toBe('');
     expect(getSharedSoftGlassRefCount(document)).toBe(1);
 
     // Open via fallback trigger -> refCount increments to 2 (shared with theme-optics!)
@@ -2245,12 +2259,23 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       );
 
     expect(rail.getAttribute('aria-label')).toBe('Apogee 控制台');
-    expect(shadow.querySelector('.ap-brand-cn')?.textContent).toBe('远地点');
+    const brandEl = shadow.querySelector<HTMLElement>('.ap-brand');
+    expect(brandEl).not.toBeNull();
+    expect(brandEl!.getAttribute('role')).toBe('img');
+    expect(brandEl!.getAttribute('aria-label')).toBe('Apogee');
+    const wordmarkSvg = brandEl!.querySelector<SVGSVGElement>(
+      'svg.ap-brand-wordmark[data-apogee-logo="wordmark"]'
+    );
+    expect(wordmarkSvg).not.toBeNull();
+    expect(wordmarkSvg!.querySelectorAll('path')).toHaveLength(3);
+    expect(wordmarkSvg!.querySelector('circle[data-apogee-logo-orb="1"]')).not.toBeNull();
+    expect(shadow.querySelector('.ap-brand-cn')).toBeNull();
+    expect(rail.textContent).not.toMatch(/\u8fdc\u5730\u70b9|\u9060\u5730\u9ede/);
     expect(getTabLabels()).toEqual(['光学', '舞台', '工具', '核心']);
     expect(rail.textContent).toContain('配色方案');
     expect(rail.textContent).toContain('柔光玻璃');
 
-    // Switch hostLocale to zh-TW -> Traditional Chinese labels & brand subtitle
+    // Switch hostLocale to zh-TW -> Traditional Chinese labels, Apogee-only brand wordmark
     h.setHostLocale({
       effectiveLocale: 'zh-TW',
       uiLocale: 'zh-TW',
@@ -2260,7 +2285,9 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     });
     h.emitStateChange();
     expect(triggerBtn.getAttribute('aria-label')).toBe('Apogee 控制台');
-    expect(shadow.querySelector('.ap-brand-cn')?.textContent).toBe('遠地點');
+    expect(shadow.querySelector('.ap-brand-cn')).toBeNull();
+    expect(shadow.querySelector('svg.ap-brand-wordmark[data-apogee-logo="wordmark"]')).not.toBeNull();
+    expect(rail.textContent).not.toMatch(/\u8fdc\u5730\u70b9|\u9060\u5730\u9ede/);
     expect(getTabLabels()).toEqual(['光學', '舞台', '工具', '核心']);
     expect(rail.textContent).toContain('配色方案');
     expect(rail.textContent).toContain('排版字體');

@@ -456,14 +456,14 @@ fn constant_time_eq_handles_boundaries_and_subtle_differences() {
     assert!(constant_time_eq("", ""));
     assert!(constant_time_eq(VALID_TOKEN, VALID_TOKEN));
     assert!(constant_time_eq("abc\0def", "abc\0def"));
-    assert!(constant_time_eq("远地点-apogee", "远地点-apogee"));
+    assert!(constant_time_eq("中文令牌-apogee", "中文令牌-apogee"));
 
     assert!(!constant_time_eq("", "a"));
     assert!(!constant_time_eq("a", ""));
     assert!(!constant_time_eq("abc", "abcd"));
     assert!(!constant_time_eq("Abc", "abc"));
     assert!(!constant_time_eq("abc\0def", "abc\0deg"));
-    assert!(!constant_time_eq("远地点", "远地占"));
+    assert!(!constant_time_eq("测试点", "测试占"));
 
     // Flip every single bit of the 64-byte token independently
     let bytes = VALID_TOKEN.as_bytes();

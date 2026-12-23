@@ -368,12 +368,12 @@ fn project_screen_point_sanitizes_whitespace_and_preserves_trimmed_titles() {
         0,
         800,
         600,
-        Some("  \tApogee — 远地点 Workbench\r\n  ".to_string()),
+        Some("  \tApogee — 工作台 Workbench\r\n  ".to_string()),
     );
     assert!(trimmed.inside);
     assert_eq!(
         trimmed.window_title.as_deref(),
-        Some("Apogee — 远地点 Workbench")
+        Some("Apogee — 工作台 Workbench")
     );
 }
 
