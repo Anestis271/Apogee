@@ -220,6 +220,8 @@ interface ManagedPlane2Surface {
   overflowUnlockMode: 'visible' | 'clip-x' | null;
   floatingShelfEl: HTMLElement | null;
   floatingPresenceEl: HTMLElement | null;
+  commentEditorEl: HTMLElement | null;
+  commentContainerEl: HTMLElement | null;
   isFloatingComposer: boolean;
   mountedWithInlineRelative: boolean;
   dialogEnterRafId: number | null;
@@ -711,7 +713,9 @@ function hasSoftGlassAncestor(el: HTMLElement, candidateRole?: SoftGlassTargetRo
       if (cur.getAttribute('data-apogee-glass-host') === 'leaf-plate') {
         const hostRole = cur.getAttribute('data-apogee-glass-role');
         const allowsFloatingOverlayChild =
-          isFloatingOverlayRole(hostRole) ||
+          hostRole === 'menu' ||
+          hostRole === 'dialog' ||
+          (hostRole === 'popover' && candidateRole === 'menu') ||
           (hostRole === 'composer' && cur.getAttribute('data-apogee-floating-composer') === '1');
         if (!isFloatingOverlayCandidate || !allowsFloatingOverlayChild) {
           return true;
@@ -4051,14 +4055,18 @@ const themeOpticsPlugin: ApogeePlugin = {
         | 'data-apogee-glass-scroll-body'
         | 'data-apogee-glass-overflow-unlock'
         | 'data-apogee-floating-shelf'
-        | 'data-apogee-floating-presence',
+        | 'data-apogee-floating-presence'
+        | 'data-apogee-comment-editor'
+        | 'data-apogee-comment-container',
       field:
         | 'innerClearEl'
         | 'modalWrapperEl'
         | 'scrollBodyEl'
         | 'overflowUnlockEl'
         | 'floatingShelfEl'
-        | 'floatingPresenceEl',
+        | 'floatingPresenceEl'
+        | 'commentEditorEl'
+        | 'commentContainerEl',
       excluding: ManagedPlane2Surface
     ) => {
       if (!el) return;
@@ -4108,6 +4116,18 @@ const themeOpticsPlugin: ApogeePlugin = {
         'floatingPresenceEl',
         entry
       );
+      releaseSurfaceAuxAttr(
+        entry.commentEditorEl,
+        'data-apogee-comment-editor',
+        'commentEditorEl',
+        entry
+      );
+      releaseSurfaceAuxAttr(
+        entry.commentContainerEl,
+        'data-apogee-comment-container',
+        'commentContainerEl',
+        entry
+      );
       entry.innerClearEl = null;
       entry.modalWrapperEl = null;
       entry.scrollBodyEl = null;
@@ -4115,6 +4135,8 @@ const themeOpticsPlugin: ApogeePlugin = {
       entry.overflowUnlockMode = null;
       entry.floatingShelfEl = null;
       entry.floatingPresenceEl = null;
+      entry.commentEditorEl = null;
+      entry.commentContainerEl = null;
       try {
         entry.smoothHeight?.dispose();
       } catch {
@@ -5219,6 +5241,32 @@ const themeOpticsPlugin: ApogeePlugin = {
               nextFloatingPresence.setAttribute('data-apogee-floating-presence', '1');
             }
           }
+          const nextCommentEditor = target.commentEditorElement ?? null;
+          if (existing.commentEditorEl !== nextCommentEditor) {
+            releaseSurfaceAuxAttr(
+              existing.commentEditorEl,
+              'data-apogee-comment-editor',
+              'commentEditorEl',
+              existing
+            );
+            existing.commentEditorEl = nextCommentEditor;
+            if (nextCommentEditor) {
+              nextCommentEditor.setAttribute('data-apogee-comment-editor', '1');
+            }
+          }
+          const nextCommentContainer = target.commentContainerElement ?? null;
+          if (existing.commentContainerEl !== nextCommentContainer) {
+            releaseSurfaceAuxAttr(
+              existing.commentContainerEl,
+              'data-apogee-comment-container',
+              'commentContainerEl',
+              existing
+            );
+            existing.commentContainerEl = nextCommentContainer;
+            if (nextCommentContainer) {
+              nextCommentContainer.setAttribute('data-apogee-comment-container', '1');
+            }
+          }
           const nextIsFloatingComposer = Boolean(target.isFloatingComposer);
           if (existing.isFloatingComposer !== nextIsFloatingComposer) {
             existing.isFloatingComposer = nextIsFloatingComposer;
@@ -5318,6 +5366,14 @@ const themeOpticsPlugin: ApogeePlugin = {
           const floatingPresenceEl = target.floatingPresenceElement ?? null;
           if (floatingPresenceEl) {
             floatingPresenceEl.setAttribute('data-apogee-floating-presence', '1');
+          }
+          const commentEditorEl = target.commentEditorElement ?? null;
+          if (commentEditorEl) {
+            commentEditorEl.setAttribute('data-apogee-comment-editor', '1');
+          }
+          const commentContainerEl = target.commentContainerElement ?? null;
+          if (commentContainerEl) {
+            commentContainerEl.setAttribute('data-apogee-comment-container', '1');
           }
 
           const plate = doc.createElement('div');
@@ -5446,6 +5502,8 @@ const themeOpticsPlugin: ApogeePlugin = {
             overflowUnlockMode,
             floatingShelfEl,
             floatingPresenceEl,
+            commentEditorEl,
+            commentContainerEl,
             isFloatingComposer: Boolean(target.isFloatingComposer),
             mountedWithInlineRelative,
             dialogEnterRafId: null,
@@ -5588,6 +5646,8 @@ const themeOpticsPlugin: ApogeePlugin = {
             overflowUnlockMode: null,
             floatingShelfEl: null,
             floatingPresenceEl: null,
+            commentEditorEl: null,
+            commentContainerEl: null,
             isFloatingComposer: false,
             mountedWithInlineRelative: false,
             dialogEnterRafId: null,
@@ -6420,6 +6480,7 @@ const themeOpticsPlugin: ApogeePlugin = {
               scheduleBrowserHoleCutoutSync();
             }
             if (ctx.host.hasPopupMutation(relevantRecords)) {
+              if (hasChildList) bindPortalObservers();
               syncPopupsNow();
             }
             const auxTransitioning =

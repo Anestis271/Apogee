@@ -929,6 +929,29 @@
 }
 
 /*
+ * Comment Input & Comment Thread Popovers (image box selection, markdown/artifact inline comment,
+ * PDF annotation popover, code review/file/log comment box & card):
+ * - Unlock Tailwind `isolation: isolate` Backdrop Root on enclosing commentable artifact containers
+ *   while preserving their local stacking context (`z-index: 0`) so `z-index: -1` selection
+ *   highlights stay behind text and floating comment popovers refract Plane 0 + content cleanly.
+ * - Soften the opaque `bg-secondary` Lexical textbox inside floating comment input popovers into a
+ *   whisper-subtle translucent glass well without disturbing focus, caret, selection, or scrolling.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-comment-container='1'] {
+  isolation: auto !important;
+  z-index: 0 !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-comment-editor='1'] {
+  background-color: color-mix(in srgb, var(--apogee-ink) 6%, transparent) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='light']
+  [data-apogee-comment-editor='1'] {
+  background-color: color-mix(in srgb, var(--apogee-ink) 5%, transparent) !important;
+}
+
+/*
  * Composer Tray Cards (Queued Messages, notification/error cards, dictation prompt, admin/feature banners):
  * Suppress Tailwind opacity fade-in keyframes on leaf-plate hosts so mounting a tray card never creates
  * a 200ms Chromium Backdrop Root blinding Soft Glass refraction.

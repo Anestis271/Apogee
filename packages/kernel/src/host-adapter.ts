@@ -296,6 +296,18 @@ export interface SoftGlassTargetDescriptor {
   readonly floatingShelfElement?: HTMLElement | null;
   /** Optional presence wrapper (`.agy-floating-composer-presence`) around a floating composer. */
   readonly floatingPresenceElement?: HTMLElement | null;
+  /**
+   * Optional opaque inner Lexical textbox (`[contenteditable="true"].bg-secondary`) inside a
+   * floating `[data-testid="comment-box"]` softened to a translucent glass well while preserving
+   * native focus, caret, selection, and inner scrolling.
+   */
+  readonly commentEditorElement?: HTMLElement | null;
+  /**
+   * Optional enclosing `[data-testid="commentable-content"]` container whose Tailwind
+   * `isolation: isolate` would establish a Chromium Backdrop Root blinding floating inline comment
+   * popovers; unlocked to `isolation: auto; z-index: 0` while preserving its stacking context.
+   */
+  readonly commentContainerElement?: HTMLElement | null;
 }
 
 export type PopupFadeTiming = 'overview' | 'overlay';
@@ -498,6 +510,14 @@ const MENU_POPUP_SEL = [
 const SELECT_POPUP_SEL = '[data-select-popup]';
 const MENTION_MENU_SEL = '[role="listbox"][data-mention-menu]';
 const CHAT_MENTION_MENU_SEL = '[role="listbox"][data-chat-mention-menu]';
+const COMMENT_BOX_SEL = tid('comment-box');
+const COMMENT_CARD_SEL = tid('comment-card');
+const COMMENT_SURFACE_SEL = `${COMMENT_BOX_SEL},${COMMENT_CARD_SEL}`;
+const COMMENT_BOX_ROW_SEL = tid('comment-box-row');
+const COMMENT_INLINE_ROW_SEL = `${COMMENT_BOX_ROW_SEL},${tid('comment-thread-row')}`;
+const COMMENT_BUBBLE_POPOVER_SEL = '[data-comment-bubble-popover="true"]';
+const COMMENT_PDF_POPOVER_SEL = tid('pdf-selected-annotation-popover');
+const COMMENTABLE_CONTENT_SEL = tid('commentable-content');
 const POPOVER_POPUP_SEL = [
   '[data-popover-popup].agy-overlay',
   '[data-popover-popup]',
@@ -507,6 +527,8 @@ const POPOVER_POPUP_SEL = [
   SELECT_POPUP_SEL,
   MENTION_MENU_SEL,
   CHAT_MENTION_MENU_SEL,
+  COMMENT_BOX_SEL,
+  COMMENT_CARD_SEL,
 ].join(',');
 const RUNNING_ITEMS_CARD_SEL = tid('running-items-card');
 const FASTPICK_POPUP_SEL = [
@@ -538,10 +560,11 @@ const GLASS_PROTECTED_SURFACE_SEL = [
   STEP_PLAN_SEL,
   OVERVIEW_HOST_SEL,
   DIALOG_POPUP_SEL,
+  COMMENT_SURFACE_SEL,
 ].join(',');
 const POPUP_ANIM_WRAPPER_SEL =
   '[data-starting-style],[data-ending-style],[data-apogee-popup-fade-host="ancestor"],.animate-slideIn,.animate-overview-panel';
-const PORTAL_CHILD_POPUP_SEL = `[role="menu"],[data-popover-popup],[data-hover-card-popup],${SELECT_POPUP_SEL},${MENTION_MENU_SEL},${CHAT_MENTION_MENU_SEL},[role="dialog"],[role="alertdialog"],${tid('fastpick')},.agy-fastpick,.quick-input-widget,${OVERVIEW_HOST_SEL}`;
+const PORTAL_CHILD_POPUP_SEL = `[role="menu"],[data-popover-popup],[data-hover-card-popup],${SELECT_POPUP_SEL},${MENTION_MENU_SEL},${CHAT_MENTION_MENU_SEL},${COMMENT_SURFACE_SEL},[role="dialog"],[role="alertdialog"],${tid('fastpick')},.agy-fastpick,.quick-input-widget,${OVERVIEW_HOST_SEL}`;
 const POPUP_MUTATION_ATTRS = new Set([
   'data-starting-style',
   'data-ending-style',
@@ -643,6 +666,7 @@ const CANVAS_BACKDROP_STATIC_SEL = [
   tid('conversation-view'),
   `${tid('conversation-view')} .bg-background`,
   `${SIDE_PANEL_BODY_SEL} .bg-background`,
+  COMMENT_BOX_ROW_SEL,
   tid('fork-banner-deleted-parent'),
   tid('autoscroll-viewport'),
   tid('overview-panel-host'),
@@ -654,6 +678,7 @@ const SIDEBAR_BG_PATCH_SEL = `.bg-sidebar,${PROJECT_HEADER_SEL}`;
 const STAGE_BG_UTILITY_SEL = [
   `${tid('conversation-view')} .bg-background`,
   `${SIDE_PANEL_BODY_SEL} .bg-background`,
+  COMMENT_BOX_ROW_SEL,
   tid('fork-banner-deleted-parent'),
   SIDEBAR_BG_PATCH_SEL,
 ].join(',');
@@ -665,6 +690,7 @@ const AGENT_RESPONSE_STRUCTURAL_SEL = [
   ARTIFACT_CARD_SEL,
   USER_BUBBLE_SEL,
   COMPOSER_TRAY_CARD_SEL,
+  COMMENT_SURFACE_SEL,
   TERMINAL_ANY_SEL,
   '.bg-background',
   'iframe',
@@ -3395,17 +3421,47 @@ export class HostAdapter {
         });
       }
 
-      // 5. Popovers, Select Dropdowns, Hover Cards & Composer Typeahead Mention Menus
+      // 5. Popovers, Select Dropdowns, Hover Cards, Composer Typeahead Mention Menus & Comment Boxes/Cards
+      const isInsideAccepted = (el: HTMLElement): boolean => {
+        let cur = el.parentElement;
+        while (cur) {
+          if (seen.has(cur)) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      };
       for (const popover of this.doc.querySelectorAll<HTMLElement>(POPOVER_POPUP_SEL)) {
         if (isClosedPopup(popover)) continue;
-        const anim = isActivelyAnimatingPopup(popover);
+        const isCommentBox = popover.matches(COMMENT_BOX_SEL);
+        const isCommentCard = !isCommentBox && popover.matches(COMMENT_CARD_SEL);
+        const isCommentSurface = isCommentBox || isCommentCard;
+        if (
+          isCommentSurface &&
+          (isInsideAccepted(popover) || popover.parentElement?.closest(GLASS_PROTECTED_SURFACE_SEL) !== null)
+        ) {
+          continue;
+        }
+        const anim = !isCommentSurface && isActivelyAnimatingPopup(popover);
         const rect = canAccept(popover, false, anim, anim);
         if (rect === false) continue;
-        const isHoverCard = popover.hasAttribute('data-hover-card-popup');
-        const isMentionMenu = popover.matches(MENTION_MENU_SEL);
-        const isChatMentionMenu = popover.matches(CHAT_MENTION_MENU_SEL);
+        const isHoverCard = !isCommentSurface && popover.hasAttribute('data-hover-card-popup');
+        const isMentionMenu = !isCommentSurface && popover.matches(MENTION_MENU_SEL);
+        const isChatMentionMenu = !isCommentSurface && popover.matches(CHAT_MENTION_MENU_SEL);
         let scrollBodyElement: HTMLElement | null = null;
-        if (isHoverCard) {
+        let commentEditorElement: HTMLElement | null = null;
+        let commentContainerElement: HTMLElement | null = null;
+        if (isCommentSurface) {
+          if (isCommentBox) {
+            const editor = popover.querySelector<HTMLElement>('[contenteditable="true"].bg-secondary');
+            if (editor && !editor.closest(OWNED)) {
+              commentEditorElement = editor;
+            }
+          }
+          const commentable = popover.closest<HTMLElement>(COMMENTABLE_CONTENT_SEL);
+          if (commentable && !commentable.closest(OWNED)) {
+            commentContainerElement = commentable;
+          }
+        } else if (isHoverCard) {
           const st = this.safeComputedStyle(popover);
           const hasScrollableOverflow =
             popover.classList.contains('overflow-y-auto') ||
@@ -3431,19 +3487,23 @@ export class HostAdapter {
             scrollBodyElement = directChildren[0];
           }
         }
-        const fallbackPopoverRadius = isMentionMenu
-          ? 16
-          : isHoverCard || isChatMentionMenu
-            ? 12
-            : 8;
+        const fallbackPopoverRadius = isCommentSurface
+          ? 12
+          : isMentionMenu
+            ? 16
+            : isHoverCard || isChatMentionMenu
+              ? 12
+              : 8;
         seen.add(popover);
         out.push({
           element: popover,
           role: 'popover',
           mountMode: isChatMentionMenu ? 'direct' : 'leaf-plate',
           radiusPx: this.sampleNativeRadiusPx(popover, fallbackPopoverRadius, rect),
-          ...(isChatMentionMenu ? { disableSmoothHeight: true } : {}),
+          ...(isChatMentionMenu || isCommentSurface ? { disableSmoothHeight: true } : {}),
           ...(scrollBodyElement ? { scrollBodyElement } : {}),
+          ...(commentEditorElement ? { commentEditorElement } : {}),
+          ...(commentContainerElement ? { commentContainerElement } : {}),
         });
       }
 
@@ -3726,6 +3786,9 @@ export class HostAdapter {
       if (el.classList.contains('bottom-full')) {
         return 'top';
       }
+      if (el.closest(COMMENT_BUBBLE_POPOVER_SEL) !== null) {
+        return 'left';
+      }
       return timing === 'overview' ? 'top-right' : 'bottom';
     };
 
@@ -3826,7 +3889,16 @@ export class HostAdapter {
         ) {
           continue;
         }
+        const isCommentSurface = popup.matches(COMMENT_SURFACE_SEL);
+        if (
+          isCommentSurface &&
+          (popup.closest(COMMENT_INLINE_ROW_SEL) !== null ||
+            popup.parentElement?.closest(GLASS_PROTECTED_SURFACE_SEL) !== null)
+        ) {
+          continue;
+        }
         const anim =
+          !isCommentSurface &&
           !popup.hidden &&
           (popup.hasAttribute('data-open') ||
             hasTruthyAttr(popup, 'data-starting-style') ||
@@ -3840,7 +3912,8 @@ export class HostAdapter {
           if (!rect || rect.width < 8 || rect.height < 8) continue;
         }
 
-        const isReactMountOnlyPopup = popup.matches(`${MENTION_MENU_SEL},${CHAT_MENTION_MENU_SEL}`);
+        const isReactMountOnlyPopup =
+          isCommentSurface || popup.matches(`${MENTION_MENU_SEL},${CHAT_MENTION_MENU_SEL}`);
         addHost(popup, 'overlay', 'self', isReactMountOnlyPopup);
 
         // Also neutralize any near non-popup wrapper (up to 2 ancestors inside portal) carrying
@@ -4704,6 +4777,22 @@ export class HostAdapter {
           }
         }
       }
+      // Also attach scoped `style` observers onto in-pane Floating UI comment popovers (e.g. PDF
+      // annotation & selection comments that start with `visibility: hidden` until positioned).
+      const isContainedInOut = (el: HTMLElement): boolean => {
+        for (const root of out) {
+          if (root === el || root.contains(el)) return true;
+        }
+        return false;
+      };
+      for (const el of this.doc.querySelectorAll<HTMLElement>(
+        `${COMMENT_PDF_POPOVER_SEL},${COMMENT_BOX_SEL}`
+      )) {
+        if (!el.isConnected || el.closest(OWNED) || el.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
+        if (el.matches(COMMENT_BOX_SEL) && el.closest(COMMENT_INLINE_ROW_SEL) !== null) continue;
+        if (isContainedInOut(el)) continue;
+        out.add(el);
+      }
       return Array.from(out);
     } catch {
       return Array.from(out);
@@ -5164,6 +5253,17 @@ export class HostAdapter {
     if (!rec) return false;
     const isStreamingTarget = this.isStreamingTextMutationTarget(rec.target);
     if (rec.type !== 'childList') {
+      if (
+        isStreamingTarget &&
+        rec.type === 'attributes' &&
+        rec.attributeName &&
+        POPUP_MUTATION_ATTRS.has(rec.attributeName) &&
+        rec.target instanceof Element &&
+        (rec.target.matches(COMMENT_SURFACE_SEL) ||
+          rec.target.closest(COMMENT_SURFACE_SEL) !== null)
+      ) {
+        return false;
+      }
       return isStreamingTarget;
     }
     const targetEl =
