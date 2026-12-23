@@ -3,55 +3,7 @@ import {
   HostAdapter,
   type SoftGlassTargetDescriptor,
 } from '../host-adapter';
-
-function mockRect(
-  el: HTMLElement,
-  rect: { top: number; left: number; width: number; height: number }
-): void {
-  Object.defineProperty(el, 'getBoundingClientRect', {
-    configurable: true,
-    value: () => ({
-      top: rect.top,
-      left: rect.left,
-      width: rect.width,
-      height: rect.height,
-      right: rect.left + rect.width,
-      bottom: rect.top + rect.height,
-      x: rect.left,
-      y: rect.top,
-      toJSON: () => rect,
-    }),
-  });
-}
-
-function setViewportSize(width: number, height: number): void {
-  Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
-  Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
-  Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width });
-  Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: height });
-}
-
-function makeMutationRecord(init: {
-  type: 'childList' | 'attributes';
-  target: Node;
-  addedNodes?: Node[];
-  removedNodes?: Node[];
-  attributeName?: string | null;
-}): MutationRecord {
-  const added = init.addedNodes ?? [];
-  const removed = init.removedNodes ?? [];
-  return {
-    type: init.type,
-    target: init.target,
-    addedNodes: added as unknown as NodeList,
-    removedNodes: removed as unknown as NodeList,
-    previousSibling: null,
-    nextSibling: null,
-    attributeName: init.attributeName ?? null,
-    attributeNamespace: null,
-    oldValue: null,
-  };
-}
+import { makeMutationRecord, mockRect, setViewportSize } from './_harness';
 
 function findTarget(
   targets: readonly SoftGlassTargetDescriptor[],

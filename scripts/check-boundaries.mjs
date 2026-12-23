@@ -2,7 +2,7 @@
 // Enforces:
 // 1. Zero cross-plugin imports (`packages/plugins/<A>` MUST NOT import `packages/plugins/<B>` via static or dynamic import).
 // 2. Host DOM selectors (`data-testid=` / `.agy-`) are strictly confined to `packages/kernel/src/host-adapter.ts`
-//    across all production `.ts`, `.tsx`, and `.css` files under `packages/`.
+//    and `packages/kernel/src/host-adapter/*.ts` across all production `.ts`, `.tsx`, and `.css` files under `packages/`.
 // 3. Zero runtime unsafe HTML writes (Trusted Types & XSS safety) across production `.ts` / `.tsx`.
 // 4. Zero direct `new MutationObserver` outside `packages/kernel/src/dom-hub.ts`.
 // 5. `@apogee/kernel` MUST NEVER import `@apogee/soft-glass`, `@apogee/motion`, or `@apogee/ui-kit`
@@ -14,7 +14,22 @@ import path from 'node:path';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PACKAGES_DIR = path.join(ROOT, 'packages');
 const HOST_ADAPTER_REL = path.normalize('packages/kernel/src/host-adapter.ts');
+const HOST_ADAPTER_DIR_PREFIX = path.normalize('packages/kernel/src/host-adapter') + path.sep;
 const DOM_HUB_REL = path.normalize('packages/kernel/src/dom-hub.ts');
+
+function isHostAdapterFile(rel) {
+  if (rel === HOST_ADAPTER_REL) return true;
+  if (!rel.startsWith(HOST_ADAPTER_DIR_PREFIX)) return false;
+  const sub = rel.slice(HOST_ADAPTER_DIR_PREFIX.length);
+  return (
+    !sub.includes(path.sep) &&
+    !sub.includes('/') &&
+    !sub.includes('\\') &&
+    !sub.startsWith('.') &&
+    sub.endsWith('.ts') &&
+    !sub.endsWith('.d.ts')
+  );
+}
 
 const violations = [];
 
@@ -48,7 +63,7 @@ for (const file of walk(PACKAGES_DIR)) {
   const isCss = rel.endsWith('.css');
   const isPlugin = rel.startsWith(path.normalize('packages/plugins/'));
 
-  if (rel !== HOST_ADAPTER_REL) {
+  if (!isHostAdapterFile(rel)) {
     if (/data-testid\s*=/.test(src)) {
       violations.push(
         `[HostAdapter] Raw host selector 'data-testid' leaked into ${rel}; route through HostAdapter`

@@ -3,22 +3,14 @@ import path from 'node:path';
 import { transform as lightningTransform } from 'lightningcss';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DomEventHub,
-  HostAdapter,
   HostPointerHub,
-  LocalFontLoader,
-  PerfGovernor,
   type BoxRect,
-  type PluginContext,
-  type RpcClient,
 } from '@apogee/kernel';
 import type {
   ActivityState,
   AdaptivePalette,
   ApogeeConfig,
   ColorThemePreset,
-  SurfaceRole,
-  WallpaperStatus,
 } from '@apogee/protocol';
 import {
   COLOR_THEME_PRESET_ORDER,
@@ -32,11 +24,26 @@ import {
   type SoftGlassShape,
   type SurfaceHandle,
 } from '@apogee/soft-glass';
+import { AttrStampManager } from '../attr-registry';
 import themeOpticsPlugin, {
   buildBrowserHoleCutoutClipPath,
   computeRegionASidebarArmX,
 } from '../index';
 import wallpaperPlugin from '../../../wallpaper/src/index';
+import {
+  createThemeOpticsHarness,
+  installManualRaf as installBaseManualRaf,
+  makeAdaptivePalette,
+  makeDefaultConfig as makeBaseConfig,
+  makeWallpaperStatus as makeBaseWallpaperStatus,
+  mockRect as mockBaseRect,
+  setViewportSize,
+  stripCssComments,
+  type ConfigOverrides,
+  type RafController,
+  type RectLike,
+  type ThemeOpticsHarnessOptions,
+} from './_harness';
 
 const STYLE_ID = 'apogee-theme-optics-css';
 const STAGE_ID = 'apogee-bg-stage';
@@ -44,176 +51,35 @@ const REGION_A_GLASS_ID = 'apogee-region-a-glass';
 
 const REAL_THEME_CSS = fs.readFileSync(path.resolve(import.meta.dirname, '../theme.css'), 'utf8');
 
-function makeDefaultConfig(overrides?: {
-  theme?: Partial<ApogeeConfig['theme']>;
-  softGlass?: Partial<ApogeeConfig['softGlass']>;
-  typography?: Partial<ApogeeConfig['typography']>;
-  wallpaper?: Partial<ApogeeConfig['wallpaper']>;
-}): ApogeeConfig {
-  return {
-    schemaVersion: 4,
-    theme: {
-      colorScheme: {
-        mode: 'preset',
-        preset: 'prism',
+const makeDefaultConfig = (overrides?: ConfigOverrides): ApogeeConfig =>
+  makeBaseConfig(
+    {
+      ...overrides,
+      wallpaper: {
+        pauseOnBlur: true,
+        pauseOnStreaming: true,
+        auroraRipple: {
+          frameRate: 'native',
+          auroraIntensity: 0.3,
+          dotWaveIntensity: 0.35,
+          matrixOpacity: 0.4,
+          motionSpeed: 1.0,
+          edgeAurora: true,
+          clickRipple: true,
+          interactiveHover: true,
+        },
+        ...overrides?.wallpaper,
       },
-      motion: 'precision',
-      smoothCaret: true,
-      streamingInkFade: true,
-      ...overrides?.theme,
+      i18n: { enabled: false, locale: 'zh-CN', localizeSwarm: true, ...overrides?.i18n },
     },
-    softGlass: {
-      masterIntensity: 1.65,
-      pureWhiteLight: false,
-      ...overrides?.softGlass,
-    },
-    typography: {
-      preferVfCjk: true,
-      useLocalFonts: false,
-      monoFamily: 'Maple Mono',
-      ...overrides?.typography,
-    },
-    wallpaper: {
-      source: { kind: 'none' },
-      readabilityVeil: 0,
-      pixelated: false,
-      maxFps: 30,
-      pauseOnBlur: true,
-      pauseOnStreaming: true,
-      auroraRipple: {
-        frameRate: 'native',
-        auroraIntensity: 0.3,
-        dotWaveIntensity: 0.35,
-        matrixOpacity: 0.4,
-        motionSpeed: 1.0,
-        edgeAurora: true,
-        clickRipple: true,
-        interactiveHover: true,
-      },
-      rememberedSources: {
-        staticImagePath: '',
-        videoLoopPath: '',
-        weWorkshopId: '',
-        weBakedVideoPath: '',
-        weSceneTitle: '',
-      },
-      ...overrides?.wallpaper,
-    },
-    mascot: {
-      enabled: false,
-      variant: 'deepy',
-      stackable: true,
-      pauseOnStreaming: true,
-    },
-    i18n: {
-      enabled: false,
-      locale: 'zh-CN',
-      localizeSwarm: true,
-    },
-    telemetry: {
-      enabled: true,
-      showHomeDashboard: true,
-      showQuotaBar: true,
-    },
-    workbench: {
-      effortSlider: true,
-      inlineDiff: true,
-      omniViewer: true,
-      chatMode: false,
-      codeFolding: true,
-      railOutline: true,
-      contextMenuBtw: true,
-      composerDraftGuard: true,
-      projectPartitions: false,
-    },
-  };
-}
+    { kind: 'none' }
+  );
 
-function makeAdaptivePalette(): AdaptivePalette {
-  return {
-    dark: {
-      zoneA: '#111319',
-      zoneB: '#1b1e28',
-      elevated: '#232836',
-      ink: '#eef1f6',
-      inkMuted: '#9aa3b5',
-      accent: '#7aa2ff',
-      onAccent: '#090a0d',
-      accentSoft: 'rgba(122, 162, 255, 0.16)',
-      hairline: 'rgba(255, 255, 255, 0.08)',
-      hairlineStrong: 'rgba(255, 255, 255, 0.15)',
-      gradientStart: '#7aa2ff',
-      gradientEnd: '#a48bff',
-      success: '#42d98e',
-      warning: '#f5b041',
-      error: '#f87171',
-      link: '#7aa7ff',
-      codeForeground: '#cfd9f0',
-      uiGradientStops: ['#ff9574', '#e3bc35', '#6ddb8e', '#00d4c2', '#00cce9', '#5ab7ff'],
-    },
-    light: {
-      zoneA: '#f8f9fc',
-      zoneB: '#eceff6',
-      elevated: '#ffffff',
-      ink: '#141923',
-      inkMuted: '#586274',
-      accent: '#2b59e6',
-      onAccent: '#ffffff',
-      accentSoft: 'rgba(43, 89, 230, 0.12)',
-      hairline: 'rgba(15, 23, 42, 0.09)',
-      hairlineStrong: 'rgba(15, 23, 42, 0.16)',
-      gradientStart: '#2b59e6',
-      gradientEnd: '#5a7df0',
-      success: '#169c5b',
-      warning: '#b45309',
-      error: '#dc2626',
-      link: '#2563eb',
-      codeForeground: '#243b6b',
-      uiGradientStops: ['#c7492b', '#a87c00', '#1d8a4d', '#007d85', '#0072a8', '#2b59e6'],
-    },
-    lightStops: ['#ff9574', '#e3bc35', '#6ddb8e', '#00d4c2', '#00cce9', '#5ab7ff'],
-    isMonochrome: false,
-  };
-}
+const makeWallpaperStatus = (overrides?: Parameters<typeof makeBaseWallpaperStatus>[0]) =>
+  makeBaseWallpaperStatus({ paused: true, activeFps: 0, ...overrides });
 
-function makeWallpaperStatus(overrides?: Partial<WallpaperStatus>): WallpaperStatus {
-  return {
-    workerRunning: false,
-    paused: true,
-    activeFps: 0,
-    mediaUrl: null,
-    backend: 'off',
-    lastError: null,
-    ...overrides,
-  };
-}
-
-function mockRect(
-  el: HTMLElement,
-  rect: { top: number; left: number; width: number; height: number }
-): void {
-  Object.defineProperty(el, 'getBoundingClientRect', {
-    configurable: true,
-    value: () => ({
-      top: rect.top,
-      left: rect.left,
-      width: rect.width,
-      height: rect.height,
-      right: rect.left + rect.width,
-      bottom: rect.top + rect.height,
-      x: rect.left,
-      y: rect.top,
-      toJSON: () => rect,
-    }),
-  });
-}
-
-function setViewportSize(width: number, height: number): void {
-  Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
-  Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
-  Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width });
-  Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: height });
-}
+const mockRect = (el: HTMLElement, rect: RectLike) =>
+  mockBaseRect(el, rect, { setOffsetSize: false });
 
 function setNavigatorPlatform(platform: string, userAgent: string): () => void {
   const nav = globalThis.navigator;
@@ -232,131 +98,14 @@ function setNavigatorPlatform(platform: string, userAgent: string): () => void {
   };
 }
 
-function createHarness(options?: {
-  config?: ApogeeConfig;
-  surfaceRole?: SurfaceRole;
-  adaptivePalette?: AdaptivePalette | null;
-  wallpaperStatus?: WallpaperStatus;
-  sameOriginFrames?: Document[];
-  pointer?: HostPointerHub;
-}) {
-  let config = options?.config ?? makeDefaultConfig();
-  let adaptivePalette = options?.adaptivePalette ?? null;
-  let wallpaperStatus = options?.wallpaperStatus ?? makeWallpaperStatus();
+const createHarness = (options?: ThemeOpticsHarnessOptions) =>
+  createThemeOpticsHarness({
+    config: makeDefaultConfig(),
+    wallpaperStatus: makeWallpaperStatus(),
+    ...options,
+  });
 
-  const host = new HostAdapter(document);
-  if (options?.sameOriginFrames) {
-    vi.spyOn(host, 'discoverSameOriginFrames').mockReturnValue(options.sameOriginFrames);
-  }
-  const domHub = new DomEventHub();
-  const perf = new PerfGovernor(host);
-  const fontLoader = new LocalFontLoader(
-    { origin: 'http://127.0.0.1:43210', token: 'test-token' },
-    { doc: document, fetch: vi.fn() as unknown as typeof fetch }
-  );
-  const rpc = {
-    buildMediaUrl: (p: string) => `http://127.0.0.1:43210${p}`,
-  } as unknown as RpcClient;
-
-  const ctx: PluginContext = {
-    host,
-    domHub,
-    fontLoader,
-    perf,
-    rpc,
-    surfaceRole: options?.surfaceRole ?? 'primary',
-    pointer: options?.pointer,
-    getConfig: () => config,
-    patchConfig: () => {},
-    getCapabilities: () => null,
-    getWallpaperStatus: () => wallpaperStatus,
-    getAdaptivePalette: () => adaptivePalette,
-    getTelemetry: () => null,
-    getActivePlugins: () => ['theme-optics'],
-    getDiagnostics: () => host.inspectDiagnostics(options?.surfaceRole ?? 'primary'),
-    onStateChange: () => {},
-  };
-
-  return {
-    ctx,
-    host,
-    domHub,
-    perf,
-    fontLoader,
-    setConfig(next: ApogeeConfig) {
-      config = next;
-    },
-    setAdaptive(next: AdaptivePalette | null) {
-      adaptivePalette = next;
-    },
-    setWallpaperStatus(next: WallpaperStatus) {
-      wallpaperStatus = next;
-    },
-    dispose() {
-      domHub.dispose();
-      perf.dispose();
-      fontLoader.dispose();
-    },
-  };
-}
-
-function stripCssComments(css: string): string {
-  return css.replace(/\/\*[\s\S]*?\*\//g, '');
-}
-
-interface RafController {
-  readonly pendingCount: () => number;
-  flushNext(nowMs?: number): number;
-  flushAll(maxSteps?: number, stepMs?: number): number;
-  restore(): void;
-}
-
-function installManualRaf(): RafController {
-  const origRaf = globalThis.requestAnimationFrame;
-  const origCaf = globalThis.cancelAnimationFrame;
-
-  let nextId = 1;
-  let now = 100;
-  const callbacks = new Map<number, FrameRequestCallback>();
-
-  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-    const id = nextId++;
-    callbacks.set(id, cb);
-    return id;
-  }) as typeof requestAnimationFrame;
-
-  globalThis.cancelAnimationFrame = ((id: number) => {
-    callbacks.delete(id);
-  }) as typeof cancelAnimationFrame;
-
-  const flushNext = (nowMs?: number): number => {
-    if (callbacks.size === 0) return 0;
-    now = nowMs ?? now + 40;
-    const batch = Array.from(callbacks.entries());
-    callbacks.clear();
-    for (const [, cb] of batch) {
-      cb(now);
-    }
-    return batch.length;
-  };
-
-  return {
-    pendingCount: () => callbacks.size,
-    flushNext,
-    flushAll: (maxSteps = 8, stepMs = 40) => {
-      let total = 0;
-      for (let i = 0; i < maxSteps && callbacks.size > 0; i += 1) {
-        total += flushNext(now + stepMs);
-      }
-      return total;
-    },
-    restore: () => {
-      callbacks.clear();
-      globalThis.requestAnimationFrame = origRaf;
-      globalThis.cancelAnimationFrame = origCaf;
-    },
-  };
-}
+const installManualRaf = (): RafController => installBaseManualRaf(100, 40, 8);
 
 function installMockCanvas2D() {
   const stats = { fillRectCalls: 0, fillTextCalls: 0, getImageDataCalls: 0 };
@@ -19829,5 +19578,39 @@ describe('Tier-1 Unified WebGL2 GPU Glass, Authenticated Swarm Bridge & Floating
         }
       }
     }
+  });
+});
+
+describe('Adversarial: AttrStampManager abort-guard and zero-residue teardown invariants', () => {
+  it('enforces idempotent stamping/syncing, exact teardown cleanup, and strict post-abort no-op on both stamp() and sync()', () => {
+    const ac = new AbortController();
+    const stamps = new AttrStampManager(ac.signal);
+    const a = document.createElement('div');
+    const b = document.createElement('div');
+    const c = document.createElement('div');
+
+    stamps.stamp('data-apogee-stage-clear', a);
+    expect(a.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(stamps.has('data-apogee-stage-clear', a)).toBe(true);
+
+    stamps.sync('data-apogee-stage-clear', [b], true);
+    expect(a.hasAttribute('data-apogee-stage-clear')).toBe(false);
+    expect(b.getAttribute('data-apogee-stage-clear')).toBe('1');
+    expect(stamps.has('data-apogee-stage-clear', a)).toBe(false);
+    expect(stamps.has('data-apogee-stage-clear', b)).toBe(true);
+
+    stamps.clearAttrs(['data-apogee-stage-clear']);
+    expect(b.hasAttribute('data-apogee-stage-clear')).toBe(false);
+    expect(stamps.has('data-apogee-stage-clear', b)).toBe(false);
+
+    // After abort, neither stamp() nor sync() may mutate the DOM or track residue.
+    ac.abort();
+    stamps.stamp('data-apogee-stage-clear', c);
+    expect(c.hasAttribute('data-apogee-stage-clear')).toBe(false);
+    expect(stamps.has('data-apogee-stage-clear', c)).toBe(false);
+
+    stamps.sync('data-apogee-stage-clear', [c], true);
+    expect(c.hasAttribute('data-apogee-stage-clear')).toBe(false);
+    expect(stamps.has('data-apogee-stage-clear', c)).toBe(false);
   });
 });

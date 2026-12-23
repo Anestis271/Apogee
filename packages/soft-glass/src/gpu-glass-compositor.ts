@@ -17,6 +17,30 @@
  *           blending and strict `0 FPS` idle sleep.
  */
 
+import { parseCssColorToRgb01 } from './color-parse';
+import { CURSOR_DAMPER_CONSTANTS, DampedCursorController } from './cursor-damper';
+import {
+  GLSL_APPLY_BEER_LAMBERT_GLASS_TINT,
+  GLSL_BEER_LAMBERT_TINT_SCATTER_FLOOR,
+  GLSL_BEER_LAMBERT_WASH_SCATTER_FLOOR,
+  GLSL_BEVEL_REFRACT_CONE_LINES,
+  GLSL_BEVEL_SLAB_THICKNESS_EXPR,
+  GLSL_EVAL_CHAMFER_SHEEN,
+  GLSL_EVAL_HEXAGON_SDF,
+  GLSL_EVAL_LPANEL_SDF,
+  GLSL_EVAL_SHAPE_AND_DEPTH,
+  GLSL_MAX_RANGE_SCALE,
+  GLSL_POINT_LIGHT_SHADING,
+  GLSL_RIM_HAIRLINE_AND_OUTER_HALO,
+  GLSL_SAFE_POW,
+  GLSL_SDF_CORE_FUNCTIONS,
+  GLSL_SDF_STRUCT,
+  GLSL_TPDF_NOISE,
+  POINT_LIGHT_OPTICS_CONSTANTS,
+  buildGlslRgss4Body,
+} from './glsl-shared';
+
+export { parseCssColorToRgb01 } from './color-parse';
 import { buildColorLutBytes } from './point-light';
 import {
   computeEffectiveBevelWidth,
@@ -47,7 +71,7 @@ export const GPU_GLASS_CANVAS_ID = 'apogee-gpu-glass-canvas';
 export const STAGE_ELEMENT_ID = 'apogee-bg-stage';
 export const STAGE_FRAME_EVENT = 'apogee:stage-frame';
 
-const QUAD_PAD_PX = 6;
+const QUAD_PAD_PX = POINT_LIGHT_OPTICS_CONSTANTS.quadPadPx;
 const MAX_COMPOSITOR_DPR = 2;
 const MAX_PYRAMID_AXIS = 2048;
 const LUT_WIDTH = 256;
@@ -104,54 +128,6 @@ export function computeCoverUvTransform(
   // Source is taller than viewport: crop top/bottom vertically
   const scaleY = srcAspect / dstAspect;
   return { scaleX: 1, scaleY, offsetX: 0, offsetY: (1 - scaleY) * 0.5 };
-}
-
-/**
- * Parses common CSS hex/rgb/rgba strings into normalized `[0..1]` RGB without DOM or canvas readbacks.
- */
-export function parseCssColorToRgb01(
-  raw: string | null | undefined,
-  fallback: readonly [number, number, number] = [0.071, 0.078, 0.102]
-): [number, number, number] {
-  if (!raw || typeof raw !== 'string') {
-    return [fallback[0], fallback[1], fallback[2]];
-  }
-  const s = raw.trim().toLowerCase();
-  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/.test(s)) {
-    const hex = s.slice(1);
-    if (hex.length === 3 || hex.length === 4) {
-      const r = parseInt(hex[0] + hex[0], 16);
-      const g = parseInt(hex[1] + hex[1], 16);
-      const b = parseInt(hex[2] + hex[2], 16);
-      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
-        return [r / 255, g / 255, b / 255];
-      }
-    } else if (hex.length === 6 || hex.length === 8) {
-      const r = parseInt(hex.slice(0, 2), 16);
-      const g = parseInt(hex.slice(2, 4), 16);
-      const b = parseInt(hex.slice(4, 6), 16);
-      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
-        return [r / 255, g / 255, b / 255];
-      }
-    }
-  }
-  const rgbMatch =
-    /^rgba?\(\s*(\d+(?:\.\d+)?)\s*(?:,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*\d+(?:\.\d+)?%?)?|\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)(?:\s*\/\s*\d+(?:\.\d+)?%?)?)\s*\)$/.exec(
-      s
-    );
-  if (rgbMatch) {
-    const r = Number.parseFloat(rgbMatch[1]);
-    const g = Number.parseFloat(rgbMatch[2] ?? rgbMatch[4]);
-    const b = Number.parseFloat(rgbMatch[3] ?? rgbMatch[5]);
-    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
-      return [
-        Math.max(0, Math.min(1, r / 255)),
-        Math.max(0, Math.min(1, g / 255)),
-        Math.max(0, Math.min(1, b / 255)),
-      ];
-    }
-  }
-  return [fallback[0], fallback[1], fallback[2]];
 }
 
 /**
@@ -277,6 +253,8 @@ export function clampGpuGlassSurfaceToBounds(
   return {
     ...surface,
     opacity,
+    borderLeftPx: undefined,
+    borderTopPx: undefined,
     rawStagePassthrough: undefined,
     edgeAccent: cleanEdgeAccent,
     clipRect: {
@@ -286,6 +264,10 @@ export function clampGpuGlassSurfaceToBounds(
       bottom: clipBottom,
     },
   };
+}
+
+function sanitizeBorderOffsetPx(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 function sameNum(a: number | undefined, b: number | undefined, eps = 0.05): boolean {
@@ -373,6 +355,8 @@ export function sameGpuSurfaceDescriptor(
     (a.zOrder ?? 0) !== (b.zOrder ?? 0) ||
     (a.scrollGroupId ?? undefined) !== (b.scrollGroupId ?? undefined) ||
     (a.blitCanvas ?? null) !== (b.blitCanvas ?? null) ||
+    !sameNum(sanitizeBorderOffsetPx(a.borderLeftPx), sanitizeBorderOffsetPx(b.borderLeftPx), 0.05) ||
+    !sameNum(sanitizeBorderOffsetPx(a.borderTopPx), sanitizeBorderOffsetPx(b.borderTopPx), 0.05) ||
     (a.pointLight !== false) !== (b.pointLight !== false) ||
     Boolean(a.rawStagePassthrough) !== Boolean(b.rawStagePassthrough) ||
     !sameNum(a.edgeFadeTopPx ?? 0, b.edgeFadeTopPx ?? 0, 0.05) ||
@@ -736,14 +720,9 @@ uniform float uSectorRotRad;
 uniform vec4 uEdgeAccentColor;  // rgb = optical accent color, a = rim intensity [0..1.5]
 uniform vec4 uEdgeAccentParams; // x = progress [0..1], y = startAngleRad, z = washOpacity [0..0.25], w = outerHaloOpacity [0..1]
 
-struct SdfRes {
-  float dist;
-  vec2 n;
-};
+${GLSL_SDF_STRUCT}
 
-float safePow(float x, float e) {
-  return x <= 1e-7 ? 0.0 : pow(x, e);
-}
+${GLSL_SAFE_POW}
 
 vec2 stageUv(vec2 worldPos) {
   return clamp(
@@ -777,381 +756,23 @@ float evalSoftBloomChannel(float x, float s, float thr, float knee) {
   return clamp(x + s * hi - 0.35 * s * x * hi, 0.0, 1.0);
 }
 
-SdfRes evalSquircleSdf(vec2 p, vec2 size, float cornerSpan, float nExp) {
-  vec2 h = size * 0.5;
-  vec2 d = p - h;
-  vec2 a = abs(d);
-  vec2 s = vec2(d.x < 0.0 ? -1.0 : 1.0, d.y < 0.0 ? -1.0 : 1.0);
+${GLSL_SDF_CORE_FUNCTIONS}
 
-  if (cornerSpan <= 0.25) {
-    vec2 e = a - h;
-    if (e.x > 0.0 && e.y > 0.0) {
-      float len = length(e);
-      return SdfRes(len, s * (e / max(1e-6, len)));
-    }
-    if (e.x > e.y) {
-      return SdfRes(e.x, vec2(s.x, 0.0));
-    }
-    return SdfRes(e.y, vec2(0.0, s.y));
-  }
+${GLSL_EVAL_LPANEL_SDF}
 
-  vec2 b = max(vec2(0.0), h - vec2(cornerSpan));
-  vec2 q = a - b;
+${GLSL_EVAL_HEXAGON_SDF}
 
-  if (q.x > 0.0 && q.y > 0.0) {
-    float n = clamp(nExp, 2.0, 8.0);
-    if (n <= 2.001) {
-      float len = length(q);
-      float invLen = len > 1e-6 ? 1.0 / len : 0.0;
-      return SdfRes(len - cornerSpan, s * q * invLen);
-    }
-    float qMax = max(q.x, q.y);
-    if (qMax <= 1e-6) {
-      return SdfRes(-cornerSpan, s * vec2(0.70710678));
-    }
-    vec2 qn = q / qMax;
-    float sum = safePow(qn.x, n) + safePow(qn.y, n);
-    float lp = qMax * pow(max(1e-12, sum), 1.0 / n);
-    vec2 g = vec2(safePow(q.x / lp, n - 1.0), safePow(q.y / lp, n - 1.0));
-    float gradLen = length(g);
-    float invGrad = gradLen > 1e-6 ? 1.0 / gradLen : 1.0;
-    return SdfRes((lp - cornerSpan) * invGrad, s * g * invGrad);
-  }
+${GLSL_EVAL_SHAPE_AND_DEPTH}
 
-  if (q.x > 0.0) {
-    return SdfRes(q.x - cornerSpan, vec2(s.x, 0.0));
-  }
-  if (q.y > 0.0) {
-    return SdfRes(q.y - cornerSpan, vec2(0.0, s.y));
-  }
-  if (q.x > q.y) {
-    return SdfRes(q.x - cornerSpan, vec2(s.x, 0.0));
-  }
-  return SdfRes(q.y - cornerSpan, vec2(0.0, s.y));
-}
+${GLSL_RIM_HAIRLINE_AND_OUTER_HALO}
 
-SdfRes evalOpenRectSdf(vec2 p, vec2 size, float cornerSpan, float nExp, vec4 openEdges) {
-  SdfRes outRes = SdfRes(0.0, vec2(0.0));
-  if (openEdges.x + openEdges.y + openEdges.z + openEdges.w < 0.5) {
-    outRes = evalSquircleSdf(p, size, cornerSpan, nExp);
-  } else {
-    float OPEN_DIST = -1e6;
-    float dLeft = openEdges.w > 0.5 ? OPEN_DIST : -p.x;
-    float dRight = openEdges.y > 0.5 ? OPEN_DIST : (p.x - size.x);
-    float dTop = openEdges.x > 0.5 ? OPEN_DIST : -p.y;
-    float dBottom = openEdges.z > 0.5 ? OPEN_DIST : (p.y - size.y);
+${GLSL_TPDF_NOISE}
 
-    float dx = dRight >= dLeft ? dRight : dLeft;
-    float sx = dRight >= dLeft ? 1.0 : -1.0;
-    float dy = dBottom >= dTop ? dBottom : dTop;
-    float sy = dBottom >= dTop ? 1.0 : -1.0;
+${GLSL_EVAL_CHAMFER_SHEEN}
 
-    if (dx > dy) {
-      outRes = SdfRes(dx, vec2(sx, 0.0));
-    } else {
-      outRes = SdfRes(dy, vec2(0.0, sy));
-    }
+${GLSL_POINT_LIGHT_SHADING}
 
-    if (cornerSpan <= 0.25) {
-      if (dx > 0.0 && dy > 0.0) {
-        float len = length(vec2(dx, dy));
-        outRes = SdfRes(len, vec2(sx * dx, sy * dy) / max(1e-6, len));
-      }
-    } else {
-      float qx = dx + cornerSpan;
-      float qy = dy + cornerSpan;
-      if (qx > 0.0 && qy > 0.0) {
-        float n = clamp(nExp, 2.0, 8.0);
-        if (n <= 2.001) {
-          float len = length(vec2(qx, qy));
-          float invLen = len > 1e-6 ? 1.0 / len : 0.0;
-          outRes = SdfRes(len - cornerSpan, vec2(sx * qx, sy * qy) * invLen);
-        } else {
-          float qMax = max(qx, qy);
-          if (qMax <= 1e-6) {
-            outRes = SdfRes(-cornerSpan, vec2(sx, sy) * 0.70710678);
-          } else {
-            vec2 qn = vec2(qx, qy) / qMax;
-            float sum = safePow(qn.x, n) + safePow(qn.y, n);
-            float lp = qMax * pow(max(1e-12, sum), 1.0 / n);
-            vec2 g = vec2(safePow(qx / lp, n - 1.0), safePow(qy / lp, n - 1.0));
-            float gradLen = length(g);
-            float invGrad = gradLen > 1e-6 ? 1.0 / gradLen : 1.0;
-            outRes = SdfRes((lp - cornerSpan) * invGrad, vec2(sx, sy) * g * invGrad);
-          }
-        }
-      }
-    }
-  }
-  return outRes;
-}
-
-SdfRes blendInteriorIntersection(SdfRes a, SdfRes b) {
-  float dist = max(a.dist, b.dist);
-  if (a.dist < -1.0 && b.dist < -1.0 && abs(a.dist - b.dist) < 2.5) {
-    float t = clamp(0.5 + 0.5 * ((b.dist - a.dist) / 2.5), 0.0, 1.0);
-    float sm = t * t * (3.0 - 2.0 * t);
-    vec2 m = mix(a.n, b.n, sm);
-    float len = length(m);
-    if (len > 1e-4) {
-      return SdfRes(dist, m / len);
-    }
-  }
-  if (b.dist >= a.dist) {
-    return b;
-  }
-  return a;
-}
-
-SdfRes evalHollowRectSdf(vec2 p, vec2 size) {
-  float outSpan = uShapeParams1.x;
-  float inSpan = uShapeParams1.y;
-  float nExp = uShapeParams1.z;
-  vec2 holeOrigin = uShapeParams0.xy;
-  vec2 holeSize = uShapeParams0.zw;
-
-  SdfRes dOut = evalSquircleSdf(p, size, outSpan, nExp);
-  SdfRes dHoleRaw = evalSquircleSdf(p - holeOrigin, holeSize, inSpan, nExp);
-  SdfRes dInner = SdfRes(-dHoleRaw.dist, -dHoleRaw.n);
-  return blendInteriorIntersection(dOut, dInner);
-}
-
-SdfRes evalLPanelSdf(vec2 p, vec2 size) {
-  float armW = uShapeParams0.x;
-  float armH = uShapeParams0.y;
-  float notchH = uShapeParams0.z;
-  float rIn = uShapeParams0.w;
-  float armCornerSpan = uShapeParams1.x;
-  float n = clamp(uShapeParams1.z, 2.0, 8.0);
-
-  float u = uShapeFlip.x > 0.5 ? (size.x - p.x) : p.x;
-  float v = uShapeFlip.y > 0.5 ? (size.y - p.y) : p.y;
-  float cu = armW + rIn;
-  float cv = notchH - rIn;
-
-  SdfRes canonical;
-  bool anyOpen = (uOpenEdges.x + uOpenEdges.y + uOpenEdges.z + uOpenEdges.w) > 0.5;
-  bool allOpen = (uOpenEdges.x > 0.5 && uOpenEdges.y > 0.5 && uOpenEdges.z > 0.5 && uOpenEdges.w > 0.5);
-
-  if (anyOpen) {
-    SdfRes dInner;
-    if (rIn > 0.25 && u <= cu && v >= cv) {
-      float du = max(0.0, cu - u);
-      float dv = max(0.0, v - cv);
-      if (n <= 2.001) {
-        float len = length(vec2(du, dv));
-        if (len <= 1e-6) {
-          dInner = SdfRes(rIn, vec2(0.70710678, -0.70710678));
-        } else {
-          dInner = SdfRes(rIn - len, vec2(du / len, -dv / len));
-        }
-      } else {
-        float dMax = max(du, dv);
-        if (dMax <= 1e-6) {
-          dInner = SdfRes(rIn, vec2(0.70710678, -0.70710678));
-        } else {
-          float sum = safePow(du / dMax, n) + safePow(dv / dMax, n);
-          float lp = dMax * pow(max(1e-12, sum), 1.0 / n);
-          float gx = safePow(du / lp, n - 1.0);
-          float gy = -safePow(dv / lp, n - 1.0);
-          float gradLen = length(vec2(gx, gy));
-          float invGrad = gradLen > 1e-6 ? 1.0 / gradLen : 1.0;
-          dInner = SdfRes((rIn - lp) * invGrad, vec2(gx * invGrad, gy * invGrad));
-        }
-      }
-    } else if (u > cu && v >= cv) {
-      dInner = SdfRes(notchH - v, vec2(0.0, -1.0));
-    } else if (u <= cu && v < cv) {
-      dInner = SdfRes(u - armW, vec2(1.0, 0.0));
-    } else {
-      float duWall = u - armW;
-      float dvWall = notchH - v;
-      if (duWall <= dvWall) {
-        dInner = SdfRes(duWall, vec2(1.0, 0.0));
-      } else {
-        dInner = SdfRes(dvWall, vec2(0.0, -1.0));
-      }
-    }
-
-    if (allOpen) {
-      canonical = dInner;
-    } else {
-      vec4 cOe = vec4(
-        uShapeFlip.y > 0.5 ? uOpenEdges.z : uOpenEdges.x,
-        uShapeFlip.x > 0.5 ? uOpenEdges.w : uOpenEdges.y,
-        uShapeFlip.y > 0.5 ? uOpenEdges.x : uOpenEdges.z,
-        uShapeFlip.x > 0.5 ? uOpenEdges.y : uOpenEdges.w
-      );
-      SdfRes dOuter = evalOpenRectSdf(vec2(u, v), size, armCornerSpan, n, cOe);
-      canonical = blendInteriorIntersection(dOuter, dInner);
-    }
-  } else if (rIn > 0.25 && u <= cu && v >= cv) {
-    SdfRes dOuterLB = evalSquircleSdf(vec2(u, v + size.y), size * 2.0, armCornerSpan, n);
-    float du = max(0.0, cu - u);
-    float dv = max(0.0, v - cv);
-    SdfRes dFillet;
-    if (n <= 2.001) {
-      float len = length(vec2(du, dv));
-      if (len <= 1e-6) {
-        dFillet = SdfRes(rIn, vec2(0.70710678, -0.70710678));
-      } else {
-        dFillet = SdfRes(rIn - len, vec2(du / len, -dv / len));
-      }
-    } else {
-      float dMax = max(du, dv);
-      if (dMax <= 1e-6) {
-        dFillet = SdfRes(rIn, vec2(0.70710678, -0.70710678));
-      } else {
-        float sum = safePow(du / dMax, n) + safePow(dv / dMax, n);
-        float lp = dMax * pow(max(1e-12, sum), 1.0 / n);
-        float gx = safePow(du / lp, n - 1.0);
-        float gy = -safePow(dv / lp, n - 1.0);
-        float gradLen = length(vec2(gx, gy));
-        float invGrad = gradLen > 1e-6 ? 1.0 / gradLen : 1.0;
-        dFillet = SdfRes((rIn - lp) * invGrad, vec2(gx * invGrad, gy * invGrad));
-      }
-    }
-    canonical = blendInteriorIntersection(dOuterLB, dFillet);
-  } else {
-    SdfRes dVert = evalSquircleSdf(vec2(u, v), vec2(max(1.0, armW), size.y), armCornerSpan, n);
-    SdfRes dHoriz = evalSquircleSdf(vec2(u, v - notchH), vec2(size.x, max(1.0, armH)), armCornerSpan, n);
-    if (dVert.dist <= dHoriz.dist) {
-      canonical = dVert;
-    } else {
-      canonical = dHoriz;
-    }
-  }
-
-  vec2 outN = vec2(
-    uShapeFlip.x > 0.5 ? -canonical.n.x : canonical.n.x,
-    uShapeFlip.y > 0.5 ? -canonical.n.y : canonical.n.y
-  );
-  return SdfRes(canonical.dist, outN);
-}
-
-SdfRes evalHexagonSdf(vec2 p) {
-  vec2 center = uShapeParams0.xy;
-  float inradius = uShapeParams0.z;
-  float r = uShapeParams0.w;
-  bool swapXY = uShapeParams1.x > 0.5;
-
-  vec2 rawD = p - center;
-  vec2 d = swapXY ? rawD.yx : rawD;
-  vec2 s = vec2(d.x < 0.0 ? -1.0 : 1.0, d.y < 0.0 ? -1.0 : 1.0);
-  vec2 q = abs(d);
-
-  const vec2 k = vec2(-0.866025404, 0.5);
-  const float invSqrt3 = 0.577350269;
-  float dotK = dot(k, q);
-  bool reflected = dotK < 0.0;
-  if (reflected) {
-    q -= 2.0 * dotK * k;
-  }
-
-  float rEff = max(0.5, inradius - r);
-  float halfEdge = rEff * invSqrt3;
-  vec2 seg = vec2(q.x - clamp(q.x, -halfEdge, halfEdge), q.y - rEff);
-
-  float dist;
-  vec2 fn = vec2(0.0, 1.0);
-  if (seg.y <= 0.0 && abs(seg.x) <= 1e-5) {
-    dist = seg.y - r;
-  } else {
-    float len = length(seg);
-    if (len > 1e-5) {
-      float signFlip = seg.y < 0.0 ? -1.0 : 1.0;
-      dist = len * signFlip - r;
-      fn = (seg / len) * signFlip;
-    } else {
-      dist = -r;
-    }
-  }
-
-  if (reflected) {
-    fn -= 2.0 * dot(k, fn) * k;
-  }
-  vec2 u = s * fn;
-  return SdfRes(dist, swapXY ? u.yx : u);
-}
-
-SdfRes evalCurrentShapeSdf(vec2 localPos, vec2 localSize) {
-  SdfRes outRes = SdfRes(0.0, vec2(0.0, 1.0));
-  if (uShapeKind == 1) {
-    outRes = evalHollowRectSdf(localPos, localSize);
-  } else if (uShapeKind == 2) {
-    outRes = evalLPanelSdf(localPos, localSize);
-  } else if (uShapeKind == 4) {
-    outRes = evalHexagonSdf(localPos);
-  } else {
-    outRes = evalOpenRectSdf(
-      localPos,
-      localSize,
-      uShapeParams1.x,
-      uShapeParams1.z,
-      uOpenEdges
-    );
-  }
-  return outRes;
-}
-
-float evalSignedDepth(vec2 localPos, vec2 localSize) {
-  SdfRes res = evalCurrentShapeSdf(localPos, localSize);
-  float d = -res.dist;
-  if (uExcludeCount > 0 && d > -6.0) {
-    for (int i = 0; i < 4; i++) {
-      if (i >= uExcludeCount) break;
-      vec4 ex = uExcludeRects[i];
-      vec2 exSize = max(vec2(1.0), ex.zw);
-      float exSpan = min(max(0.0, uExcludeRadii[i]), min(exSize.x, exSize.y) * 0.5);
-      SdfRes dEx = evalSquircleSdf(localPos - ex.xy, exSize, exSpan, 2.0);
-      if (dEx.dist < d) {
-        d = dEx.dist;
-      }
-    }
-  }
-  return d;
-}
-
-float evalRimHairlineAt(float d, float peakD, float sigOut, float sigIn) {
-  float rimSig = d < peakD ? sigOut : sigIn;
-  float ratio = (d - peakD) / rimSig;
-  return exp(-0.5 * ratio * ratio);
-}
-
-float evalOuterMicroHaloAt(float d, float cov) {
-  if (d >= 1.5 || d <= -5.6) {
-    return 0.0;
-  }
-  float outDist = max(0.0, -d);
-  float fadeEnd = smoothstep(-5.5, -2.4, d);
-  return (1.0 - cov) * exp(-outDist / 1.95) * fadeEnd * 0.34;
-}
-
-vec3 applyBeerLambertGlassTint(
-  vec3 bg,
-  vec3 tintCol,
-  float opacity,
-  float depthScale,
-  float scatterFloor
-) {
-  float tau = clamp(opacity, 0.0, 1.0) * clamp(depthScale, 0.0, 2.0);
-  if (tau <= 1e-5) {
-    return bg;
-  }
-  vec3 safeTint = clamp(tintCol, vec3(0.04), vec3(1.0));
-  vec3 sigma = -log(safeTint);
-  vec3 atten = exp(-sigma * (tau * 1.65));
-  vec3 transmitted = bg * atten;
-  float scatterEnv = (1.0 - exp(-tau * 0.85)) * clamp(scatterFloor, 0.0, 1.0);
-  vec3 beerCol = clamp(transmitted + tintCol * scatterEnv, 0.0, 1.0);
-  float cMax = max(tintCol.r, max(tintCol.g, tintCol.b));
-  float cMin = min(tintCol.r, min(tintCol.g, tintCol.b));
-  float chroma = cMax - cMin;
-  float lum = dot(tintCol, vec3(0.299, 0.587, 0.114));
-  float whiteLift = (1.0 - clamp(chroma * 2.5, 0.0, 1.0)) * smoothstep(0.55, 0.95, lum);
-  vec3 linearCol = mix(bg, tintCol, clamp(tau, 0.0, 1.0));
-  return clamp(mix(beerCol, linearCol, whiteLift * 0.75), 0.0, 1.0);
-}
+${GLSL_APPLY_BEER_LAMBERT_GLASS_TINT}
 
 void main() {
   // 0. Built-in Browser Hole cutout (never paint glass or glow over transparent WebContentsView holes)
@@ -1209,29 +830,13 @@ void main() {
 
   if (abs(depth) < 3.0) {
     // 4x Rotated Grid Analytic Supersampling (RGSS4) for razor-sharp 1x-DPR curves & hex edges
-    float aaSub = clamp(max(0.45, fw * 0.42), 0.45, 0.95);
-    float d0 = evalSignedDepth(localPos + dpx * 0.125 + dpy * 0.375, localSize);
-    float d1 = evalSignedDepth(localPos - dpx * 0.125 - dpy * 0.375, localSize);
-    float d2 = evalSignedDepth(localPos + dpx * 0.375 - dpy * 0.125, localSize);
-    float d3 = evalSignedDepth(localPos - dpx * 0.375 + dpy * 0.125, localSize);
-
-    float c0 = smoothstep(-aaSub, aaSub, d0);
-    float c1 = smoothstep(-aaSub, aaSub, d1);
-    float c2 = smoothstep(-aaSub, aaSub, d2);
-    float c3 = smoothstep(-aaSub, aaSub, d3);
-    cleanMask = 0.25 * (c0 + c1 + c2 + c3);
-
-    float h0 = evalRimHairlineAt(d0, plPeakD, plSigOut, plSigIn) * c0;
-    float h1 = evalRimHairlineAt(d1, plPeakD, plSigOut, plSigIn) * c1;
-    float h2 = evalRimHairlineAt(d2, plPeakD, plSigOut, plSigIn) * c2;
-    float h3 = evalRimHairlineAt(d3, plPeakD, plSigOut, plSigIn) * c3;
-    plRimHairline = 0.25 * (h0 + h1 + h2 + h3) * edgeMask;
-
-    float o0 = evalOuterMicroHaloAt(d0, c0);
-    float o1 = evalOuterMicroHaloAt(d1, c1);
-    float o2 = evalOuterMicroHaloAt(d2, c2);
-    float o3 = evalOuterMicroHaloAt(d3, c3);
-    plOuterHalo = 0.25 * (o0 + o1 + o2 + o3) * edgeMask;
+    ${buildGlslRgss4Body({
+      peakDVar: 'plPeakD',
+      sigOutVar: 'plSigOut',
+      sigInVar: 'plSigIn',
+      rimHairlineVar: 'plRimHairline',
+      outerHaloVar: 'plOuterHalo',
+    })}
   } else {
     cleanMask = smoothstep(-aaHalf, aaHalf, depth);
     plRimHairline = evalRimHairlineAt(depth, plPeakD, plSigOut, plSigIn) * cleanMask * edgeMask;
@@ -1246,9 +851,7 @@ void main() {
   }
 
   // Static spatial TPDF Interleaved Gradient Noise (zero inter-frame flicker, zero 8-bit banding)
-  float ign1 = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-  float ign2 = fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(17.0, 31.0), vec2(0.06711056, 0.00583715))));
-  float tpdfUnit = ign1 + ign2 - 1.0;
+  float tpdfUnit = evalTpdfUnitNoise(gl_FragCoord.xy);
 
   // =========================================================================
   // PART 1: SOFT GLASS (Branch A + Branch B, strictly inside cleanMask)
@@ -1261,11 +864,7 @@ void main() {
     // A1. Continuous analytical Snell convex-lens bevel refraction + 3-channel RGB chromatic dispersion
     //     paired with depth-varying bevel cone-spread pyramid lookup (L1 crisp chamfer -> L2 silky interior)
     if (uBevelWidth > 0.1 && uRefractMaxShift > 0.05 && depth < uBevelWidth && edgeMask > 0.5) {
-      float u = depth <= 0.0 ? 0.0 : clamp(depth / uBevelWidth, 0.0, 1.0);
-      float uEff = u <= 0.135 ? 0.0 : (u - 0.135) / 0.865;
-      float wRefract = exp(-5.3 * uEff) * (1.0 - uEff * uEff);
-      float bevelMask = u > 0.75 ? (1.0 - smoothstep(0.75, 1.0, u)) : 1.0;
-      float coneClarity = (1.0 - smoothstep(0.0, 0.72, u)) * wRefract * 0.62;
+      ${GLSL_BEVEL_REFRACT_CONE_LINES}
 
       float shiftPx = wRefract * uRefractMaxShift;
       float dispPx = wRefract * uChromaticDispersion * 0.65;
@@ -1332,10 +931,16 @@ void main() {
 
     // A6. Interior Tint via Beer-Lambert physical optical-path absorption (thinner at chamfer, deeper in slab)
     float slabThickness = (uBevelWidth > 0.1 && edgeMask > 0.5)
-      ? (0.55 + 0.45 * smoothstep(0.0, 1.0, clamp(max(0.0, depth) / uBevelWidth, 0.0, 1.0)))
+      ? (${GLSL_BEVEL_SLAB_THICKNESS_EXPR})
       : 1.0;
     if (uTintOpacity > 0.001) {
-      branchA = applyBeerLambertGlassTint(branchA, uTintColor, uTintOpacity, slabThickness, 0.42);
+      branchA = applyBeerLambertGlassTint(
+        branchA,
+        uTintColor,
+        uTintOpacity,
+        slabThickness,
+        ${GLSL_BEER_LAMBERT_TINT_SCATTER_FLOOR}
+      );
     }
 
     // A6.5. Optional restrained interior semantic subsurface wash via Beer-Lambert absorption
@@ -1345,7 +950,7 @@ void main() {
         uEdgeAccentColor.rgb,
         clamp(uEdgeAccentParams.z, 0.0, 0.25),
         slabThickness,
-        0.38
+        ${GLSL_BEER_LAMBERT_WASH_SCATTER_FLOOR}
       );
     }
 
@@ -1513,7 +1118,7 @@ void main() {
   }
 
   // =========================================================================
-  // PART 2: FUSED PLANE-3 3D VIRTUAL CURSOR POINT-LIGHT (exact point-light.ts Role 3 parity)
+  // PART 2: FUSED PLANE-3 3D VIRTUAL CURSOR POINT-LIGHT (single-source glsl-shared.ts Role 3 parity)
   // =========================================================================
   vec3 addRgb = vec3(0.0);
   float rimDim = 0.0;
@@ -1521,93 +1126,34 @@ void main() {
   if (uPointLightEnabled > 0.5 && uIntensity > 0.0005) {
     vec2 toLight2D = uLightPos - vWorldPos;
     float dist2D = length(toLight2D);
-    float maxRange = uLightRadius * 1.45;
+    float maxRange = uLightRadius * ${GLSL_MAX_RANGE_SCALE};
     if (dist2D < maxRange) {
-      float chamferDecay = max(4.0, uBevelWidth * 0.42);
-      float chamferSheen = (!nearExclude && glassDepth >= -1.5 && uBevelWidth > 0.1)
-        ? exp(-max(0.0, glassDepth) / chamferDecay)
-        : 0.0;
+      float chamferSheen = evalChamferSheen(glassDepth, uBevelWidth, nearExclude);
 
-      float dist3D = sqrt(dist2D * dist2D + uLightZ * uLightZ);
-      float rEff = max(0.0, dist3D - uLightZ * 0.55);
-
-      float uInt = clamp(1.0 - rEff / max(1.0, uLightRadius * 0.78), 0.0, 1.0);
-      float intEnv = pow(uInt, 2.65) * uFrostedScatter;
-
-      float dn = dot(toLight2D, Nout);
-      float dt = length(toLight2D - dn * Nout);
-      float colLever = uCollimation * uLightZ * 0.85;
-      float outRamp = dn > 0.0 ? (dn / (dn + 8.0)) : 0.0;
-      float effDnOut = dn + colLever * outRamp;
-      float effLenOut = length(vec2(effDnOut, dt));
-      float ndotl = effLenOut > 1e-4 ? (effDnOut / effLenOut) : 0.0;
-
-      float rimProfileIn =
-        plRimHairline +
-        chamferSheen * cleanMask * edgeMask * 0.075 * clamp(uPlRimWidth / 2.2, 0.35, 1.35);
-
-      float ndotlLocal = dist2D > 1e-4 ? (dn / dist2D) : 0.0;
-      float inDist = max(0.0, -dn);
-      float effDnIn = inDist + colLever * 0.48 * (inDist / (inDist + 8.0)) * exp(-inDist / 38.0);
-      float effLenIn = length(vec2(effDnIn, dt));
-      float ndotlIn = effLenIn > 1e-4 ? (effDnIn / effLenIn) : 0.0;
-
-      float rClamp = clamp(uRoughness, 0.04, 0.85);
-      float wrap = mix(0.02, 0.30, rClamp);
-      float wrapExp = mix(2.15, 1.05, rClamp);
-      float rimFacingOut = pow(clamp((ndotl + wrap) / (1.0 + wrap), 0.0, 1.0), wrapExp);
-      float rimFacingIn = pow(clamp((ndotlIn + wrap) / (1.0 + wrap), 0.0, 1.0), wrapExp);
-      float rimInTerm = rimFacingIn * 0.52 * uLightInside;
-
-      float sigN = dn < 0.0 ? mix(8.0, max(10.0, uLightZ * 0.20), uLightInside) : max(12.0, uLightZ * 0.16);
-      float sigT = max(16.0, mix(uLightZ * 0.22, uLightZ * 0.55, clamp(uCollimation / 0.8, 0.0, 1.0)));
-      float rn = dn / sigN;
-      float rt = dt / sigT;
-      float rimCrest = exp(-0.5 * (rn * rn + rt * rt)) * mix(0.92, 0.52, uLightInside);
-      float rimFacing = max(max(rimFacingOut, rimInTerm), rimCrest);
-
-      float uRim = clamp(1.0 - rEff / max(1.0, uLightRadius * 1.28), 0.0, 1.0);
-      float rimDist = pow(uRim, 1.20);
-      float rimOpp =
-        pow(max(0.0, -ndotlLocal), 2.5) *
-        0.025 *
-        (1.0 - uLightInside) *
-        clamp(1.0 - dist2D / max(1.0, uLightRadius * 1.45), 0.0, 1.0);
-
-      float rimDrive =
-        (rimFacing * rimDist * 0.56 * uBevelSpecular + rimOpp * min(1.0, uBevelSpecular)) *
-        uIntensity;
-      float rimEnergyIn = rimProfileIn * rimDrive;
-      float rimEnergyOut = plOuterHalo * rimDrive;
-
-      float angle = atan(-toLight2D.y, -toLight2D.x) - uSectorRotRad;
-      float lutU = fract(angle * 0.15915494309);
-      float zCore = max(16.0, uLightZ * 1.15);
-      float sinElev = dist2D / sqrt(dist2D * dist2D + zCore * zCore);
-      float lutV = mix(0.5 / 16.0, 15.5 / 16.0, pow(sinElev, 0.92));
-      vec3 lightColor = texture(uLutTex, vec2(lutU, lutV)).rgb;
-
-      vec3 rimTint = mix(lightColor, vec3(1.0, 0.996, 0.985), 0.24);
+      PointLightField pl = evalPointLightField(
+        toLight2D,
+        dist2D,
+        Nout,
+        cleanMask,
+        edgeMask,
+        plRimHairline,
+        chamferSheen,
+        uPlRimWidth
+      );
+      float rimEnergyOut = plOuterHalo * pl.rimDrive;
       float interiorScale = mix(0.30, 0.26, uVolumetricDodge);
-      vec3 addRaw =
-        rimTint * (rimEnergyIn * 0.88) +
-        lightColor * (rimEnergyOut * 0.85) +
-        lightColor * (intEnv * interiorScale * uIntensity * cleanMask);
-      float addPeak = max(addRaw.r, max(addRaw.g, addRaw.b));
-      float addCap = 0.98;
-      float addScale = addPeak > 1e-4 ? (1.0 / sqrt(1.0 + (addPeak * addPeak) / (addCap * addCap))) : 1.0;
-      float addGate = step(0.001, addPeak);
-      addRgb = clamp(addRaw * addScale + vec3(tpdfUnit * (0.65 / 255.0) * addGate), 0.0, 1.0);
-
-      float orthRatio = ndotl / 0.34;
-      float orthBell =
-        exp(-0.5 * (orthRatio * orthRatio)) *
-        (1.0 - clamp(rimFacing * 2.2, 0.0, 1.0)) *
-        (1.0 - smoothstep(0.0, 12.0, dn)) *
-        (1.0 - uLightInside * 0.75);
-      float uOrth = clamp(1.0 - dist2D / max(1.0, uLightRadius * 1.45), 0.0, 1.0);
+      addRgb = evalPointLightAdditiveRgb(
+        pl.lightColor,
+        pl.rimEnergyIn,
+        rimEnergyOut,
+        pl.intEnv,
+        cleanMask,
+        0.88,
+        interiorScale,
+        tpdfUnit
+      );
       rimDim = clamp(
-        plRimHairline * orthBell * pow(uOrth, 0.85) * uOrthogonalDim * clamp(uIntensity, 0.0, 1.4),
+        evalPointLightRimDim(pl, dist2D, plRimHairline, uOrthogonalDim),
         0.0,
         0.35
       );
@@ -1975,6 +1521,8 @@ export interface GpuGlassCompositorOptions {
   params?: Partial<SoftGlassParams>;
   pointLight?: Partial<SoftGlassPointLightConfig>;
   onAvailabilityChange?: (active: boolean) => void;
+  /** Optional shared monotonic millisecond clock provider for lockstep dual-engine damping. */
+  nowMs?: () => number;
 }
 
 export interface GpuScrollGroupUpdateOptions {
@@ -1995,6 +1543,7 @@ const BLIT_OVERSCAN_PX = 240;
 export class GpuGlassCompositor {
   private readonly doc: Document;
   private readonly onAvailabilityChange?: (active: boolean) => void;
+  private readonly clockNowMs?: () => number;
 
   private canvas: HTMLCanvasElement | null = null;
   private gl: WebGL2RenderingContext | null = null;
@@ -2048,14 +1597,9 @@ export class GpuGlassCompositor {
   private lastCoverOffsetY = 0;
   private lastStageOpacity = 1;
 
-  // Cursor state (damped at identical damping=18 physics as GlassPointLightEngine)
-  private targetCursorX = -9999;
-  private targetCursorY = -9999;
-  private curCursorX = -9999;
-  private curCursorY = -9999;
-  private targetInside = false;
-  private curIntensityScale = 0;
-  private lastTickTs = 0;
+  // Cursor state (shared DampedCursorController for 1:1 Tier-1 GPU <-> Tier-2 SVG parity)
+  private readonly cursor = new DampedCursorController();
+  private cursorLoopActive = false;
   private rafId: number | null = null;
 
   // Diagnostics counters
@@ -2074,6 +1618,7 @@ export class GpuGlassCompositor {
   constructor(doc: Document, options: GpuGlassCompositorOptions = {}) {
     this.doc = doc;
     this.onAvailabilityChange = options.onAvailabilityChange;
+    this.clockNowMs = options.nowMs;
     this.params = mergeSoftGlassParams(SOFT_GLASS_PRESETS['soft-glass-default'], options.params);
     this.plConfig = mergePointLightConfig(POINT_LIGHT_PRESETS['prism-sectoral'], options.pointLight);
 
@@ -2104,28 +1649,53 @@ export class GpuGlassCompositor {
     if (nextColorKey !== prevColorKey) {
       this.lutDirty = true;
     }
+    if (!this.isPointLightActive()) {
+      this.cursorLoopActive = false;
+      this.cursor.forceZeroEnvelope();
+    } else {
+      this.ensureCursorLoopArmed();
+    }
     this.glassDirty = true;
     this.scheduleRender();
   }
 
-  public setCursor(x: number, y: number, insideViewport: boolean, immediate = false): void {
+  public setCursor(
+    x: number,
+    y: number,
+    insideViewport: boolean,
+    immediate = false
+  ): void {
     if (this.disposed) return;
-    const wasInside = this.targetInside;
-    this.targetInside = Boolean(insideViewport && Number.isFinite(x) && Number.isFinite(y));
-    if (this.targetInside) {
-      this.targetCursorX = x;
-      this.targetCursorY = y;
-      if (immediate || !wasInside || this.curCursorX < -5000) {
-        this.curCursorX = x;
-        this.curCursorY = y;
-      }
+    const prevX = this.cursor.x;
+    const prevY = this.cursor.y;
+    const prevEnv = this.cursor.envelope;
+    const { accepted } = this.cursor.setCursor(
+      x,
+      y,
+      insideViewport,
+      immediate,
+      this.plConfig.enabled && !this.suspended
+    );
+    if (!accepted) return;
+    if (!this.isPointLightActive() || this.surfaces.size === 0) {
       if (immediate) {
-        this.curIntensityScale = 1;
+        this.cursorLoopActive = false;
       }
-    } else if (immediate) {
-      this.curIntensityScale = 0;
+      return;
     }
-    if (this.surfaces.size > 0 && this.plConfig.enabled && this.plConfig.intensity > 0.0005) {
+    if (immediate) {
+      this.cursorLoopActive = false;
+      if (
+        this.cursor.x !== prevX ||
+        this.cursor.y !== prevY ||
+        this.cursor.envelope !== prevEnv
+      ) {
+        this.glassDirty = true;
+        this.scheduleRender();
+      }
+      return;
+    }
+    if (this.ensureCursorLoopArmed()) {
       this.glassDirty = true;
       this.scheduleRender();
     }
@@ -2138,9 +1708,11 @@ export class GpuGlassCompositor {
     this.suspended = next;
     if (this.suspended) {
       this.cancelRaf();
-      this.curIntensityScale = 0;
+      this.cursorLoopActive = false;
+      this.cursor.forceZeroEnvelope();
     } else {
       this.glassDirty = true;
+      this.ensureCursorLoopArmed();
       this.scheduleRender();
     }
   }
@@ -2207,8 +1779,12 @@ export class GpuGlassCompositor {
       this.removeSurface(descriptor.id);
       return;
     }
+    const borderLeftPx = sanitizeBorderOffsetPx(descriptor.borderLeftPx);
+    const borderTopPx = sanitizeBorderOffsetPx(descriptor.borderTopPx);
     const nextDesc: GpuGlassSurfaceDescriptor = {
       ...descriptor,
+      borderLeftPx: borderLeftPx > 0 ? borderLeftPx : undefined,
+      borderTopPx: borderTopPx > 0 ? borderTopPx : undefined,
       clipRect: descriptor.clipRect ? { ...descriptor.clipRect } : null,
       excludeRects: descriptor.excludeRects
         ? descriptor.excludeRects.map((e) => ({ ...e }))
@@ -2220,6 +1796,7 @@ export class GpuGlassCompositor {
     }
     this.surfaces.set(descriptor.id, nextDesc);
     this.ensureCanvasMounted();
+    this.ensureCursorLoopArmed();
     this.glassDirty = true;
     this.scheduleRender();
   }
@@ -2277,10 +1854,14 @@ export class GpuGlassCompositor {
       if (occupant && occupant.owner !== undefined && occupant.owner !== owner) {
         continue;
       }
+      const borderLeftPx = boundsRect ? 0 : sanitizeBorderOffsetPx(validated.borderLeftPx);
+      const borderTopPx = boundsRect ? 0 : sanitizeBorderOffsetPx(validated.borderTopPx);
       const stamped: GpuGlassSurfaceDescriptor = {
         ...validated,
         owner,
         blitCanvas: boundsRect ? undefined : validated.blitCanvas ?? null,
+        borderLeftPx: borderLeftPx > 0 ? borderLeftPx : undefined,
+        borderTopPx: borderTopPx > 0 ? borderTopPx : undefined,
         rawStagePassthrough: boundsRect ? undefined : validated.rawStagePassthrough,
         clipRect: validated.clipRect ? { ...validated.clipRect } : null,
         excludeRects: validated.excludeRects
@@ -2305,6 +1886,7 @@ export class GpuGlassCompositor {
     if (changed) {
       if (this.surfaces.size > 0) {
         this.ensureCanvasMounted();
+        this.ensureCursorLoopArmed();
       }
       this.glassDirty = true;
       if (immediate && this.isActive() && !this.suspended && this.surfaces.size > 0) {
@@ -2313,6 +1895,7 @@ export class GpuGlassCompositor {
         this.scheduleRender();
       }
     } else if (immediate && this.isActive() && !this.suspended && this.surfaces.size > 0) {
+      this.ensureCursorLoopArmed();
       this.glassDirty = true;
       this.renderFrame(this.nowMs(), false);
     }
@@ -2559,6 +2142,9 @@ export class GpuGlassCompositor {
   // --------------------------------------------------------------------------
 
   private nowMs(): number {
+    if (this.clockNowMs) {
+      return this.clockNowMs();
+    }
     const win = this.doc.defaultView ?? globalThis;
     return win.performance && typeof win.performance.now === 'function'
       ? win.performance.now()
@@ -2945,6 +2531,7 @@ export class GpuGlassCompositor {
   // --------------------------------------------------------------------------
 
   private cancelRaf(): void {
+    this.cursorLoopActive = false;
     if (this.rafId !== null) {
       const win = this.doc.defaultView ?? globalThis;
       const caf = win.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
@@ -2966,48 +2553,63 @@ export class GpuGlassCompositor {
     }
     this.rafId = raf.call(win, (ts: number) => {
       this.rafId = null;
-      this.renderFrame(ts, false);
+      this.renderFrame(ts, false, true);
     });
   }
 
-  private advanceCursorDamping(nowMs: number): boolean {
-    if (this.suspended || !this.plConfig.enabled || this.plConfig.intensity <= 0.0005) {
-      const changed = this.curIntensityScale > 0.0005;
-      this.curIntensityScale = 0;
-      this.lastTickTs = nowMs;
-      return changed;
+  private isPointLightActive(): boolean {
+    return !this.suspended && this.plConfig.enabled && this.plConfig.intensity > 0.0005;
+  }
+
+  private hasPendingCursorMotion(): boolean {
+    return (
+      this.isPointLightActive() &&
+      this.surfaces.size > 0 &&
+      this.cursor.hasCursor &&
+      !this.cursor.isSettled
+    );
+  }
+
+  private ensureCursorLoopArmed(startTs?: number): boolean {
+    if (!this.hasPendingCursorMotion()) {
+      this.cursorLoopActive = false;
+      return false;
     }
-    const dt =
-      this.lastTickTs > 0 ? clamp((nowMs - this.lastTickTs) / 1000, 0.001, 0.05) : 1 / 60;
-    this.lastTickTs = nowMs;
+    if (!this.cursorLoopActive) {
+      this.cursor.markLoopStart(
+        typeof startTs === 'number' && Number.isFinite(startTs) ? startTs : this.nowMs()
+      );
+      this.cursorLoopActive = true;
+    }
+    return true;
+  }
 
-    const damping = clamp(this.plConfig.damping, 1, 60);
-    const alpha = 1 - Math.exp(-damping * dt);
-    const targetScale = this.targetInside ? 1 : 0;
-
-    let moving = false;
-    if (this.targetInside) {
-      const dx = this.targetCursorX - this.curCursorX;
-      const dy = this.targetCursorY - this.curCursorY;
-      if (Math.hypot(dx, dy) > 0.35) {
-        this.curCursorX += dx * alpha;
-        this.curCursorY += dy * alpha;
-        moving = true;
-      } else {
-        this.curCursorX = this.targetCursorX;
-        this.curCursorY = this.targetCursorY;
+  private advanceCursorDamping(
+    nowMs: number,
+    fromRafTick: boolean
+  ): { dirty: boolean; animating: boolean } {
+    if (!this.isPointLightActive()) {
+      this.cursorLoopActive = false;
+      const changed = this.cursor.forceZeroEnvelope();
+      return { dirty: changed, animating: false };
+    }
+    if (!fromRafTick) {
+      return { dirty: false, animating: this.ensureCursorLoopArmed(nowMs) };
+    }
+    if (!this.cursorLoopActive) {
+      if (!this.hasPendingCursorMotion()) {
+        return { dirty: false, animating: false };
       }
+      this.cursor.markLoopStart(nowMs - CURSOR_DAMPER_CONSTANTS.defaultFrameMs);
+      this.cursorLoopActive = true;
     }
-
-    const dScale = targetScale - this.curIntensityScale;
-    if (Math.abs(dScale) > 0.003) {
-      this.curIntensityScale += dScale * Math.min(1, alpha * 1.15);
-      moving = true;
-    } else {
-      this.curIntensityScale = targetScale;
-    }
-
-    return moving;
+    const { dtSec } = this.cursor.advanceClock(nowMs);
+    const step = this.cursor.step(dtSec, this.plConfig.damping);
+    this.cursorLoopActive = step.animating;
+    return {
+      dirty: step.animating || step.changed || step.snapped,
+      animating: step.animating,
+    };
   }
 
   // --------------------------------------------------------------------------
@@ -3251,7 +2853,7 @@ export class GpuGlassCompositor {
   // Main Frame Render (Pass 0/1 when Stage dirty + Pass 2 Fused Glass/Light)
   // --------------------------------------------------------------------------
 
-  private renderFrame(nowMs: number, force: boolean): void {
+  private renderFrame(nowMs: number, force: boolean, fromRafTick = false): void {
     if (this.disposed || !this.isActive() || !this.gl || !this.canvas) {
       return;
     }
@@ -3283,13 +2885,14 @@ export class GpuGlassCompositor {
       this.glassDirty = true;
     }
 
-    const cursorMoving = this.advanceCursorDamping(nowMs);
-    if (!force && !this.stageDirty && !this.glassDirty && !cursorMoving) {
+    const cursorStep = this.advanceCursorDamping(nowMs, fromRafTick);
+    if (!force && !this.stageDirty && !this.glassDirty && !cursorStep.dirty) {
       return;
     }
 
     // Empty surface set: clear canvas once and sleep at 0 FPS
     if (this.surfaces.size === 0) {
+      this.cursorLoopActive = false;
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.disable(gl.SCISSOR_TEST);
       gl.viewport(0, 0, physW, physH);
@@ -3420,8 +3023,8 @@ export class GpuGlassCompositor {
 
     // Shared Plane-3 3D Point-Light Uniforms
     const pl = this.plConfig;
-    const effPlIntensity = this.suspended || !pl.enabled ? 0 : pl.intensity * this.curIntensityScale;
-    gl.uniform2f(u.uLightPos, this.curCursorX, this.curCursorY);
+    const effPlIntensity = this.suspended || !pl.enabled ? 0 : pl.intensity * this.cursor.envelope;
+    gl.uniform2f(u.uLightPos, this.cursor.x, this.cursor.y);
     gl.uniform1f(u.uLightZ, pl.zHeight);
     gl.uniform1f(u.uLightRadius, pl.radius);
     gl.uniform1f(u.uIntensity, effPlIntensity);
@@ -3579,8 +3182,8 @@ export class GpuGlassCompositor {
       gl.uniform1f(u.uPointLightEnabled, surfacePlOn ? 1 : 0);
       if (surfacePlOn) {
         const inside = computeLightInsideForDescriptor(
-          this.curCursorX,
-          this.curCursorY,
+          this.cursor.x,
+          this.cursor.y,
           s,
           p,
           drawTop
@@ -3819,8 +3422,8 @@ export class GpuGlassCompositor {
           target.width = dstW;
           target.height = dstH;
         }
-        const bL = Number.parseFloat(target.getAttribute('data-apogee-border-l') || '0') || 0;
-        const bT = Number.parseFloat(target.getAttribute('data-apogee-border-t') || '0') || 0;
+        const bL = sanitizeBorderOffsetPx(s.borderLeftPx);
+        const bT = sanitizeBorderOffsetPx(s.borderTopPx);
         const cssLeft = `${-(QUAD_PAD_PX + bL)}px`;
         const cssTop = `${-(QUAD_PAD_PX + bT)}px`;
         const cssW = `${dstW / scaleX}px`;
@@ -4001,7 +3604,7 @@ export class GpuGlassCompositor {
     this.glassDirty = false;
 
     // Keep animating ONLY while cursor damping is still converging; otherwise hard-sleep at 0 FPS
-    if (cursorMoving) {
+    if (cursorStep.animating) {
       this.scheduleRender();
     }
   }

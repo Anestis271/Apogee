@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DomEventHub,
   HostAdapter,
+  HostLifecycleStream,
   LocalFontLoader,
   PerfGovernor,
   type PluginContext,
@@ -4048,6 +4049,7 @@ describe('Plane-0 AuroraRipple Optical Field — Clean-Context Adversarial Suite
           };
           const host = new HostAdapter(document);
           const domHub = new DomEventHub();
+          const lifecycle = new HostLifecycleStream(host, domHub, document);
           const perf = new PerfGovernor(host);
           const fontLoader = new LocalFontLoader(
             { origin: 'http://127.0.0.1:43210', token: 'test-token' },
@@ -4056,6 +4058,7 @@ describe('Plane-0 AuroraRipple Optical Field — Clean-Context Adversarial Suite
           const ctx: PluginContext = {
             host,
             domHub,
+            lifecycle,
             fontLoader,
             perf,
             rpc: { buildMediaUrl: (p: string) => `http://127.0.0.1:43210${p}` } as unknown as RpcClient,
@@ -4102,6 +4105,7 @@ describe('Plane-0 AuroraRipple Optical Field — Clean-Context Adversarial Suite
           ac.abort();
           expect(raf.pendingCount()).toBe(0);
           expect(document.getElementById('apogee-bg-stage')).toBeNull();
+          lifecycle.dispose();
           domHub.dispose();
           perf.dispose();
         } finally {

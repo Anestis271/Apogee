@@ -9,6 +9,7 @@ import type {
 import {
   DomEventHub,
   HostAdapter,
+  HostLifecycleStream,
   LocalFontLoader,
   PerfGovernor,
   RpcClient,
@@ -158,9 +159,11 @@ async function mountConsoleHarness(
     for (const fn of stateListeners) fn();
   };
 
+  const lifecycle = new HostLifecycleStream(host, domHub, document);
   const ctx: PluginContext = {
     host,
     domHub,
+    lifecycle,
     fontLoader,
     perf,
     rpc,
@@ -248,6 +251,7 @@ async function mountConsoleHarness(
     selectTabByIndex,
     dispose: () => {
       ac.abort();
+      lifecycle.dispose();
       perf.dispose();
       domHub.dispose();
       fontLoader.dispose();

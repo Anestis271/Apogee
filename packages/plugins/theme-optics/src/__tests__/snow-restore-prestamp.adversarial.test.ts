@@ -3,6 +3,7 @@ import type { ApogeeConfig, DaemonCapabilities, WallpaperStatus } from '@apogee/
 import {
   DomEventHub,
   HostAdapter,
+  HostLifecycleStream,
   LocalFontLoader,
   PerfGovernor,
   RpcClient,
@@ -188,6 +189,7 @@ describe('theme-optics — synchronous pre-first-paint holiday snow/frost stampi
   let domHub: DomEventHub;
   let fontLoader: LocalFontLoader;
   let perf: PerfGovernor;
+  let lifecycle: HostLifecycleStream;
   let rpc: RpcClient;
   let ac: AbortController;
   let rafHarness: ManualRafHarness;
@@ -235,6 +237,7 @@ describe('theme-optics — synchronous pre-first-paint holiday snow/frost stampi
 
     host = new HostAdapter(document);
     domHub = new DomEventHub();
+    lifecycle = new HostLifecycleStream(host, domHub, document);
     fontLoader = new LocalFontLoader({
       origin: 'http://127.0.0.1:41234',
       token: 'tok',
@@ -250,6 +253,7 @@ describe('theme-optics — synchronous pre-first-paint holiday snow/frost stampi
     ctx = {
       host,
       domHub,
+      lifecycle,
       fontLoader,
       perf,
       rpc,
@@ -278,6 +282,7 @@ describe('theme-optics — synchronous pre-first-paint holiday snow/frost stampi
 
   afterEach(() => {
     ac.abort();
+    lifecycle.dispose();
     perf.dispose();
     domHub.dispose();
     fontLoader.dispose();

@@ -2,49 +2,18 @@ import type { ColorThemePreset } from '@apogee/protocol';
 import {
   COLOR_THEME_PRESETS,
   isColorThemePreset,
+  parseCssColorToRgb01 as parseSoftGlassCssColorToRgb01,
   type ResolvedStagePalette,
 } from '@apogee/soft-glass';
 import type { ResolvedAuroraColors, Rgb01, Rgb01Spectrum } from './types';
 
-function hexToRgb01(hex: string): Rgb01 {
-  const clean = hex.trim().replace(/^#/, '');
-  if (clean.length === 3) {
-    const r = Number.parseInt(clean[0] + clean[0], 16);
-    const g = Number.parseInt(clean[1] + clean[1], 16);
-    const b = Number.parseInt(clean[2] + clean[2], 16);
-    return [r / 255, g / 255, b / 255];
-  }
-  if (clean.length >= 6) {
-    const r = Number.parseInt(clean.slice(0, 2), 16);
-    const g = Number.parseInt(clean.slice(2, 4), 16);
-    const b = Number.parseInt(clean.slice(4, 6), 16);
-    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
-      return [r / 255, g / 255, b / 255];
-    }
-  }
-  return [0.22, 0.52, 1.0];
-}
+const AURORA_FALLBACK_RGB01: Rgb01 = [0.22, 0.52, 1.0];
 
-export function parseCssColorToRgb01(cssColor: string | null | undefined, fallback: Rgb01): Rgb01 {
-  const raw = (cssColor ?? '').trim();
-  if (!raw) return fallback;
-  if (raw.startsWith('#')) {
-    return hexToRgb01(raw);
-  }
-  const m = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(raw);
-  if (m) {
-    const r = Number(m[1]);
-    const g = Number(m[2]);
-    const b = Number(m[3]);
-    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
-      return [
-        Math.max(0, Math.min(255, r)) / 255,
-        Math.max(0, Math.min(255, g)) / 255,
-        Math.max(0, Math.min(255, b)) / 255,
-      ];
-    }
-  }
-  return fallback;
+export function parseCssColorToRgb01(
+  cssColor: string | null | undefined,
+  fallback: Rgb01 = AURORA_FALLBACK_RGB01
+): Rgb01 {
+  return parseSoftGlassCssColorToRgb01(cssColor, fallback);
 }
 
 export function buildMonoFontStack(primaryRaw: string): string {
@@ -71,20 +40,22 @@ export function resolveAuroraColors(
   const fontFamily = buildMonoFontStack(monoFamily);
   const safePreset: ColorThemePreset = isColorThemePreset(preset) ? preset : 'prism';
   const stage = stageOverride ?? COLOR_THEME_PRESETS[safePreset][isLight ? 'light' : 'dark'].stage;
-  const spectrumStops = stage.spectrumStops.map((hex) => hexToRgb01(hex)) as unknown as Rgb01Spectrum;
+  const spectrumStops = stage.spectrumStops.map((hex) =>
+    parseCssColorToRgb01(hex, AURORA_FALLBACK_RGB01)
+  ) as unknown as Rgb01Spectrum;
 
   return {
     isLight,
     fontFamily,
-    bgTop: hexToRgb01(stage.bgTop),
-    bgBottom: hexToRgb01(stage.bgBottom),
+    bgTop: parseCssColorToRgb01(stage.bgTop, AURORA_FALLBACK_RGB01),
+    bgBottom: parseCssColorToRgb01(stage.bgBottom, AURORA_FALLBACK_RGB01),
     auroraPrimary: spectrumStops[4],
     auroraSecondary: spectrumStops[1],
-    auroraCore: hexToRgb01(stage.auroraCore),
-    dotShadow: hexToRgb01(stage.dotShadow),
-    dotCrest: hexToRgb01(stage.dotCrest),
-    glyphInk: hexToRgb01(stage.glyphInk),
-    glyphWave: hexToRgb01(stage.glyphWave),
+    auroraCore: parseCssColorToRgb01(stage.auroraCore, AURORA_FALLBACK_RGB01),
+    dotShadow: parseCssColorToRgb01(stage.dotShadow, AURORA_FALLBACK_RGB01),
+    dotCrest: parseCssColorToRgb01(stage.dotCrest, AURORA_FALLBACK_RGB01),
+    glyphInk: parseCssColorToRgb01(stage.glyphInk, AURORA_FALLBACK_RGB01),
+    glyphWave: parseCssColorToRgb01(stage.glyphWave, AURORA_FALLBACK_RGB01),
     spectrumStops,
     spectrumFlow: stage.spectrumFlow,
   };

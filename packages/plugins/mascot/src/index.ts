@@ -14,6 +14,8 @@ const mascotPlugin: ApogeePlugin = {
   tier: 'ambient',
 
   mount(ctx: PluginContext, signal: AbortSignal): void {
+    if (signal.aborted) return;
+
     const canvas = document.createElement('canvas');
     canvas.width = 96;
     canvas.height = 48;
@@ -23,7 +25,13 @@ const mascotPlugin: ApogeePlugin = {
     document.body.appendChild(canvas);
 
     const g2d = canvas.getContext('2d');
-    let paused = ctx.perf.shouldSuspendAmbient();
+    let latestCfg = ctx.getConfig();
+    let latestActivity: ActivityState = ctx.perf.state;
+    const computePaused = (state: ActivityState): boolean =>
+      state === 'hidden' ||
+      state === 'blurred' ||
+      ((state === 'streaming' || state === 'scrolling') && latestCfg.mascot.pauseOnStreaming);
+    let paused = computePaused(latestActivity);
     let rafId = 0;
     let tick = 0;
 
@@ -63,27 +71,36 @@ const mascotPlugin: ApogeePlugin = {
     };
 
     const syncPause = (state: ActivityState) => {
-      const nextPaused =
-        state === 'hidden' ||
-        state === 'blurred' ||
-        ((state === 'streaming' || state === 'scrolling') && ctx.getConfig().mascot.pauseOnStreaming);
+      if (signal.aborted) return;
+      latestActivity = state;
+      const nextPaused = computePaused(latestActivity);
       if (nextPaused === paused) return;
       paused = nextPaused;
       if (paused && rafId !== 0) {
         cancelAnimationFrame(rafId);
         rafId = 0;
-      } else if (!paused && rafId === 0) {
+      } else if (!paused && rafId === 0 && g2d) {
         rafId = requestAnimationFrame(drawFrame);
       }
     };
 
+    this.onConfig = (nextCfg) => {
+      if (signal.aborted) return;
+      latestCfg = nextCfg;
+      syncPause(latestActivity);
+    };
     this.onActivity = syncPause;
-    if (!paused) rafId = requestAnimationFrame(drawFrame);
+    if (!paused && g2d) rafId = requestAnimationFrame(drawFrame);
 
     signal.addEventListener(
       'abort',
       () => {
-        if (rafId !== 0) cancelAnimationFrame(rafId);
+        this.onConfig = undefined;
+        this.onActivity = undefined;
+        if (rafId !== 0) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
         canvas.remove();
       },
       { once: true }

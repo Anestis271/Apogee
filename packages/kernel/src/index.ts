@@ -34,12 +34,14 @@ import {
   type HostXtermOptions,
   type HostXtermTerminal,
   type ImmediateStageFastTargets,
+  type ObservedHostAttributes,
   type PluginThemeWallpaperTargets,
   type PopupFadeHostDescriptor,
   type PopupFadeHostMode,
   type PopupFadeRawPhase,
   type PopupFadeSide,
   type PopupFadeTiming,
+  type PopupPhaseSnapshot,
   type RegionAFrame,
   type RegionBBorderTargets,
   type SidebarAccentTargets,
@@ -56,6 +58,17 @@ import {
   type SwarmToolbarDescriptor,
   type ViewerChromeTargets,
 } from './host-adapter';
+import {
+  HostLifecycleStream,
+  fingerprintHostThemeTokens,
+  type HostColorScheme,
+  type HostShellRemountEvent,
+  type HostShellRemountListener,
+  type HostShellRemountReason,
+  type HostThemeChangeEvent,
+  type HostThemeChangeListener,
+  type ReducedMotionChangeListener,
+} from './host-lifecycle';
 import {
   DEFAULT_SUPPORTED_HOST_LOCALES,
   HOST_LOCALE_API,
@@ -93,7 +106,7 @@ import {
   type NativeHostPointerInput,
 } from './host-pointer';
 import { GatewayModuleLoader } from './module-loader';
-import { PerfGovernor, matchesHostWindowTitle } from './perf-governor';
+import { PerfGovernor, matchesHostWindowTitle, type PerfGovernorOptions } from './perf-governor';
 import { PluginRegistry, type ApogeePlugin, type PluginContext } from './plugin-registry';
 import { RpcClient, type FontSyncStatusListener, type GatewayConfig } from './rpc-client';
 
@@ -111,6 +124,7 @@ export type {
   FontManifestItem,
   FontSyncStatusListener,
   GatewayConfig,
+  HostColorScheme,
   HostDiagnostics,
   HostGeometryTokens,
   HostI18nMode,
@@ -121,9 +135,14 @@ export type {
   HostPointerSnapshot,
   HostPointerSource,
   HostRoleQuery,
+  HostShellRemountEvent,
+  HostShellRemountListener,
+  HostShellRemountReason,
   HostSlotId,
   HostTerminalHandle,
   HostTerminalProcess,
+  HostThemeChangeEvent,
+  HostThemeChangeListener,
   HostThemeTokenSnapshot,
   HostXtermCore,
   HostXtermCoreRenderDimensions,
@@ -133,9 +152,11 @@ export type {
   LoadedFontRecord,
   LocalFontLoaderOptions,
   NativeHostPointerInput,
+  ObservedHostAttributes,
   OfficialHostI18nController,
   OfficialHostI18nDiscovery,
   OriginalHostI18nCapture,
+  PerfGovernorOptions,
   PluginContext,
   PluginThemeWallpaperTargets,
   PopupFadeHostDescriptor,
@@ -143,6 +164,8 @@ export type {
   PopupFadeRawPhase,
   PopupFadeSide,
   PopupFadeTiming,
+  PopupPhaseSnapshot,
+  ReducedMotionChangeListener,
   RegionAFrame,
   RegionBBorderTargets,
   SidebarAccentTargets,
@@ -165,6 +188,7 @@ export {
   GatewayModuleLoader,
   HOST_LOCALE_API,
   HostAdapter,
+  HostLifecycleStream,
   HostPointerHub,
   LocalFontLoader,
   PerfGovernor,
@@ -173,6 +197,7 @@ export {
   SUBPANEL_POINTER_BRIDGE_TYPE,
   discoverOfficialHostI18n,
   filterSupportedLocales,
+  fingerprintHostThemeTokens,
   formatChromeI18nMessage,
   installSubPanelPointerBridgeListener,
   isMacPlatform,
@@ -225,8 +250,9 @@ export function bootApogee(gateway: GatewayConfig): void {
   const surfaceRole: SurfaceRole = gateway.role === 'sub-panel' ? 'sub-panel' : 'primary';
   const host = new HostAdapter(document);
   const domHub = new DomEventHub();
+  const lifecycle = new HostLifecycleStream(host, domHub, document);
   const fontLoader = new LocalFontLoader(gateway);
-  const perf = new PerfGovernor(host);
+  const perf = new PerfGovernor(host, { pollStreaming: surfaceRole !== 'sub-panel' });
   const pointer = new HostPointerHub(document);
   const rpc = new RpcClient({ ...gateway, role: surfaceRole });
   const loader = new GatewayModuleLoader(gateway);
@@ -323,31 +349,9 @@ export function bootApogee(gateway: GatewayConfig): void {
 
   if (surfaceRole === 'primary') {
     recomputeHostLocale(false);
-    domHub.observeMutations(
-      document.documentElement,
-      { attributes: true, attributeFilter: ['lang'] },
-      () => {
-        if (!tornDown) recomputeHostLocale(true);
-      },
-      kernelAc.signal
-    );
-    const appRoot = host.getAppRoot();
-    if (!officialCapture && appRoot) {
-      const rootDiscoverAc = new AbortController();
-      kernelAc.signal.addEventListener('abort', () => rootDiscoverAc.abort(), { once: true });
-      domHub.observeMutations(
-        appRoot,
-        { childList: true, subtree: false },
-        () => {
-          if (tornDown) return;
-          recomputeHostLocale(true);
-          if (officialCapture) {
-            rootDiscoverAc.abort();
-          }
-        },
-        rootDiscoverAc.signal
-      );
-    }
+    lifecycle.onShellRemount(() => {
+      if (!tornDown) recomputeHostLocale(true);
+    }, kernelAc.signal);
   }
 
   const ctx: PluginContext = {
@@ -359,6 +363,7 @@ export function bootApogee(gateway: GatewayConfig): void {
     surfaceRole,
     locale: HOST_LOCALE_API,
     pointer,
+    lifecycle,
     getConfig: () => {
       if (!currentConfig) throw new Error('Apogee config not yet hydrated');
       return currentConfig;
@@ -416,6 +421,7 @@ export function bootApogee(gateway: GatewayConfig): void {
     officialCapture = null;
     reportedHostLocale = null;
     registry.disposeAll();
+    lifecycle.dispose();
     fontLoader.dispose();
     pointer?.dispose();
     perf.dispose();

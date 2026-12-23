@@ -63,6 +63,13 @@ export interface SmoothHeightOptions {
    * (e.g. pane resize) bypass the initial glide cleanly.
    */
   initialWidthPx?: number;
+  /**
+   * Optional predicate returning `true` while height animations should be suppressed (e.g.
+   * while an enclosing popup is in its enter-start or exit-end phase). When provided, callers
+   * own host/plugin attribute interpretation (such as `HostAdapter.evaluatePopupPhase`); when
+   * omitted, falls back to standard popup transition attribute checks for standalone callers.
+   */
+  shouldSuppress?: (el: HTMLElement) => boolean;
   /** Optional lifecycle hook invoked when a height animation begins (`true`) or settles (`false`). */
   onAnimationStateChange?: (animating: boolean) => void;
   /** Optional per-frame hook invoked strictly while animating (`0 FPS` at rest) for lockstep GPU syncing. */
@@ -390,15 +397,16 @@ function toCssHeightPx(el: HTMLElement, borderBoxHeight: number): number {
   return Math.max(0, borderBoxHeight);
 }
 
-function hasTruthyAttr(el: Element, attr: string): boolean {
-  return el.hasAttribute(attr) && el.getAttribute(attr) !== 'false';
-}
+const DEFAULT_SUPPRESS_FLAGS = ['data-starting-style', 'data-ending-style'] as const;
 
-function isSuppressedByPopupPhase(el: HTMLElement): boolean {
+function defaultShouldSuppress(el: HTMLElement): boolean {
   let cur: HTMLElement | null = el;
   while (cur) {
-    if (hasTruthyAttr(cur, 'data-starting-style') || hasTruthyAttr(cur, 'data-ending-style')) {
-      return true;
+    for (let i = 0; i < DEFAULT_SUPPRESS_FLAGS.length; i += 1) {
+      const attr = DEFAULT_SUPPRESS_FLAGS[i];
+      if (cur.hasAttribute(attr) && cur.getAttribute(attr) !== 'false') {
+        return true;
+      }
     }
     const phase = cur.getAttribute('data-apogee-popup-phase');
     if (phase === 'starting' || phase === 'ending') {
@@ -425,6 +433,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
   private readonly minDeltaPx: number;
   private readonly maxWidthDeltaPx: number;
   private readonly clipMode: SmoothHeightClipMode;
+  private readonly shouldSuppress: (el: HTMLElement) => boolean;
   private readonly onAnimationStateChange?: (animating: boolean) => void;
   private readonly onAnimationFrame?: (currentHeightPx: number) => void;
   private readonly unobserveResize: () => void;
@@ -522,6 +531,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
     this.clipMode = options.clipMode ?? 'overflow-clip';
     this.motionTier = options.motionTier ?? 'precision';
     this.disabled = Boolean(options.disabled);
+    this.shouldSuppress = options.shouldSuppress ?? defaultShouldSuppress;
     this.onAnimationStateChange = options.onAnimationStateChange;
     this.onAnimationFrame = options.onAnimationFrame;
 
@@ -554,7 +564,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
         widthMatchesSeed &&
         !this.isEffectivelyDisabled() &&
         Math.abs(initial.height - seedH) >= this.minDeltaPx &&
-        !isSuppressedByPopupPhase(this.element)
+        !this.shouldSuppress(this.element)
       ) {
         this.lastH = seedH;
         this.startAnimation(seedH, initial.height, this.durationMs, 0);
@@ -947,7 +957,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
       settled.height >= 8 &&
       Math.abs(settled.height - this.targetH) >= this.minDeltaPx &&
       this.activeChainDepth < MAX_CHAIN_RETARGETS &&
-      !isSuppressedByPopupPhase(this.element)
+      !this.shouldSuppress(this.element)
     ) {
       this.lastW = settled.width;
       this.lastViewportInnerW = settledVp.innerW;
@@ -1006,6 +1016,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
     const remainingMs = Math.max(45, this.animDurationMs - elapsedMs);
 
     // Temporarily release the active height animation to measure true natural content height.
+    frame0OverrideByHost.delete(this.element);
     this.clearFallbackTimer();
     const prevAnim = this.activeAnim;
     this.activeAnim = null;
@@ -1027,7 +1038,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
     if (
       !naturalWidthStable ||
       natural.height < 8 ||
-      isSuppressedByPopupPhase(this.element)
+      this.shouldSuppress(this.element)
     ) {
       this.stopFrameHookPump();
       this.animating = false;
@@ -1127,7 +1138,7 @@ export class SmoothHeightController implements SmoothHeightHandle {
       return;
     }
 
-    if (this.isEffectivelyDisabled() || isSuppressedByPopupPhase(this.element)) {
+    if (this.isEffectivelyDisabled() || this.shouldSuppress(this.element)) {
       this.lastW = nextW;
       this.lastH = nextH;
       return;

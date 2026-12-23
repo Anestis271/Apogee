@@ -3,6 +3,15 @@ import type { HostAdapter } from './host-adapter';
 
 type ActivityListener = (state: ActivityState) => void;
 
+export interface PerfGovernorOptions {
+  /**
+   * Whether to poll `host.isStreamingActive()` on the 350ms cadence.
+   * Defaults to `true` for primary workbench windows; set `false` for `sub-panel` surfaces
+   * while preserving `hidden` / `blurred` focus tracking.
+   */
+  readonly pollStreaming?: boolean;
+}
+
 const SCROLL_HYSTERESIS_MS = 260;
 const TYPING_HYSTERESIS_MS = 320;
 const IDLE_TIMEOUT_MS = 5000;
@@ -63,9 +72,11 @@ export class PerfGovernor {
   private readonly listeners = new Set<ActivityListener>();
   private readonly controller = new AbortController();
   private readonly host: HostAdapter;
+  private readonly pollStreaming: boolean;
 
-  constructor(host: HostAdapter) {
+  constructor(host: HostAdapter, options?: PerfGovernorOptions) {
     this.host = host;
+    this.pollStreaming = options?.pollStreaming !== false;
     this.hidden = document.hidden;
     this.blurred = !this.hasDocumentFocus(true);
     this.attachListeners();
@@ -107,9 +118,18 @@ export class PerfGovernor {
       return () => {};
     }
     this.listeners.add(fn);
-    fn(this.current);
-    const unsub = () => this.listeners.delete(fn);
+    const unsub = () => {
+      signal?.removeEventListener('abort', unsub);
+      this.listeners.delete(fn);
+    };
     signal?.addEventListener('abort', unsub, { once: true });
+    try {
+      fn(this.current);
+    } finally {
+      if (this.controller.signal.aborted || signal?.aborted) {
+        unsub();
+      }
+    }
     return unsub;
   }
 
@@ -142,7 +162,7 @@ export class PerfGovernor {
     return false;
   }
 
-  private syncFocusState(fromBlurEvent = false): void {
+  private syncFocusState(fromBlurEvent = false, deferRecompute = false): void {
     if (this.controller.signal.aborted) return;
     const fallbackFocused = fromBlurEvent ? false : !this.blurred;
     const nextBlurred = this.hidden ? true : !this.isHostOwnedSurfaceFocused(fallbackFocused);
@@ -151,7 +171,9 @@ export class PerfGovernor {
     if (wasBlurred && !nextBlurred && !fromBlurEvent) {
       this.bumpIdle();
     }
-    this.recompute();
+    if (!deferRecompute) {
+      this.recompute();
+    }
   }
 
   private attachListeners(): void {
@@ -228,16 +250,20 @@ export class PerfGovernor {
       { signal }
     );
 
-    this.streamTimer = window.setInterval(() => {
-      const active = this.host.isStreamingActive();
-      if (active !== this.streaming) {
-        this.streaming = active;
-      }
-      // Reconcile `document.hasFocus()` on the existing lightweight poll so OS Alt-Tab out of or
-      // straight back into an embedded `<iframe>` (which does not re-fire primary `window` blur/focus)
-      // still suspends and resumes reliably.
-      this.syncFocusState(false);
-    }, STREAM_POLL_MS);
+    if (this.pollStreaming) {
+      this.streamTimer = window.setInterval(() => {
+        // Reconcile `document.hasFocus()` FIRST so OS Alt-Tab out of or straight back into an
+        // embedded `<iframe>` updates `blurred` before polling, and hidden/blurred surfaces
+        // skip `isStreamingActive()` DOM scans completely.
+        this.syncFocusState(false, true);
+        if (this.hidden || this.blurred) {
+          this.streaming = false;
+        } else {
+          this.streaming = this.host.isStreamingActive();
+        }
+        this.recompute();
+      }, STREAM_POLL_MS);
+    }
 
     this.bumpIdle();
   }

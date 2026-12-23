@@ -1,5 +1,7 @@
 export * from './types';
+export * from './color-parse';
 export * from './color-themes';
+export * from './cursor-damper';
 export * from './optical-transport';
 export * from './svg-glass-filter';
 export {
@@ -27,7 +29,6 @@ export {
   STAGE_FRAME_EVENT,
   clampGpuGlassSurfaceToBounds,
   computeCoverUvTransform,
-  parseCssColorToRgb01,
   sameGpuSurfaceDescriptor,
   type CoverUvTransform,
   type GpuGlassCompositorOptions,
@@ -133,6 +134,17 @@ export interface SoftGlassEngineOptions {
   overlayZIndex?: number;
 }
 
+export interface GpuGlassLease {
+  /** True when Tier-1 WebGL2 GPU Glass is active at acquisition time. */
+  readonly active: boolean;
+  /**
+   * Idempotently releases this caller's GPU Glass ownership and unregisters its
+   * availability callback. Disposes the underlying `GpuGlassCompositor` immediately
+   * once no GPU Glass leases or legacy enables remain.
+   */
+  release(): void;
+}
+
 export class SoftGlassEngine {
   public readonly document: Document;
   public readonly svg: SvgGlassFilterEngine;
@@ -140,7 +152,14 @@ export class SoftGlassEngine {
   private preset: SoftGlassPresetName;
   private params: SoftGlassParams;
   private gpuGlass: GpuGlassCompositor | null = null;
-  private gpuAvailabilityCallbacks = new Set<(active: boolean) => void>();
+  private gpuAvailabilityListeners = new Map<symbol, (active: boolean) => void>();
+  private gpuLegacyCallbacks = new Map<(active: boolean) => void, symbol>();
+  private gpuSignalCleanups = new Set<() => void>();
+  private gpuLeaseRefCount = 0;
+  private gpuLegacyEnabled = false;
+  private gpuEpoch = 0;
+  private sharedClockSnapshot: number | null = null;
+  private readonly sharedClock = (): number => this.sharedClockSnapshot ?? this.nowMs();
   private disposed = false;
 
   public constructor(doc?: Document, options: SoftGlassEngineOptions = {}) {
@@ -159,6 +178,7 @@ export class SoftGlassEngine {
       maxCacheEntries: options.maxCacheEntries,
       dodgeZIndex: options.dodgeZIndex,
       overlayZIndex: options.overlayZIndex,
+      nowMs: this.sharedClock,
     });
   }
 
@@ -205,6 +225,13 @@ export class SoftGlassEngine {
     return this.svg.getPointLightConfig();
   }
 
+  private nowMs(): number {
+    const win = this.document.defaultView ?? globalThis;
+    return win.performance && typeof win.performance.now === 'function'
+      ? win.performance.now()
+      : Date.now();
+  }
+
   public setPointLightCursor(
     x: number,
     y: number,
@@ -212,8 +239,13 @@ export class SoftGlassEngine {
     immediate = false
   ): void {
     this.assertNotDisposed();
-    this.svg.setPointLightCursor(x, y, insideViewport, immediate);
-    this.gpuGlass?.setCursor(x, y, insideViewport, immediate);
+    this.sharedClockSnapshot = this.nowMs();
+    try {
+      this.svg.setPointLightCursor(x, y, insideViewport, immediate);
+      this.gpuGlass?.setCursor(x, y, insideViewport, immediate);
+    } finally {
+      this.sharedClockSnapshot = null;
+    }
   }
 
   public setExternalPointerControlled(controlled: boolean): void {
@@ -267,32 +299,36 @@ export class SoftGlassEngine {
     if (this.disposed) {
       return;
     }
-    this.svg.setSuspended(suspended);
-    this.gpuGlass?.setSuspended(suspended);
+    this.sharedClockSnapshot = this.nowMs();
+    try {
+      this.svg.setSuspended(suspended);
+      this.gpuGlass?.setSuspended(suspended);
+    } finally {
+      this.sharedClockSnapshot = null;
+    }
   }
 
   public isSuspended(): boolean {
     return this.svg.isSuspended();
   }
 
-  /**
-   * Lazily initializes the single-context Tier-1 WebGL2 GPU Glass Compositor on this document
-   * (intended strictly for Primary workbench surfaces with `#apogee-bg-stage`). Returns `true`
-   * when WebGL2 GPU Glass is active, or `false` if unavailable (caller should fall back to SVG).
-   */
-  public enableGpuGlass(onAvailabilityChange?: (active: boolean) => void): boolean {
-    if (this.disposed) {
-      return false;
-    }
-    if (onAvailabilityChange) {
-      this.gpuAvailabilityCallbacks.add(onAvailabilityChange);
-    }
+  private ensureGpuGlassInstance(): GpuGlassCompositor {
     if (!this.gpuGlass) {
+      const instanceEpoch = this.gpuEpoch;
       this.gpuGlass = new GpuGlassCompositor(this.document, {
         params: this.params,
         pointLight: this.svg.getPointLightConfig(),
+        nowMs: this.sharedClock,
         onAvailabilityChange: (active) => {
-          for (const cb of this.gpuAvailabilityCallbacks) {
+          const keys = [...this.gpuAvailabilityListeners.keys()];
+          for (const key of keys) {
+            if (this.disposed || this.gpuEpoch !== instanceEpoch) {
+              break;
+            }
+            const cb = this.gpuAvailabilityListeners.get(key);
+            if (!cb) {
+              continue;
+            }
             try {
               cb(active);
             } catch {
@@ -303,7 +339,123 @@ export class SoftGlassEngine {
       });
       this.gpuGlass.setSuspended(this.svg.isSuspended());
     }
-    return this.gpuGlass.isActive();
+    return this.gpuGlass;
+  }
+
+  private teardownGpuGlassInstance(): void {
+    this.gpuEpoch += 1;
+    for (const detachSignal of [...this.gpuSignalCleanups]) {
+      try {
+        detachSignal();
+      } catch {
+        // Ignore signal cleanup errors.
+      }
+    }
+    this.gpuSignalCleanups.clear();
+    if (this.gpuGlass) {
+      this.gpuGlass.dispose();
+      this.gpuGlass = null;
+    }
+    this.gpuAvailabilityListeners.clear();
+    this.gpuLegacyCallbacks.clear();
+    this.gpuLeaseRefCount = 0;
+    this.gpuLegacyEnabled = false;
+  }
+
+  /**
+   * Acquires a ref-counted ownership lease on the single-context Tier-1 WebGL2 GPU Glass
+   * Compositor (intended strictly for Primary workbench surfaces with `#apogee-bg-stage`).
+   * Calling `lease.release()` (or aborting `signal`) unregisters `onAvailabilityChange` and
+   * immediately disposes the underlying `GpuGlassCompositor` once the final GPU lease releases,
+   * even if other non-GPU consumers (such as Console) still retain the shared `SoftGlassEngine`.
+   */
+  public acquireGpuGlass(
+    onAvailabilityChange?: (active: boolean) => void,
+    signal?: AbortSignal
+  ): GpuGlassLease {
+    if (this.disposed || signal?.aborted) {
+      return { active: false, release: () => {} };
+    }
+    const gpu = this.ensureGpuGlassInstance();
+    const epoch = this.gpuEpoch;
+    const listenerKey = onAvailabilityChange ? Symbol('gpu-glass-availability') : null;
+    if (listenerKey && onAvailabilityChange) {
+      this.gpuAvailabilityListeners.set(listenerKey, onAvailabilityChange);
+    }
+    this.gpuLeaseRefCount += 1;
+
+    let released = false;
+    let detachSignalCleanup: (() => void) | null = null;
+    const release = (): void => {
+      if (released) {
+        return;
+      }
+      released = true;
+      if (detachSignalCleanup) {
+        detachSignalCleanup();
+        detachSignalCleanup = null;
+      }
+      if (this.gpuEpoch !== epoch) {
+        return;
+      }
+      if (listenerKey) {
+        this.gpuAvailabilityListeners.delete(listenerKey);
+      }
+      this.gpuLeaseRefCount = Math.max(0, this.gpuLeaseRefCount - 1);
+      if (this.gpuLeaseRefCount === 0 && !this.gpuLegacyEnabled) {
+        this.teardownGpuGlassInstance();
+      }
+    };
+
+    if (signal) {
+      const cleanup = (): void => {
+        signal.removeEventListener('abort', release);
+        this.gpuSignalCleanups.delete(cleanup);
+      };
+      detachSignalCleanup = cleanup;
+      this.gpuSignalCleanups.add(cleanup);
+      signal.addEventListener('abort', release, { once: true });
+    }
+
+    return {
+      active: gpu.isActive(),
+      release,
+    };
+  }
+
+  /**
+   * Lazily initializes the single-context Tier-1 WebGL2 GPU Glass Compositor on this document
+   * (intended strictly for Primary workbench surfaces with `#apogee-bg-stage`). Returns `true`
+   * when WebGL2 GPU Glass is active, or `false` if unavailable (caller should fall back to SVG).
+   *
+   * Pass an `AbortSignal` (or prefer `acquireGpuGlass()`) so the callback and compositor ownership
+   * are cleanly released when the caller tears down without disposing the shared `SoftGlassEngine`.
+   */
+  public enableGpuGlass(
+    onAvailabilityChange?: (active: boolean) => void,
+    signal?: AbortSignal
+  ): boolean {
+    if (this.disposed) {
+      return false;
+    }
+    if (signal !== undefined) {
+      return this.acquireGpuGlass(onAvailabilityChange, signal).active;
+    }
+    this.gpuLegacyEnabled = true;
+    if (onAvailabilityChange && !this.gpuLegacyCallbacks.has(onAvailabilityChange)) {
+      const key = Symbol('gpu-glass-legacy-availability');
+      this.gpuLegacyCallbacks.set(onAvailabilityChange, key);
+      this.gpuAvailabilityListeners.set(key, onAvailabilityChange);
+    }
+    const gpu = this.ensureGpuGlassInstance();
+    return gpu.isActive();
+  }
+
+  public getGpuGlassRefCount(): number {
+    if (this.disposed) {
+      return 0;
+    }
+    return this.gpuLeaseRefCount + (this.gpuLegacyEnabled ? 1 : 0);
   }
 
   public isGpuGlassActive(): boolean {
@@ -395,11 +547,7 @@ export class SoftGlassEngine {
   }
 
   public disposeGpuGlass(): void {
-    if (this.gpuGlass) {
-      this.gpuGlass.dispose();
-      this.gpuGlass = null;
-    }
-    this.gpuAvailabilityCallbacks.clear();
+    this.teardownGpuGlassInstance();
   }
 
   public getSurfaceCount(): number {

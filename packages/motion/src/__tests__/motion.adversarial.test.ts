@@ -46,6 +46,7 @@ import {
 import {
   DomEventHub,
   HostAdapter,
+  HostLifecycleStream,
   LocalFontLoader,
   PerfGovernor,
   type PluginContext,
@@ -517,9 +518,11 @@ function createPluginHarness(initialConfig = makeDefaultConfig()) {
     };
   });
 
+  const lifecycle = new HostLifecycleStream(host, domHub, document);
   const ctx: PluginContext = {
     host,
     domHub,
+    lifecycle,
     fontLoader,
     perf,
     rpc,
@@ -551,6 +554,7 @@ function createPluginHarness(initialConfig = makeDefaultConfig()) {
       for (const fn of stateListeners) fn();
     },
     cleanup: () => {
+      lifecycle.dispose();
       domHub.dispose();
       perf.dispose();
     },
@@ -2428,6 +2432,103 @@ describe('Adversarial: Static Boundary Gate (scripts/check-boundaries.mjs)', () 
         expect(res.stderr, `Expected [KernelChunk] violation for ${tc.label}`).toContain('[KernelChunk]');
         fs.unlinkSync(badFile);
       }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('allows raw host selectors strictly inside host-adapter.ts and direct host-adapter/*.ts while preserving [KernelChunk] and [Perf/DOM]', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'apogee-host-adapter-boundary-'));
+    try {
+      const tmpScriptsDir = path.join(tmpRoot, 'scripts');
+      const tmpKernelSrc = path.join(tmpRoot, 'packages', 'kernel', 'src');
+      const tmpHostAdapterDir = path.join(tmpKernelSrc, 'host-adapter');
+      const tmpNestedDir = path.join(tmpHostAdapterDir, 'nested');
+      const tmpPluginSrc = path.join(tmpRoot, 'packages', 'plugins', 'demo', 'src');
+      fs.mkdirSync(tmpScriptsDir, { recursive: true });
+      fs.mkdirSync(tmpNestedDir, { recursive: true });
+      fs.mkdirSync(tmpPluginSrc, { recursive: true });
+      const tmpScript = path.join(tmpScriptsDir, 'check-boundaries.mjs');
+      fs.copyFileSync(scriptPath, tmpScript);
+
+      const runCheck = () =>
+        spawnSync(process.execPath, [tmpScript], { cwd: tmpRoot, encoding: 'utf8' });
+
+      // Allowed: packages/kernel/src/host-adapter.ts and direct packages/kernel/src/host-adapter/*.ts
+      const barrelFile = path.join(tmpKernelSrc, 'host-adapter.ts');
+      const subModuleFile = path.join(tmpHostAdapterDir, 'selectors.ts');
+      fs.writeFileSync(barrelFile, `export const S = '[data-testid="root"] .agy-pane';\n`, 'utf8');
+      fs.writeFileSync(subModuleFile, `export const Q = '[data-testid="sub"] .agy-card';\n`, 'utf8');
+      const okRes = runCheck();
+      expect(okRes.status, `host-adapter/*.ts must be allowed:\n${okRes.stderr}`).toBe(0);
+
+      // Rejected: nested subdirectory under host-adapter/
+      const nestedFile = path.join(tmpNestedDir, 'leak.ts');
+      fs.writeFileSync(nestedFile, `export const X = '[data-testid="nested"]';\n`, 'utf8');
+      const nestedRes = runCheck();
+      expect(nestedRes.status).toBe(1);
+      expect(nestedRes.stderr).toContain('[HostAdapter]');
+      fs.unlinkSync(nestedFile);
+
+      // Rejected: prefix spoofing sibling file packages/kernel/src/host-adapter-fake.ts
+      const spoofFile = path.join(tmpKernelSrc, 'host-adapter-fake.ts');
+      fs.writeFileSync(spoofFile, `export const X = '.agy-spoof';\n`, 'utf8');
+      const spoofRes = runCheck();
+      expect(spoofRes.status).toBe(1);
+      expect(spoofRes.stderr).toContain('[HostAdapter]');
+      fs.unlinkSync(spoofFile);
+
+      // Rejected: non-.ts, .d.ts, and hidden dotfiles inside host-adapter/
+      for (const badName of ['leak.css', 'leak.tsx', 'leak.d.ts', '.ts', '.hidden.ts']) {
+        const badFile = path.join(tmpHostAdapterDir, badName);
+        fs.writeFileSync(
+          badFile,
+          badName.endsWith('.css')
+            ? `.agy-leak { color: red; }\n`
+            : `export const X = '[data-testid="bad"] .agy-leak';\n`,
+          'utf8'
+        );
+        const badRes = runCheck();
+        expect(badRes.status, `host-adapter/${badName} must be rejected`).toBe(1);
+        expect(badRes.stderr).toContain('[HostAdapter]');
+        fs.unlinkSync(badFile);
+      }
+
+      // Rejected: plugin file using raw selector
+      const pluginFile = path.join(tmpPluginSrc, 'index.ts');
+      fs.writeFileSync(pluginFile, `export const X = '[data-testid="plugin-leak"]';\n`, 'utf8');
+      const pluginRes = runCheck();
+      expect(pluginRes.status).toBe(1);
+      expect(pluginRes.stderr).toContain('[HostAdapter]');
+      fs.unlinkSync(pluginFile);
+
+      // Rejected: [KernelChunk] inside host-adapter/*.ts
+      const badChunkFile = path.join(tmpHostAdapterDir, 'bad-chunk.ts');
+      fs.writeFileSync(badChunkFile, `import { SPRING_PRESETS } from '@apogee/motion';\nexport const x = SPRING_PRESETS;\n`, 'utf8');
+      const chunkRes = runCheck();
+      expect(chunkRes.status).toBe(1);
+      expect(chunkRes.stderr).toContain('[KernelChunk]');
+      fs.unlinkSync(badChunkFile);
+
+      // Rejected: [Perf/DOM] MutationObserver inside host-adapter/*.ts
+      const badMoFile = path.join(tmpHostAdapterDir, 'bad-mo.ts');
+      fs.writeFileSync(badMoFile, `export const mo = new MutationObserver(() => {});\n`, 'utf8');
+      const moRes = runCheck();
+      expect(moRes.status).toBe(1);
+      expect(moRes.stderr).toContain('[Perf/DOM]');
+      fs.unlinkSync(badMoFile);
+
+      // Rejected: [XSS/TrustedTypes] unsafe HTML sink inside host-adapter/*.ts
+      const badXssFile = path.join(tmpHostAdapterDir, 'bad-xss.ts');
+      fs.writeFileSync(
+        badXssFile,
+        `export function bad(el: HTMLElement) { el.${'inner' + 'HTML'} = ''; }\n`,
+        'utf8'
+      );
+      const xssRes = runCheck();
+      expect(xssRes.status).toBe(1);
+      expect(xssRes.stderr).toContain('[XSS/TrustedTypes]');
+      fs.unlinkSync(badXssFile);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

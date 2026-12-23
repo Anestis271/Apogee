@@ -5,6 +5,7 @@ import type { ApogeeConfig, DaemonCapabilities, WallpaperStatus } from '@apogee/
 import {
   DomEventHub,
   HostAdapter,
+  HostLifecycleStream,
   PerfGovernor,
   type HostTerminalProcess,
   type HostXtermTerminal,
@@ -117,6 +118,7 @@ function makePluginHarness(
   let config = initialConfig;
   const host = new HostAdapter(document);
   const domHub = new DomEventHub();
+  const lifecycle = new HostLifecycleStream(host, domHub, document);
   const perf = new PerfGovernor(host);
   const wallpaperStatus: WallpaperStatus = {
     workerRunning: false,
@@ -131,6 +133,7 @@ function makePluginHarness(
   const ctx: PluginContext = {
     host,
     domHub,
+    lifecycle,
     fontLoader: {
       loadAll: vi.fn(async () => []),
       dispose: vi.fn(),
@@ -166,6 +169,7 @@ function makePluginHarness(
       config = next;
     },
     dispose() {
+      lifecycle.dispose();
       perf.dispose();
       domHub.dispose();
     },

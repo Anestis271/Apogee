@@ -10,12 +10,13 @@ use apogee_daemon::font_sync::{
 };
 use apogee_daemon::fonts::{build_font_manifest_response, build_font_response};
 use apogee_daemon::media::build_media_response;
-use apogee_daemon::security::{AuthQuery, verify_loopback_request};
+use apogee_daemon::runtime::{CapabilitiesCache, OrderedConfigPersister};
+use apogee_daemon::security::{AuthQuery, build_preflight_response, verify_loopback_request};
 use apogee_git::compute_repo_file_diff;
 use apogee_platform::{
     ForegroundHostWindow, HostPointerSample, HostPointerTracker, config_dir, current_rss_kb,
     fonts_dir, init_process_dpi_awareness, is_safe_media_path, platform_id,
-    probe_foreground_host_window, probe_system_terminal_font, write_file_atomic,
+    probe_foreground_host_window, probe_system_terminal_font,
 };
 use apogee_protocol::{
     AdaptivePalette, ApogeeConfig, ClientMessage, DaemonCapabilities, FontInstallSource,
@@ -52,6 +53,8 @@ struct AppState {
     config_path: PathBuf,
     config: RwLock<ApogeeConfig>,
     config_rev: AtomicU64,
+    config_persister: OrderedConfigPersister,
+    capabilities_cache: CapabilitiesCache,
     telemetry: Mutex<TelemetryCollector>,
     wallpaper: Mutex<WallpaperSupervisor>,
     latest_adaptive_palette: RwLock<Option<AdaptivePalette>>,
@@ -102,14 +105,6 @@ fn load_or_default_config(path: &PathBuf) -> ApogeeConfig {
     ApogeeConfig::default()
 }
 
-fn save_config(path: &PathBuf, cfg: &ApogeeConfig) {
-    if let Ok(bytes) = serde_json::to_vec_pretty(cfg)
-        && let Err(e) = write_file_atomic(path, &bytes)
-    {
-        warn!("failed persisting config: {e}");
-    }
-}
-
 fn build_capabilities(local_fonts_dir: &Path) -> DaemonCapabilities {
     DaemonCapabilities {
         platform: platform_id().to_string(),
@@ -121,6 +116,22 @@ fn build_capabilities(local_fonts_dir: &Path) -> DaemonCapabilities {
         system_terminal_font: probe_system_terminal_font(),
         recommended_fonts: Some(probe_recommended_fonts_protocol(local_fonts_dir)),
     }
+}
+
+async fn get_cached_capabilities(state: &AppState) -> DaemonCapabilities {
+    let dir = state.fonts_dir.clone();
+    state
+        .capabilities_cache
+        .get_or_build(move || build_capabilities(&dir))
+        .await
+}
+
+async fn refresh_cached_capabilities(state: &AppState) -> DaemonCapabilities {
+    let dir = state.fonts_dir.clone();
+    state
+        .capabilities_cache
+        .refresh(move || build_capabilities(&dir))
+        .await
 }
 
 struct FontSyncFlagGuard {
@@ -265,6 +276,13 @@ fn run_fonts_cli(args: &[String]) {
     }
 }
 
+async fn handle_cors_preflight(
+    headers: HeaderMap,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    build_preflight_response(&headers, state.port)
+}
+
 async fn handle_asset(
     AxumPath(asset_path): AxumPath<String>,
     headers: HeaderMap,
@@ -382,15 +400,16 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
     let (mut sink, mut stream) = socket.split();
     let mut rx = state.broadcast_tx.subscribe();
 
-    // Send initial Welcome frame with SSOT config + capabilities + wallpaper status.
+    // Send initial Welcome frame with SSOT config + cached capabilities + wallpaper status.
     let welcome = {
         let cfg = state.config.read().await.clone();
         let wp = state.wallpaper.lock().await.status.clone();
+        let capabilities = get_cached_capabilities(&state).await;
         ServerMessage::Welcome {
             daemon_version: env!("CARGO_PKG_VERSION").to_string(),
             boot_epoch: state.boot_epoch,
             config: cfg,
-            capabilities: build_capabilities(&state.fonts_dir),
+            capabilities,
             wallpaper: wp,
         }
     };
@@ -548,24 +567,20 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
             }
             ClientMessage::PatchConfig { patch } => {
                 let wallpaper_patched = patch.wallpaper.is_some();
-                let prev_media_path = if wallpaper_patched {
-                    state
-                        .config
-                        .read()
-                        .await
-                        .wallpaper
-                        .source
-                        .extractable_media_path()
-                        .map(str::to_string)
-                } else {
-                    None
-                };
-                let (next_cfg, rev) = {
+                let (prev_media_path, next_cfg, rev) = {
                     let mut guard = state.config.write().await;
+                    let prev_media_path = if wallpaper_patched {
+                        guard
+                            .wallpaper
+                            .source
+                            .extractable_media_path()
+                            .map(str::to_string)
+                    } else {
+                        None
+                    };
                     guard.apply_patch(patch);
-                    save_config(&state.config_path, &guard);
                     let rev = state.config_rev.fetch_add(1, Ordering::Relaxed) + 1;
-                    (guard.clone(), rev)
+                    (prev_media_path, guard.clone(), rev)
                 };
                 if wallpaper_patched {
                     let next_media_path = next_cfg
@@ -591,9 +606,15 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
                     wp.on_activity(effective, &next_cfg.wallpaper).await;
                 }
                 let _ = state.broadcast_tx.send(ServerMessage::ConfigUpdated {
-                    config: next_cfg,
+                    config: next_cfg.clone(),
                     revision: rev,
                 });
+                // Persist off the Tokio async worker thread AFTER releasing `state.config.write()`,
+                // serialized strictly by monotonic `rev` so older snapshots never clobber newer ones.
+                state
+                    .config_persister
+                    .persist_ordered(state.config_path.clone(), next_cfg, rev)
+                    .await;
             }
             ClientMessage::ActivityChanged { state: activity } => {
                 let updated =
@@ -623,13 +644,33 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
                 file_path,
                 base_text,
             } => {
-                let result = compute_repo_file_diff(
-                    request_id,
-                    &PathBuf::from(repo_root),
-                    &file_path,
-                    &base_text,
-                );
-                let _ = direct_tx.send(ServerMessage::DiffResult { result }).await;
+                let tx = direct_tx.clone();
+                tokio::spawn(async move {
+                    let req_id_log = request_id.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        compute_repo_file_diff(
+                            request_id,
+                            &PathBuf::from(repo_root),
+                            &file_path,
+                            &base_text,
+                        )
+                    })
+                    .await
+                    {
+                        Ok(result) => {
+                            let _ = tx.send(ServerMessage::DiffResult { result }).await;
+                        }
+                        Err(join_err) => {
+                            warn!(request_id = %req_id_log, "diff worker task panicked: {join_err}");
+                            let _ = tx
+                                .send(ServerMessage::Error {
+                                    code: "DIFF_INTERNAL".into(),
+                                    message: "internal diff worker failure".into(),
+                                })
+                                .await;
+                        }
+                    }
+                });
             }
             ClientMessage::Ping { seq } => {
                 let _ = direct_tx
@@ -645,19 +686,24 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
                     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                     .is_err()
                 {
-                    let current = state
-                        .latest_font_sync
-                        .read()
-                        .await
-                        .clone()
-                        .unwrap_or_else(|| FontSyncState {
-                            phase: FontSyncPhase::Downloading,
-                            active_font_id: None,
-                            bytes_downloaded: 0,
-                            bytes_total: 0,
-                            error: None,
-                            fonts: probe_recommended_fonts_protocol(&state.fonts_dir),
-                        });
+                    let existing = state.latest_font_sync.read().await.clone();
+                    let current = match existing {
+                        Some(st) => st,
+                        None => {
+                            let cached_fonts = get_cached_capabilities(&state)
+                                .await
+                                .recommended_fonts
+                                .unwrap_or_default();
+                            FontSyncState {
+                                phase: FontSyncPhase::Downloading,
+                                active_font_id: None,
+                                bytes_downloaded: 0,
+                                bytes_total: 0,
+                                error: None,
+                                fonts: cached_fonts,
+                            }
+                        }
+                    };
                     let _ = direct_tx
                         .send(ServerMessage::FontSyncStatus(current))
                         .await;
@@ -676,6 +722,12 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
                     let state_fwd = Arc::clone(&state_sync);
                     let forward_handle = tokio::spawn(async move {
                         while let Some(sync_state) = prog_rx.recv().await {
+                            if !sync_state.fonts.is_empty() {
+                                state_fwd
+                                    .capabilities_cache
+                                    .update_recommended_fonts(sync_state.fonts.clone())
+                                    .await;
+                            }
                             *state_fwd.latest_font_sync.write().await = Some(sync_state.clone());
                             let _ = state_fwd
                                 .broadcast_tx
@@ -699,6 +751,10 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
 
                     let _ = forward_handle.await;
 
+                    // Refresh cached capabilities off-thread after sync completes/fails so new
+                    // primary and sub-panel WS connections observe the updated font state.
+                    let refreshed_caps = refresh_cached_capabilities(&state_sync).await;
+
                     if let Err(join_err) = blocking_res {
                         warn!("font sync worker task panicked: {join_err}");
                         let failed = FontSyncState {
@@ -707,7 +763,7 @@ async fn serve_ws(socket: WebSocket, state: Arc<AppState>) {
                             bytes_downloaded: 0,
                             bytes_total: 0,
                             error: Some("internal font sync worker failure".to_string()),
-                            fonts: probe_recommended_fonts_protocol(&state_sync.fonts_dir),
+                            fonts: refreshed_caps.recommended_fonts.unwrap_or_default(),
                         };
                         *state_sync.latest_font_sync.write().await = Some(failed.clone());
                         let _ = state_sync
@@ -1131,6 +1187,8 @@ async fn main() {
         config_path: cfg_path,
         config: RwLock::new(initial_cfg),
         config_rev: AtomicU64::new(1),
+        config_persister: OrderedConfigPersister::new(),
+        capabilities_cache: CapabilitiesCache::new(),
         telemetry: Mutex::new(TelemetryCollector::new(512_000)),
         wallpaper: Mutex::new(supervisor),
         latest_adaptive_palette: RwLock::new(None),
@@ -1143,6 +1201,9 @@ async fn main() {
         font_sync_active: AtomicBool::new(false),
         latest_font_sync: RwLock::new(None),
     });
+
+    // Warm capabilities cache off Tokio async workers before accepting WS connections.
+    let _ = get_cached_capabilities(&state).await;
 
     // Forward worker wallpaper status & adaptive palette updates to all connected renderer windows.
     let state_wp = Arc::clone(&state);
@@ -1278,9 +1339,9 @@ async fn main() {
     ));
 
     let router = Router::new()
-        .route("/assets/{*path}", get(handle_asset))
-        .route("/fonts", get(handle_fonts_manifest))
-        .route("/fonts/{*name}", get(handle_font_file))
+        .route("/assets/{*path}", get(handle_asset).options(handle_cors_preflight))
+        .route("/fonts", get(handle_fonts_manifest).options(handle_cors_preflight))
+        .route("/fonts/{*name}", get(handle_font_file).options(handle_cors_preflight))
         .route("/media/file", get(handle_media_file))
         .route("/ws", get(handle_ws_upgrade))
         .with_state(Arc::clone(&state));

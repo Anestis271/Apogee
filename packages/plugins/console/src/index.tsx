@@ -10,7 +10,6 @@ import type {
   ApogeeConfig,
   ApogeeConfigPatch,
   AuroraFrameRate,
-  AuroraRippleConfig,
   ColorThemePreset,
   FontSyncPhase,
   FontSyncState,
@@ -23,7 +22,6 @@ import {
   REDUCED_FADE_MS,
   SPRING_PRESETS,
   createGlidingIndicator,
-  observeReducedMotion,
   resolveEffectiveMotionTier,
   type GlidingIndicatorHandle,
 } from '@apogee/motion';
@@ -34,7 +32,6 @@ import {
   buildUnifiedPointLightPatch,
   canFollowBackground,
   getSharedSoftGlassEngine,
-  isMediaBackedStage,
   isStageActive,
   releaseSharedSoftGlassEngine,
   resolveColorTheme,
@@ -45,10 +42,6 @@ import {
   type SurfaceHandle,
 } from '@apogee/soft-glass';
 import {
-  HairlineSection,
-  RangeRow,
-  Segmented,
-  ToggleRow,
   applyHostGeometry,
   applyMotionTier,
   createPresence,
@@ -56,14 +49,21 @@ import {
 } from '@apogee/ui-kit';
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import consoleCss from './console.css?inline';
+import { QUICK_LOCALE_OPTIONS, getConsoleMessages } from './i18n';
+import { AppearanceTab } from './tabs/AppearanceTab';
+import { StageTab } from './tabs/StageTab';
+import { SystemTab } from './tabs/SystemTab';
+import { WorkbenchTab } from './tabs/WorkbenchTab';
 import {
-  QUICK_LOCALE_OPTIONS,
-  formatHostI18nDiagnostic,
-  formatLocaleNativeName,
-  getConsoleMessages,
-} from './i18n';
-
-type TabId = 'appearance' | 'background' | 'workbench' | 'system';
+  DEFAULT_AURORA_RIPPLE,
+  extractWorkshopId,
+  readRememberedSources,
+  snapshotSourceIntoRemembered,
+  type SelectableStageKind,
+  type SoftGlassDiagnosticView,
+  type TabId,
+  type WallpaperEngineCaptureMode,
+} from './tabs/types';
 
 const TAB_ORDER: readonly TabId[] = ['appearance', 'background', 'workbench', 'system'];
 
@@ -120,37 +120,6 @@ function normalizeSelectedLocaleValue(
   }
   const exact = supported.find((s) => s.toLowerCase() === trimmed.toLowerCase());
   return exact ?? 'auto';
-}
-
-const MONO_PRESETS: readonly { value: string; label: string }[] = [
-  { value: 'Maple Mono', label: 'Maple Mono' },
-  { value: 'JetBrains Mono', label: 'JetBrains' },
-  { value: 'Cascadia Code', label: 'Cascadia' },
-];
-
-type SelectableStageKind =
-  | 'none'
-  | 'aurora-ripple'
-  | 'static-image'
-  | 'video-loop'
-  | 'wallpaper-engine';
-
-type WallpaperEngineCaptureMode = 'wallpaper-engine-baked' | 'wallpaper-engine-live';
-
-const DEFAULT_AURORA_RIPPLE: AuroraRippleConfig = {
-  frameRate: 'native',
-  auroraIntensity: 0.3,
-  dotWaveIntensity: 0.35,
-  matrixOpacity: 0.4,
-  motionSpeed: 1.0,
-  edgeAurora: false,
-  clickRipple: true,
-  interactiveHover: true,
-};
-
-function readAuroraRippleConfig(cfg: ApogeeConfig): AuroraRippleConfig {
-  const ar = cfg.wallpaper.auroraRipple;
-  return ar ? { ...DEFAULT_AURORA_RIPPLE, ...ar } : DEFAULT_AURORA_RIPPLE;
 }
 
 /**
@@ -213,73 +182,6 @@ export function buildDefaultConfigResetPatch(current: ApogeeConfig): ApogeeConfi
       projectPartitions: false,
     },
   };
-}
-
-const DEFAULT_REMEMBERED_SOURCES: RememberedStageSources = {
-  staticImagePath: '',
-  videoLoopPath: '',
-  weWorkshopId: '',
-  weBakedVideoPath: '',
-  weSceneTitle: '',
-};
-
-function readRememberedSources(cfg: ApogeeConfig): RememberedStageSources {
-  const rem = cfg.wallpaper.rememberedSources;
-  return rem ? { ...DEFAULT_REMEMBERED_SOURCES, ...rem } : { ...DEFAULT_REMEMBERED_SOURCES };
-}
-
-function snapshotSourceIntoRemembered(
-  source: WallpaperSource,
-  remembered: RememberedStageSources
-): RememberedStageSources {
-  const next: RememberedStageSources = { ...DEFAULT_REMEMBERED_SOURCES, ...remembered };
-  switch (source.kind) {
-    case 'static-image': {
-      const p = source.path.trim();
-      if (p) next.staticImagePath = p;
-      break;
-    }
-    case 'video-loop': {
-      const p = source.path.trim();
-      if (p) next.videoLoopPath = p;
-      break;
-    }
-    case 'wallpaper-engine-baked': {
-      const wid = source.workshop_id.trim();
-      if (wid) next.weWorkshopId = wid;
-      const baked = source.baked_video_path.trim();
-      if (baked) next.weBakedVideoPath = baked;
-      break;
-    }
-    case 'wallpaper-engine-live': {
-      const wid = source.workshop_id.trim();
-      if (wid) next.weWorkshopId = wid;
-      const title = source.scene_title.trim();
-      if (title) next.weSceneTitle = title;
-      break;
-    }
-    case 'none':
-    case 'aurora-ripple':
-      break;
-  }
-  return next;
-}
-
-function isWallpaperEngineSource(source: WallpaperSource): boolean {
-  return source.kind === 'wallpaper-engine-baked' || source.kind === 'wallpaper-engine-live';
-}
-
-function toSelectableStageKind(source: WallpaperSource): SelectableStageKind {
-  if (source.kind === 'wallpaper-engine-baked' || source.kind === 'wallpaper-engine-live') {
-    return 'wallpaper-engine';
-  }
-  return source.kind;
-}
-
-interface SoftGlassDiagnosticView {
-  readonly surfaces: number;
-  readonly uniqueFilters: number;
-  readonly pointLight: string;
 }
 
 function parseRadiusPx(raw: string | null | undefined, fallback = 12): number {
@@ -360,73 +262,6 @@ function extractMediaPath(source: WallpaperSource): string {
   if (source.kind === 'static-image' || source.kind === 'video-loop') return source.path;
   if (source.kind === 'wallpaper-engine-baked') return source.baked_video_path;
   return '';
-}
-
-function extractWorkshopId(source: WallpaperSource): string {
-  if (source.kind === 'wallpaper-engine-baked' || source.kind === 'wallpaper-engine-live') {
-    return source.workshop_id;
-  }
-  return '';
-}
-
-function buildSourceForKind(
-  kind: SelectableStageKind,
-  current: WallpaperSource,
-  remembered: RememberedStageSources,
-  preferredWeMode: WallpaperEngineCaptureMode = 'wallpaper-engine-baked'
-): WallpaperSource {
-  switch (kind) {
-    case 'none':
-      return { kind: 'none' };
-    case 'aurora-ripple':
-      return { kind: 'aurora-ripple' };
-    case 'static-image':
-      return {
-        kind: 'static-image',
-        path: current.kind === 'static-image' ? current.path : remembered.staticImagePath,
-      };
-    case 'video-loop':
-      return {
-        kind: 'video-loop',
-        path: current.kind === 'video-loop' ? current.path : remembered.videoLoopPath,
-      };
-    case 'wallpaper-engine':
-      if (current.kind === 'wallpaper-engine-baked' || current.kind === 'wallpaper-engine-live') {
-        return current;
-      }
-      return preferredWeMode === 'wallpaper-engine-live'
-        ? {
-            kind: 'wallpaper-engine-live',
-            workshop_id: remembered.weWorkshopId,
-            scene_title: remembered.weSceneTitle,
-          }
-        : {
-            kind: 'wallpaper-engine-baked',
-            workshop_id: remembered.weWorkshopId,
-            baked_video_path: remembered.weBakedVideoPath,
-          };
-  }
-}
-
-function readSafeHostTokens(ctx: PluginContext): HostThemeTokens | null {
-  return typeof ctx.host.readHostThemeTokens === 'function'
-    ? ctx.host.readHostThemeTokens()
-    : null;
-}
-
-function hostTokensSignature(tokens: HostThemeTokens | null): string {
-  if (!tokens) return '';
-  return [
-    tokens.background ?? '',
-    tokens.foreground ?? '',
-    tokens.primary ?? '',
-    tokens.primaryForeground ?? '',
-    tokens.link ?? '',
-    tokens.success ?? '',
-    tokens.warning ?? '',
-    tokens.error ?? '',
-    tokens.codeForeground ?? '',
-  ].join('|');
 }
 
 function applyResolvedHostTokens(hostEl: HTMLElement, resolved: ResolvedColorTheme): void {
@@ -521,7 +356,9 @@ const consolePlugin: ApogeePlugin = {
   tier: 'workbench',
 
   mount(ctx: PluginContext, signal: AbortSignal): void {
+    if (signal.aborted) return;
     const initialCfg = ctx.getConfig();
+    const lifecycle = ctx.lifecycle;
     let lastSyncedSourceKind: WallpaperSource['kind'] = initialCfg.wallpaper.source.kind;
     let lastSyncedMediaPath = extractMediaPath(initialCfg.wallpaper.source);
     let mediaInputFocused = false;
@@ -529,9 +366,8 @@ const consolePlugin: ApogeePlugin = {
     let workshopInputFocused = false;
     let lastSyncedMonoFamily = initialCfg.typography.monoFamily;
     let monoInputFocused = false;
-    let lastObservedHostScheme: HostColorScheme = ctx.host.detectHostColorScheme();
-    const initialHostTokens = readSafeHostTokens(ctx);
-    let lastObservedHostTokensSig = hostTokensSignature(initialHostTokens);
+    const initialHostScheme: HostColorScheme = ctx.host.detectHostColorScheme();
+    const initialHostTokens = ctx.host.readHostThemeTokens();
     let preferredWeMode: WallpaperEngineCaptureMode =
       initialCfg.wallpaper.source.kind === 'wallpaper-engine-live'
         ? 'wallpaper-engine-live'
@@ -541,7 +377,7 @@ const consolePlugin: ApogeePlugin = {
     const [embeddedTriggerActive, setEmbeddedTriggerActive] = createSignal(false);
     const [tab, setTab] = createSignal<TabId>('appearance');
     const [cfg, setCfg] = createSignal<ApogeeConfig>(initialCfg);
-    const [hostScheme, setHostScheme] = createSignal<HostColorScheme>(lastObservedHostScheme);
+    const [hostScheme, setHostScheme] = createSignal<HostColorScheme>(initialHostScheme);
     const [hostTokensSig, setHostTokensSig] = createSignal<HostThemeTokens | null>(
       initialHostTokens
     );
@@ -637,7 +473,6 @@ const consolePlugin: ApogeePlugin = {
     let observedTriggerRoots: HTMLElement[] = [];
     let triggerObserverAc: AbortController | null = null;
     let diagPollId: ReturnType<typeof setInterval> | null = null;
-    let localeRemountTimer: ReturnType<typeof setTimeout> | null = null;
     let geometrySyncQueued = false;
 
     const readSoftGlassDiagnostics = () => {
@@ -735,7 +570,7 @@ const consolePlugin: ApogeePlugin = {
           cfg(),
           ctx.host.detectHostColorScheme(),
           latestAdaptive,
-          readSafeHostTokens(ctx)
+          ctx.host.readHostThemeTokens()
         )
       );
 
@@ -807,6 +642,13 @@ const consolePlugin: ApogeePlugin = {
           !roots.some((r) => r === anchorParent || r.contains(anchorParent))
         ) {
           roots.push(anchorParent);
+        } else if (
+          anchor &&
+          anchor !== document.body &&
+          anchor !== document.documentElement &&
+          !roots.some((r) => r === anchor || r.contains(anchor))
+        ) {
+          roots.push(anchor);
         }
         const rootsChanged =
           roots.length !== observedTriggerRoots.length ||
@@ -829,7 +671,6 @@ const consolePlugin: ApogeePlugin = {
                     embeddedBtn.isConnected &&
                     anchorParent &&
                     anchorParent.isConnected &&
-                    typeof ctx.host.isAuxSplitTransitioning === 'function' &&
                     ctx.host.isAuxSplitTransitioning()
                   ) {
                     return;
@@ -841,11 +682,7 @@ const consolePlugin: ApogeePlugin = {
                     ) {
                       continue;
                     }
-                    if (
-                      typeof ctx.host.isIgnorableStreamingMutationRecord === 'function'
-                        ? ctx.host.isIgnorableStreamingMutationRecord(rec)
-                        : ctx.host.isStreamingTextMutationTarget(rec.target)
-                    ) {
+                    if (ctx.host.isIgnorableStreamingMutationRecord(rec)) {
                       continue;
                     }
                     // When the embedded trigger is already mounted in a live titlebar toolbar,
@@ -938,9 +775,7 @@ const consolePlugin: ApogeePlugin = {
     const syncPaletteAttr = (nextCfg: ApogeeConfig) => {
       if (!hostEl) return;
       const scheme = ctx.host.detectHostColorScheme();
-      const hostTokens = readSafeHostTokens(ctx);
-      lastObservedHostScheme = scheme;
-      lastObservedHostTokensSig = hostTokensSignature(hostTokens);
+      const hostTokens = ctx.host.readHostThemeTokens();
       setHostScheme(scheme);
       setHostTokensSig(hostTokens);
       const effectiveTier = resolveEffectiveMotionTier(nextCfg.theme.motion, window);
@@ -1512,11 +1347,7 @@ const consolePlugin: ApogeePlugin = {
         createEffect(() => {
           const isMounted = railPresence.mounted();
           railMounted = isMounted;
-          if (isMounted) {
-            hostEl?.setAttribute('data-browser-occluder', 'true');
-          } else {
-            hostEl?.removeAttribute('data-browser-occluder');
-          }
+          ctx.host.setBrowserOccluder(hostEl, isMounted);
           // Track cfg changes so point-light updates immediately while rail is mounted (including exit)
           void cfg();
           if (isMounted && railEl) {
@@ -1698,1140 +1529,214 @@ const consolePlugin: ApogeePlugin = {
                   >
                   <Switch>
                     <Match when={tab() === 'appearance'}>
-                      <HairlineSection title={msg().sections.colorScheme}>
-                        <div
-                          class="ap-color-grid"
-                          role="group"
-                          aria-label={msg().colorThemes.schemeAria}
-                        >
-                          <For each={colorPresetOptions()}>
-                            {(opt) => (
-                              <button
-                                type="button"
-                                class="ap-color-chip"
-                                data-apogee-color-option={opt.id}
-                                aria-pressed={activeColorSelection() === opt.id ? 'true' : 'false'}
-                                onClick={() => {
-                                  setFollowBgTooltipOpen(false);
-                                  setFollowBgGuideOpen(false);
-                                  ctx.patchConfig({
-                                    theme: {
-                                      ...c().theme,
-                                      colorScheme: { mode: 'preset', preset: opt.id },
-                                    },
-                                  });
-                                }}
-                              >
-                                <span class="ap-color-chip-head">
-                                  <span
-                                    class="ap-color-dot"
-                                    style={{ background: opt.accent }}
-                                    aria-hidden="true"
-                                  />
-                                  <span class="ap-color-label">{opt.label}</span>
-                                </span>
-                                <span
-                                  class="ap-color-bar"
-                                  style={{ background: opt.gradient }}
-                                  aria-hidden="true"
-                                />
-                              </button>
-                            )}
-                          </For>
-
-                          <button
-                            type="button"
-                            class="ap-color-chip"
-                            data-apogee-color-option="follow-host"
-                            aria-pressed={activeColorSelection() === 'follow-host' ? 'true' : 'false'}
-                            onClick={() => {
-                              setFollowBgTooltipOpen(false);
+                      <AppearanceTab
+                        ctx={ctx}
+                        cfg={c}
+                        msg={msg}
+                        motionTier={motionTier}
+                        colorPresetOptions={colorPresetOptions}
+                        activeColorSelection={activeColorSelection}
+                        followHostPreview={followHostPreview}
+                        followBgPreview={followBgPreview}
+                        canFollowBg={canFollowBg}
+                        followBgTooltipOpen={followBgTooltipOpen}
+                        followBgGuideOpen={followBgGuideOpen}
+                        resolvedTheme={resolvedTheme}
+                        monoFamilyDraft={monoFamilyDraft}
+                        showFontSyncCard={showFontSyncCard}
+                        fontSyncPhase={fontSyncPhase}
+                        isFontSyncActive={isFontSyncActive}
+                        missingFonts={missingFonts}
+                        fontSyncStatusLabel={fontSyncStatusLabel}
+                        fontSyncBytesLabel={fontSyncBytesLabel}
+                        fontSyncProgressPct={fontSyncProgressPct}
+                        fontSyncState={fontSyncState}
+                        motionTierOptions={motionTierOptions}
+                        onSelectPreset={(id) => {
+                          setFollowBgTooltipOpen(false);
+                          setFollowBgGuideOpen(false);
+                          ctx.patchConfig({
+                            theme: {
+                              ...c().theme,
+                              colorScheme: { mode: 'preset', preset: id },
+                            },
+                          });
+                        }}
+                        onSelectFollowHost={() => {
+                          setFollowBgTooltipOpen(false);
+                          setFollowBgGuideOpen(false);
+                          ctx.patchConfig({
+                            theme: {
+                              ...c().theme,
+                              colorScheme: {
+                                mode: 'follow-host',
+                                preset: c().theme.colorScheme.preset,
+                              },
+                            },
+                          });
+                        }}
+                        onFollowBgMouseEnter={() => {
+                          if (canFollowBg()) return;
+                          if (followBgTooltipTimer !== null) {
+                            clearTimeout(followBgTooltipTimer);
+                          }
+                          followBgTooltipTimer = setTimeout(() => {
+                            followBgTooltipTimer = null;
+                            if (!canFollowBg()) setFollowBgTooltipOpen(true);
+                          }, 180);
+                        }}
+                        onFollowBgMouseLeave={() => {
+                          if (followBgTooltipTimer !== null) {
+                            clearTimeout(followBgTooltipTimer);
+                            followBgTooltipTimer = null;
+                          }
+                          setFollowBgTooltipOpen(false);
+                        }}
+                        onFollowBgFocus={() => {
+                          if (!canFollowBg()) setFollowBgTooltipOpen(true);
+                        }}
+                        onFollowBgBlur={() => {
+                          setFollowBgTooltipOpen(false);
+                        }}
+                        onFollowBgClick={() => {
+                          if (!canFollowBg()) {
+                            setFollowBgGuideOpen(true);
+                            if (followBgGuideTimer !== null) {
+                              clearTimeout(followBgGuideTimer);
+                            }
+                            followBgGuideTimer = setTimeout(() => {
+                              followBgGuideTimer = null;
                               setFollowBgGuideOpen(false);
-                              ctx.patchConfig({
-                                theme: {
-                                  ...c().theme,
-                                  colorScheme: {
-                                    mode: 'follow-host',
-                                    preset: c().theme.colorScheme.preset,
-                                  },
-                                },
-                              });
-                            }}
-                          >
-                            <span class="ap-color-chip-head">
-                              <span
-                                class="ap-color-dot"
-                                style={{ background: followHostPreview().accent }}
-                                aria-hidden="true"
-                              />
-                              <span class="ap-color-label">{msg().colorThemes.followHost}</span>
-                            </span>
-                            <span
-                              class="ap-color-bar"
-                              style={{ background: followHostPreview().gradient }}
-                              aria-hidden="true"
-                            />
-                          </button>
-
-                          <div class="ap-tooltip-wrap">
-                            <Show when={!canFollowBg() && followBgTooltipOpen()}>
-                              <div
-                                id="ap-follow-bg-tooltip"
-                                class="ap-tooltip"
-                                role="tooltip"
-                              >
-                                {msg().colorThemes.followBgDisabledTooltip}
-                              </div>
-                            </Show>
-                            <button
-                              type="button"
-                              class="ap-color-chip"
-                              data-apogee-color-option="follow-background"
-                              aria-pressed={
-                                activeColorSelection() === 'follow-background' ? 'true' : 'false'
-                              }
-                              aria-disabled={canFollowBg() ? undefined : 'true'}
-                              aria-describedby={
-                                !canFollowBg() && followBgTooltipOpen()
-                                  ? 'ap-follow-bg-tooltip'
-                                  : undefined
-                              }
-                              onMouseEnter={() => {
-                                if (canFollowBg()) return;
-                                if (followBgTooltipTimer !== null) {
-                                  clearTimeout(followBgTooltipTimer);
-                                }
-                                followBgTooltipTimer = setTimeout(() => {
-                                  followBgTooltipTimer = null;
-                                  if (!canFollowBg()) setFollowBgTooltipOpen(true);
-                                }, 180);
-                              }}
-                              onMouseLeave={() => {
-                                if (followBgTooltipTimer !== null) {
-                                  clearTimeout(followBgTooltipTimer);
-                                  followBgTooltipTimer = null;
-                                }
-                                setFollowBgTooltipOpen(false);
-                              }}
-                              onFocus={() => {
-                                if (!canFollowBg()) setFollowBgTooltipOpen(true);
-                              }}
-                              onBlur={() => {
-                                setFollowBgTooltipOpen(false);
-                              }}
-                              onClick={() => {
-                                if (!canFollowBg()) {
-                                  setFollowBgGuideOpen(true);
-                                  if (followBgGuideTimer !== null) {
-                                    clearTimeout(followBgGuideTimer);
-                                  }
-                                  followBgGuideTimer = setTimeout(() => {
-                                    followBgGuideTimer = null;
-                                    setFollowBgGuideOpen(false);
-                                  }, 6000);
-                                  return;
-                                }
-                                setFollowBgTooltipOpen(false);
-                                setFollowBgGuideOpen(false);
-                                ctx.patchConfig({
-                                  theme: {
-                                    ...c().theme,
-                                    colorScheme: {
-                                      mode: 'follow-background',
-                                      preset: c().theme.colorScheme.preset,
-                                    },
-                                  },
-                                });
-                              }}
-                            >
-                              <span class="ap-color-chip-head">
-                                <span
-                                  class="ap-color-dot"
-                                  style={{ background: followBgPreview().accent }}
-                                  aria-hidden="true"
-                                />
-                                <span class="ap-color-label">
-                                  {msg().colorThemes.followBackground}
-                                </span>
-                                <Show when={!canFollowBg()}>
-                                  <span class="ap-color-lock" aria-hidden="true">
-                                    ⊘
-                                  </span>
-                                </Show>
-                              </span>
-                              <span
-                                class="ap-color-bar"
-                                style={{ background: followBgPreview().gradient }}
-                                aria-hidden="true"
-                              />
-                            </button>
-                          </div>
-                        </div>
-
-                        <Show when={!canFollowBg() && followBgGuideOpen()}>
-                          <div class="ap-inline-guide" role="status">
-                            <span>{msg().colorThemes.followBgGuideDesc}</span>
-                            <button
-                              type="button"
-                              class="ap-inline-guide-btn"
-                              onClick={() => {
-                                clearFollowBgTimers();
-                                setFollowBgTooltipOpen(false);
-                                setFollowBgGuideOpen(false);
-                                setTab('background');
-                                playTabBodyTransition('background');
-                                setStageSourceHighlight(true);
-                                stageHighlightTimer = setTimeout(() => {
-                                  stageHighlightTimer = null;
-                                  setStageSourceHighlight(false);
-                                }, 1400);
-                              }}
-                            >
-                              {msg().colorThemes.followBgGuideAction}
-                            </button>
-                          </div>
-                        </Show>
-
-                        <Show when={resolvedTheme().source === 'follow-host'}>
-                          <div class="ap-hint-note" role="status">
-                            {msg().colorThemes.followHostHint}
-                          </div>
-                        </Show>
-
-                        <Show when={resolvedTheme().awaitingAdaptive}>
-                          <div class="ap-hint-note" role="status">
-                            {msg().colorThemes.followBgAwaitingHint.replace(
-                              '{preset}',
-                              msg().colorThemes[resolvedTheme().preset]
-                            )}
-                          </div>
-                        </Show>
-
-                        <Show
-                          when={
-                            resolvedTheme().source === 'follow-background' &&
-                            resolvedTheme().isMonochromeAdaptive
+                            }, 6000);
+                            return;
                           }
-                        >
-                          <div class="ap-hint-note" role="status">
-                            {msg().colorThemes.followBgMonoHint}
-                          </div>
-                        </Show>
-                      </HairlineSection>
-
-                      <HairlineSection title={msg().sections.softGlass}>
-                        <RangeRow
-                          title={msg().optics.masterIntensity}
-                          valueLabel={c().softGlass.masterIntensity.toFixed(2)}
-                          min={0}
-                          max={3}
-                          step={0.05}
-                          value={c().softGlass.masterIntensity}
-                          onChange={(masterIntensity) =>
-                            ctx.patchConfig({
-                              softGlass: { ...c().softGlass, masterIntensity },
-                            })
-                          }
-                        />
-                        <ToggleRow
-                          title={msg().optics.pureWhiteLight}
-                          description={msg().optics.pureWhiteLightDesc}
-                          checked={c().softGlass.pureWhiteLight}
-                          onChange={(pureWhiteLight) =>
-                            ctx.patchConfig({
-                              softGlass: { ...c().softGlass, pureWhiteLight },
-                            })
-                          }
-                        />
-                      </HairlineSection>
-
-                      <HairlineSection title={msg().sections.typography}>
-                        <div class="ap-field-row">
-                          <span class="ap-row-title">{msg().optics.monospaceFamily}</span>
-                          <div class="ap-seg-wrap">
-                            <Segmented
-                              options={MONO_PRESETS}
-                              value={c().typography.monoFamily}
-                              motionTier={motionTier()}
-                              onChange={(monoFamily) => {
-                                setMonoFamilyDraft(monoFamily);
-                                lastSyncedMonoFamily = monoFamily;
-                                ctx.patchConfig({
-                                  typography: { ...c().typography, monoFamily },
-                                });
-                              }}
-                            />
-                          </div>
-                          <input
-                            ref={(el) => {
-                              monoInputEl = el;
-                              onCleanup(() => {
-                                monoInputFocused = false;
-                                if (monoInputEl === el) monoInputEl = null;
-                              });
-                            }}
-                            type="text"
-                            class="ap-input"
-                            aria-label={msg().optics.customMonoAria}
-                            placeholder="Maple Mono"
-                            value={monoFamilyDraft()}
-                            on:focus={() => {
-                              monoInputFocused = true;
-                            }}
-                            on:blur={() => {
-                              monoInputFocused = false;
-                            }}
-                            on:input={(e) => {
-                              setMonoFamilyDraft(e.currentTarget.value);
-                            }}
-                            on:change={(e) => {
-                              const raw = e.currentTarget.value;
-                              setMonoFamilyDraft(raw);
-                              const next = raw.trim();
-                              if (next && next !== c().typography.monoFamily) {
-                                applyMonoFamily(next);
-                              }
-                            }}
-                            on:keydown={(e) => {
-                              e.stopPropagation();
-                              if (e.key === 'Escape') {
-                                e.preventDefault();
-                                e.currentTarget.blur();
-                              } else if (e.key === 'Enter') {
-                                e.preventDefault();
-                                applyMonoFamily(e.currentTarget.value);
-                              }
-                            }}
-                            on:keyup={stopInputEvent}
-                            on:keypress={stopInputEvent}
-                            on:paste={stopInputEvent}
-                            on:copy={stopInputEvent}
-                            on:cut={stopInputEvent}
-                          />
-                        </div>
-                        <ToggleRow
-                          title={msg().optics.preferVfCjk}
-                          description={msg().optics.preferVfCjkDesc}
-                          checked={c().typography.preferVfCjk}
-                          onChange={(preferVfCjk) =>
-                            ctx.patchConfig({
-                              typography: { ...c().typography, preferVfCjk },
-                            })
-                          }
-                        />
-                        <ToggleRow
-                          title={msg().optics.localFonts}
-                          description={msg().optics.localFontsDesc}
-                          checked={c().typography.useLocalFonts}
-                          onChange={(useLocalFonts) =>
-                            ctx.patchConfig({
-                              typography: { ...c().typography, useLocalFonts },
-                            })
-                          }
-                        />
-                        <Show when={showFontSyncCard()}>
-                          <div
-                            class="ap-font-sync-card"
-                            data-apogee-font-sync-card="1"
-                            data-apogee-font-sync-phase={fontSyncPhase()}
-                            role="region"
-                            aria-label={msg().fontSync.title}
-                          >
-                            <div class="ap-font-sync-head">
-                              <span class="ap-font-sync-title">
-                                {fontSyncPhase() === 'failed'
-                                  ? msg().fontSync.failedTitle
-                                  : isFontSyncActive()
-                                    ? msg().fontSync.syncingTitle
-                                    : msg().fontSync.title}
-                              </span>
-                            </div>
-
-                            <Show when={missingFonts().length > 0}>
-                              <ul class="ap-font-sync-list">
-                                <For each={missingFonts()}>
-                                  {(font) => (
-                                    <li class="ap-font-sync-pill" data-apogee-missing-font={font.id}>
-                                      <span>{font.family}</span>
-                                      <span class="ap-font-sync-size">(~{font.downloadMb} MB)</span>
-                                    </li>
-                                  )}
-                                </For>
-                              </ul>
-                            </Show>
-
-                            <Show when={!isFontSyncActive() && fontSyncPhase() !== 'failed'}>
-                              <span>{msg().fontSync.desc}</span>
-                            </Show>
-
-                            <Show when={isFontSyncActive()}>
-                              <div class="ap-font-sync-status" role="status">
-                                <span>{fontSyncStatusLabel()}</span>
-                                <span>{fontSyncBytesLabel()}</span>
-                              </div>
-                              <div
-                                class="ap-font-sync-track"
-                                data-apogee-font-sync-progress="1"
-                                role="progressbar"
-                                aria-valuemin={0}
-                                aria-valuemax={100}
-                                aria-valuenow={fontSyncProgressPct()}
-                              >
-                                <div
-                                  class="ap-font-sync-fill"
-                                  style={{ width: `${fontSyncProgressPct()}%` }}
-                                />
-                              </div>
-                            </Show>
-
-                            <Show when={fontSyncPhase() === 'failed'}>
-                              <span class="ap-field-error" role="alert">
-                                {fontSyncState()?.error?.trim() || msg().fontSync.unknownError}
-                              </span>
-                              <span class="ap-font-sync-mirror">{msg().fontSync.mirrorHint}</span>
-                            </Show>
-
-                            <div class="ap-font-sync-actions">
-                              <button
-                                type="button"
-                                class="ap-font-sync-btn"
-                                data-apogee-font-sync-action="1"
-                                disabled={isFontSyncActive()}
-                                onClick={() => ctx.syncFonts?.()}
-                              >
-                                {isFontSyncActive()
-                                  ? msg().fontSync.downloadingAction
-                                  : fontSyncPhase() === 'failed'
-                                    ? msg().fontSync.retryAction
-                                    : msg().fontSync.downloadAction}
-                              </button>
-                            </div>
-                          </div>
-                        </Show>
-                      </HairlineSection>
-
-                      <HairlineSection title={msg().sections.opticalPipeline}>
-                        <div class="ap-field-row">
-                          <span class="ap-row-title">{msg().optics.motion}</span>
-                          <div class="ap-seg-wrap">
-                            <Segmented
-                              options={motionTierOptions()}
-                              value={c().theme.motion}
-                              motionTier={motionTier()}
-                              onChange={(motion) =>
-                                ctx.patchConfig({ theme: { ...c().theme, motion } })
-                              }
-                            />
-                          </div>
-                        </div>
-                        <ToggleRow
-                          title={msg().optics.smoothCaret}
-                          description={msg().optics.smoothCaretDesc}
-                          checked={c().theme.smoothCaret}
-                          onChange={(smoothCaret) =>
-                            ctx.patchConfig({ theme: { ...c().theme, smoothCaret } })
-                          }
-                        />
-                        <ToggleRow
-                          title={msg().optics.streamingInkFade}
-                          description={msg().optics.streamingInkFadeDesc}
-                          checked={c().theme.streamingInkFade}
-                          onChange={(streamingInkFade) =>
-                            ctx.patchConfig({ theme: { ...c().theme, streamingInkFade } })
-                          }
-                        />
-                      </HairlineSection>
+                          setFollowBgTooltipOpen(false);
+                          setFollowBgGuideOpen(false);
+                          ctx.patchConfig({
+                            theme: {
+                              ...c().theme,
+                              colorScheme: {
+                                mode: 'follow-background',
+                                preset: c().theme.colorScheme.preset,
+                              },
+                            },
+                          });
+                        }}
+                        onFollowBgGuideAction={() => {
+                          clearFollowBgTimers();
+                          setFollowBgTooltipOpen(false);
+                          setFollowBgGuideOpen(false);
+                          setTab('background');
+                          playTabBodyTransition('background');
+                          setStageSourceHighlight(true);
+                          stageHighlightTimer = setTimeout(() => {
+                            stageHighlightTimer = null;
+                            setStageSourceHighlight(false);
+                          }, 1400);
+                        }}
+                        onSelectMonoPreset={(monoFamily) => {
+                          setMonoFamilyDraft(monoFamily);
+                          lastSyncedMonoFamily = monoFamily;
+                          ctx.patchConfig({
+                            typography: { ...c().typography, monoFamily },
+                          });
+                        }}
+                        onMonoInputRef={(el) => {
+                          monoInputEl = el;
+                          return () => {
+                            if (monoInputEl === el) monoInputEl = null;
+                          };
+                        }}
+                        onMonoFocusChange={(focused) => {
+                          monoInputFocused = focused;
+                        }}
+                        onMonoDraftChange={(val) => setMonoFamilyDraft(val)}
+                        onApplyMonoFamily={(rawOverride) => applyMonoFamily(rawOverride)}
+                        onStopInputEvent={stopInputEvent}
+                      />
                     </Match>
 
                     <Match when={tab() === 'background'}>
-                      <HairlineSection title={msg().sections.fullBleedStage}>
-                        <div class="ap-subhead">{msg().stage.stageSource}</div>
-                        <div
-                          class="ap-source-grid"
-                          data-apogee-highlight={stageSourceHighlight() ? '1' : undefined}
-                          role="group"
-                          aria-label={msg().stage.stageSource}
-                        >
-                          <For each={stageSourceOptions()}>
-                            {(opt) => (
-                              <button
-                                type="button"
-                                class={
-                                  opt.fullWidth
-                                    ? 'ap-source-chip ap-source-chip-full'
-                                    : 'ap-source-chip'
-                                }
-                                data-apogee-stage-option={opt.value}
-                                aria-pressed={
-                                  toSelectableStageKind(c().wallpaper.source) === opt.value
-                                    ? 'true'
-                                    : 'false'
-                                }
-                                onClick={() => {
-                                  const cur = c().wallpaper.source;
-                                  const nextRemembered = snapshotSourceIntoRemembered(
-                                    cur,
-                                    readRememberedSources(c())
-                                  );
-                                  const source = buildSourceForKind(
-                                    opt.value,
-                                    cur,
-                                    nextRemembered,
-                                    preferredWeMode
-                                  );
-                                  ctx.patchConfig({
-                                    wallpaper: {
-                                      ...c().wallpaper,
-                                      source,
-                                      rememberedSources: nextRemembered,
-                                    },
-                                  });
-                                }}
-                              >
-                                {opt.label}
-                              </button>
-                            )}
-                          </For>
-                        </div>
-
-                        <Show when={isWallpaperEngineSource(c().wallpaper.source)}>
-                          <div class="ap-we-panel">
-                            <div class="ap-field-row">
-                              <span class="ap-row-title">{msg().wallpaperEngine.modeLabel}</span>
-                              <div class="ap-seg-wrap">
-                                <Segmented
-                                  options={weModeOptions()}
-                                  value={
-                                    c().wallpaper.source.kind === 'wallpaper-engine-live'
-                                      ? 'wallpaper-engine-live'
-                                      : 'wallpaper-engine-baked'
-                                  }
-                                  motionTier={motionTier()}
-                                  onChange={(mode) => {
-                                    preferredWeMode = mode;
-                                    const cur = c().wallpaper.source;
-                                    const nextRemembered = snapshotSourceIntoRemembered(
-                                      cur,
-                                      readRememberedSources(c())
-                                    );
-                                    const workshopId =
-                                      extractWorkshopId(cur) || nextRemembered.weWorkshopId;
-                                    const nextSource: WallpaperSource =
-                                      mode === 'wallpaper-engine-live'
-                                        ? {
-                                            kind: 'wallpaper-engine-live',
-                                            workshop_id: workshopId,
-                                            scene_title:
-                                              cur.kind === 'wallpaper-engine-live'
-                                                ? cur.scene_title
-                                                : nextRemembered.weSceneTitle,
-                                          }
-                                        : {
-                                            kind: 'wallpaper-engine-baked',
-                                            workshop_id: workshopId,
-                                            baked_video_path:
-                                              cur.kind === 'wallpaper-engine-baked'
-                                                ? cur.baked_video_path
-                                                : nextRemembered.weBakedVideoPath,
-                                          };
-                                    ctx.patchConfig({
-                                      wallpaper: {
-                                        ...c().wallpaper,
-                                        source: nextSource,
-                                        rememberedSources: nextRemembered,
-                                      },
-                                    });
-                                  }}
-                                />
-                              </div>
-                            </div>
-
-                            <Show
-                              when={isMacHost()}
-                              fallback={
-                                <>
-                                  <Show when={!ctx.getCapabilities()?.weWorkshopSupported}>
-                                    <div class="ap-we-notice" role="status">
-                                      {msg().wallpaperEngine.m2Notice}
-                                    </div>
-                                  </Show>
-                                  <div class="ap-field-row">
-                                    <span class="ap-row-desc">
-                                      {msg().wallpaperEngine.workshopIdLabel}
-                                    </span>
-                                    <div class="ap-input-group">
-                                      <input
-                                        ref={(el) => {
-                                          workshopInputEl = el;
-                                          onCleanup(() => {
-                                            workshopInputFocused = false;
-                                            if (workshopInputEl === el) workshopInputEl = null;
-                                          });
-                                        }}
-                                        type="text"
-                                        class="ap-input"
-                                        aria-label={msg().wallpaperEngine.workshopIdLabel}
-                                        placeholder={msg().wallpaperEngine.workshopIdPlaceholder}
-                                        value={workshopIdDraft()}
-                                        on:focus={() => {
-                                          workshopInputFocused = true;
-                                        }}
-                                        on:blur={() => {
-                                          workshopInputFocused = false;
-                                        }}
-                                        on:input={(e) => setWorkshopIdDraft(e.currentTarget.value)}
-                                        on:keydown={(e) => {
-                                          e.stopPropagation();
-                                          if (e.key === 'Escape') {
-                                            e.preventDefault();
-                                            e.currentTarget.blur();
-                                          } else if (e.key === 'Enter') {
-                                            e.preventDefault();
-                                            applyWorkshopId(e.currentTarget.value);
-                                          }
-                                        }}
-                                        on:keyup={stopInputEvent}
-                                        on:keypress={stopInputEvent}
-                                        on:paste={stopInputEvent}
-                                        on:copy={stopInputEvent}
-                                        on:cut={stopInputEvent}
-                                      />
-                                      <button
-                                        type="button"
-                                        class="ap-apply-btn"
-                                        onClick={() => applyWorkshopId()}
-                                      >
-                                        {msg().stage.apply}
-                                      </button>
-                                    </div>
-                                  </div>
-                                  <Show
-                                    when={
-                                      c().wallpaper.source.kind === 'wallpaper-engine-baked'
-                                    }
-                                  >
-                                    <div class="ap-field-row">
-                                      <span class="ap-row-desc">
-                                        {msg().wallpaperEngine.bakedPathLabel}
-                                      </span>
-                                      <div class="ap-input-group">
-                                        <input
-                                          ref={(el) => {
-                                            mediaInputEl = el;
-                                            onCleanup(() => {
-                                              mediaInputFocused = false;
-                                              if (mediaInputEl === el) mediaInputEl = null;
-                                            });
-                                          }}
-                                          type="text"
-                                          class="ap-input"
-                                          aria-label={msg().wallpaperEngine.bakedPathLabel}
-                                          placeholder={msg().wallpaperEngine.bakedPathPlaceholder}
-                                          value={mediaPathDraft()}
-                                          on:focus={() => {
-                                            mediaInputFocused = true;
-                                          }}
-                                          on:blur={() => {
-                                            mediaInputFocused = false;
-                                          }}
-                                          on:input={(e) =>
-                                            setMediaPathDraft(e.currentTarget.value)
-                                          }
-                                          on:keydown={(e) => {
-                                            e.stopPropagation();
-                                            if (e.key === 'Escape') {
-                                              e.preventDefault();
-                                              e.currentTarget.blur();
-                                            } else if (e.key === 'Enter') {
-                                              e.preventDefault();
-                                              applyMediaPath(e.currentTarget.value);
-                                            }
-                                          }}
-                                          on:keyup={stopInputEvent}
-                                          on:keypress={stopInputEvent}
-                                          on:paste={stopInputEvent}
-                                          on:copy={stopInputEvent}
-                                          on:cut={stopInputEvent}
-                                        />
-                                        <button
-                                          type="button"
-                                          class="ap-apply-btn"
-                                          onClick={() => applyMediaPath()}
-                                        >
-                                          {msg().stage.apply}
-                                        </button>
-                                      </div>
-                                    </div>
-                                  </Show>
-                                </>
-                              }
-                            >
-                              <div class="ap-we-notice" role="status">
-                                {msg().wallpaperEngine.macUnsupported}
-                              </div>
-                            </Show>
-                          </div>
-                        </Show>
-
-                        <Show
-                          when={
-                            c().wallpaper.source.kind === 'static-image' ||
-                            c().wallpaper.source.kind === 'video-loop'
-                          }
-                        >
-                          <div class="ap-field-row">
-                            <span class="ap-row-desc">{msg().stage.localMediaPath}</span>
-                            <div class="ap-input-group">
-                              <input
-                                ref={(el) => {
-                                  mediaInputEl = el;
-                                  onCleanup(() => {
-                                    mediaInputFocused = false;
-                                    if (mediaInputEl === el) mediaInputEl = null;
-                                  });
-                                }}
-                                type="text"
-                                class="ap-input"
-                                aria-label={msg().stage.localMediaAria}
-                                placeholder={msg().stage.localMediaPlaceholder}
-                                value={mediaPathDraft()}
-                                on:focus={() => {
-                                  mediaInputFocused = true;
-                                }}
-                                on:blur={() => {
-                                  mediaInputFocused = false;
-                                }}
-                                on:input={(e) => setMediaPathDraft(e.currentTarget.value)}
-                                on:keydown={(e) => {
-                                  e.stopPropagation();
-                                  if (e.key === 'Escape') {
-                                    e.preventDefault();
-                                    e.currentTarget.blur();
-                                  } else if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    applyMediaPath(e.currentTarget.value);
-                                  }
-                                }}
-                                on:keyup={stopInputEvent}
-                                on:keypress={stopInputEvent}
-                                on:paste={stopInputEvent}
-                                on:copy={stopInputEvent}
-                                on:cut={stopInputEvent}
-                              />
-                              <button
-                                type="button"
-                                class="ap-apply-btn"
-                                onClick={() => applyMediaPath()}
-                              >
-                                {msg().stage.apply}
-                              </button>
-                            </div>
-                            <Show when={wpStatus().lastError?.trim()}>
-                              {(err) => (
-                                <span class="ap-field-error" role="alert">
-                                  {err()}
-                                </span>
-                              )}
-                            </Show>
-                          </div>
-                        </Show>
-
-                        <Show when={isMediaBackedStage(c().wallpaper.source)}>
-                          <RangeRow
-                            title={msg().stage.readabilityVeil}
-                            description={msg().stage.readabilityVeilDesc}
-                            valueLabel={`${Math.round(c().wallpaper.readabilityVeil * 100)}%`}
-                            min={0}
-                            max={0.85}
-                            step={0.05}
-                            value={c().wallpaper.readabilityVeil}
-                            onChange={(readabilityVeil) =>
-                              ctx.patchConfig({
-                                wallpaper: { ...c().wallpaper, readabilityVeil },
-                              })
-                            }
-                          />
-                          <ToggleRow
-                            title={msg().stage.pixelated}
-                            description={msg().stage.pixelatedDesc}
-                            checked={c().wallpaper.pixelated}
-                            onChange={(pixelated) =>
-                              ctx.patchConfig({ wallpaper: { ...c().wallpaper, pixelated } })
-                            }
-                          />
-                        </Show>
-
-                        <Show when={c().wallpaper.source.kind !== 'none'}>
-                          <ToggleRow
-                            title={msg().stage.pauseOnStreaming}
-                            description={msg().stage.pauseOnStreamingDesc}
-                            checked={c().wallpaper.pauseOnStreaming}
-                            onChange={(pauseOnStreaming) =>
-                              ctx.patchConfig({ wallpaper: { ...c().wallpaper, pauseOnStreaming } })
-                            }
-                          />
-                          <ToggleRow
-                            title={msg().stage.pauseOnBlur}
-                            description={msg().stage.pauseOnBlurDesc}
-                            checked={c().wallpaper.pauseOnBlur}
-                            onChange={(pauseOnBlur) =>
-                              ctx.patchConfig({ wallpaper: { ...c().wallpaper, pauseOnBlur } })
-                            }
-                          />
-                        </Show>
-                      </HairlineSection>
-
-                      <Show when={c().wallpaper.source.kind === 'aurora-ripple'}>
-                        <HairlineSection title={msg().sections.auroraRipple}>
-                          <div class="ap-field-row">
-                            <span class="ap-row-title">{msg().stage.frameRate}</span>
-                            <div class="ap-seg-wrap">
-                              <Segmented
-                                options={auroraFrameRateOptions()}
-                                value={readAuroraRippleConfig(c()).frameRate}
-                                motionTier={motionTier()}
-                                onChange={(frameRate) => {
-                                  const ar = readAuroraRippleConfig(c());
-                                  ctx.patchConfig({
-                                    wallpaper: {
-                                      ...c().wallpaper,
-                                      auroraRipple: { ...ar, frameRate },
-                                    },
-                                  });
-                                }}
-                              />
-                            </div>
-                          </div>
-                          <RangeRow
-                            title={msg().stage.auroraGlow}
-                            valueLabel={`${Math.round(readAuroraRippleConfig(c()).auroraIntensity * 100)}%`}
-                            min={0}
-                            max={1.5}
-                            step={0.05}
-                            value={readAuroraRippleConfig(c()).auroraIntensity}
-                            onChange={(auroraIntensity) => {
-                              const ar = readAuroraRippleConfig(c());
-                              ctx.patchConfig({
-                                wallpaper: {
-                                  ...c().wallpaper,
-                                  auroraRipple: { ...ar, auroraIntensity },
-                                },
-                              });
-                            }}
-                          />
-                          <RangeRow
-                            title={msg().stage.dotWave}
-                            valueLabel={`${Math.round(readAuroraRippleConfig(c()).dotWaveIntensity * 100)}%`}
-                            min={0}
-                            max={1.5}
-                            step={0.05}
-                            value={readAuroraRippleConfig(c()).dotWaveIntensity}
-                            onChange={(dotWaveIntensity) => {
-                              const ar = readAuroraRippleConfig(c());
-                              ctx.patchConfig({
-                                wallpaper: {
-                                  ...c().wallpaper,
-                                  auroraRipple: { ...ar, dotWaveIntensity },
-                                },
-                              });
-                            }}
-                          />
-                          <RangeRow
-                            title={msg().stage.matrixOpacity}
-                            valueLabel={`${Math.round(readAuroraRippleConfig(c()).matrixOpacity * 100)}%`}
-                            min={0}
-                            max={1.0}
-                            step={0.02}
-                            value={readAuroraRippleConfig(c()).matrixOpacity}
-                            onChange={(matrixOpacity) => {
-                              const ar = readAuroraRippleConfig(c());
-                              ctx.patchConfig({
-                                wallpaper: {
-                                  ...c().wallpaper,
-                                  auroraRipple: { ...ar, matrixOpacity },
-                                },
-                              });
-                            }}
-                          />
-                          <RangeRow
-                            title={msg().stage.motionSpeed}
-                            valueLabel={`${Math.round(readAuroraRippleConfig(c()).motionSpeed * 100)}%`}
-                            min={0}
-                            max={2.0}
-                            step={0.1}
-                            value={readAuroraRippleConfig(c()).motionSpeed}
-                            onChange={(motionSpeed) => {
-                              const ar = readAuroraRippleConfig(c());
-                              ctx.patchConfig({
-                                wallpaper: {
-                                  ...c().wallpaper,
-                                  auroraRipple: { ...ar, motionSpeed },
-                                },
-                              });
-                            }}
-                          />
-                          <ToggleRow
-                            title={msg().stage.edgeAurora}
-                            description={msg().stage.edgeAuroraDesc}
-                            checked={readAuroraRippleConfig(c()).edgeAurora}
-                            onChange={(edgeAurora) => {
-                              const ar = readAuroraRippleConfig(c());
-                              ctx.patchConfig({
-                                wallpaper: {
-                                  ...c().wallpaper,
-                                  auroraRipple: { ...ar, edgeAurora },
-                                },
-                              });
-                            }}
-                          />
-                          <ToggleRow
-                            title={msg().stage.clickRipples}
-                            description={msg().stage.clickRipplesDesc}
-                            checked={readAuroraRippleConfig(c()).clickRipple}
-                            onChange={(clickRipple) => {
-                              const ar = readAuroraRippleConfig(c());
-                              ctx.patchConfig({
-                                wallpaper: {
-                                  ...c().wallpaper,
-                                  auroraRipple: { ...ar, clickRipple },
-                                },
-                              });
-                            }}
-                          />
-                          <ToggleRow
-                            title={msg().stage.hoverParallax}
-                            description={msg().stage.hoverParallaxDesc}
-                            checked={readAuroraRippleConfig(c()).interactiveHover}
-                            onChange={(interactiveHover) => {
-                              const ar = readAuroraRippleConfig(c());
-                              ctx.patchConfig({
-                                wallpaper: {
-                                  ...c().wallpaper,
-                                  auroraRipple: { ...ar, interactiveHover },
-                                },
-                              });
-                            }}
-                          />
-                        </HairlineSection>
-                      </Show>
-
-                      <HairlineSection title={msg().sections.companionRig}>
-                        <ToggleRow
-                          title={msg().stage.pixelMascot}
-                          description={msg().stage.pixelMascotDesc}
-                          checked={c().mascot.enabled}
-                          onChange={(enabled) =>
-                            ctx.patchConfig({ mascot: { ...c().mascot, enabled } })
-                          }
-                        />
-                      </HairlineSection>
+                      <StageTab
+                        ctx={ctx}
+                        cfg={c}
+                        msg={msg}
+                        motionTier={motionTier}
+                        wpStatus={wpStatus}
+                        stageSourceHighlight={stageSourceHighlight}
+                        stageSourceOptions={stageSourceOptions}
+                        weModeOptions={weModeOptions}
+                        auroraFrameRateOptions={auroraFrameRateOptions}
+                        isMacHost={isMacHost}
+                        workshopIdDraft={workshopIdDraft}
+                        mediaPathDraft={mediaPathDraft}
+                        getPreferredWeMode={() => preferredWeMode}
+                        setPreferredWeMode={(mode) => {
+                          preferredWeMode = mode;
+                        }}
+                        onWorkshopInputRef={(el) => {
+                          workshopInputEl = el;
+                          return () => {
+                            if (workshopInputEl === el) workshopInputEl = null;
+                          };
+                        }}
+                        onWorkshopFocusChange={(focused) => {
+                          workshopInputFocused = focused;
+                        }}
+                        onWorkshopDraftChange={(val) => setWorkshopIdDraft(val)}
+                        onApplyWorkshopId={(rawOverride) => applyWorkshopId(rawOverride)}
+                        onMediaInputRef={(el) => {
+                          mediaInputEl = el;
+                          return () => {
+                            if (mediaInputEl === el) mediaInputEl = null;
+                          };
+                        }}
+                        onMediaFocusChange={(focused) => {
+                          mediaInputFocused = focused;
+                        }}
+                        onMediaDraftChange={(val) => setMediaPathDraft(val)}
+                        onApplyMediaPath={(rawOverride) => applyMediaPath(rawOverride)}
+                        onStopInputEvent={stopInputEvent}
+                      />
                     </Match>
 
                     <Match when={tab() === 'workbench'}>
-                      <HairlineSection title={msg().sections.localizationTelemetry}>
-                        <Show when={!hostLocale().officialEnabled}>
-                          <ToggleRow
-                            title={msg().tools.hostLocalization}
-                            description={msg().tools.hostLocalizationDesc}
-                            checked={c().i18n.enabled}
-                            onChange={(enabled) =>
-                              ctx.patchConfig({ i18n: { ...c().i18n, enabled } })
+                      <WorkbenchTab
+                        ctx={ctx}
+                        cfg={c}
+                        msg={msg}
+                        hostLocale={hostLocale}
+                        quickLocaleCodes={quickLocaleCodes}
+                        allLocaleCodes={allLocaleCodes}
+                        selectedLocaleValue={selectedLocaleValue}
+                        onApplyLocaleSelection={applyLocaleSelection}
+                        onLocaleSelectRef={(el) => {
+                          localeSelectEl = el;
+                          queueMicrotask(() => {
+                            if (localeSelectEl === el) {
+                              el.value = selectedLocaleValue();
                             }
-                          />
-                          <Show when={c().i18n.enabled}>
-                            <div class="ap-field-row" data-apogee-i18n-controls="1">
-                              <span class="ap-row-title">{msg().tools.interfaceLanguage}</span>
-                              <div
-                                class="ap-light-grid"
-                                role="group"
-                                aria-label={msg().tools.interfaceLanguageAria}
-                              >
-                                <For each={quickLocaleCodes()}>
-                                  {(code) => (
-                                    <button
-                                      type="button"
-                                      class="ap-light-chip"
-                                      aria-pressed={
-                                        selectedLocaleValue() === code ? 'true' : 'false'
-                                      }
-                                      onClick={() => applyLocaleSelection(code)}
-                                    >
-                                      {formatLocaleNativeName(code, hostLocale().uiLocale)}
-                                    </button>
-                                  )}
-                                </For>
-                              </div>
-                              <select
-                                ref={(el) => {
-                                  localeSelectEl = el;
-                                  queueMicrotask(() => {
-                                    if (localeSelectEl === el) {
-                                      el.value = selectedLocaleValue();
-                                    }
-                                  });
-                                  onCleanup(() => {
-                                    if (localeSelectEl === el) localeSelectEl = null;
-                                  });
-                                }}
-                                class="ap-select"
-                                aria-label={msg().tools.allLanguagesAria}
-                                value={selectedLocaleValue()}
-                                on:change={(e) => {
-                                  const nextVal = e.currentTarget.value;
-                                  if (nextVal) applyLocaleSelection(nextVal);
-                                }}
-                                on:keydown={stopInputEvent}
-                              >
-                                <For each={allLocaleCodes()}>
-                                  {(code) => (
-                                    <option
-                                      value={code}
-                                      selected={selectedLocaleValue() === code}
-                                    >
-                                      {formatLocaleNativeName(code, hostLocale().uiLocale)}
-                                    </option>
-                                  )}
-                                </For>
-                              </select>
-                            </div>
-                            <ToggleRow
-                              title={msg().tools.localizeSwarm}
-                              description={msg().tools.localizeSwarmDesc}
-                              checked={c().i18n.localizeSwarm}
-                              onChange={(localizeSwarm) =>
-                                ctx.patchConfig({ i18n: { ...c().i18n, localizeSwarm } })
-                              }
-                            />
-                          </Show>
-                        </Show>
-                        <ToggleRow
-                          title={msg().tools.telemetryHud}
-                          description={msg().tools.telemetryHudDesc}
-                          checked={c().telemetry.enabled}
-                          onChange={(enabled) =>
-                            ctx.patchConfig({ telemetry: { ...c().telemetry, enabled } })
-                          }
-                        />
-                      </HairlineSection>
-                      <HairlineSection title={msg().sections.workbenchModules}>
-                        <ToggleRow
-                          title={msg().tools.effortSlider}
-                          checked={c().workbench.effortSlider}
-                          onChange={(effortSlider) =>
-                            ctx.patchConfig({ workbench: { ...c().workbench, effortSlider } })
-                          }
-                        />
-                        <ToggleRow
-                          title={msg().tools.inlineDiff}
-                          checked={c().workbench.inlineDiff}
-                          onChange={(inlineDiff) =>
-                            ctx.patchConfig({ workbench: { ...c().workbench, inlineDiff } })
-                          }
-                        />
-                        <ToggleRow
-                          title={msg().tools.omniViewer}
-                          checked={c().workbench.omniViewer}
-                          onChange={(omniViewer) =>
-                            ctx.patchConfig({ workbench: { ...c().workbench, omniViewer } })
-                          }
-                        />
-                        <ToggleRow
-                          title={msg().tools.chatMode}
-                          checked={c().workbench.chatMode}
-                          onChange={(chatMode) =>
-                            ctx.patchConfig({ workbench: { ...c().workbench, chatMode } })
-                          }
-                        />
-                      </HairlineSection>
+                          });
+                          return () => {
+                            if (localeSelectEl === el) localeSelectEl = null;
+                          };
+                        }}
+                        onStopInputEvent={stopInputEvent}
+                      />
                     </Match>
 
                     <Match when={tab() === 'system'}>
-                      <HairlineSection title={msg().sections.runtimeTelemetry}>
-                        <div class="ap-kv">
-                          <span class="ap-kv-k">{msg().system.perfGovernor}</span>
-                          <span class="ap-kv-v ap-mono">{activity()}</span>
-                        </div>
-                        <div class="ap-kv">
-                          <span class="ap-kv-k">{msg().system.softGlassSurfaces}</span>
-                          <span class="ap-kv-v ap-mono">
-                            {softGlassDiag().surfaces} ({softGlassDiag().uniqueFilters}{' '}
-                            {msg().system.pooledSuffix})
-                          </span>
-                        </div>
-                        <div class="ap-kv">
-                          <span class="ap-kv-k">{msg().system.pointLight}</span>
-                          <span class="ap-kv-v ap-mono">{softGlassDiag().pointLight}</span>
-                        </div>
-                        <div class="ap-kv">
-                          <span class="ap-kv-k">{msg().system.daemonRss}</span>
-                          <span class="ap-kv-v ap-mono">
-                            {telemetry()
-                              ? `${(telemetry()!.daemonRssKb / 1024).toFixed(1)} MiB`
-                              : '—'}
-                          </span>
-                        </div>
-                        <div class="ap-kv">
-                          <span class="ap-kv-k">{msg().system.wallpaperWorker}</span>
-                          <span class="ap-kv-v ap-mono">
-                            {wpStatus().workerRunning
-                              ? `${wpStatus().backend} (${wpStatus().activeFps} fps)`
-                              : msg().system.workerStopped}
-                          </span>
-                        </div>
-                        <div class="ap-kv">
-                          <span class="ap-kv-k">{msg().system.mountedPlugins}</span>
-                          <span class="ap-kv-v ap-mono">{ctx.getActivePlugins().length}</span>
-                        </div>
-                      </HairlineSection>
-
-                      <HairlineSection title={msg().sections.hostDiagnostics}>
-                        <div class="ap-kv">
-                          <span class="ap-kv-k">{msg().system.surfaceRole}</span>
-                          <span class="ap-kv-v ap-mono">{diag().surfaceRole}</span>
-                        </div>
-                        <div class="ap-kv">
-                          <span class="ap-kv-k">{msg().system.regionAFrame}</span>
-                          <span class="ap-kv-v ap-mono">{regionALabel()}</span>
-                        </div>
-                        <div class="ap-kv">
-                          <span class="ap-kv-k">{msg().system.matchedSlots}</span>
-                          <span class="ap-kv-v ap-mono">
-                            {diag().foundSlots.length}/
-                            {diag().foundSlots.length + diag().missingSlots.length}
-                          </span>
-                        </div>
-                        <div class="ap-kv">
-                          <span class="ap-kv-k">{msg().system.frames}</span>
-                          <span class="ap-kv-v ap-mono">
-                            {diag().sameOriginFrames} / {diag().crossOriginFrames}
-                          </span>
-                        </div>
-                        <div class="ap-kv">
-                          <span class="ap-kv-k">{msg().system.subPanelAttach}</span>
-                          <span class="ap-kv-v ap-mono">
-                            {ctx.getCapabilities()?.subpanelAttachSupported
-                              ? msg().system.enabled
-                              : msg().system.off}
-                          </span>
-                        </div>
-                        <div class="ap-kv">
-                          <span class="ap-kv-k">{msg().system.hostI18n}</span>
-                          <span class="ap-kv-v ap-mono">
-                            {formatHostI18nDiagnostic(
-                              hostLocale().mode,
-                              hostLocale().effectiveLocale,
-                              hostLocale().uiLocale
-                            )}
-                          </span>
-                        </div>
-                        <div class="ap-kv">
-                          <span class="ap-kv-k">{msg().system.hostTokenPrefixes}</span>
-                          <span class="ap-kv-v ap-mono">
-                            {diag().detectedTokenPrefixes.slice(0, 3).join(', ') ||
-                              msg().system.none}
-                          </span>
-                        </div>
-                      </HairlineSection>
+                      <SystemTab
+                        ctx={ctx}
+                        msg={msg}
+                        activity={activity}
+                        softGlassDiag={softGlassDiag}
+                        telemetry={telemetry}
+                        wpStatus={wpStatus}
+                        diag={diag}
+                        hostLocale={hostLocale}
+                        regionALabel={regionALabel}
+                      />
                     </Match>
                   </Switch>
                   </div>
@@ -2851,119 +1756,36 @@ const consolePlugin: ApogeePlugin = {
       ctx.host.sampleHostGeometry()
     );
 
-    const handleLocaleRemount = () => {
-      if (signal.aborted) return;
-      const nextLocale = readHostLocaleState(ctx, ctx.getConfig());
-      setHostLocale(nextLocale);
-      syncTriggerLocalization(nextLocale);
-      const rebind = () => {
-        if (signal.aborted) return;
-        ctx.host.invalidateCache();
-        syncEmbeddedTrigger();
-        syncGeometry();
-      };
-      rebind();
-      if (typeof window.requestAnimationFrame === 'function') {
-        window.requestAnimationFrame(() => rebind());
-      }
-      if (localeRemountTimer !== null) {
-        clearTimeout(localeRemountTimer);
-      }
-      localeRemountTimer = setTimeout(() => {
-        localeRemountTimer = null;
-        rebind();
-      }, 80);
-    };
-
     applyTitlebarHeightVar(hostEl, initialRegionAFrame);
     syncPaletteAttr(ctx.getConfig());
     syncGeometry();
     syncEmbeddedTrigger();
-    ctx.domHub.observeMutations(
-      document.documentElement,
-      {
-        attributes: true,
-        attributeFilter: ['class', 'data-theme', 'data-apogee-color-theme', 'data-apogee-scheme', 'lang', 'style'],
-      },
-      (records) => {
-        let paletteDirty = false;
-        let styleDirty = false;
-        let langDirty = false;
-        for (const r of records) {
-          if (r.type !== 'attributes') continue;
-          if (r.attributeName === 'lang') langDirty = true;
-          else if (r.attributeName === 'style') styleDirty = true;
-          else paletteDirty = true;
-        }
-        if (
-          paletteDirty ||
-          (styleDirty &&
-            (ctx.host.detectHostColorScheme() !== lastObservedHostScheme ||
-              hostTokensSignature(readSafeHostTokens(ctx)) !== lastObservedHostTokensSig))
-        ) {
-          syncPaletteAttr(ctx.getConfig());
-          if (railMounted && railEl) syncRailGlass();
-        }
-        if (langDirty) handleLocaleRemount();
-      },
-      signal
-    );
-    if (document.body) {
-      ctx.domHub.observeMutations(
-        document.body,
-        { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] },
-        (records) => {
-          let themeAttrChanged = false;
-          let styleChanged = false;
-          for (const r of records) {
-            if (r.type !== 'attributes') continue;
-            if (r.attributeName === 'class' || r.attributeName === 'data-theme') {
-              themeAttrChanged = true;
-            } else if (r.attributeName === 'style') {
-              styleChanged = true;
-            }
-          }
-          if (
-            themeAttrChanged ||
-            (styleChanged && ctx.host.detectHostColorScheme() !== lastObservedHostScheme)
-          ) {
-            syncPaletteAttr(ctx.getConfig());
-            if (railMounted && railEl) syncRailGlass();
-          }
-        },
-        signal
-      );
-      ctx.domHub.observeMutations(
-        document.body,
-        { childList: true, subtree: false },
-        () => syncEmbeddedTrigger(),
-        signal
-      );
-    }
 
-    try {
-      const mql = window.matchMedia?.('(prefers-color-scheme: light)');
-      if (mql && typeof mql.addEventListener === 'function') {
-        mql.addEventListener(
-          'change',
-          () => {
-            if (!signal.aborted) {
-              syncPaletteAttr(ctx.getConfig());
-              if (railMounted && railEl) syncRailGlass();
-            }
-          },
-          { signal }
-        );
+    // Subscribe to unified kernel HostLifecycleStream (single root theme/token observer,
+    // OS prefers-color-scheme & prefers-reduced-motion watchers, and #root shell-remount stream).
+    lifecycle.onThemeChange((ev) => {
+      if (signal.aborted) return;
+      if (ev.hostThemeChanged || ev.apogeeRootAttrChanged) {
+        syncPaletteAttr(ctx.getConfig());
+        if (railMounted && railEl) syncRailGlass();
       }
-    } catch {
-      // Ignore environments without matchMedia listener support.
-    }
+    }, signal);
 
-    const stopReducedMotionWatch = observeReducedMotion(() => {
+    lifecycle.onReducedMotionChange(() => {
       if (!signal.aborted) {
         syncPaletteAttr(ctx.getConfig());
       }
-    }, window);
+    }, signal);
+
+    lifecycle.onShellRemount(() => {
+      if (signal.aborted) return;
+      const nextLocale = readHostLocaleState(ctx, ctx.getConfig());
+      setHostLocale(nextLocale);
+      syncTriggerLocalization(nextLocale);
+      ctx.host.invalidateCache();
+      syncEmbeddedTrigger();
+      syncGeometry();
+    }, signal);
 
     this.onConfig = (nextCfg) => {
       if (signal.aborted) return;
@@ -3001,15 +1823,10 @@ const consolePlugin: ApogeePlugin = {
         this.onWallpaperStatus = undefined;
         this.onAdaptivePalette = undefined;
         clearFollowBgTimers();
-        if (localeRemountTimer !== null) {
-          clearTimeout(localeRemountTimer);
-          localeRemountTimer = null;
-        }
-        stopReducedMotionWatch();
         stopDiagPoll();
         detachRailGlass();
         detachTriggerObservers();
-        hostEl?.removeAttribute('data-browser-occluder');
+        ctx.host.setBrowserOccluder(hostEl, false);
         embeddedBtn.remove();
         triggerStyleEl.remove();
         hostEl = null;

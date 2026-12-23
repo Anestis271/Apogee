@@ -3,27 +3,23 @@ import path from 'node:path';
 import { transform as lightningTransform } from 'lightningcss';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DomEventHub,
-  HOST_LOCALE_API,
-  HostAdapter,
-  LocalFontLoader,
-  PerfGovernor,
-  type PluginContext,
-  type RpcClient,
-} from '@apogee/kernel';
-import type { ApogeeConfig, SurfaceRole, WallpaperStatus } from '@apogee/protocol';
-import {
   clearSoftGlassModuleCaches,
   getSharedSoftGlassRefCount,
   releaseSharedSoftGlassEngine,
 } from '@apogee/soft-glass';
 import themeOpticsPlugin from '../index';
+import {
+  createThemeOpticsHarness,
+  installManualRaf,
+  makeDefaultConfig,
+  mockRect,
+  setViewportSize,
+  stripCssComments,
+  type RafController,
+  type RectLike,
+} from './_harness';
 
 const REAL_THEME_CSS = fs.readFileSync(path.resolve(import.meta.dirname, '../theme.css'), 'utf8');
-
-function stripCssComments(css: string): string {
-  return css.replace(/\/\*[\s\S]*?\*\//g, '');
-}
 
 interface ParsedCssRule {
   readonly selector: string;
@@ -110,189 +106,6 @@ function extractCssRulesWithContext(css: string): ParsedCssRule[] {
 
   walk(clean, []);
   return rules;
-}
-
-interface RectLike {
-  top: number;
-  left: number;
-  width: number;
-  height: number;
-}
-
-function mockRect(el: HTMLElement, rect: RectLike): void {
-  Object.defineProperty(el, 'getBoundingClientRect', {
-    configurable: true,
-    value: () => ({
-      top: rect.top,
-      left: rect.left,
-      width: rect.width,
-      height: rect.height,
-      right: rect.left + rect.width,
-      bottom: rect.top + rect.height,
-      x: rect.left,
-      y: rect.top,
-      toJSON: () => rect,
-    }),
-  });
-  Object.defineProperty(el, 'offsetWidth', { configurable: true, get: () => rect.width });
-  Object.defineProperty(el, 'offsetHeight', { configurable: true, get: () => rect.height });
-}
-
-function setViewportSize(width: number, height: number): void {
-  Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
-  Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
-  Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width });
-  Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: height });
-}
-
-function makeDefaultConfig(overrides?: {
-  theme?: Partial<ApogeeConfig['theme']>;
-  softGlass?: Partial<ApogeeConfig['softGlass']>;
-  typography?: Partial<ApogeeConfig['typography']>;
-  wallpaper?: Partial<ApogeeConfig['wallpaper']>;
-}): ApogeeConfig {
-  return {
-    schemaVersion: 4,
-    theme: {
-      colorScheme: {
-        mode: 'preset',
-        preset: 'prism',
-      },
-      motion: 'precision',
-      smoothCaret: true,
-      streamingInkFade: true,
-      ...overrides?.theme,
-    },
-    softGlass: {
-      masterIntensity: 1.65,
-      pureWhiteLight: false,
-      ...overrides?.softGlass,
-    },
-    typography: {
-      preferVfCjk: true,
-      useLocalFonts: false,
-      monoFamily: 'Maple Mono',
-      ...overrides?.typography,
-    },
-    wallpaper: {
-      source: { kind: 'aurora-ripple' },
-      readabilityVeil: 0,
-      pixelated: false,
-      maxFps: 30,
-      pauseOnBlur: false,
-      pauseOnStreaming: false,
-      auroraRipple: {
-        frameRate: 'native',
-        auroraIntensity: 0.3,
-        dotWaveIntensity: 0.35,
-        matrixOpacity: 0.4,
-        motionSpeed: 1.0,
-        edgeAurora: false,
-        clickRipple: true,
-        interactiveHover: true,
-      },
-      rememberedSources: {
-        staticImagePath: '',
-        videoLoopPath: '',
-        weWorkshopId: '',
-        weBakedVideoPath: '',
-        weSceneTitle: '',
-      },
-      ...overrides?.wallpaper,
-    },
-    mascot: {
-      enabled: false,
-      variant: 'deepy',
-      stackable: true,
-      pauseOnStreaming: true,
-    },
-    i18n: {
-      enabled: false,
-      locale: 'en',
-      localizeSwarm: false,
-    },
-    telemetry: {
-      enabled: true,
-      showHomeDashboard: true,
-      showQuotaBar: true,
-    },
-    workbench: {
-      effortSlider: true,
-      inlineDiff: true,
-      omniViewer: true,
-      chatMode: false,
-      codeFolding: true,
-      railOutline: true,
-      contextMenuBtw: true,
-      composerDraftGuard: true,
-      projectPartitions: false,
-    },
-  };
-}
-
-function makeWallpaperStatus(): WallpaperStatus {
-  return {
-    workerRunning: false,
-    paused: false,
-    activeFps: 60,
-    mediaUrl: null,
-    backend: 'off',
-    lastError: null,
-  };
-}
-
-interface RafController {
-  readonly pendingCount: () => number;
-  flushNext(nowMs?: number): number;
-  flushAll(maxSteps?: number, stepMs?: number): number;
-  restore(): void;
-}
-
-function installManualRaf(): RafController {
-  const origRaf = globalThis.requestAnimationFrame;
-  const origCaf = globalThis.cancelAnimationFrame;
-
-  let nextId = 1;
-  let now = 100;
-  const callbacks = new Map<number, FrameRequestCallback>();
-
-  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-    const id = nextId++;
-    callbacks.set(id, cb);
-    return id;
-  }) as typeof requestAnimationFrame;
-
-  globalThis.cancelAnimationFrame = ((id: number) => {
-    callbacks.delete(id);
-  }) as typeof cancelAnimationFrame;
-
-  const flushNext = (nowMs?: number): number => {
-    if (callbacks.size === 0) return 0;
-    now = nowMs ?? now + 16;
-    const batch = Array.from(callbacks.entries());
-    callbacks.clear();
-    for (const [, cb] of batch) {
-      cb(now);
-    }
-    return batch.length;
-  };
-
-  return {
-    pendingCount: () => callbacks.size,
-    flushNext,
-    flushAll: (maxSteps = 12, stepMs = 16) => {
-      let total = 0;
-      for (let i = 0; i < maxSteps && callbacks.size > 0; i += 1) {
-        total += flushNext(now + stepMs);
-      }
-      return total;
-    },
-    restore: () => {
-      callbacks.clear();
-      globalThis.requestAnimationFrame = origRaf;
-      globalThis.cancelAnimationFrame = origCaf;
-    },
-  };
 }
 
 interface RecordedAnimation {
@@ -498,58 +311,8 @@ function installAnimateSpy(): AnimateSpyHarness {
   };
 }
 
-function createHarness(options?: { config?: ApogeeConfig; surfaceRole?: SurfaceRole }) {
-  let config = options?.config ?? makeDefaultConfig();
-  const stateListeners = new Set<() => void>();
-  const host = new HostAdapter(document);
-  const domHub = new DomEventHub();
-  const perf = new PerfGovernor(host);
-  const fontLoader = new LocalFontLoader(
-    { origin: 'http://127.0.0.1:43210', token: 'test-token' },
-    { doc: document, fetch: vi.fn() as unknown as typeof fetch }
-  );
-  const rpc = {
-    buildMediaUrl: (p: string) => `http://127.0.0.1:43210${p}`,
-  } as unknown as RpcClient;
-
-  const ctx: PluginContext = {
-    host,
-    domHub,
-    fontLoader,
-    perf,
-    rpc,
-    surfaceRole: options?.surfaceRole ?? 'primary',
-    locale: HOST_LOCALE_API,
-    getConfig: () => config,
-    patchConfig: () => {},
-    getCapabilities: () => null,
-    getWallpaperStatus: () => makeWallpaperStatus(),
-    getAdaptivePalette: () => null,
-    getTelemetry: () => null,
-    getActivePlugins: () => ['theme-optics'],
-    getDiagnostics: () => host.inspectDiagnostics(options?.surfaceRole ?? 'primary'),
-    onStateChange: (fn, signal) => {
-      stateListeners.add(fn);
-      signal.addEventListener('abort', () => stateListeners.delete(fn), { once: true });
-    },
-  };
-
-  return {
-    ctx,
-    host,
-    domHub,
-    perf,
-    setConfig(next: ApogeeConfig) {
-      config = next;
-    },
-    dispose() {
-      stateListeners.clear();
-      domHub.dispose();
-      perf.dispose();
-      fontLoader.dispose();
-    },
-  };
-}
+const createHarness = (options?: Parameters<typeof createThemeOpticsHarness>[0]) =>
+  createThemeOpticsHarness({ withLocale: true, ...options });
 
 function mountThreeLayerWorkbench(options?: {
   fillEdge?: 'right' | 'left' | 'top' | 'bottom';

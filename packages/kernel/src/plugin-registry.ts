@@ -14,6 +14,7 @@ import type {
 import type { DomEventHub } from './dom-hub';
 import type { LocalFontLoader } from './font-loader';
 import type { HostAdapter, HostDiagnostics } from './host-adapter';
+import type { HostLifecycleStream } from './host-lifecycle';
 import type { HostLocaleApi, HostLocaleState } from './host-locale';
 import type { HostPointerHub } from './host-pointer';
 import type { PerfGovernor } from './perf-governor';
@@ -28,6 +29,7 @@ export interface PluginContext {
   readonly surfaceRole: SurfaceRole;
   readonly locale?: HostLocaleApi;
   readonly pointer?: HostPointerHub;
+  readonly lifecycle: HostLifecycleStream;
   getConfig(): ApogeeConfig;
   patchConfig(patch: ApogeeConfigPatch): void;
   getCapabilities(): DaemonCapabilities | null;
@@ -65,14 +67,26 @@ interface MountedEntry {
   readonly controller: AbortController;
 }
 
+interface InflightMount {
+  readonly token: number;
+  readonly controller: AbortController;
+  promise: Promise<void>;
+}
+
 /**
  * Lazy-loading plugin orchestrator.
  * Disabled plugins are never imported, parsed, or allocated (`0 B` when off).
+ * Concurrency-safe: tracks `desiredEnabled` and a monotonic `generation` counter so
+ * mid-await disable/re-enable/dispose transitions abort immediately and never leave zombie mounts.
  */
 export class PluginRegistry {
   private readonly loaders = new Map<PluginId, PluginLoader>();
   private readonly mounted = new Map<PluginId, MountedEntry>();
-  private readonly loading = new Set<PluginId>();
+  private readonly inflight = new Map<PluginId, InflightMount>();
+  private readonly activeMounts = new Map<PluginId, Promise<void>>();
+  private desiredEnabled = new Set<PluginId>();
+  private generation = 0;
+  private reconcileEpoch = 0;
   private readonly ctx: PluginContext;
 
   constructor(ctx: PluginContext) {
@@ -87,45 +101,156 @@ export class PluginRegistry {
     return Array.from(this.mounted.keys());
   }
 
+  private async loadAndMount(
+    id: PluginId,
+    loader: PluginLoader,
+    token: number,
+    controller: AbortController
+  ): Promise<void> {
+    const isCurrent = (): boolean => {
+      const active = this.inflight.get(id);
+      return (
+        active !== undefined &&
+        active.token === token &&
+        this.desiredEnabled.has(id) &&
+        !controller.signal.aborted
+      );
+    };
+
+    try {
+      const mod = await loader();
+      if (!isCurrent()) {
+        controller.abort();
+        return;
+      }
+
+      // Serialize actual `plugin.mount()` invocations per plugin ID so a rapid
+      // disable -> re-enable while an earlier async `mount()` is still unwinding
+      // never runs two overlapping `mount()` calls against the same plugin singleton.
+      while (this.activeMounts.has(id)) {
+        const prevMount = this.activeMounts.get(id);
+        await prevMount?.catch(() => {});
+        if (!isCurrent()) {
+          controller.abort();
+          return;
+        }
+      }
+
+      const plugin = mod.default;
+      const mountPromise = Promise.resolve().then(() => {
+        if (!isCurrent()) return;
+        return plugin.mount(this.ctx, controller.signal);
+      });
+      this.activeMounts.set(id, mountPromise);
+      try {
+        await mountPromise;
+      } finally {
+        if (this.activeMounts.get(id) === mountPromise) {
+          this.activeMounts.delete(id);
+        }
+      }
+
+      if (!isCurrent()) {
+        controller.abort();
+        return;
+      }
+
+      plugin.onConfig?.(this.ctx.getConfig());
+      if (!isCurrent()) {
+        controller.abort();
+        return;
+      }
+      plugin.onActivity?.(this.ctx.perf.state);
+      if (!isCurrent()) {
+        controller.abort();
+        return;
+      }
+      plugin.onWallpaperStatus?.(this.ctx.getWallpaperStatus());
+      if (!isCurrent()) {
+        controller.abort();
+        return;
+      }
+      const adaptivePalette = this.ctx.getAdaptivePalette();
+      if (adaptivePalette) {
+        plugin.onAdaptivePalette?.(adaptivePalette);
+      }
+
+      if (!isCurrent()) {
+        controller.abort();
+        return;
+      }
+
+      this.inflight.delete(id);
+      this.mounted.set(id, { plugin, controller });
+    } catch (err) {
+      controller.abort();
+      console.error(`[Apogee/Registry] failed mounting plugin '${id}':`, err);
+    } finally {
+      const active = this.inflight.get(id);
+      if (active && active.token === token) {
+        this.inflight.delete(id);
+      }
+    }
+  }
+
   async reconcile(enabledIds: ReadonlySet<PluginId>, config: ApogeeConfig): Promise<void> {
-    // 1. Unmount disabled plugins immediately via AbortController.
-    for (const [id, entry] of this.mounted) {
+    const epoch = ++this.reconcileEpoch;
+    this.desiredEnabled = new Set(enabledIds);
+
+    // 1. Unmount disabled plugins and abort stale in-flight mounts immediately.
+    for (const [id, entry] of Array.from(this.mounted.entries())) {
+      if (this.reconcileEpoch !== epoch) return;
       if (!enabledIds.has(id)) {
-        entry.controller.abort();
+        this.generation += 1;
         this.mounted.delete(id);
+        entry.controller.abort();
+      }
+    }
+    for (const [id, flight] of Array.from(this.inflight.entries())) {
+      if (this.reconcileEpoch !== epoch) return;
+      if (!enabledIds.has(id)) {
+        this.generation += 1;
+        this.inflight.delete(id);
+        flight.controller.abort();
       }
     }
 
-    // 2. Update already-mounted plugins & lazily mount newly enabled ones.
+    if (this.reconcileEpoch !== epoch) return;
+
+    // 2. Update already-mounted plugins & lazily mount newly enabled ones concurrently.
+    const tasks: Promise<void>[] = [];
     for (const id of enabledIds) {
+      if (this.reconcileEpoch !== epoch || !this.desiredEnabled.has(id)) break;
       const existing = this.mounted.get(id);
       if (existing) {
-        existing.plugin.onConfig?.(config);
+        try {
+          existing.plugin.onConfig?.(config);
+        } catch (err) {
+          console.error(`[Apogee/Registry] onConfig failed for '${id}':`, err);
+        }
         continue;
       }
-      if (this.loading.has(id)) continue;
+      const existingFlight = this.inflight.get(id);
+      if (existingFlight) {
+        tasks.push(existingFlight.promise);
+        continue;
+      }
       const loader = this.loaders.get(id);
       if (!loader) continue;
 
-      this.loading.add(id);
-      try {
-        const mod = await loader();
-        const plugin = mod.default;
-        const controller = new AbortController();
-        await plugin.mount(this.ctx, controller.signal);
-        plugin.onConfig?.(this.ctx.getConfig());
-        plugin.onActivity?.(this.ctx.perf.state);
-        plugin.onWallpaperStatus?.(this.ctx.getWallpaperStatus());
-        const adaptivePalette = this.ctx.getAdaptivePalette();
-        if (adaptivePalette) {
-          plugin.onAdaptivePalette?.(adaptivePalette);
-        }
-        this.mounted.set(id, { plugin, controller });
-      } catch (err) {
-        console.error(`[Apogee/Registry] failed mounting plugin '${id}':`, err);
-      } finally {
-        this.loading.delete(id);
-      }
+      const token = ++this.generation;
+      const controller = new AbortController();
+      // Register flight BEFORE calling `loadAndMount` so a synchronous throw inside `loader()`
+      // is cleanly removed by `loadAndMount`'s `finally` block instead of wedging `this.inflight`.
+      const flight: InflightMount = { token, controller, promise: Promise.resolve() };
+      this.inflight.set(id, flight);
+      const promise = this.loadAndMount(id, loader, token, controller);
+      flight.promise = promise;
+      tasks.push(promise);
+    }
+
+    if (tasks.length > 0) {
+      await Promise.allSettled(tasks);
     }
   }
 
@@ -160,10 +285,20 @@ export class PluginRegistry {
   }
 
   disposeAll(): void {
-    for (const entry of this.mounted.values()) {
+    this.generation += 1;
+    this.reconcileEpoch += 1;
+    this.desiredEnabled.clear();
+
+    const mountedEntries = Array.from(this.mounted.values());
+    this.mounted.clear();
+    for (const entry of mountedEntries) {
       entry.controller.abort();
     }
-    this.mounted.clear();
-    this.loading.clear();
+
+    const inflightEntries = Array.from(this.inflight.values());
+    this.inflight.clear();
+    for (const flight of inflightEntries) {
+      flight.controller.abort();
+    }
   }
 }

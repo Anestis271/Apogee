@@ -1,15 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DomEventHub,
-  HOST_LOCALE_API,
-  HostAdapter,
-  LocalFontLoader,
-  PerfGovernor,
-  type PluginContext,
-  type RpcClient,
-} from '@apogee/kernel';
-import type { ApogeeConfig, SurfaceRole, WallpaperStatus } from '@apogee/protocol';
-import {
   GPU_GLASS_CANVAS_ID,
   STAGE_ELEMENT_ID,
   STAGE_FRAME_EVENT,
@@ -23,6 +13,11 @@ import {
   type GpuGlassSurfaceDescriptor,
 } from '@apogee/soft-glass';
 import themeOpticsPlugin from '../index';
+import {
+  createThemeOpticsHarness,
+  makeDefaultConfig,
+  setViewportSize as setBaseViewportSize,
+} from './_harness';
 
 // ============================================================================
 // DETERMINISTIC BLACK-BOX HARNESSES
@@ -41,109 +36,8 @@ interface ScrollState {
   clientHeight: number;
 }
 
-function makeDefaultConfig(overrides?: {
-  theme?: Partial<ApogeeConfig['theme']>;
-  softGlass?: Partial<ApogeeConfig['softGlass']>;
-  typography?: Partial<ApogeeConfig['typography']>;
-  wallpaper?: Partial<ApogeeConfig['wallpaper']>;
-}): ApogeeConfig {
-  return {
-    schemaVersion: 4,
-    theme: {
-      colorScheme: {
-        mode: 'preset',
-        preset: 'prism',
-      },
-      motion: 'precision',
-      smoothCaret: true,
-      streamingInkFade: true,
-      ...overrides?.theme,
-    },
-    softGlass: {
-      masterIntensity: 1.65,
-      pureWhiteLight: false,
-      ...overrides?.softGlass,
-    },
-    typography: {
-      preferVfCjk: true,
-      useLocalFonts: false,
-      monoFamily: 'Maple Mono',
-      ...overrides?.typography,
-    },
-    wallpaper: {
-      source: { kind: 'aurora-ripple' },
-      readabilityVeil: 0,
-      pixelated: false,
-      maxFps: 30,
-      pauseOnBlur: false,
-      pauseOnStreaming: false,
-      auroraRipple: {
-        frameRate: 'native',
-        auroraIntensity: 0.3,
-        dotWaveIntensity: 0.35,
-        matrixOpacity: 0.4,
-        motionSpeed: 1.0,
-        edgeAurora: false,
-        clickRipple: true,
-        interactiveHover: true,
-      },
-      rememberedSources: {
-        staticImagePath: '',
-        videoLoopPath: '',
-        weWorkshopId: '',
-        weBakedVideoPath: '',
-        weSceneTitle: '',
-      },
-      ...overrides?.wallpaper,
-    },
-    mascot: {
-      enabled: false,
-      variant: 'deepy',
-      stackable: true,
-      pauseOnStreaming: true,
-    },
-    i18n: {
-      enabled: false,
-      locale: 'en',
-      localizeSwarm: false,
-    },
-    telemetry: {
-      enabled: true,
-      showHomeDashboard: true,
-      showQuotaBar: true,
-    },
-    workbench: {
-      effortSlider: true,
-      inlineDiff: true,
-      omniViewer: true,
-      chatMode: false,
-      codeFolding: true,
-      railOutline: true,
-      contextMenuBtw: true,
-      composerDraftGuard: true,
-      projectPartitions: false,
-    },
-  };
-}
-
-function makeWallpaperStatus(): WallpaperStatus {
-  return {
-    workerRunning: false,
-    paused: false,
-    activeFps: 60,
-    mediaUrl: null,
-    backend: 'off',
-    lastError: null,
-  };
-}
-
-function setViewportSize(width: number, height: number, dpr = 1): void {
-  Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
-  Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
-  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: dpr });
-  Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width });
-  Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: height });
-}
+const setViewportSize = (width: number, height: number, dpr = 1) =>
+  setBaseViewportSize(width, height, dpr);
 
 function attachScrollMetrics(vp: HTMLElement, initial: ScrollState): ScrollState {
   const state: ScrollState = { ...initial };
@@ -876,58 +770,8 @@ function installFullWebGL2And2DMock(): FullWebGL2And2DMock {
   };
 }
 
-function createHarness(options?: { config?: ApogeeConfig; surfaceRole?: SurfaceRole }) {
-  let config = options?.config ?? makeDefaultConfig();
-  const stateListeners = new Set<() => void>();
-  const host = new HostAdapter(document);
-  const domHub = new DomEventHub();
-  const perf = new PerfGovernor(host);
-  const fontLoader = new LocalFontLoader(
-    { origin: 'http://127.0.0.1:43210', token: 'test-token' },
-    { doc: document, fetch: vi.fn() as unknown as typeof fetch }
-  );
-  const rpc = {
-    buildMediaUrl: (p: string) => `http://127.0.0.1:43210${p}`,
-  } as unknown as RpcClient;
-
-  const ctx: PluginContext = {
-    host,
-    domHub,
-    fontLoader,
-    perf,
-    rpc,
-    surfaceRole: options?.surfaceRole ?? 'primary',
-    locale: HOST_LOCALE_API,
-    getConfig: () => config,
-    patchConfig: () => {},
-    getCapabilities: () => null,
-    getWallpaperStatus: () => makeWallpaperStatus(),
-    getAdaptivePalette: () => null,
-    getTelemetry: () => null,
-    getActivePlugins: () => ['theme-optics'],
-    getDiagnostics: () => host.inspectDiagnostics(options?.surfaceRole ?? 'primary'),
-    onStateChange: (fn, signal) => {
-      stateListeners.add(fn);
-      signal.addEventListener('abort', () => stateListeners.delete(fn), { once: true });
-    },
-  };
-
-  return {
-    ctx,
-    host,
-    domHub,
-    perf,
-    setConfig(next: ApogeeConfig) {
-      config = next;
-    },
-    dispose() {
-      stateListeners.clear();
-      domHub.dispose();
-      perf.dispose();
-      fontLoader.dispose();
-    },
-  };
-}
+const createHarness = (options?: Parameters<typeof createThemeOpticsHarness>[0]) =>
+  createThemeOpticsHarness({ withLocale: true, ...options });
 
 function mountStageEl(rects: RectRegistry, width = 1600, height = 960): {
   stage: HTMLElement;

@@ -164,10 +164,13 @@ fn is_strict_loopback_http(url: &str) -> bool {
     else {
         return false;
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
+    if rest.is_empty()
+        || !rest.bytes().all(|b| b.is_ascii_graphic())
+        || rest.contains(['/', '\\', '?', '#', '@'])
+    {
         return false;
     }
+    let authority = rest;
 
     let (host, port_part) = if let Some(v6) = authority.strip_prefix('[') {
         let Some((addr, after)) = v6.split_once(']') else {
@@ -494,17 +497,19 @@ pub fn build_bootstrap_script_for_role(
   G.__apogeeBoot = CFG;
   const load = () => {{
     const url = `${{CFG.origin}}/assets/kernel.js?token=${{encodeURIComponent(CFG.token)}}&v=${{CFG.epoch}}`;
-    import(url).then((m) => m?.bootApogee?.(CFG)).catch((err) => {{
-      console.warn('[Apogee] module import failed, retrying via fetch/blob:', err);
-      fetch(url, {{ headers: {{ 'X-Apogee-Token': CFG.token }} }})
-        .then((r) => r.text())
-        .then((code) => {{
-          const blob = new Blob([code], {{ type: 'text/javascript' }});
-          const bUrl = URL.createObjectURL(blob);
-          return import(bUrl).then((m) => {{ URL.revokeObjectURL(bUrl); m?.bootApogee?.(CFG); }});
-        }})
-        .catch((e) => console.error('[Apogee] bootstrap failed:', e));
-    }});
+    import(url)
+      .catch((err) => {{
+        console.warn('[Apogee] module import failed, retrying via fetch/blob:', err);
+        return fetch(url, {{ headers: {{ 'X-Apogee-Token': CFG.token }} }})
+          .catch(() => fetch(url))
+          .then((r) => {{ if (!r.ok) throw new Error(`HTTP ${{r.status}}`); return r.text(); }})
+          .then((code) => {{
+            const bUrl = URL.createObjectURL(new Blob([code], {{ type: 'text/javascript' }}));
+            return import(bUrl).finally(() => URL.revokeObjectURL(bUrl));
+          }});
+      }})
+      .then((m) => m?.bootApogee?.(CFG))
+      .catch((e) => console.error('[Apogee] bootstrap failed:', e));
   }};
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', load, {{ once: true }});
   else load();

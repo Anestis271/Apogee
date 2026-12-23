@@ -10,6 +10,7 @@ import {
 } from '../host-adapter';
 import { GatewayModuleLoader } from '../module-loader';
 import {
+  HostLifecycleStream,
   LocalFontLoader,
   PerfGovernor,
   PluginRegistry,
@@ -3058,6 +3059,7 @@ describe('Schema v4: PluginRegistry & bootApogee wallpaper source.kind gating + 
   it('PluginRegistry delivers onAdaptivePalette(null) with fault isolation and unmounts disabled plugins cleanly', async () => {
     const host = new HostAdapter(document);
     const domHub = new DomEventHub();
+    const lifecycle = new HostLifecycleStream(host, domHub, document);
     const perf = new PerfGovernor(host);
     const fontLoader = new LocalFontLoader(
       { origin: 'http://127.0.0.1:45678', token: 'tok' },
@@ -3069,6 +3071,7 @@ describe('Schema v4: PluginRegistry & bootApogee wallpaper source.kind gating + 
     const ctx: PluginContext = {
       host,
       domHub,
+      lifecycle,
       fontLoader,
       perf,
       rpc: {} as RpcClient,
@@ -3152,6 +3155,7 @@ describe('Schema v4: PluginRegistry & bootApogee wallpaper source.kind gating + 
       expect(registry.activeIds().sort()).toEqual(['console', 'theme-optics']);
     } finally {
       registry.disposeAll();
+      lifecycle.dispose();
       domHub.dispose();
       perf.dispose();
       fontLoader.dispose();

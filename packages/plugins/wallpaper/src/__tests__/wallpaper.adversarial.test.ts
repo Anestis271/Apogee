@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DomEventHub,
   HostAdapter,
+  HostLifecycleStream,
   HostPointerHub,
   LocalFontLoader,
   PerfGovernor,
@@ -766,6 +767,7 @@ function createPluginHarness(
 
   const host = new HostAdapter(document);
   const domHub = new DomEventHub();
+  const lifecycle = new HostLifecycleStream(host, domHub, document);
   const perf = new PerfGovernor(host);
   const fontLoader = new LocalFontLoader(
     { origin: 'http://127.0.0.1:43210', token: 'test-token' },
@@ -778,6 +780,7 @@ function createPluginHarness(
   const ctx: PluginContext = {
     host,
     domHub,
+    lifecycle,
     fontLoader,
     perf,
     rpc,
@@ -805,6 +808,7 @@ function createPluginHarness(
       status = next;
     },
     dispose() {
+      lifecycle.dispose();
       domHub.dispose();
       perf.dispose();
       fontLoader.dispose();

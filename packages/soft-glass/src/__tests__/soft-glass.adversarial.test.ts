@@ -24121,3 +24121,96 @@ describe('Adversarial: per-Document shared data-url SdfMapCache reuse, clearSoft
     verifyEngine.dispose();
   });
 });
+
+describe('Adversarial: SvgGlassFilterEngine isBackdropPlate option, legacy attribute parity & setOptions invariants', () => {
+  beforeEach(() => {
+    clearSoftGlassModuleCaches();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    setViewportSize(1440, 900);
+  });
+
+  afterEach(() => {
+    clearSoftGlassModuleCaches();
+    vi.restoreAllMocks();
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+  });
+
+  it('preserves dynamic legacy data-apogee-glass-plate fallback when isBackdropPlate is omitted, honors explicit true/false overrides, and keeps setOptions ordering & anti-cull background consistent', () => {
+    const engine = new SvgGlassFilterEngine(document);
+    try {
+      // 1. Omitted isBackdropPlate: dynamically re-checks data-apogee-glass-plate="1" on refresh()
+      const parentA = document.createElement('div');
+      mockRect(parentA, { top: 20, left: 20, width: 220, height: 96 });
+      const plateA = document.createElement('div');
+      mockRect(plateA, { top: 20, left: 20, width: 0, height: 0 });
+      parentA.appendChild(plateA);
+      document.body.appendChild(parentA);
+
+      const handleA = engine.attachSurface(plateA, { viewportCulling: false, pointLight: false });
+      expect(handleA.getDiagnostics().width).toBe(0);
+      expect(handleA.getDiagnostics().height).toBe(0);
+      expect(plateA.style.getPropertyValue('background-color')).toBe('rgba(255, 255, 255, 0.002)');
+
+      plateA.setAttribute('data-apogee-glass-plate', '1');
+      handleA.refresh();
+      expect(handleA.getDiagnostics().width).toBe(220);
+      expect(handleA.getDiagnostics().height).toBe(96);
+      handleA.dispose();
+
+      // 2. Explicit isBackdropPlate: true without legacy attribute skips anti-cull bg and uses parent fallback;
+      //    toggling to false injects anti-cull bg; toggling back to true restores saved bg and re-measures.
+      const parentB = document.createElement('div');
+      mockRect(parentB, { top: 140, left: 20, width: 260, height: 110 });
+      const plateB = document.createElement('div');
+      mockRect(plateB, { top: 140, left: 20, width: 0, height: 0 });
+      parentB.appendChild(plateB);
+      document.body.appendChild(parentB);
+
+      const handleB = engine.attachSurface(plateB, {
+        isBackdropPlate: true,
+        viewportCulling: false,
+        pointLight: false,
+      });
+      expect(handleB.getDiagnostics().width).toBe(260);
+      expect(handleB.getDiagnostics().height).toBe(110);
+      expect(plateB.style.getPropertyValue('background-color')).toBe('');
+
+      handleB.setOptions({ isBackdropPlate: false });
+      expect(plateB.style.getPropertyValue('background-color')).toBe('rgba(255, 255, 255, 0.002)');
+
+      handleB.setOptions({ isBackdropPlate: true });
+      expect(plateB.style.getPropertyValue('background-color')).toBe('');
+      handleB.dispose();
+
+      // 3. Explicit isBackdropPlate: false overrides legacy attribute, and setOptions({ shape, isBackdropPlate: true })
+      //    applies isBackdropPlate BEFORE measuring the new shape.
+      const parentC = document.createElement('div');
+      mockRect(parentC, { top: 280, left: 20, width: 300, height: 120 });
+      const plateC = document.createElement('div');
+      plateC.setAttribute('data-apogee-glass-plate', '1');
+      mockRect(plateC, { top: 280, left: 20, width: 0, height: 0 });
+      parentC.appendChild(plateC);
+      document.body.appendChild(parentC);
+
+      const handleC = engine.attachSurface(plateC, {
+        isBackdropPlate: false,
+        viewportCulling: false,
+        pointLight: false,
+      });
+      expect(handleC.getDiagnostics().width).toBe(0);
+      expect(handleC.getDiagnostics().height).toBe(0);
+      expect(plateC.style.getPropertyValue('background-color')).toBe('rgba(255, 255, 255, 0.002)');
+
+      handleC.setOptions({ shape: { kind: 'rect' }, isBackdropPlate: true });
+      expect(handleC.getDiagnostics().width).toBe(300);
+      expect(handleC.getDiagnostics().height).toBe(120);
+      expect(plateC.style.getPropertyValue('background-color')).toBe('');
+      handleC.dispose();
+    } finally {
+      engine.dispose();
+    }
+    expect(document.querySelectorAll('[data-apogee-owned="1"]')).toHaveLength(0);
+  });
+});

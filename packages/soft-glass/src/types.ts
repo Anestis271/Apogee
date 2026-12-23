@@ -261,6 +261,12 @@ export interface SurfaceOptions {
    * floating buttons, compact bubbles) to emit compact single-image static masks. Default: true.
    */
   allowParametric?: boolean;
+  /**
+   * Explicit hint indicating this element is a pure backdrop leaf-plate whose CSS already provides
+   * an anti-cull background alpha and whose zero-size layout fallback should defer to its parent.
+   * When omitted, falls back to inspecting the legacy `data-apogee-glass-plate="1"` attribute.
+   */
+  isBackdropPlate?: boolean;
   /** Optional debug label stored in diagnostics. */
   label?: string;
 }
@@ -409,6 +415,16 @@ export interface GpuGlassSurfaceDescriptor {
    * (`0.000px` jelly lag).
    */
   blitCanvas?: HTMLCanvasElement | null;
+  /**
+   * Optional host CSS `border-left-width` in CSS px used to align an in-flow `blitCanvas`
+   * (`position: absolute`) from the host's padding-box origin onto its border-box origin.
+   */
+  borderLeftPx?: number;
+  /**
+   * Optional host CSS `border-top-width` in CSS px used to align an in-flow `blitCanvas`
+   * (`position: absolute`) from the host's padding-box origin onto its border-box origin.
+   */
+  borderTopPx?: number;
   /**
    * When `true`, renders an unblurred, native-DPR pixel-exact Plane-0 Stage passthrough
    * (exact `object-fit: cover` crop, `readabilityVeil` opacity blend over `--apogee-zone-b`,

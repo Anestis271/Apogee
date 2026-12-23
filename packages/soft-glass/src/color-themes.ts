@@ -5,11 +5,14 @@ import type {
   PaletteTokenSet,
   WallpaperSource,
 } from '@apogee/protocol';
+import { parseCssColorToRgb255 } from './color-parse';
 import {
   POINT_LIGHT_PRESETS,
   type PointLightColorStop,
   type SoftGlassPointLightConfig,
 } from './types';
+
+export { parseCssColorToRgb255 } from './color-parse';
 
 export type HostColorScheme = 'dark' | 'light';
 export type SixColorStops = readonly [string, string, string, string, string, string];
@@ -580,45 +583,6 @@ function srgbToLinear(c: number): number {
 function linearToSrgb(c: number): number {
   const x = clamp01(c);
   return x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
-}
-
-/** Parses `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, or `rgb(...)` / `rgba(...)` into `[r,g,b]` (0..255). */
-export function parseCssColorToRgb255(raw: unknown): [number, number, number] | null {
-  if (typeof raw !== 'string') return null;
-  const s = raw.trim().toLowerCase();
-  if (!s) return null;
-  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/.test(s)) {
-    const body = s.slice(1);
-    if (body.length === 3 || body.length === 4) {
-      return [
-        parseInt(body[0] + body[0], 16),
-        parseInt(body[1] + body[1], 16),
-        parseInt(body[2] + body[2], 16),
-      ];
-    }
-    return [
-      parseInt(body.slice(0, 2), 16),
-      parseInt(body.slice(2, 4), 16),
-      parseInt(body.slice(4, 6), 16),
-    ];
-  }
-  const m =
-    /^rgba?\(\s*(\d+(?:\.\d+)?)\s*(?:,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*[\d.]+%?)?|\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)(?:\s*\/\s*[\d.]+%?)?)\s*\)$/.exec(
-      s
-    );
-  if (m) {
-    const r = Number.parseFloat(m[1]);
-    const g = Number.parseFloat(m[2] ?? m[4]);
-    const b = Number.parseFloat(m[3] ?? m[5]);
-    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
-      return [
-        Math.round(Math.max(0, Math.min(255, r))),
-        Math.round(Math.max(0, Math.min(255, g))),
-        Math.round(Math.max(0, Math.min(255, b))),
-      ];
-    }
-  }
-  return null;
 }
 
 function rgb255ToHex(rgb: readonly [number, number, number]): string {

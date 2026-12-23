@@ -1,5 +1,4 @@
 import type { ApogeePlugin, PluginContext } from '@apogee/kernel';
-import { observeReducedMotion, resolveEffectiveMotionTier } from '@apogee/motion';
 import type { ActivityState, ApogeeConfig, WallpaperStatus } from '@apogee/protocol';
 import {
   computeEffectiveStageOpacity,
@@ -63,6 +62,7 @@ const wallpaperPlugin: ApogeePlugin = {
   tier: 'ambient',
 
   mount(ctx: PluginContext, signal: AbortSignal): void {
+    if (signal.aborted) return;
     const stage = document.createElement('div');
     stage.id = STAGE_ID;
     stage.setAttribute('data-apogee-owned', '1');
@@ -146,7 +146,7 @@ const wallpaperPlugin: ApogeePlugin = {
     let latestCfg: ApogeeConfig = ctx.getConfig();
     let latestActivity: ActivityState = ctx.perf.state;
     let latestStatus: WallpaperStatus = ctx.getWallpaperStatus();
-    let osReducedMotionOverride: boolean | null = null;
+    const lifecycle = ctx.lifecycle;
 
     const shouldPauseNow = (): boolean => {
       if (!isStageActive(latestCfg.wallpaper.source)) return true;
@@ -175,10 +175,7 @@ const wallpaperPlugin: ApogeePlugin = {
     const resolveEffectiveTier = () => {
       if (latestCfg.theme.motion === 'off') return 'off' as const;
       if (latestCfg.theme.motion === 'reduced') return 'reduced' as const;
-      if (osReducedMotionOverride !== null) {
-        return osReducedMotionOverride ? ('reduced' as const) : ('precision' as const);
-      }
-      return resolveEffectiveMotionTier(latestCfg.theme.motion, window);
+      return lifecycle.reducedMotion ? ('reduced' as const) : ('precision' as const);
     };
 
     const buildAuroraRuntimeCfg = () => {
@@ -189,7 +186,7 @@ const wallpaperPlugin: ApogeePlugin = {
               latestCfg,
               ctx.host.detectHostColorScheme(),
               ctx.getAdaptivePalette(),
-              ctx.host.readHostThemeTokens?.() ?? null
+              ctx.host.readHostThemeTokens()
             ).stage
           : undefined;
       return sanitizeAuroraConfig(
@@ -426,22 +423,28 @@ const wallpaperPlugin: ApogeePlugin = {
       document.addEventListener('mouseleave', onPointerLeave, { passive: true, signal });
     }
 
-    // Re-read unified theme colors when theme-optics switches color theme, scheme, or live `/theme` tokens.
-    ctx.domHub.observeMutations(
-      document.documentElement,
-      {
-        attributes: true,
-        attributeFilter: ['data-apogee-color-theme', 'data-apogee-scheme', 'style'],
-      },
-      (records) => {
-        if (activeMode !== 'aurora-ripple' || !auroraEngine) return;
-        const onlyStyle = records.every((r) => r.attributeName === 'style');
-        if (onlyStyle && latestCfg.theme.colorScheme?.mode !== 'follow-host') return;
+    // Re-read unified theme colors via the kernel's HostLifecycleStream so `--apogee-*` inline
+    // writes from `theme-optics` never trigger redundant `auroraEngine.updateConfig()` refreshes.
+    lifecycle.onThemeChange((ev) => {
+      if (signal.aborted || activeMode !== 'aurora-ripple' || !auroraEngine) return;
+      const followHost = latestCfg.theme.colorScheme?.mode === 'follow-host';
+      if (
+        !ev.apogeeRootAttrChanged &&
+        !ev.schemeChanged &&
+        !(followHost && ev.hostThemeChanged)
+      ) {
+        return;
+      }
+      auroraEngine.updateConfig(buildAuroraRuntimeCfg());
+      auroraEngine.refreshTheme();
+    }, signal);
+
+    lifecycle.onReducedMotionChange(() => {
+      if (signal.aborted) return;
+      if (activeMode === 'aurora-ripple' && auroraEngine) {
         auroraEngine.updateConfig(buildAuroraRuntimeCfg());
-        auroraEngine.refreshTheme();
-      },
-      signal
-    );
+      }
+    }, signal);
 
     this.onConfig = (cfg) => {
       if (signal.aborted) return;
@@ -475,20 +478,11 @@ const wallpaperPlugin: ApogeePlugin = {
       }
     };
 
-    const stopReducedMotionObserver = observeReducedMotion((reduced) => {
-      if (signal.aborted) return;
-      osReducedMotionOverride = reduced;
-      if (activeMode === 'aurora-ripple' && auroraEngine) {
-        auroraEngine.updateConfig(buildAuroraRuntimeCfg());
-      }
-    });
-
     reconcileStage();
 
     signal.addEventListener(
       'abort',
       () => {
-        stopReducedMotionObserver();
         this.onConfig = undefined;
         this.onActivity = undefined;
         this.onWallpaperStatus = undefined;

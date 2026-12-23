@@ -3,6 +3,7 @@ import {
   DomEventHub,
   HOST_LOCALE_API,
   HostAdapter,
+  HostLifecycleStream,
   LocalFontLoader,
   PerfGovernor,
   type HostI18nSnapshot,
@@ -193,6 +194,7 @@ function createHarness(options?: {
   let config = options?.config ?? makeConfig();
   const host = new HostAdapter(document);
   const domHub = new DomEventHub();
+  const lifecycle = new HostLifecycleStream(host, domHub, document);
   const perf = new PerfGovernor(host);
   const fontLoader = new LocalFontLoader(
     { origin: 'http://127.0.0.1:43210', token: 'test-token' },
@@ -209,6 +211,7 @@ function createHarness(options?: {
   const ctx: PluginContext = {
     host,
     domHub,
+    lifecycle,
     fontLoader,
     perf,
     rpc,
@@ -243,6 +246,7 @@ function createHarness(options?: {
       config = next;
     },
     dispose() {
+      lifecycle.dispose();
       domHub.dispose();
       perf.dispose();
       fontLoader.dispose();

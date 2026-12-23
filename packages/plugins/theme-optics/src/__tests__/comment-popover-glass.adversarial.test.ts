@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import {
   DomEventHub,
   HostAdapter,
+  HostLifecycleStream,
   PerfGovernor,
   type LocalFontLoader,
   type PluginContext,
@@ -135,9 +136,11 @@ function createPluginHarness(initialCfg: ApogeeConfig): {
     dispose: vi.fn(),
   } as unknown as RpcClient;
 
+  const lifecycle = new HostLifecycleStream(host, domHub, document);
   const ctx: PluginContext = {
     host,
     domHub,
+    lifecycle,
     fontLoader: mockFontLoader,
     perf,
     rpc: mockRpc,
@@ -164,6 +167,7 @@ function createPluginHarness(initialCfg: ApogeeConfig): {
       if (!controller.signal.aborted) {
         controller.abort();
       }
+      lifecycle.dispose();
       domHub.dispose();
       perf.dispose();
     },

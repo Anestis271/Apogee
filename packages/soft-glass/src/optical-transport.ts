@@ -1,12 +1,36 @@
 /**
- * Pure-TS analytical reference equations for Apogee Soft Glass optical transport upgrades
- * (1:1 parity with `gpu-glass-compositor.ts` WebGL2 GLSL shader):
+ * Single-Source optical transport constants and pure-TS analytical reference equations
+ * coupled directly into `glsl-shared.ts` / `gpu-glass-compositor.ts` WebGL2 GLSL shader
+ * construction (guaranteeing zero silent drift between TS reference math and runtime GLSL):
  *
  * 1. Depth-varying bevel cone-spread pyramid lookup (`L1` crisp chamfer <-> `L2` silky interior)
  * 2. Beer-Lambert exponential optical-path absorption (`exp(-sigma * depth)`) + physical internal scatter
  */
 
 export type Rgb01 = readonly [number, number, number];
+
+export const OPTICAL_TRANSPORT_CONSTANTS = Object.freeze({
+  bevelRefractFlatU: 0.135,
+  bevelRefractSpanU: 0.865,
+  bevelRefractExpK: 5.3,
+  bevelConeTaperEndU: 0.72,
+  bevelConeMaxClarity: 0.62,
+  bevelSlabMinThickness: 0.55,
+  bevelSlabDeltaThickness: 0.45,
+  beerLambertTauEps: 1e-5,
+  beerLambertLogFloor: 0.04,
+  beerLambertAbsorptionGain: 1.65,
+  beerLambertScatterRate: 0.85,
+  beerLambertLumaR: 0.299,
+  beerLambertLumaG: 0.587,
+  beerLambertLumaB: 0.114,
+  beerLambertChromaScale: 2.5,
+  beerLambertWhiteLiftEdge0: 0.55,
+  beerLambertWhiteLiftEdge1: 0.95,
+  beerLambertWhiteLiftMix: 0.75,
+  beerLambertTintScatterFloor: 0.42,
+  beerLambertWashScatterFloor: 0.38,
+});
 
 function clamp(v: number, min: number, max: number): number {
   if (!Number.isFinite(v)) return min;
@@ -36,11 +60,12 @@ export function computeBevelConeClarity(depthPx: number, bevelWidthPx: number): 
   ) {
     return 0;
   }
+  const c = OPTICAL_TRANSPORT_CONSTANTS;
   const u = depthPx <= 0 ? 0 : clamp(depthPx / bevelWidthPx, 0, 1);
-  const uEff = u <= 0.135 ? 0 : (u - 0.135) / 0.865;
-  const wRefract = Math.exp(-5.3 * uEff) * (1 - uEff * uEff);
-  const coneTaper = 1 - smoothstep(0.0, 0.72, u);
-  return clamp(coneTaper * wRefract * 0.62, 0, 0.62);
+  const uEff = u <= c.bevelRefractFlatU ? 0 : (u - c.bevelRefractFlatU) / c.bevelRefractSpanU;
+  const wRefract = Math.exp(-c.bevelRefractExpK * uEff) * (1 - uEff * uEff);
+  const coneTaper = 1 - smoothstep(0.0, c.bevelConeTaperEndU, u);
+  return clamp(coneTaper * wRefract * c.bevelConeMaxClarity, 0, c.bevelConeMaxClarity);
 }
 
 /**
@@ -61,8 +86,9 @@ export function computeBevelOpticalThickness(
   ) {
     return 1.0;
   }
+  const c = OPTICAL_TRANSPORT_CONSTANTS;
   const u = clamp(Math.max(0, depthPx) / bevelWidthPx, 0, 1);
-  return 0.55 + 0.45 * smoothstep(0.0, 1.0, u);
+  return c.bevelSlabMinThickness + c.bevelSlabDeltaThickness * smoothstep(0.0, 1.0, u);
 }
 
 /**
@@ -76,13 +102,14 @@ export function evaluateBeerLambertGlassTint(
   tintRgb: Rgb01,
   opacity: number,
   opticalDepthScale = 1.0,
-  scatterFloor = 0.42
+  scatterFloor: number = OPTICAL_TRANSPORT_CONSTANTS.beerLambertTintScatterFloor
 ): [number, number, number] {
+  const c = OPTICAL_TRANSPORT_CONSTANTS;
   const bg0 = clamp(bgRgb[0], 0, 1);
   const bg1 = clamp(bgRgb[1], 0, 1);
   const bg2 = clamp(bgRgb[2], 0, 1);
   const tau = clamp(opacity, 0, 1) * clamp(opticalDepthScale, 0, 2);
-  if (tau <= 1e-5) {
+  if (tau <= c.beerLambertTauEps) {
     return [bg0, bg1, bg2];
   }
 
@@ -90,15 +117,15 @@ export function evaluateBeerLambertGlassTint(
   const t1 = clamp(tintRgb[1], 0, 1);
   const t2 = clamp(tintRgb[2], 0, 1);
 
-  const s0 = -Math.log(Math.max(0.04, t0));
-  const s1 = -Math.log(Math.max(0.04, t1));
-  const s2 = -Math.log(Math.max(0.04, t2));
+  const s0 = -Math.log(Math.max(c.beerLambertLogFloor, t0));
+  const s1 = -Math.log(Math.max(c.beerLambertLogFloor, t1));
+  const s2 = -Math.log(Math.max(c.beerLambertLogFloor, t2));
 
-  const atten0 = Math.exp(-s0 * (tau * 1.65));
-  const atten1 = Math.exp(-s1 * (tau * 1.65));
-  const atten2 = Math.exp(-s2 * (tau * 1.65));
+  const atten0 = Math.exp(-s0 * (tau * c.beerLambertAbsorptionGain));
+  const atten1 = Math.exp(-s1 * (tau * c.beerLambertAbsorptionGain));
+  const atten2 = Math.exp(-s2 * (tau * c.beerLambertAbsorptionGain));
 
-  const scatterEnv = (1 - Math.exp(-tau * 0.85)) * clamp(scatterFloor, 0, 1);
+  const scatterEnv = (1 - Math.exp(-tau * c.beerLambertScatterRate)) * clamp(scatterFloor, 0, 1);
   const beer0 = clamp(bg0 * atten0 + t0 * scatterEnv, 0, 1);
   const beer1 = clamp(bg1 * atten1 + t1 * scatterEnv, 0, 1);
   const beer2 = clamp(bg2 * atten2 + t2 * scatterEnv, 0, 1);
@@ -106,9 +133,12 @@ export function evaluateBeerLambertGlassTint(
   const cMax = Math.max(t0, t1, t2);
   const cMin = Math.min(t0, t1, t2);
   const chroma = cMax - cMin;
-  const lum = t0 * 0.299 + t1 * 0.587 + t2 * 0.114;
-  const whiteLift = (1 - clamp(chroma * 2.5, 0, 1)) * smoothstep(0.55, 0.95, lum);
-  const liftMix = whiteLift * 0.75;
+  const lum =
+    t0 * c.beerLambertLumaR + t1 * c.beerLambertLumaG + t2 * c.beerLambertLumaB;
+  const whiteLift =
+    (1 - clamp(chroma * c.beerLambertChromaScale, 0, 1)) *
+    smoothstep(c.beerLambertWhiteLiftEdge0, c.beerLambertWhiteLiftEdge1, lum);
+  const liftMix = whiteLift * c.beerLambertWhiteLiftMix;
   const linTau = clamp(tau, 0, 1);
 
   const lin0 = bg0 + (t0 - bg0) * linTau;
