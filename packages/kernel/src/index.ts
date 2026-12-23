@@ -20,6 +20,7 @@ import {
 import {
   HostAdapter,
   type AuxSplitOverlayDescriptor,
+  type CodeBlockChromeTargets,
   type ComposerParts,
   type HostDiagnostics,
   type HostGeometryTokens,
@@ -53,6 +54,7 @@ import {
   type SwarmHiveStageDescriptor,
   type SwarmStickyClipTargets,
   type SwarmToolbarDescriptor,
+  type ViewerChromeTargets,
 } from './host-adapter';
 import {
   DEFAULT_SUPPORTED_HOST_LOCALES,
@@ -104,6 +106,7 @@ export type {
   ChromeI18nFormatOptions,
   ChromeI18nMessageEntry,
   ChromeI18nPlaceholder,
+  CodeBlockChromeTargets,
   ComposerParts,
   FontManifestItem,
   FontSyncStatusListener,
@@ -154,6 +157,7 @@ export type {
   SwarmHiveStageDescriptor,
   SwarmStickyClipTargets,
   SwarmToolbarDescriptor,
+  ViewerChromeTargets,
 };
 export {
   DEFAULT_SUPPORTED_HOST_LOCALES,

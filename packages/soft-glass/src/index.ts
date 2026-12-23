@@ -5,6 +5,8 @@ export * from './svg-glass-filter';
 export {
   SmoothHeightController,
   attachSmoothHeight,
+  observePostSmoothHeightResize,
+  registerPostResizeBatchHook,
   type SmoothHeightClipMode,
   type SmoothHeightHandle,
   type SmoothHeightOptions,

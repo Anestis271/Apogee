@@ -94,8 +94,8 @@ interface SharedResizeHub {
   observer: ResizeObserver;
   /** Priority-0 callbacks (SmoothHeight WAAPI interceptors) always run before Priority-1 glass updates. */
   preCallbacks: Map<HTMLElement, (entry: ResizeObserverEntry) => void>;
-  /** Priority-1 callbacks (SvgGlassFilterEngine surfaces) run strictly after SmoothHeight in the same batch. */
-  postCallbacks: Map<HTMLElement, (entry: ResizeObserverEntry) => void>;
+  /** Priority-1 callbacks (SvgGlassFilterEngine / GPU glass hosts) run strictly after SmoothHeight in the same batch. */
+  postCallbacks: Map<HTMLElement, Set<(entry: ResizeObserverEntry) => void>>;
   /** Optional batch lifecycle hooks bracketing Priority-1 dispatches (e.g. PointLight beginBatch/endBatch). */
   postBatchHooks: Set<{ begin: () => void; end: () => void }>;
 }
@@ -123,7 +123,7 @@ function getOrCreateSharedResizeHub(doc: Document): SharedResizeHub | null {
     sharedResizeHubsByDoc.delete(doc);
   }
   const preCallbacks = new Map<HTMLElement, (entry: ResizeObserverEntry) => void>();
-  const postCallbacks = new Map<HTMLElement, (entry: ResizeObserverEntry) => void>();
+  const postCallbacks = new Map<HTMLElement, Set<(entry: ResizeObserverEntry) => void>>();
   const postBatchHooks = new Set<{ begin: () => void; end: () => void }>();
   const observer = new RO((entries) => {
     // Pass A: SmoothHeight interceptors run first so WAAPI Frame-0 snap happens before glass updates.
@@ -134,7 +134,7 @@ function getOrCreateSharedResizeHub(doc: Document): SharedResizeHub | null {
         pre(entry);
       }
     }
-    // Pass B: SvgGlassFilterEngine surface updates run second inside batched point-light brackets.
+    // Pass B: Priority-1 surface updates run second inside batched lifecycle brackets.
     if (postCallbacks.size === 0) {
       return;
     }
@@ -147,9 +147,14 @@ function getOrCreateSharedResizeHub(doc: Document): SharedResizeHub | null {
     try {
       for (let i = 0; i < entries.length; i += 1) {
         const entry = entries[i];
-        const post = postCallbacks.get(entry.target as HTMLElement);
-        if (post) {
-          post(entry);
+        const postSet = postCallbacks.get(entry.target as HTMLElement);
+        if (postSet && postSet.size > 0) {
+          const snapshot = Array.from(postSet);
+          for (let j = 0; j < snapshot.length; j += 1) {
+            if (postSet.has(snapshot[j])) {
+              snapshot[j](entry);
+            }
+          }
         }
       }
     } finally {
@@ -193,15 +198,27 @@ export function observePostSmoothHeightResize(
   if (!hub) {
     return () => {};
   }
-  const alreadyObserved = hub.preCallbacks.has(el) || hub.postCallbacks.has(el);
-  hub.postCallbacks.set(el, cb);
+  const existingSet = hub.postCallbacks.get(el);
+  const alreadyObserved =
+    hub.preCallbacks.has(el) || (existingSet !== undefined && existingSet.size > 0);
+  let set = existingSet;
+  if (!set) {
+    set = new Set();
+    hub.postCallbacks.set(el, set);
+  }
+  set.add(cb);
   if (!alreadyObserved) {
     hub.observer.observe(el);
   }
+  let active = true;
   return () => {
+    if (!active) return;
+    active = false;
     const current = sharedResizeHubsByDoc.get(doc);
     if (!current || current !== hub) return;
-    if (current.postCallbacks.get(el) === cb) {
+    const curSet = current.postCallbacks.get(el);
+    if (!curSet || !curSet.delete(cb)) return;
+    if (curSet.size === 0) {
       current.postCallbacks.delete(el);
       if (!current.preCallbacks.has(el)) {
         try {

@@ -174,6 +174,22 @@ export interface ImmediateStageFastTargets {
   readonly reviewStickyWraps?: HTMLElement[];
   readonly reviewStickyHeaders?: HTMLElement[];
   readonly reviewStickyInners?: HTMLElement[];
+  readonly toolbarClears?: HTMLElement[];
+  readonly floatingWells?: HTMLElement[];
+  readonly stickyBanners?: HTMLElement[];
+  readonly toggleGroups?: HTMLElement[];
+}
+
+export interface CodeBlockChromeTargets {
+  readonly headers: HTMLElement[];
+  readonly nestedSurfaces: HTMLElement[];
+  readonly toggleGroups: HTMLElement[];
+}
+
+export interface ViewerChromeTargets {
+  readonly toolbarClears: HTMLElement[];
+  readonly floatingWells: HTMLElement[];
+  readonly stickyBanners: HTMLElement[];
 }
 
 export interface SidePanelStickyHeaderTargets {
@@ -240,6 +256,7 @@ export type SoftGlassTargetRole =
   | 'changed-files-card'
   | 'artifact-card'
   | 'step-plan'
+  | 'code-block'
   | 'overview'
   | 'menu'
   | 'popover'
@@ -493,6 +510,15 @@ const CHANGED_FILES_CARD_SEL = tid('changed-files-card');
 const CHANGED_FILES_CARD_HEADER_SEL = tid('changed-files-card-header');
 const ARTIFACT_CARD_SEL = `${tid('artifact-card')},${tid('bubble-artifact-card')}`;
 const STEP_PLAN_SEL = tid('step-plan');
+const CODE_BLOCK_SURFACE_SEL = '.md-code-surface,.mermaid-wrapper';
+const CODE_BLOCK_EXCLUDED_ANCESTOR_SEL =
+  '[role="dialog"],[role="alertdialog"],.settings-modal-container,[data-select-popup],[role="listbox"],[data-hover-card-popup],[data-popover-popup],[role="menu"]';
+const TOGGLE_GROUP_SEL = `[data-slot="toggle-group"],${tid('code-block-preview-toggle')}`;
+const MEDIA_VIEWPORT_TOOLBAR_SEL = tid('media-viewport-toolbar');
+const AGENT_BROWSER_BANNER_SEL = tid('agent-browser-cross-window-banner');
+const TOOLBAR_CLEAR_SEL = `${MEDIA_VIEWPORT_TOOLBAR_SEL},${AGENT_BROWSER_BANNER_SEL}`;
+const MEDIA_ZOOM_CONTROLS_SEL = tid('media-zoom-controls');
+const FILE_VIEWER_RECONNECTING_BANNER_SEL = tid('file-viewer-reconnecting-banner');
 const OVERVIEW_HOST_SEL = [
   tid('overview-panel-host-sibling'),
   tid('overview-panel-host-gutter'),
@@ -558,6 +584,7 @@ const GLASS_PROTECTED_SURFACE_SEL = [
   CHANGED_FILES_CARD_SEL,
   ARTIFACT_CARD_SEL,
   STEP_PLAN_SEL,
+  CODE_BLOCK_SURFACE_SEL,
   OVERVIEW_HOST_SEL,
   DIALOG_POPUP_SEL,
   COMMENT_SURFACE_SEL,
@@ -688,6 +715,8 @@ const AGENT_RESPONSE_STRUCTURAL_SEL = [
   STEP_PLAN_SEL,
   CHANGED_FILES_CARD_SEL,
   ARTIFACT_CARD_SEL,
+  CODE_BLOCK_SURFACE_SEL,
+  TOGGLE_GROUP_SEL,
   USER_BUBBLE_SEL,
   COMPOSER_TRAY_CARD_SEL,
   COMMENT_SURFACE_SEL,
@@ -2341,6 +2370,10 @@ export class HostAdapter {
     const reviewStickyWraps = new Set<HTMLElement>();
     const reviewStickyHeaders = new Set<HTMLElement>();
     const reviewStickyInners = new Set<HTMLElement>();
+    const toolbarClears = new Set<HTMLElement>();
+    const floatingWells = new Set<HTMLElement>();
+    const stickyBanners = new Set<HTMLElement>();
+    const toggleGroups = new Set<HTMLElement>();
 
     const body = this.doc.body;
     const docEl = this.doc.documentElement;
@@ -2369,7 +2402,36 @@ export class HostAdapter {
     const inspectElement = (root: HTMLElement) => {
       if (!root.isConnected || root.closest(OWNED) !== null) return;
       if (root.closest(BROWSER_HOLE_ACTIVE_SEL) !== null) return;
+
+      const addToggleGroup = (el: HTMLElement) => {
+        if (
+          el.closest(OWNED) !== null ||
+          el.closest(BROWSER_HOLE_ACTIVE_SEL) !== null ||
+          el.closest('.settings-modal-container') !== null
+        ) {
+          return;
+        }
+        toggleGroups.add(el);
+      };
+      if (root.matches(TOGGLE_GROUP_SEL)) addToggleGroup(root);
+      for (const el of root.querySelectorAll<HTMLElement>(TOGGLE_GROUP_SEL)) {
+        addToggleGroup(el);
+      }
+
       if (this.isStreamingTextMutationTarget(root)) return;
+
+      if (root.matches(TOOLBAR_CLEAR_SEL)) toolbarClears.add(root);
+      for (const el of root.querySelectorAll<HTMLElement>(TOOLBAR_CLEAR_SEL)) {
+        if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) toolbarClears.add(el);
+      }
+      if (root.matches(MEDIA_ZOOM_CONTROLS_SEL)) floatingWells.add(root);
+      for (const el of root.querySelectorAll<HTMLElement>(MEDIA_ZOOM_CONTROLS_SEL)) {
+        if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) floatingWells.add(el);
+      }
+      if (root.matches(FILE_VIEWER_RECONNECTING_BANNER_SEL)) stickyBanners.add(root);
+      for (const el of root.querySelectorAll<HTMLElement>(FILE_VIEWER_RECONNECTING_BANNER_SEL)) {
+        if (!el.closest(OWNED) && !el.closest(BROWSER_HOLE_ACTIVE_SEL)) stickyBanners.add(el);
+      }
 
       const addStaticClear = (el: HTMLElement) => {
         if (el.closest(SIDE_PANEL_STICKY_PROTECTED_SEL) !== null) return;
@@ -2382,7 +2444,12 @@ export class HostAdapter {
       };
 
       const addSidePanelSticky = (header: HTMLElement) => {
-        if (header.closest(OWNED) !== null || header.closest(BROWSER_HOLE_ACTIVE_SEL) !== null) {
+        if (
+          header.closest(OWNED) !== null ||
+          header.closest(BROWSER_HOLE_ACTIVE_SEL) !== null ||
+          header.matches(FILE_VIEWER_RECONNECTING_BANNER_SEL) ||
+          header.closest(FILE_VIEWER_RECONNECTING_BANNER_SEL) !== null
+        ) {
           return;
         }
         const parent = header.parentElement;
@@ -2634,6 +2701,103 @@ export class HostAdapter {
       ...(reviewStickyInners.size > 0
         ? { reviewStickyInners: Array.from(reviewStickyInners) }
         : {}),
+      ...(toolbarClears.size > 0 ? { toolbarClears: Array.from(toolbarClears) } : {}),
+      ...(floatingWells.size > 0 ? { floatingWells: Array.from(floatingWells) } : {}),
+      ...(stickyBanners.size > 0 ? { stickyBanners: Array.from(stickyBanners) } : {}),
+      ...(toggleGroups.size > 0 ? { toggleGroups: Array.from(toggleGroups) } : {}),
+    };
+  }
+
+  /**
+   * Collects inline code-block chrome (`headers` inside accepted conversation code blocks,
+   * rejected `nestedSurfaces` rendered inside another Soft Glass host such as a markdown preview
+   * or user bubble, and `[data-slot="toggle-group"]` segmented pills over Stage/Soft Glass).
+   */
+  collectCodeBlockChrome(): CodeBlockChromeTargets {
+    const headers = new Set<HTMLElement>();
+    const nestedSurfaces = new Set<HTMLElement>();
+    const toggleGroups = new Set<HTMLElement>();
+    try {
+      for (const block of this.doc.querySelectorAll<HTMLElement>(CODE_BLOCK_SURFACE_SEL)) {
+        if (!block.isConnected || block.closest(OWNED) || block.closest(BROWSER_HOLE_ACTIVE_SEL)) {
+          continue;
+        }
+        const insideOtherGlass = block.parentElement?.closest(GLASS_PROTECTED_SURFACE_SEL) !== null;
+        if (insideOtherGlass) {
+          nestedSurfaces.add(block);
+          continue;
+        }
+        if (
+          block.closest(CONVERSATION_TOP_FADE_VIEWPORT_SEL) === null ||
+          block.closest(SIDE_PANEL_BODY_SEL) !== null ||
+          block.closest(CODE_BLOCK_EXCLUDED_ANCESTOR_SEL) !== null
+        ) {
+          continue;
+        }
+        for (const child of Array.from(block.children)) {
+          if (!(child instanceof HTMLElement) || child.closest(OWNED)) continue;
+          if (
+            child.tagName === 'DIV' &&
+            (child.classList.contains('border-b') ||
+              child.classList.contains('rounded-t') ||
+              child.querySelector(TOGGLE_GROUP_SEL) !== null)
+          ) {
+            headers.add(child);
+            break;
+          }
+        }
+      }
+
+      for (const tg of this.doc.querySelectorAll<HTMLElement>(TOGGLE_GROUP_SEL)) {
+        if (
+          !tg.isConnected ||
+          tg.closest(OWNED) !== null ||
+          tg.closest(BROWSER_HOLE_ACTIVE_SEL) !== null ||
+          tg.closest('.settings-modal-container') !== null
+        ) {
+          continue;
+        }
+        toggleGroups.add(tg);
+      }
+    } catch {
+      // Ignore query failures.
+    }
+    return {
+      headers: Array.from(headers),
+      nestedSurfaces: Array.from(nestedSurfaces),
+      toggleGroups: Array.from(toggleGroups),
+    };
+  }
+
+  /**
+   * Collects viewer toolbars, floating zoom wells, and sticky reconnecting banners whose opaque
+   * Tailwind opacity-modifier (`bg-background/95`, `bg-muted/80`, `bg-card`, sticky `bg-background`)
+   * surfaces must harmonize cleanly with Plane 0 while preserving safe exclusions.
+   */
+  collectViewerChromeTargets(): ViewerChromeTargets {
+    const toolbarClears = new Set<HTMLElement>();
+    const floatingWells = new Set<HTMLElement>();
+    const stickyBanners = new Set<HTMLElement>();
+    try {
+      for (const el of this.doc.querySelectorAll<HTMLElement>(TOOLBAR_CLEAR_SEL)) {
+        if (!el.isConnected || el.closest(OWNED) || el.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
+        toolbarClears.add(el);
+      }
+      for (const el of this.doc.querySelectorAll<HTMLElement>(MEDIA_ZOOM_CONTROLS_SEL)) {
+        if (!el.isConnected || el.closest(OWNED) || el.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
+        floatingWells.add(el);
+      }
+      for (const el of this.doc.querySelectorAll<HTMLElement>(FILE_VIEWER_RECONNECTING_BANNER_SEL)) {
+        if (!el.isConnected || el.closest(OWNED) || el.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
+        stickyBanners.add(el);
+      }
+    } catch {
+      // Ignore query failures.
+    }
+    return {
+      toolbarClears: Array.from(toolbarClears),
+      floatingWells: Array.from(floatingWells),
+      stickyBanners: Array.from(stickyBanners),
     };
   }
 
@@ -3357,6 +3521,49 @@ export class HostAdapter {
           role: 'step-plan',
           mountMode: 'leaf-plate',
           radiusPx: this.sampleNativeRadiusPx(card, 12, rect),
+          gpuGlassEligible: true,
+          ...(overflowUnlock
+            ? {
+                overflowUnlockElement: overflowUnlock.element,
+                overflowUnlockMode: overflowUnlock.mode,
+              }
+            : {}),
+        });
+      }
+
+      // 2e. Inline Conversation Code Blocks & Mermaid Diagrams (`.md-code-surface`, `.mermaid-wrapper`)
+      // Strictly scoped to `autoscroll-viewport` (never side-panel viewers without scroll groups)
+      // and strictly non-nested (excludes nested `.md-code-surface` inside markdown preview, user
+      // bubbles, dialogs, overview, popovers, comments, or other accepted Soft Glass hosts).
+      for (const block of this.doc.querySelectorAll<HTMLElement>(CODE_BLOCK_SURFACE_SEL)) {
+        if (block.closest(BROWSER_HOLE_ACTIVE_SEL)) continue;
+        if (block.closest(CONVERSATION_TOP_FADE_VIEWPORT_SEL) === null) continue;
+        if (block.closest(SIDE_PANEL_BODY_SEL) !== null) continue;
+        if (
+          block.parentElement?.closest(GLASS_PROTECTED_SURFACE_SEL) !== null ||
+          block.closest(CODE_BLOCK_EXCLUDED_ANCESTOR_SEL) !== null
+        ) {
+          continue;
+        }
+        let insideAcceptedBlock = false;
+        let anc: HTMLElement | null = block.parentElement;
+        while (anc) {
+          if (seen.has(anc)) {
+            insideAcceptedBlock = true;
+            break;
+          }
+          anc = anc.parentElement;
+        }
+        if (insideAcceptedBlock) continue;
+        const rect = canAccept(block, false);
+        if (rect === false) continue;
+        const overflowUnlock = this.findInlineCardOverflowContainer(block);
+        seen.add(block);
+        out.push({
+          element: block,
+          role: 'code-block',
+          mountMode: 'leaf-plate',
+          radiusPx: this.sampleNativeRadiusPx(block, 12, rect),
           gpuGlassEligible: true,
           ...(overflowUnlock
             ? {
@@ -4972,7 +5179,13 @@ export class HostAdapter {
     const docEl = this.doc.documentElement;
     try {
       for (const header of this.doc.querySelectorAll<HTMLElement>(SIDE_PANEL_STICKY_HEADER_SEL)) {
-        if (!header.isConnected || header.closest(OWNED) || header.closest(BROWSER_HOLE_ACTIVE_SEL)) {
+        if (
+          !header.isConnected ||
+          header.closest(OWNED) ||
+          header.closest(BROWSER_HOLE_ACTIVE_SEL) ||
+          header.matches(FILE_VIEWER_RECONNECTING_BANNER_SEL) ||
+          header.closest(FILE_VIEWER_RECONNECTING_BANNER_SEL) !== null
+        ) {
           continue;
         }
         const parent = header.parentElement;

@@ -1005,6 +1005,177 @@
 }
 
 /*
+ * Inline Conversation Code Blocks & Mermaid Diagrams (`code-block`):
+ * - Clear opaque inner pre/code/syntax-highlighter surfaces while preserving syntax foreground
+ *   colors and horizontal scrolling inside the Soft Glass bevel.
+ * - Soften code-block header bar divider to match hairline glass seams.
+ * - Give rejected nested code blocks (e.g. inside a markdown preview or user bubble) a flat
+ *   translucent surface with strictly zero nested backdrop-filter.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='code-block'][data-apogee-gpu-glass-host='1']
+  > :not([data-apogee-owned='1']):not([data-apogee-code-header='1']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='code-block'][data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-owned='1']):not([data-apogee-code-header='1']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='code-block'][data-apogee-gpu-glass-host='1']
+  :is(pre, pre code),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='code-block'][data-apogee-glass-host='leaf-plate']
+  :is(pre, pre code) {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-code-header='1'] {
+  background-color: transparent !important;
+  background-image: none !important;
+  border-bottom-color: var(--apogee-hairline) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-code-nested='1'] {
+  background-color: color-mix(in srgb, var(--apogee-ink) 5%, transparent) !important;
+  background-image: none !important;
+  backdrop-filter: none !important;
+  border-color: var(--apogee-hairline) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='light']
+  [data-apogee-code-nested='1'] {
+  background-color: color-mix(in srgb, var(--apogee-ink) 4%, transparent) !important;
+}
+
+/*
+ * Segmented Toggle Groups over Stage / Soft Glass (e.g. Markdown Preview | Source toggle):
+ * Flat translucent accent well & active thumb (strictly zero nested backdrop-filter) overriding
+ * opaque host theme well/key tokens across both dark and light schemes.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] body [data-apogee-toggle-group='1'] {
+  background-color: rgba(0, 0, 0, 0.22) !important;
+  background-image: none !important;
+  backdrop-filter: none !important;
+  border-color: var(--apogee-hairline) !important;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  body
+  [data-apogee-toggle-group='1']
+  > button {
+  background-color: transparent !important;
+  background-image: none !important;
+  backdrop-filter: none !important;
+  color: var(--apogee-ink-muted) !important;
+  box-shadow: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  body
+  [data-apogee-toggle-group='1']
+  > button:hover {
+  background-color: color-mix(in srgb, var(--apogee-ink) 7%, transparent) !important;
+  color: var(--apogee-ink) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  body
+  [data-apogee-toggle-group='1']
+  > button:is([data-pressed]:not([data-pressed='false']), [aria-pressed='true']) {
+  background-color: color-mix(in srgb, var(--apogee-ink) 15%, transparent) !important;
+  background-image: none !important;
+  backdrop-filter: none !important;
+  color: var(--apogee-ink) !important;
+  box-shadow:
+    inset 0 1px 0 var(--apogee-top-sheen),
+    inset 0 0 0 0.5px var(--apogee-hairline-strong) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='light']
+  body
+  [data-apogee-toggle-group='1'] {
+  background-color: rgba(15, 23, 42, 0.065) !important;
+  border-color: var(--apogee-hairline) !important;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='light']
+  body
+  [data-apogee-toggle-group='1']
+  > button:hover {
+  background-color: rgba(15, 23, 42, 0.06) !important;
+  color: var(--apogee-ink) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='light']
+  body
+  [data-apogee-toggle-group='1']
+  > button:is([data-pressed]:not([data-pressed='false']), [aria-pressed='true']) {
+  background-color: rgba(255, 255, 255, 0.72) !important;
+  color: var(--apogee-ink) !important;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.08),
+    inset 0 0 0 0.5px var(--apogee-hairline-strong) !important;
+}
+
+/*
+ * Viewer Toolbars, Floating Zoom Wells, Sticky Banners & PDF Viewer SDK Tokens:
+ * Harmonize opaque opacity-modifier viewer strips (media viewport toolbar, cross-window banner,
+ * floating zoom controls, file viewer reconnecting banner, and PDF SDK viewport/chrome) with
+ * Plane 0 strictly while Stage is active (Stage = none & official themes stay 100% untouched).
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-toolbar-clear='1'] {
+  background-color: transparent !important;
+  background-image: none !important;
+  border-bottom-color: var(--apogee-hairline) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-toolbar-clear='1']
+  button:is([aria-pressed='true'], [data-pressed]:not([data-pressed='false'])) {
+  background-color: color-mix(in srgb, var(--apogee-ink) 14%, transparent) !important;
+  color: var(--apogee-ink) !important;
+  box-shadow: inset 0 0 0 1px var(--apogee-hairline) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='light']
+  [data-apogee-toolbar-clear='1']
+  button:is([aria-pressed='true'], [data-pressed]:not([data-pressed='false'])) {
+  background-color: color-mix(in srgb, var(--apogee-ink) 10%, transparent) !important;
+  color: var(--apogee-ink) !important;
+  box-shadow: inset 0 0 0 1px var(--apogee-hairline-strong) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-floating-well='1'] {
+  background-color: color-mix(in srgb, var(--apogee-zone-a) 72%, transparent) !important;
+  background-image: none !important;
+  border-color: var(--apogee-hairline-strong) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='light']
+  [data-apogee-floating-well='1'] {
+  background-color: color-mix(in srgb, var(--apogee-zone-a) 78%, transparent) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-sticky-banner='1'] {
+  background-color: color-mix(in srgb, var(--apogee-zone-a) 84%, transparent) !important;
+  background-image: none !important;
+  border-bottom-color: var(--apogee-hairline) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] {
+  --sdk-background-viewport: transparent !important;
+  --sdk-scrollbar-bg: transparent !important;
+  --sdk-toolbar-bg: color-mix(in srgb, var(--apogee-zone-a) 84%, transparent) !important;
+  --sdk-sidebar-bg: color-mix(in srgb, var(--apogee-zone-a) 44%, transparent) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-scheme='light'] {
+  --sdk-toolbar-bg: color-mix(in srgb, var(--apogee-zone-a) 88%, transparent) !important;
+  --sdk-sidebar-bg: color-mix(in srgb, var(--apogee-zone-a) 52%, transparent) !important;
+}
+
+/*
  * Backdrop-Root-Free Modal Dialogs (Confirm Undo, comments, MCP config, markdown table, etc.):
  * - Neutralize native `animate-modalFadeIn` opacity keyframe on the centering wrapper so no
  *   ancestor `opacity < 1` creates a Chromium Backdrop Root during entrance.

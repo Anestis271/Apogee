@@ -883,6 +883,7 @@ export class SvgGlassFilterEngine {
 
   private intersectionObserver: IntersectionObserver | null = null;
   private unregisterPostResizeBatchHook: (() => void) | null = null;
+  private heightChangedInResizeBatch = false;
   private readonly pendingResizeRecords = new Set<SurfaceRecord>();
   private pendingResizeRafId: number | null = null;
   private activePreset: SoftGlassPresetName;
@@ -1666,6 +1667,7 @@ export class SvgGlassFilterEngine {
     this.unregisterPostResizeBatchHook = registerPostResizeBatchHook(this.doc, {
       begin: () => {
         if (!this.disposed) {
+          this.heightChangedInResizeBatch = false;
           this.pointLight.beginBatch();
         }
       },
@@ -1673,6 +1675,10 @@ export class SvgGlassFilterEngine {
         if (this.disposed) {
           return;
         }
+        if (this.heightChangedInResizeBatch && this.surfaces.size > 1) {
+          this.pointLight.notifyPositionChanged();
+        }
+        this.heightChangedInResizeBatch = false;
         // ResizeObserver runs after Layout and immediately before Paint; flush coalesced
         // point-light updates synchronously here so underlay glow canvases stay 0-frame locked.
         this.pointLight.endBatch(true);
@@ -1734,13 +1740,21 @@ export class SvgGlassFilterEngine {
     }
 
     // O(1) short-circuit for offscreen viewport-culled or suspended surfaces (eliminates O(N^2) resize storms).
+    const heightChanged = Math.abs(nextH - record.height) >= 0.5;
     if (record.culledByViewport || record.filterSuspended) {
       this.cancelPendingResize(record);
       record.width = nextW;
       record.height = nextH;
       record.diagnostics.width = nextW;
       record.diagnostics.height = nextH;
+      if (heightChanged) {
+        this.heightChangedInResizeBatch = true;
+      }
       return;
+    }
+
+    if (heightChanged) {
+      this.heightChangedInResizeBatch = true;
     }
 
     const nowMs =
@@ -1845,6 +1859,7 @@ export class SvgGlassFilterEngine {
     this.pendingResizeRecords.clear();
 
     this.pointLight.beginBatch();
+    let anyHeightChanged = false;
     try {
       for (let i = 0; i < batch.length; i++) {
         const record = batch[i];
@@ -1866,6 +1881,9 @@ export class SvgGlassFilterEngine {
         ) {
           continue;
         }
+        if (Math.abs(h - record.height) >= 0.5) {
+          anyHeightChanged = true;
+        }
         record.width = w;
         record.height = h;
 
@@ -1876,6 +1894,9 @@ export class SvgGlassFilterEngine {
         }
 
         this.rebuildSurface(record);
+      }
+      if (anyHeightChanged && this.surfaces.size > 1) {
+        this.pointLight.notifyPositionChanged();
       }
     } finally {
       this.pointLight.endBatch(true);

@@ -40,6 +40,8 @@ import {
   buildUnifiedPointLightPatch,
   getSharedSoftGlassEngine,
   isStageActive,
+  observePostSmoothHeightResize,
+  registerPostResizeBatchHook,
   releaseSharedSoftGlassEngine,
   resolveColorTheme,
   type GpuGlassClipRect,
@@ -261,9 +263,12 @@ interface ManagedGpuCard {
   radiusPx: number;
   lastLayoutW: number;
   lastLayoutH: number;
+  lastObservedW: number;
+  lastObservedH: number;
   lastViewportInnerW: number;
   lastDocClientW: number;
   readonly smoothHeight: SmoothHeightHandle | null;
+  readonly unobserveResize: () => void;
 }
 
 interface SubPanelPublishedSurface {
@@ -971,11 +976,27 @@ const themeOpticsPlugin: ApogeePlugin = {
     const stampedReviewStickyWraps = new Set<HTMLElement>();
     const stampedReviewStickyHeaders = new Set<HTMLElement>();
     const stampedReviewStickyInners = new Set<HTMLElement>();
+    const stampedCodeHeaders = new Set<HTMLElement>();
+    const stampedCodeNested = new Set<HTMLElement>();
+    const stampedToggleGroups = new Set<HTMLElement>();
+    const stampedToolbarClears = new Set<HTMLElement>();
+    const stampedFloatingWells = new Set<HTMLElement>();
+    const stampedStickyBanners = new Set<HTMLElement>();
     const managedReviewStickyCanvases = new Map<
       HTMLElement,
-      { id: string; headerEl: HTMLElement; canvas: HTMLCanvasElement }
+      {
+        id: string;
+        headerEl: HTMLElement;
+        canvas: HTMLCanvasElement;
+        lastObservedW: number;
+        lastObservedH: number;
+        unobserveResize: () => void;
+      }
     >();
     let reviewStickySeq = 0;
+    let unregisterGpuResizeBatchHook: (() => void) | null = null;
+    let gpuCardResizeDirty = false;
+    let reviewStickyResizeDirty = false;
     const stampedSplitOverlaid = new Set<HTMLElement>();
     const activeSplitClipAnims = new Map<
       HTMLElement,
@@ -2826,10 +2847,126 @@ const themeOpticsPlugin: ApogeePlugin = {
           stampedReviewStickyInners.add(el);
         }
       }
+      if (fast.toolbarClears) {
+        for (const el of fast.toolbarClears) {
+          if (el.getAttribute('data-apogee-toolbar-clear') !== '1') {
+            el.setAttribute('data-apogee-toolbar-clear', '1');
+          }
+          stampedToolbarClears.add(el);
+        }
+      }
+      if (fast.floatingWells) {
+        for (const el of fast.floatingWells) {
+          if (el.getAttribute('data-apogee-floating-well') !== '1') {
+            el.setAttribute('data-apogee-floating-well', '1');
+          }
+          stampedFloatingWells.add(el);
+        }
+      }
+      if (fast.stickyBanners) {
+        for (const el of fast.stickyBanners) {
+          if (el.getAttribute('data-apogee-sticky-banner') !== '1') {
+            el.setAttribute('data-apogee-sticky-banner', '1');
+          }
+          stampedStickyBanners.add(el);
+        }
+      }
+      if (fast.toggleGroups) {
+        for (const el of fast.toggleGroups) {
+          if (el.getAttribute('data-apogee-toggle-group') !== '1') {
+            el.setAttribute('data-apogee-toggle-group', '1');
+          }
+          stampedToggleGroups.add(el);
+        }
+      }
+    };
+
+    const readResizeEntryBox = (
+      el: HTMLElement,
+      entry: ResizeObserverEntry
+    ): { w: number; h: number } => {
+      const borderBox = entry.borderBoxSize?.[0];
+      if (
+        borderBox &&
+        Number.isFinite(borderBox.inlineSize) &&
+        Number.isFinite(borderBox.blockSize) &&
+        borderBox.inlineSize > 0 &&
+        borderBox.blockSize > 0
+      ) {
+        return { w: borderBox.inlineSize, h: borderBox.blockSize };
+      }
+      const offW = el.offsetWidth;
+      const offH = el.offsetHeight;
+      if (offW > 0 && offH > 0) {
+        return { w: offW, h: offH };
+      }
+      const cr = entry.contentRect;
+      if (cr && Number.isFinite(cr.width) && Number.isFinite(cr.height) && cr.width > 0 && cr.height > 0) {
+        return { w: cr.width, h: cr.height };
+      }
+      try {
+        const r = el.getBoundingClientRect();
+        if (Number.isFinite(r.width) && Number.isFinite(r.height) && r.width > 0 && r.height > 0) {
+          return { w: r.width, h: r.height };
+        }
+      } catch {
+        // Ignore detached layout reads.
+      }
+      return { w: 0, h: 0 };
+    };
+
+    const releaseGpuResizeBatchHook = () => {
+      if (unregisterGpuResizeBatchHook) {
+        try {
+          unregisterGpuResizeBatchHook();
+        } catch {
+          // Ignore already-unregistered batch hook.
+        }
+        unregisterGpuResizeBatchHook = null;
+      }
+      gpuCardResizeDirty = false;
+      reviewStickyResizeDirty = false;
+    };
+
+    const ensureGpuResizeBatchHook = () => {
+      if (unregisterGpuResizeBatchHook || signal.aborted) return;
+      unregisterGpuResizeBatchHook = registerPostResizeBatchHook(doc, {
+        begin: () => {
+          gpuCardResizeDirty = false;
+          reviewStickyResizeDirty = false;
+        },
+        end: () => {
+          const cardDirty = gpuCardResizeDirty;
+          const stickyDirty = reviewStickyResizeDirty;
+          gpuCardResizeDirty = false;
+          reviewStickyResizeDirty = false;
+          if (signal.aborted || !stageEnabled()) return;
+          if (cardDirty) {
+            if (ctx.surfaceRole === 'primary') {
+              syncPrimaryGpuCardGeometry(true);
+              syncConversationTopFades(observedTopFadeViewports);
+              if (managedPlane2.size > 0) {
+                softGlassEngine?.notifySurfacePositionChanged();
+              }
+            } else if (ctx.surfaceRole === 'sub-panel' && subPanelGpuDelegated) {
+              cancelSubPanelPublishRaf();
+              publishSubPanelGlassSurfaces(false);
+            }
+          }
+          if (stickyDirty && ctx.surfaceRole === 'primary') {
+            syncPrimaryReviewStickyCanvases(true);
+          }
+        },
+      });
     };
 
     const clearReviewStickyCanvases = () => {
       for (const entry of managedReviewStickyCanvases.values()) {
+        try {
+          entry.unobserveResize();
+        } catch {
+          // Ignore resize unobserve errors.
+        }
         if (entry.canvas.parentElement) {
           entry.canvas.remove();
         }
@@ -2858,6 +2995,11 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
       for (const [headerEl, entry] of Array.from(managedReviewStickyCanvases.entries())) {
         if (!nextSet.has(headerEl) || !headerEl.isConnected) {
+          try {
+            entry.unobserveResize();
+          } catch {
+            // Ignore resize unobserve errors.
+          }
           if (entry.canvas.parentElement) {
             entry.canvas.remove();
           }
@@ -2873,7 +3015,39 @@ const themeOpticsPlugin: ApogeePlugin = {
           canvas.setAttribute('data-apogee-review-sticky-canvas', '1');
           canvas.setAttribute('aria-hidden', 'true');
           headerEl.prepend(canvas);
-          entry = { id: `review-sticky:${reviewStickySeq}`, headerEl, canvas };
+          ensureGpuResizeBatchHook();
+          const initRect = measureHostLayoutBox(headerEl);
+          let entryRef: {
+            id: string;
+            headerEl: HTMLElement;
+            canvas: HTMLCanvasElement;
+            lastObservedW: number;
+            lastObservedH: number;
+            unobserveResize: () => void;
+          } | null = null;
+          const unobserveResize = observePostSmoothHeightResize(doc, headerEl, (roEntry) => {
+            if (!entryRef || signal.aborted || !headerEl.isConnected) return;
+            const box = readResizeEntryBox(headerEl, roEntry);
+            if (box.w < 4 || box.h < 4) return;
+            if (
+              Math.abs(box.w - entryRef.lastObservedW) <= 0.5 &&
+              Math.abs(box.h - entryRef.lastObservedH) <= 0.5
+            ) {
+              return;
+            }
+            entryRef.lastObservedW = box.w;
+            entryRef.lastObservedH = box.h;
+            reviewStickyResizeDirty = true;
+          });
+          entry = {
+            id: `review-sticky:${reviewStickySeq}`,
+            headerEl,
+            canvas,
+            lastObservedW: initRect.w,
+            lastObservedH: initRect.h,
+            unobserveResize,
+          };
+          entryRef = entry;
           managedReviewStickyCanvases.set(headerEl, entry);
         } else if (entry.canvas.parentElement !== headerEl) {
           headerEl.prepend(entry.canvas);
@@ -3324,9 +3498,15 @@ const themeOpticsPlugin: ApogeePlugin = {
           if (parts.card && parts.snowOverlay) {
             activeComposerPairs.set(parts.outer, parts.card);
           }
-          if (parts.outer.isConnected && parts.snowOverlay) resizeSet.add(parts.outer);
+          if (parts.outer.isConnected && (parts.snowOverlay || parts.deviceProjectBarVisible)) {
+            resizeSet.add(parts.outer);
+          }
         }
-        if (parts.card && parts.card.isConnected && parts.snowOverlay) {
+        if (
+          parts.card &&
+          parts.card.isConnected &&
+          (parts.snowOverlay || parts.deviceProjectBarVisible)
+        ) {
           resizeSet.add(parts.card);
         }
         if (parts.frostOverlay) {
@@ -3338,10 +3518,15 @@ const themeOpticsPlugin: ApogeePlugin = {
         if (parts.snowDismissButton) {
           nextSnowDismisses.push(parts.snowDismissButton);
         }
-        if (parts.deviceProjectBarVisible && parts.deviceProjectWrapper) {
-          nextContextWrappers.push(parts.deviceProjectWrapper);
-          if (parts.deviceProjectWrapper.isConnected) {
-            resizeSet.add(parts.deviceProjectWrapper);
+        if (parts.deviceProjectBarVisible) {
+          if (parts.deviceProjectWrapper) {
+            nextContextWrappers.push(parts.deviceProjectWrapper);
+            if (parts.deviceProjectWrapper.isConnected) {
+              resizeSet.add(parts.deviceProjectWrapper);
+            }
+          }
+          if (parts.deviceProjectBar && parts.deviceProjectBar.isConnected) {
+            resizeSet.add(parts.deviceProjectBar);
           }
         }
       }
@@ -3527,6 +3712,11 @@ const themeOpticsPlugin: ApogeePlugin = {
       }
       const seenEls = new Set<HTMLElement>();
       for (const entry of managedPlane2.values()) {
+        if (entry.overflowUnlockEl && entry.overflowUnlockEl.isConnected) {
+          seenEls.add(entry.overflowUnlockEl);
+        }
+      }
+      for (const entry of managedGpuCards.values()) {
         if (entry.overflowUnlockEl && entry.overflowUnlockEl.isConnected) {
           seenEls.add(entry.overflowUnlockEl);
         }
@@ -3931,8 +4121,10 @@ const themeOpticsPlugin: ApogeePlugin = {
         }
       }
       for (const [groupId, g] of usedScrollGroups) {
+        // Defer scroll-group render here so `replaceGpuOwnerSurfaces(..., immediate)` performs
+        // one authoritative render with both updated scroll state and updated surface geometry.
         softGlassEngine.setGpuScrollGroupState(groupId, g.scrollTop, g.effTopPx, g.effBottomPx, {
-          deferBlitOnly: !immediate,
+          deferBlitOnly: true,
         });
       }
       softGlassEngine.replaceGpuOwnerSurfaces('primary-cards', next, undefined, immediate);
@@ -3950,6 +4142,11 @@ const themeOpticsPlugin: ApogeePlugin = {
     };
 
     const detachManagedGpuCard = (entry: ManagedGpuCard) => {
+      try {
+        entry.unobserveResize();
+      } catch {
+        // Ignore already-unobserved element.
+      }
       try {
         entry.smoothHeight?.dispose();
       } catch {
@@ -4925,7 +5122,8 @@ const themeOpticsPlugin: ApogeePlugin = {
           (target.role === 'user-bubble' ||
             target.role === 'changed-files-card' ||
             target.role === 'artifact-card' ||
-            target.role === 'step-plan');
+            target.role === 'step-plan' ||
+            target.role === 'code-block');
 
         const existing = managedGpuCards.get(target.element);
         if (existing) {
@@ -5022,7 +5220,8 @@ const themeOpticsPlugin: ApogeePlugin = {
           (target.role === 'swarm-card' ||
             target.role === 'changed-files-card' ||
             target.role === 'artifact-card' ||
-            target.role === 'step-plan');
+            target.role === 'step-plan' ||
+            target.role === 'code-block');
         let entryRef: ManagedGpuCard | null = null;
         let smoothHeight: SmoothHeightHandle | null = null;
 
@@ -5100,6 +5299,23 @@ const themeOpticsPlugin: ApogeePlugin = {
 
         gpuCardSeq += 1;
         const initBox = measureHostLayoutBox(target.element);
+        ensureGpuResizeBatchHook();
+        const unobserveResize = observePostSmoothHeightResize(doc, target.element, (roEntry) => {
+          if (!entryRef || signal.aborted || !target.element.isConnected) return;
+          const box = readResizeEntryBox(target.element, roEntry);
+          if (box.w < 2 || box.h < 2) return;
+          const widthChanged = Math.abs(box.w - entryRef.lastObservedW) > 0.5;
+          const heightChanged = Math.abs(box.h - entryRef.lastObservedH) > 0.5;
+          if (!widthChanged && !heightChanged) return;
+          entryRef.lastObservedW = box.w;
+          entryRef.lastObservedH = box.h;
+          // While SmoothHeight is actively pumping WAAPI height frames on an invariant width,
+          // its own `onAnimationFrame`/`onAnimationStateChange` handles lockstep GPU syncing.
+          if (!widthChanged && entryRef.smoothHeight?.isAnimating()) {
+            return;
+          }
+          gpuCardResizeDirty = true;
+        });
         const gpuEntry: ManagedGpuCard = {
           id: target.smoothHeightKey
             ? `card:${target.smoothHeightKey}`
@@ -5114,9 +5330,12 @@ const themeOpticsPlugin: ApogeePlugin = {
           radiusPx: target.radiusPx,
           lastLayoutW: initBox.w,
           lastLayoutH: initBox.h,
+          lastObservedW: initBox.w,
+          lastObservedH: initBox.h,
           lastViewportInnerW: vpW.innerW,
           lastDocClientW: vpW.clientW,
           smoothHeight,
+          unobserveResize,
         };
         entryRef = gpuEntry;
         managedGpuCards.set(target.element, gpuEntry);
@@ -5391,6 +5610,7 @@ const themeOpticsPlugin: ApogeePlugin = {
               target.role === 'changed-files-card' ||
               target.role === 'artifact-card' ||
               target.role === 'step-plan' ||
+              target.role === 'code-block' ||
               target.role === 'dialog' ||
               target.role === 'menu' ||
               target.role === 'popover' ||
@@ -5427,6 +5647,14 @@ const themeOpticsPlugin: ApogeePlugin = {
                 seedWidthPx = prevDims.w - scrollbarDelta;
               }
             }
+            const hasContextBarGpuCard = (): boolean => {
+              for (const card of managedGpuCards.values()) {
+                if (card.role === 'composer-context-bar' && card.hostEl.isConnected) {
+                  return true;
+                }
+              }
+              return false;
+            };
             smoothHeight = attachSmoothHeight(target.element, {
               perceptualMs: target.role === 'overview' ? 225 : SPRING_PRESETS.morph.perceptualMs,
               clipMode: target.role === 'composer' ? 'composer-flex' : 'overflow-clip',
@@ -5434,6 +5662,15 @@ const themeOpticsPlugin: ApogeePlugin = {
               disabled: effectiveTier !== 'precision',
               initialHeightPx: prevDims?.h,
               initialWidthPx: seedWidthPx,
+              ...(target.role === 'composer' && ctx.surfaceRole === 'primary'
+                ? {
+                    onAnimationFrame: () => {
+                      if (!signal.aborted && stageEnabled() && hasContextBarGpuCard()) {
+                        syncPrimaryGpuCardGeometry(true);
+                      }
+                    },
+                  }
+                : {}),
               onAnimationStateChange: (animating) => {
                 if (!animating) {
                   const settledW = plate.offsetWidth || target.element.offsetWidth;
@@ -5449,6 +5686,13 @@ const themeOpticsPlugin: ApogeePlugin = {
                     }
                   }
                   if (!signal.aborted && stageEnabled()) {
+                    if (
+                      target.role === 'composer' &&
+                      ctx.surfaceRole === 'primary' &&
+                      hasContextBarGpuCard()
+                    ) {
+                      syncPrimaryGpuCardGeometry(true);
+                    }
                     softGlassEngine?.notifySurfacePositionChanged();
                     if (ctx.surfaceRole === 'sub-panel') {
                       scheduleSubPanelSync();
@@ -5464,6 +5708,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             target.role === 'changed-files-card' ||
             target.role === 'artifact-card' ||
             target.role === 'step-plan' ||
+            target.role === 'code-block' ||
             target.role === 'swarm-card';
           const allowParametric = target.role !== 'floating-button';
           handle = activeEngine.attachSurface(plate, {
@@ -5616,6 +5861,7 @@ const themeOpticsPlugin: ApogeePlugin = {
             target.role === 'changed-files-card' ||
             target.role === 'artifact-card' ||
             target.role === 'step-plan' ||
+            target.role === 'code-block' ||
             target.role === 'swarm-card';
           const handle = activeEngine.attachSurface(target.element, {
             shape: { kind: 'rect' },
@@ -6078,9 +6324,16 @@ const themeOpticsPlugin: ApogeePlugin = {
       syncAttrSet(stampedFloatingPresences, [], 'data-apogee-floating-presence', false);
       clearAuxSplitOverlayPanes();
       clearReviewStickyCanvases();
+      releaseGpuResizeBatchHook();
       syncAttrSet(stampedReviewStickyWraps, [], 'data-apogee-review-sticky-wrap', false);
       syncAttrSet(stampedReviewStickyHeaders, [], 'data-apogee-review-sticky-header', false);
       syncAttrSet(stampedReviewStickyInners, [], 'data-apogee-review-sticky-inner', false);
+      syncAttrSet(stampedCodeHeaders, [], 'data-apogee-code-header', false);
+      syncAttrSet(stampedCodeNested, [], 'data-apogee-code-nested', false);
+      syncAttrSet(stampedToggleGroups, [], 'data-apogee-toggle-group', false);
+      syncAttrSet(stampedToolbarClears, [], 'data-apogee-toolbar-clear', false);
+      syncAttrSet(stampedFloatingWells, [], 'data-apogee-floating-well', false);
+      syncAttrSet(stampedStickyBanners, [], 'data-apogee-sticky-banner', false);
       syncAttrSet(stampedStageClear, [], 'data-apogee-stage-clear', false);
       syncAttrSet(stampedNoBgTransition, [], 'data-apogee-no-bg-transition', false);
       syncAttrSet(stampedScrimClear, [], 'data-apogee-scrim-clear', false);
@@ -6602,6 +6855,14 @@ const themeOpticsPlugin: ApogeePlugin = {
           typeof ctx.host.collectSidePanelStickyHeaders === 'function'
             ? ctx.host.collectSidePanelStickyHeaders()
             : { wraps: [], headers: [], inners: [] };
+        const codeBlockChrome =
+          typeof ctx.host.collectCodeBlockChrome === 'function'
+            ? ctx.host.collectCodeBlockChrome()
+            : { headers: [], nestedSurfaces: [], toggleGroups: [] };
+        const viewerChrome =
+          typeof ctx.host.collectViewerChromeTargets === 'function'
+            ? ctx.host.collectViewerChromeTargets()
+            : { toolbarClears: [], floatingWells: [], stickyBanners: [] };
         const modifierScopes = ctx.host.collectSidebarModifierScopes();
         const softGlassTargets = ctx.host.collectSoftGlassTargets();
         const popupFadeHosts = ctx.host.collectPopupFadeHosts();
@@ -6680,6 +6941,37 @@ const themeOpticsPlugin: ApogeePlugin = {
             stampedReviewStickyInners,
             reviewStickyHeaders.inners,
             'data-apogee-review-sticky-inner',
+            true
+          );
+          syncAttrSet(stampedCodeHeaders, codeBlockChrome.headers, 'data-apogee-code-header', true);
+          syncAttrSet(
+            stampedCodeNested,
+            codeBlockChrome.nestedSurfaces,
+            'data-apogee-code-nested',
+            true
+          );
+          syncAttrSet(
+            stampedToggleGroups,
+            codeBlockChrome.toggleGroups,
+            'data-apogee-toggle-group',
+            true
+          );
+          syncAttrSet(
+            stampedToolbarClears,
+            viewerChrome.toolbarClears,
+            'data-apogee-toolbar-clear',
+            true
+          );
+          syncAttrSet(
+            stampedFloatingWells,
+            viewerChrome.floatingWells,
+            'data-apogee-floating-well',
+            true
+          );
+          syncAttrSet(
+            stampedStickyBanners,
+            viewerChrome.stickyBanners,
+            'data-apogee-sticky-banner',
             true
           );
           reconcileReviewStickyCanvases(reviewStickyHeaders.headers);
