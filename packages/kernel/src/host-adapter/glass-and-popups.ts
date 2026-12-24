@@ -1,6 +1,12 @@
 import type { SurfaceRole } from '@apogee/protocol';
 import type { BoxRect } from '../dom-hub';
-import { hasTruthyAttr, queryAllIsolated, runIsolated, safeRect } from './color-utils';
+import {
+  hasTruthyAttr,
+  parseCssColorAlpha,
+  queryAllIsolated,
+  runIsolated,
+  safeRect,
+} from './color-utils';
 import type { HostAdapterContext } from './context';
 import {
   ARCHIVED_CHAT_BANNER_SEL,
@@ -26,12 +32,15 @@ import {
   COMPOSER_TRAY_CARD_SEL,
   CONVERSATION_TOP_FADE_VIEWPORT_SEL,
   DETACHED_POPUP_SEL,
+  DIALOG_BACKDROP_EXPLICIT_SEL,
   DIALOG_POPUP_SEL,
   DIALOG_TREE_ANCESTOR_SEL,
   FASTPICK_OR_QUICK_INPUT_RAW_SEL,
   FASTPICK_POPUP_SEL,
   FLOATING_SCROLL_BTN_SEL,
   GLASS_PROTECTED_SURFACE_SEL,
+  INSET_SHELL_SEL,
+  MAIN_BODY_SEL,
   MENTION_MENU_SEL,
   MENU_POPUP_SEL,
   MODAL_OCCLUDER_SEL,
@@ -62,6 +71,7 @@ import {
   SETTINGS_EXCLUDED_SUBTREE_SEL,
   SETTINGS_MODAL_SEL,
   SETTINGS_SIDEBAR_SEL,
+  SHEET_SEL,
   SIDECARS_VIEW_SEL,
   SIDE_PANEL_BODY_SEL,
   STAGE_PROTECTED_OVERLAY_SEL,
@@ -156,20 +166,81 @@ export function evaluatePopupPhase(el: Element | null | undefined): PopupPhaseSn
   return { phase, instant, reopening, prePosition };
 }
 
+function isAlreadyGlassDialog(el: HTMLElement): boolean {
+  return (
+    el.getAttribute('data-apogee-glass-role') === 'dialog' &&
+    (el.getAttribute('data-apogee-glass-host') === 'leaf-plate' ||
+      el.getAttribute('data-apogee-glass-attached') === '1')
+  );
+}
+
+/**
+ * Evaluates whether `el` or an enclosing `[role="dialog"]` / `[role="alertdialog"]` /
+ * `[data-modal-shell]` ancestor is actively in a Base UI `data-ending-style` exit transition
+ * (strictly excluding `hidden` trees, `data-instant` dismisses, and open/reopening dialogs).
+ * Note: throws on poisoned DOM nodes so callers (`isDialogClosed`) fail closed atomically.
+ */
+function findDialogEndingStateOrThrow(
+  doc: Document,
+  el: HTMLElement
+): { ending: boolean; endingShell: HTMLElement | null } {
+  let cur: HTMLElement | null = el;
+  let ending = false;
+  let endingShell: HTMLElement | null = null;
+  while (cur && cur !== doc.body && cur !== doc.documentElement) {
+    if (cur === el || cur.matches(DIALOG_TREE_ANCESTOR_SEL)) {
+      if (cur.hidden || hasTruthyAttr(cur, 'data-instant')) {
+        return { ending: false, endingShell: null };
+      }
+      // Base UI removes `data-open` (or sets `data-open="false"`) during an active close transition.
+      // Any dialog still carrying truthy `data-open` alongside `data-ending-style` is reopening
+      // (or conflicting with `data-state="closed"`) and MUST NOT be treated as an active exit.
+      if (hasTruthyAttr(cur, 'data-ending-style') && !hasTruthyAttr(cur, 'data-open')) {
+        ending = true;
+        if (cur !== el && !endingShell) {
+          endingShell = cur;
+        }
+      }
+    }
+    cur = cur.parentElement;
+  }
+  return { ending, endingShell };
+}
+
+function findDialogEndingState(
+  doc: Document,
+  el: HTMLElement
+): { ending: boolean; endingShell: HTMLElement | null } {
+  try {
+    return findDialogEndingStateOrThrow(doc, el);
+  } catch {
+    return { ending: false, endingShell: null };
+  }
+}
+
 /**
  * Canonical dialog-tree closed predicate shared by `collectSoftGlassTargets`,
- * `collectNonGlassModalOccluders`, and `theme-optics` dialog enter choreography.
+ * `collectNonGlassModalOccluders`, `isEligibleGlassSettingsShell`, and `theme-optics` dialog
+ * enter/exit choreography.
+ *
+ * Keeps an already-attached glass dialog alive while Base UI plays its `data-ending-style`
+ * exit transition (exact parity with `isClosedPopup` and `isOverviewClosed`), while failing
+ * closed immediately on bare `data-closed` (without `data-ending-style`), `data-instant`,
+ * `hidden`, conflicting `[data-open][data-state="closed"]`, unattached closed dialogs, or
+ * poisoned DOM nodes.
  */
 export function isDialogClosed(doc: Document, el: HTMLElement | null | undefined): boolean {
   if (!el) return true;
   let cur: HTMLElement | null = el;
   try {
+    const keepEndingAttached =
+      isAlreadyGlassDialog(el) && findDialogEndingStateOrThrow(doc, el).ending;
     while (cur && cur !== doc.body && cur !== doc.documentElement) {
       if (cur === el || cur.matches(DIALOG_TREE_ANCESTOR_SEL)) {
+        if (cur.hidden) return true;
         if (
-          cur.hidden ||
-          hasTruthyAttr(cur, 'data-closed') ||
-          cur.getAttribute('data-state') === 'closed'
+          !keepEndingAttached &&
+          (hasTruthyAttr(cur, 'data-closed') || cur.getAttribute('data-state') === 'closed')
         ) {
           return true;
         }
@@ -358,6 +429,250 @@ function findInlineCardOverflowContainer(
       mode: hasBoundedHeight ? 'clip-x' : 'visible',
     };
   }
+  return null;
+}
+
+function isShellStopBoundary(doc: Document, el: HTMLElement): boolean {
+  return (
+    el === doc.body ||
+    el === doc.documentElement ||
+    el.id === 'root' ||
+    el.classList.contains('agy-shell') ||
+    el.matches(INSET_SHELL_SEL) ||
+    el.closest(OWNED) !== null
+  );
+}
+
+function hasVisibleBackdropSurface(ctx: HostAdapterContext, cand: HTMLElement): boolean {
+  const cs = ctx.safeComputedStyle(cand);
+  if (!cs) return false;
+  if (parseCssColorAlpha(cs.backgroundColor) > 0.01) return true;
+  const bgImg = cs.backgroundImage?.trim() ?? '';
+  if (bgImg && bgImg !== 'none') return true;
+  const bf = (
+    cs.backdropFilter ||
+    (cs as unknown as { webkitBackdropFilter?: string }).webkitBackdropFilter ||
+    ''
+  ).trim();
+  if (bf && bf !== 'none') return true;
+  return false;
+}
+
+function isFixedPositioned(ctx: HostAdapterContext, el: HTMLElement): boolean {
+  if (el.classList.contains('fixed')) return true;
+  return ctx.safeComputedStyle(el)?.position === 'fixed';
+}
+
+const INTERACTIVE_NON_BACKDROP_TAGS = new Set([
+  'BUTTON',
+  'INPUT',
+  'SELECT',
+  'TEXTAREA',
+  'A',
+  'AUDIO',
+  'VIDEO',
+  'IFRAME',
+  'CANVAS',
+  'IMG',
+]);
+
+function tryMeasureBackdropRect(
+  el: HTMLElement
+): { ok: true; rect: BoxRect | null } | { ok: false } {
+  try {
+    const r = el.getBoundingClientRect();
+    if (
+      !Number.isFinite(r.top) ||
+      !Number.isFinite(r.left) ||
+      !Number.isFinite(r.width) ||
+      !Number.isFinite(r.height) ||
+      r.width <= 0 ||
+      r.height <= 0
+    ) {
+      return { ok: true, rect: null };
+    }
+    return {
+      ok: true,
+      rect: { top: r.top, left: r.left, width: r.width, height: r.height },
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isFullViewportOverlay(
+  ctx: HostAdapterContext,
+  el: HTMLElement,
+  minViewportRatio: number
+): boolean {
+  const view = ctx.doc.defaultView;
+  const vw = view?.innerWidth ?? 0;
+  const vh = view?.innerHeight ?? 0;
+  const measured = tryMeasureBackdropRect(el);
+  if (!measured.ok) return false;
+  if (measured.rect !== null) {
+    const minW = vw > 0 ? Math.max(200, vw * minViewportRatio) : 200;
+    const minH = vh > 0 ? Math.max(150, vh * minViewportRatio) : 150;
+    return measured.rect.width >= minW && measured.rect.height >= minH;
+  }
+  if (el.classList.contains('inset-0')) return true;
+  const cs = ctx.safeComputedStyle(el);
+  if (
+    cs &&
+    cs.top === '0px' &&
+    cs.left === '0px' &&
+    (cs.right === '0px' || cs.width === '100%' || cs.width === '100vw') &&
+    (cs.bottom === '0px' || cs.height === '100%' || cs.height === '100vh')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isInertBackdropWalkSkipNode(ctx: HostAdapterContext, el: HTMLElement): boolean {
+  if (
+    el.hasAttribute('data-base-ui-focus-guard') ||
+    el.hasAttribute('data-focus-guard') ||
+    el.tagName === 'SCRIPT' ||
+    el.tagName === 'STYLE' ||
+    el.tagName === 'TEMPLATE'
+  ) {
+    return true;
+  }
+  return (
+    el.tagName === 'SPAN' &&
+    el.childElementCount === 0 &&
+    (el.textContent?.trim().length ?? 0) === 0 &&
+    !hasVisibleBackdropSurface(ctx, el)
+  );
+}
+
+function findDialogBackdropElement(
+  ctx: HostAdapterContext,
+  dialog: HTMLElement,
+  modalWrapper: HTMLElement | null
+): HTMLElement | null {
+  const doc = ctx.doc;
+
+  const isSafeBackdropCandidate = (cand: HTMLElement): boolean =>
+    !isShellStopBoundary(doc, cand) &&
+    !cand.matches(DIALOG_TREE_ANCESTOR_SEL) &&
+    cand.querySelector(DIALOG_TREE_ANCESTOR_SEL) === null;
+
+  const checkSiblingBackdrop = (
+    sib: HTMLElement,
+    parentCoversOverlay: boolean
+  ): 'match' | 'skip' | 'stop' => {
+    if (sib.closest(OWNED) !== null) return 'skip';
+    if (
+      sib.id === 'root' ||
+      sib.classList.contains('agy-shell') ||
+      sib.matches(INSET_SHELL_SEL)
+    ) {
+      return 'stop';
+    }
+    if (sib.matches(DIALOG_BACKDROP_EXPLICIT_SEL)) {
+      return isSafeBackdropCandidate(sib) ? 'match' : 'stop';
+    }
+    if (isInertBackdropWalkSkipNode(ctx, sib)) {
+      return 'skip';
+    }
+    if (
+      INTERACTIVE_NON_BACKDROP_TAGS.has(sib.tagName) ||
+      sib.matches(DIALOG_TREE_ANCESTOR_SEL) ||
+      sib.matches(PORTAL_ROOT_SEL) ||
+      sib.querySelector(DIALOG_TREE_ANCESTOR_SEL) !== null
+    ) {
+      return 'stop';
+    }
+    if (sib.childElementCount > 0 || (sib.textContent?.trim().length ?? 0) > 0) {
+      return 'stop';
+    }
+    const cs = ctx.safeComputedStyle(sib);
+    const isFixed = sib.classList.contains('fixed') || cs?.position === 'fixed';
+    const isAbsoluteInOverlay =
+      parentCoversOverlay && (sib.classList.contains('absolute') || cs?.position === 'absolute');
+    if (!isFixed && !isAbsoluteInOverlay) {
+      return 'stop';
+    }
+    const measured = tryMeasureBackdropRect(sib);
+    if (!measured.ok) {
+      return 'stop';
+    }
+    if (measured.rect !== null) {
+      const view = doc.defaultView;
+      const vw = view?.innerWidth ?? 0;
+      const vh = view?.innerHeight ?? 0;
+      const minW = vw > 0 ? Math.max(200, vw * 0.6) : 200;
+      const minH = vh > 0 ? Math.max(150, vh * 0.6) : 150;
+      if (measured.rect.width < minW || measured.rect.height < minH) {
+        return 'stop';
+      }
+    }
+    return hasVisibleBackdropSurface(ctx, sib) ? 'match' : 'skip';
+  };
+
+  let cur: HTMLElement | null = dialog;
+  for (let depth = 0; depth <= 4 && cur; depth += 1) {
+    if (
+      isShellStopBoundary(doc, cur) ||
+      cur.matches(MAIN_BODY_SEL) ||
+      cur.matches(SIDE_PANEL_BODY_SEL) ||
+      cur.matches(SHEET_SEL)
+    ) {
+      break;
+    }
+
+    const parent: HTMLElement | null = cur.parentElement;
+    const parentCoversOverlay = Boolean(
+      parent &&
+        (parent === doc.body ||
+          isFixedPositioned(ctx, parent) ||
+          isFullViewportOverlay(ctx, parent, 0.85))
+    );
+
+    // 1. Prefer preceding sibling backdrop at this level (skips Base UI / Radix focus guards).
+    let sib = cur.previousElementSibling;
+    for (let steps = 0; steps < 8 && sib; steps += 1) {
+      if (sib instanceof HTMLElement) {
+        const verdict = checkSiblingBackdrop(sib, parentCoversOverlay);
+        if (verdict === 'match') return sib;
+        if (verdict === 'stop') break;
+      }
+      sib = sib.previousElementSibling;
+    }
+
+    // 2. Check whether this ancestor wrapper itself paints the full-viewport dimming scrim.
+    if (cur !== dialog) {
+      if (cur === modalWrapper && hasVisibleBackdropSurface(ctx, cur)) {
+        return cur;
+      }
+      if (
+        isFixedPositioned(ctx, cur) &&
+        isFullViewportOverlay(ctx, cur, 0.85) &&
+        hasVisibleBackdropSurface(ctx, cur)
+      ) {
+        return cur;
+      }
+    }
+
+    // 3. Inside an enclosing modal/portal wrapper (never directly on document.body), also handle
+    //    rare `[dialog, -z-10 backdrop]` sibling order.
+    if (parent && parent !== doc.body && parent !== doc.documentElement) {
+      let nextSib = cur.nextElementSibling;
+      for (let steps = 0; steps < 4 && nextSib; steps += 1) {
+        if (nextSib instanceof HTMLElement) {
+          const verdict = checkSiblingBackdrop(nextSib, parentCoversOverlay);
+          if (verdict === 'match') return nextSib;
+          if (verdict === 'stop') break;
+        }
+        nextSib = nextSib.nextElementSibling;
+      }
+    }
+
+    cur = parent;
+  }
+
   return null;
 }
 
@@ -1102,20 +1417,30 @@ export function collectSoftGlassTargets(
     const rect = canAccept(dialog, false, true, true);
     if (rect === false) return;
     let modalWrapper: HTMLElement | null = null;
+    let enclosingDialogShell: HTMLElement | null = null;
     let anc: HTMLElement | null = dialog.parentElement;
     for (let depth = 0; depth < 3 && anc; depth += 1) {
       if (anc === ctx.doc.body || anc === ctx.doc.documentElement || anc.closest(OWNED)) {
         break;
       }
+      if (!enclosingDialogShell && anc.matches(DIALOG_TREE_ANCESTOR_SEL)) {
+        enclosingDialogShell = anc;
+      }
       if (
-        anc.classList.contains('animate-modalFadeIn') ||
-        anc.hasAttribute('data-apogee-modal-wrapper')
+        !modalWrapper &&
+        (anc.classList.contains('animate-modalFadeIn') ||
+          anc.hasAttribute('data-apogee-modal-wrapper'))
       ) {
         modalWrapper = anc;
-        break;
       }
       anc = anc.parentElement;
     }
+
+    const endingState = isAlreadyGlassDialog(dialog)
+      ? findDialogEndingState(ctx.doc, dialog)
+      : { ending: false, endingShell: null };
+
+    const dialogBackdropElement = findDialogBackdropElement(ctx, dialog, modalWrapper);
 
     let settingsBodyElement: HTMLElement | null = null;
     let settingsSidebarElement: HTMLElement | null = null;
@@ -1167,6 +1492,7 @@ export function collectSoftGlassTargets(
       : dialog.matches(QUICK_INPUT_POPUP_SEL)
         ? 6
         : 24;
+    const dialogShellElement = enclosingDialogShell ?? endingState.endingShell;
     seen.add(dialog);
     out.push({
       element: dialog,
@@ -1178,6 +1504,9 @@ export function collectSoftGlassTargets(
       ...(settingsBodyElement ? { settingsBodyElement } : {}),
       ...(settingsSidebarElement ? { settingsSidebarElement } : {}),
       ...(settingsSidebarStickyElement ? { settingsSidebarStickyElement } : {}),
+      ...(endingState.ending ? { dialogEnding: true } : {}),
+      ...(dialogShellElement ? { dialogShellElement } : {}),
+      ...(dialogBackdropElement ? { dialogBackdropElement } : {}),
     });
   });
 
@@ -1377,6 +1706,7 @@ export function hasPopupMutation(
             rec.target.querySelector(POPUP_ANY_SEL) !== null ||
             rec.target.hasAttribute('data-apogee-popup-fade-host') ||
             rec.target.querySelector('[data-apogee-popup-fade-host]') !== null ||
+            rec.target.hasAttribute('data-apogee-dialog-backdrop') ||
             (rec.target.closest(PORTAL_ROOT_SEL) !== null &&
               rec.target.querySelector(DETACHED_POPUP_SEL) !== null)
           ) {

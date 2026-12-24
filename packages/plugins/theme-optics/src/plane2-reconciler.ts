@@ -24,6 +24,7 @@ import {
   toggleAttr,
 } from './attr-registry';
 import { computeVpEdgeFades } from './conversation-fades';
+import { createDialogExitGhostController } from './dialog-exit-ghost';
 import {
   AGY_NATIVE_CIRCULAR_SQUIRCLE,
   type ManagedConvFadeViewport,
@@ -77,11 +78,13 @@ export interface Plane2Reconciler {
     targets: readonly SoftGlassTargetDescriptor[],
     options?: { deferUnchangedGpuGeom?: boolean }
   ): boolean;
+  clearDialogExitGhosts(): void;
 }
 
 export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler {
   const { ctx, signal, doc, stamps, managedPlane2, managedGpuCards } = rt;
   const stampedFloatingPresences = stamps.bucket(ATTR_FLOATING_PRESENCE);
+  const dialogExitGhost = createDialogExitGhostController(rt);
 
   let unregisterGpuResizeBatchHook: (() => void) | null = null;
   let observedOverflowUnlockEls: HTMLElement[] = [];
@@ -93,6 +96,10 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
     while (cur) {
       const apogeePhase = cur.getAttribute('data-apogee-popup-phase');
       if (apogeePhase === 'starting' || apogeePhase === 'ending') {
+        return true;
+      }
+      const dialogPhase = cur.getAttribute('data-apogee-dialog-phase');
+      if (dialogPhase === 'starting' || dialogPhase === 'exiting') {
         return true;
       }
       const rawPhase = ctx.host.evaluatePopupPhase(cur).phase;
@@ -494,7 +501,7 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
     }
   };
 
-  const clearDialogEnterState = (entry: ManagedPlane2Surface) => {
+  const clearDialogEnterTimers = (entry: ManagedPlane2Surface) => {
     if (entry.dialogEnterRafId !== null) {
       const view = doc.defaultView ?? window;
       const caf = view.cancelAnimationFrame ?? cancelAnimationFrame;
@@ -511,7 +518,76 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
       entry.dialogEnterAc.abort();
       entry.dialogEnterAc = null;
     }
+  };
+
+  const isAncestorBackdrop = (backdropEl: HTMLElement | null, hostEl: HTMLElement): boolean =>
+    backdropEl !== null && backdropEl !== hostEl && backdropEl.contains(hostEl);
+
+  const clearDialogEnterState = (entry: ManagedPlane2Surface) => {
+    clearDialogEnterTimers(entry);
+    entry.dialogPhase = 'steady';
     entry.hostEl.removeAttribute('data-apogee-dialog-phase');
+    if (entry.modalWrapperEl) {
+      entry.modalWrapperEl.removeAttribute('data-apogee-dialog-phase');
+    }
+    if (entry.dialogBackdropEl) {
+      entry.dialogBackdropEl.removeAttribute('data-apogee-dialog-phase');
+    }
+  };
+
+  const startDialogEntering = (entry: ManagedPlane2Surface, liveTier: MotionTier) => {
+    clearDialogEnterTimers(entry);
+    if (
+      signal.aborted ||
+      !rt.stageEnabled() ||
+      managedPlane2.get(entry.hostEl) !== entry ||
+      !entry.hostEl.isConnected ||
+      ctx.host.isDialogClosed(entry.hostEl) ||
+      liveTier === 'off'
+    ) {
+      clearDialogEnterState(entry);
+      return;
+    }
+    // Force prior pose style commit before transitioning to `entering`.
+    void entry.hostEl.offsetWidth;
+    entry.dialogPhase = 'entering';
+    entry.dialogEnteredOnce = true;
+    entry.hostEl.setAttribute('data-apogee-dialog-phase', 'entering');
+    if (entry.modalWrapperEl) {
+      entry.modalWrapperEl.removeAttribute('data-apogee-dialog-phase');
+    }
+    if (entry.dialogBackdropEl) {
+      entry.dialogBackdropEl.removeAttribute('data-apogee-dialog-phase');
+    }
+    const settleDialogEnter = () => {
+      if (managedPlane2.get(entry.hostEl) !== entry || entry.dialogPhase !== 'entering') return;
+      clearDialogEnterState(entry);
+      entry.smoothHeight?.reset();
+      dialogExitGhost.refreshDialogSnapshot(entry, entry.dialogBackdropEl);
+      if (!signal.aborted && rt.stageEnabled()) {
+        rt.softGlassEngine?.notifySurfacePositionChanged();
+      }
+    };
+    const enterAc = new AbortController();
+    entry.dialogEnterAc = enterAc;
+    entry.hostEl.addEventListener(
+      'transitionend',
+      (ev: Event) => {
+        const prop = (ev as TransitionEvent).propertyName;
+        const isHostTransform =
+          ev.target === entry.hostEl && (!prop || prop === 'transform');
+        const isPlateOpacity =
+          ev.target === entry.plateEl && (!prop || prop === 'opacity');
+        if (isHostTransform || isPlateOpacity) {
+          settleDialogEnter();
+        }
+      },
+      { passive: true, signal: enterAc.signal }
+    );
+    const fallbackMs =
+      liveTier === 'reduced' ? 160 : SPRING_PRESETS.smooth.durationMs + 40;
+    entry.dialogEnterTimerId = setTimeout(settleDialogEnter, fallbackMs);
+    rt.softGlassEngine?.notifySurfacePositionChanged();
   };
 
   const computeSettingsBodyRadiusPx = (host: HTMLElement, radiusPx: number): number => {
@@ -526,6 +602,8 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
     attr:
       | 'data-apogee-glass-inner-clear'
       | 'data-apogee-modal-wrapper'
+      | 'data-apogee-dialog-shell'
+      | 'data-apogee-dialog-backdrop'
       | 'data-apogee-glass-scroll-body'
       | 'data-apogee-glass-overflow-unlock'
       | 'data-apogee-floating-shelf'
@@ -538,6 +616,8 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
     field:
       | 'innerClearEl'
       | 'modalWrapperEl'
+      | 'dialogShellEl'
+      | 'dialogBackdropEl'
       | 'scrollBodyEl'
       | 'overflowUnlockEl'
       | 'floatingShelfEl'
@@ -576,9 +656,17 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
 
   const detachManagedSurface = (entry: ManagedPlane2Surface) => {
     rt.clearFloatingButtonSuspendTimer(entry);
+    dialogExitGhost.untrackDialog(entry.hostEl);
     clearDialogEnterState(entry);
     releaseSurfaceAuxAttr(entry.innerClearEl, 'data-apogee-glass-inner-clear', 'innerClearEl', entry);
     releaseSurfaceAuxAttr(entry.modalWrapperEl, 'data-apogee-modal-wrapper', 'modalWrapperEl', entry);
+    releaseSurfaceAuxAttr(entry.dialogShellEl, 'data-apogee-dialog-shell', 'dialogShellEl', entry);
+    releaseSurfaceAuxAttr(
+      entry.dialogBackdropEl,
+      'data-apogee-dialog-backdrop',
+      'dialogBackdropEl',
+      entry
+    );
     releaseSurfaceAuxAttr(
       entry.scrollBodyEl,
       'data-apogee-glass-scroll-body',
@@ -635,6 +723,9 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
     );
     entry.innerClearEl = null;
     entry.modalWrapperEl = null;
+    entry.dialogShellEl = null;
+    entry.dialogBackdropEl = null;
+    entry.dialogBackdropIsAncestor = false;
     entry.scrollBodyEl = null;
     entry.overflowUnlockEl = null;
     entry.overflowUnlockMode = null;
@@ -672,6 +763,7 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
   };
 
   const detachAllPlane2Surfaces = () => {
+    dialogExitGhost.clearAll();
     rt.detachFloatingButtonObservers();
     detachOverflowUnlockObservers();
     for (const entry of managedPlane2.values()) {
@@ -784,20 +876,32 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
       nextSvgByHost.set(target.element, target);
     }
 
+    const reconcileEffectiveTier = resolveEffectiveMotionTier(
+      rt.latestCfg.theme.motion,
+      doc.defaultView
+    );
     let topologyChanged = false;
 
     // 1. Detach removed, disconnected, migrated, or mode-changed Tier-2 SVG surfaces
     for (const [hostEl, entry] of Array.from(managedPlane2.entries())) {
       const next = nextSvgByHost.get(hostEl);
       const nextSmoothAllowed = Boolean(next && !next.disableSmoothHeight);
+      const cancelDialogEnding = Boolean(
+        next?.dialogEnding &&
+          (reconcileEffectiveTier === 'off' || !entry.dialogEnteredOnce)
+      );
       if (
         !next ||
         !hostEl.isConnected ||
         next.mountMode !== entry.mountMode ||
         next.role !== entry.role ||
         nextSmoothAllowed !== entry.smoothHeightAllowed ||
-        (entry.plateEl && !entry.plateEl.isConnected)
+        (entry.plateEl && !entry.plateEl.isConnected) ||
+        cancelDialogEnding
       ) {
+        if (!hostEl.isConnected && entry.role === 'dialog') {
+          dialogExitGhost.spawnExitGhost(entry, reconcileEffectiveTier);
+        }
         captureReplacedDims(entry);
         detachManagedSurface(entry);
         managedPlane2.delete(hostEl);
@@ -1089,6 +1193,9 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
         }
         const nextModalWrapper = target.modalWrapper ?? null;
         if (existing.modalWrapperEl !== nextModalWrapper) {
+          if (existing.modalWrapperEl) {
+            existing.modalWrapperEl.removeAttribute('data-apogee-dialog-phase');
+          }
           releaseSurfaceAuxAttr(
             existing.modalWrapperEl,
             'data-apogee-modal-wrapper',
@@ -1098,6 +1205,95 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
           existing.modalWrapperEl = nextModalWrapper;
           if (nextModalWrapper) {
             nextModalWrapper.setAttribute('data-apogee-modal-wrapper', '1');
+            if (existing.dialogPhase === 'exiting') {
+              nextModalWrapper.setAttribute('data-apogee-dialog-phase', 'exiting');
+            }
+          }
+        }
+        const nextDialogShell = target.dialogShellElement ?? null;
+        if (existing.dialogShellEl !== nextDialogShell) {
+          releaseSurfaceAuxAttr(
+            existing.dialogShellEl,
+            'data-apogee-dialog-shell',
+            'dialogShellEl',
+            existing
+          );
+          existing.dialogShellEl = nextDialogShell;
+          if (nextDialogShell) {
+            nextDialogShell.setAttribute('data-apogee-dialog-shell', '1');
+          }
+        }
+        const prevDialogBackdrop = existing.dialogBackdropEl;
+        const prevDialogBackdropIsAncestor = existing.dialogBackdropIsAncestor;
+        const nextDialogBackdrop = target.dialogBackdropElement ?? null;
+        const nextDialogBackdropIsAncestor = isAncestorBackdrop(nextDialogBackdrop, existing.hostEl);
+        if (
+          existing.dialogBackdropEl !== nextDialogBackdrop ||
+          existing.dialogBackdropIsAncestor !== nextDialogBackdropIsAncestor
+        ) {
+          if (existing.dialogBackdropEl && existing.dialogBackdropEl !== nextDialogBackdrop) {
+            existing.dialogBackdropEl.removeAttribute('data-apogee-dialog-phase');
+            releaseSurfaceAuxAttr(
+              existing.dialogBackdropEl,
+              'data-apogee-dialog-backdrop',
+              'dialogBackdropEl',
+              existing
+            );
+          }
+          existing.dialogBackdropEl = nextDialogBackdrop;
+          existing.dialogBackdropIsAncestor = nextDialogBackdropIsAncestor;
+          if (nextDialogBackdrop) {
+            nextDialogBackdrop.setAttribute(
+              'data-apogee-dialog-backdrop',
+              nextDialogBackdropIsAncestor ? 'ancestor' : 'sibling'
+            );
+            if (existing.dialogPhase === 'exiting') {
+              nextDialogBackdrop.setAttribute('data-apogee-dialog-phase', 'exiting');
+            }
+          }
+        }
+        if (existing.role === 'dialog') {
+          if (target.dialogEnding) {
+            if (existing.dialogPhase !== 'exiting') {
+              clearDialogEnterTimers(existing);
+              existing.smoothHeight?.reset();
+              existing.dialogPhase = 'exiting';
+              existing.hostEl.setAttribute('data-apogee-dialog-phase', 'exiting');
+              if (existing.modalWrapperEl) {
+                existing.modalWrapperEl.setAttribute('data-apogee-dialog-phase', 'exiting');
+              }
+              if (existing.dialogBackdropEl) {
+                existing.dialogBackdropEl.setAttribute('data-apogee-dialog-phase', 'exiting');
+              } else if (
+                prevDialogBackdrop &&
+                !prevDialogBackdropIsAncestor &&
+                !prevDialogBackdrop.isConnected
+              ) {
+                dialogExitGhost.spawnBackdropExitOnly(existing, reconcileEffectiveTier);
+              }
+              rt.softGlassEngine?.notifySurfacePositionChanged();
+            } else if (
+              !existing.dialogBackdropEl &&
+              prevDialogBackdrop &&
+              !prevDialogBackdropIsAncestor &&
+              !prevDialogBackdrop.isConnected
+            ) {
+              dialogExitGhost.spawnBackdropExitOnly(existing, reconcileEffectiveTier);
+            } else if (
+              existing.dialogBackdropEl &&
+              existing.dialogBackdropEl.getAttribute('data-apogee-dialog-phase') !== 'exiting'
+            ) {
+              existing.dialogBackdropEl.setAttribute('data-apogee-dialog-phase', 'exiting');
+            }
+          } else {
+            if (existing.dialogPhase === 'exiting') {
+              // Interruptible mid-flight reopen: cancel any backdrop-only ghost and smoothly
+              // reverse straight into `entering`.
+              dialogExitGhost.clearAll();
+              existing.smoothHeight?.reset();
+              startDialogEntering(existing, reconcileEffectiveTier);
+            }
+            dialogExitGhost.refreshDialogSnapshot(existing, existing.dialogBackdropEl);
           }
         }
         const nextScrollBody = target.scrollBodyElement ?? null;
@@ -1282,6 +1478,9 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
       }
 
       if (target.mountMode === 'leaf-plate') {
+        if (target.role === 'dialog' && target.dialogEnding) {
+          return;
+        }
         const allowsChildSubmenus =
           isFloatingOverlayRole(target.role) || Boolean(target.isFloatingComposer);
         if (
@@ -1289,6 +1488,10 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
           hasSoftGlassDescendant(target.element, allowsChildSubmenus)
         ) {
           return;
+        }
+        if (target.role === 'dialog') {
+          // Cancel any in-flight exit ghost immediately so reopening never overlaps two modals.
+          dialogExitGhost.clearAll();
         }
         const cs = doc.defaultView?.getComputedStyle(target.element);
         const isStatic = !cs || cs.position === '' || cs.position === 'static';
@@ -1326,6 +1529,18 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
         const modalWrapperEl = target.modalWrapper ?? null;
         if (modalWrapperEl) {
           modalWrapperEl.setAttribute('data-apogee-modal-wrapper', '1');
+        }
+        const dialogShellEl = target.dialogShellElement ?? null;
+        if (dialogShellEl) {
+          dialogShellEl.setAttribute('data-apogee-dialog-shell', '1');
+        }
+        const dialogBackdropEl = target.dialogBackdropElement ?? null;
+        const dialogBackdropIsAncestor = isAncestorBackdrop(dialogBackdropEl, target.element);
+        if (dialogBackdropEl) {
+          dialogBackdropEl.setAttribute(
+            'data-apogee-dialog-backdrop',
+            dialogBackdropIsAncestor ? 'ancestor' : 'sibling'
+          );
         }
         const scrollBodyEl = target.scrollBodyElement ?? null;
         if (scrollBodyEl) {
@@ -1505,6 +1720,9 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
           suspendAc: null,
           innerClearEl,
           modalWrapperEl,
+          dialogShellEl,
+          dialogBackdropEl,
+          dialogBackdropIsAncestor,
           scrollBodyEl,
           overflowUnlockEl,
           overflowUnlockMode,
@@ -1517,6 +1735,8 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
           settingsSidebarStickyEl,
           isFloatingComposer: Boolean(target.isFloatingComposer),
           mountedWithInlineRelative,
+          dialogPhase: 'steady',
+          dialogEnteredOnce: true,
           dialogEnterRafId: null,
           dialogEnterTimerId: null,
           dialogEnterAc: null,
@@ -1529,6 +1749,10 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
         };
         entryRef = entry;
         managedPlane2.set(target.element, entry);
+        if (target.role === 'dialog') {
+          // Snapshot live backdrop appearance BEFORE applying Frame-0 `starting` transparency.
+          dialogExitGhost.trackDialog(entry, dialogBackdropEl);
+        }
         if (
           target.role === 'dialog' &&
           effectiveTier !== 'off' &&
@@ -1537,56 +1761,19 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
           const view = doc.defaultView ?? window;
           const raf = view.requestAnimationFrame ?? requestAnimationFrame;
           if (typeof raf === 'function') {
+            entry.dialogPhase = 'starting';
+            entry.dialogEnteredOnce = false;
             target.element.setAttribute('data-apogee-dialog-phase', 'starting');
-            const settleDialogEnter = () => {
-              if (managedPlane2.get(target.element) !== entry) return;
-              clearDialogEnterState(entry);
-              if (!signal.aborted && rt.stageEnabled()) {
-                rt.softGlassEngine?.notifySurfacePositionChanged();
-              }
-            };
+            if (dialogBackdropEl && dialogBackdropIsAncestor) {
+              dialogBackdropEl.setAttribute('data-apogee-dialog-phase', 'starting');
+            }
             entry.dialogEnterRafId = raf.call(view, () => {
               entry.dialogEnterRafId = null;
-              if (
-                signal.aborted ||
-                !rt.stageEnabled() ||
-                managedPlane2.get(target.element) !== entry ||
-                !target.element.isConnected ||
-                ctx.host.isDialogClosed(target.element)
-              ) {
-                clearDialogEnterState(entry);
-                return;
-              }
               const liveTier = resolveEffectiveMotionTier(
                 rt.latestCfg.theme.motion,
                 doc.defaultView
               );
-              if (liveTier === 'off') {
-                clearDialogEnterState(entry);
-                return;
-              }
-              // Force starting pose style commit before transitioning to `entering`.
-              void target.element.offsetWidth;
-              target.element.setAttribute('data-apogee-dialog-phase', 'entering');
-              const enterAc = new AbortController();
-              entry.dialogEnterAc = enterAc;
-              target.element.addEventListener(
-                'transitionend',
-                (ev: Event) => {
-                  const prop = (ev as TransitionEvent).propertyName;
-                  const isHostTransform =
-                    ev.target === target.element && (!prop || prop === 'transform');
-                  const isPlateOpacity = ev.target === plate && (!prop || prop === 'opacity');
-                  if (isHostTransform || isPlateOpacity) {
-                    settleDialogEnter();
-                  }
-                },
-                { passive: true, signal: enterAc.signal }
-              );
-              const fallbackMs =
-                liveTier === 'reduced' ? 160 : SPRING_PRESETS.smooth.durationMs + 40;
-              entry.dialogEnterTimerId = setTimeout(settleDialogEnter, fallbackMs);
-              rt.softGlassEngine?.notifySurfacePositionChanged();
+              startDialogEntering(entry, liveTier);
             });
           }
         }
@@ -1628,6 +1815,9 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
           suspendAc: null,
           innerClearEl: null,
           modalWrapperEl: null,
+          dialogShellEl: null,
+          dialogBackdropEl: null,
+          dialogBackdropIsAncestor: false,
           scrollBodyEl: null,
           overflowUnlockEl: null,
           overflowUnlockMode: null,
@@ -1640,6 +1830,8 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
           settingsSidebarStickyEl: null,
           isFloatingComposer: false,
           mountedWithInlineRelative: false,
+          dialogPhase: 'steady',
+          dialogEnteredOnce: true,
           dialogEnterRafId: null,
           dialogEnterTimerId: null,
           dialogEnterAc: null,
@@ -1691,5 +1883,6 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
     detachAllGpuCards,
     detachAllPlane2Surfaces,
     reconcilePlane2SoftGlass,
+    clearDialogExitGhosts: () => dialogExitGhost.clearAll(),
   };
 }

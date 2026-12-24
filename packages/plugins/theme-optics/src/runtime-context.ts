@@ -49,6 +49,8 @@ export const SUBPANEL_BRIDGE_PROXIMITY_PX = 520;
 export const REGION_A_GPU_SURFACE_ID = 'primary:region-a';
 export const AGY_NATIVE_CIRCULAR_SQUIRCLE = 2.0;
 
+export type DialogMotionPhase = 'starting' | 'entering' | 'steady' | 'exiting';
+
 export interface ManagedPlane2Surface {
   readonly hostEl: HTMLElement;
   readonly glassEl: HTMLElement;
@@ -63,6 +65,9 @@ export interface ManagedPlane2Surface {
   suspendAc: AbortController | null;
   innerClearEl: HTMLElement | null;
   modalWrapperEl: HTMLElement | null;
+  dialogShellEl: HTMLElement | null;
+  dialogBackdropEl: HTMLElement | null;
+  dialogBackdropIsAncestor: boolean;
   scrollBodyEl: HTMLElement | null;
   overflowUnlockEl: HTMLElement | null;
   overflowUnlockMode: 'visible' | 'clip-x' | null;
@@ -75,6 +80,8 @@ export interface ManagedPlane2Surface {
   settingsSidebarStickyEl: HTMLElement | null;
   isFloatingComposer: boolean;
   mountedWithInlineRelative: boolean;
+  dialogPhase: DialogMotionPhase;
+  dialogEnteredOnce: boolean;
   dialogEnterRafId: number | null;
   dialogEnterTimerId: ReturnType<typeof setTimeout> | null;
   dialogEnterAc: AbortController | null;
@@ -301,6 +308,7 @@ export interface ThemeOpticsRuntime {
     targets: readonly import('@apogee/kernel').SoftGlassTargetDescriptor[],
     options?: { deferUnchangedGpuGeom?: boolean }
   ): boolean;
+  clearDialogExitGhosts(): void;
   syncPopupFadeHosts(descriptors: readonly import('@apogee/kernel').PopupFadeHostDescriptor[]): void;
   syncPopupsNow(): void;
   schedulePortalSync(): void;

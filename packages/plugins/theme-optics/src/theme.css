@@ -1289,17 +1289,168 @@
 }
 
 /*
- * Backdrop-Root-Free Modal Dialogs (Confirm Undo, comments, MCP config, markdown table, etc.):
- * - Neutralize native `animate-modalFadeIn` opacity keyframe on the centering wrapper so no
- *   ancestor `opacity < 1` creates a Chromium Backdrop Root during entrance.
+ * Backdrop-Root-Free Modal Dialogs (Settings, FastPick, Confirm Undo, comments, MCP config, etc.):
+ * - Neutralize native `animate-modalFadeIn` opacity keyframe on the centering wrapper and any
+ *   enclosing Base UI dialog shell (`[data-apogee-dialog-shell='1']`) so no ancestor `opacity < 1`
+ *   creates a Chromium Backdrop Root during enter or exit.
  * - Replace native `animate-modalScaleIn` (opacity + scale) with transform-only zero-overshoot
- *   `@apogee/motion` spring scale transition on the host + synchronized opacity fade strictly on
- *   direct children across `data-apogee-dialog-phase="starting" -> "entering"` (zero `@keyframes`).
- * - Immediately cancel animations/transitions on Base UI `[data-closed]` so closing unmounts at 0ms.
+ *   `@apogee/motion` spring scale enter (`--ap-dur-smooth` 320ms) + crisp asymmetric panel exit
+ *   (`--ap-dur-exit-panel` 165ms / `--ap-ease-exit`) + synchronized opacity fade strictly on
+ *   direct non-nested children (zero `@keyframes`), supporting BOTH Base UI `[data-ending-style]`
+ *   and owned synchronous-unmount exit ghosts (`[data-apogee-dialog-exit-ghost='1']`).
+ * - Honor `reduced` (120ms zero-scale crossfade), `off`, `[data-instant]`, and bare `[data-closed]`
+ *   (without `[data-ending-style]`) immediately at 0ms.
  */
-:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-modal-wrapper='1'] {
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-modal-wrapper='1'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-dialog-backdrop='ancestor'] {
   animation: none !important;
   opacity: 1 !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-backdrop='ancestor']:not([data-closed]) {
+  transition: background-color 150ms var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-backdrop='ancestor']:not([data-closed]) {
+  transition: background-color var(--ap-dur-reduced-fade, 120ms)
+    var(--ap-ease-reduced-fade, cubic-bezier(0.2, 0, 0, 1)) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-backdrop='ancestor'][data-apogee-dialog-phase='starting']:not([data-closed]) {
+  background-color: transparent !important;
+  transition: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-modal-wrapper='1'][data-apogee-dialog-phase='exiting'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-backdrop='ancestor'][data-apogee-dialog-phase='exiting'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-backdrop='ancestor'][data-ending-style]:not([data-ending-style='false']):not([data-open]),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-backdrop='ancestor'][data-ending-style][data-open='false']:not([data-ending-style='false']) {
+  background-color: transparent !important;
+  transition: background-color var(--ap-dur-exit-panel, 165ms)
+    var(--ap-ease-exit, cubic-bezier(0.32, 0, 0.24, 1)) !important;
+  pointer-events: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-modal-wrapper='1'][data-apogee-dialog-phase='exiting'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-backdrop='ancestor'][data-apogee-dialog-phase='exiting'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-backdrop='ancestor'][data-ending-style]:not([data-ending-style='false']):not([data-open]),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-backdrop='ancestor'][data-ending-style][data-open='false']:not([data-ending-style='false']) {
+  background-color: transparent !important;
+  transition: background-color var(--ap-dur-reduced-fade, 120ms)
+    var(--ap-ease-reduced-fade, cubic-bezier(0.2, 0, 0, 1)) !important;
+  pointer-events: none !important;
+}
+
+/* Sibling dimming backdrop (`<Dialog.Backdrop>` / fixed-or-absolute scrim): GPU-composited exit fade */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-backdrop='sibling'][data-apogee-dialog-phase='exiting'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-backdrop='sibling'][data-ending-style]:not([data-ending-style='false']):not([data-open]),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-backdrop='sibling'][data-ending-style][data-open='false']:not([data-ending-style='false']) {
+  opacity: 0 !important;
+  transition: opacity var(--ap-dur-exit-panel, 165ms)
+    var(--ap-ease-exit, cubic-bezier(0.32, 0, 0.24, 1)) !important;
+  pointer-events: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-backdrop='sibling'][data-apogee-dialog-phase='exiting'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-backdrop='sibling'][data-ending-style]:not([data-ending-style='false']):not([data-open]),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-backdrop='sibling'][data-ending-style][data-open='false']:not([data-ending-style='false']) {
+  opacity: 0 !important;
+  transition: opacity var(--ap-dur-reduced-fade, 120ms)
+    var(--ap-ease-reduced-fade, cubic-bezier(0.2, 0, 0, 1)) !important;
+  pointer-events: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'] [data-apogee-dialog-shell='1'] {
+  opacity: 1 !important;
+  will-change: auto !important;
+  animation: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-ending-style]:not([data-ending-style='false']):not([data-open]),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-ending-style][data-open='false']:not([data-ending-style='false']) {
+  visibility: hidden !important;
+  transition: visibility var(--ap-dur-exit-panel, 165ms) linear !important;
+  pointer-events: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-ending-style]:not([data-ending-style='false']):not([data-open]),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-ending-style][data-open='false']:not([data-ending-style='false']) {
+  visibility: hidden !important;
+  transition: visibility var(--ap-dur-reduced-fade, 120ms) linear !important;
+  pointer-events: none !important;
+}
+
+/*
+ * Combined full-viewport dimmed `[role="dialog"]` shell (`dialog-shell` + `dialog-backdrop='ancestor'`):
+ * preserves BOTH `visibility` keep-alive for Base UI `getAnimations()` AND smooth `background-color`
+ * exit fade without either shorthand clobbering the other.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-apogee-dialog-backdrop='ancestor'][data-ending-style]:not([data-ending-style='false']):not([data-open]),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-apogee-dialog-backdrop='ancestor'][data-ending-style][data-open='false']:not([data-ending-style='false']) {
+  background-color: transparent !important;
+  visibility: hidden !important;
+  transition:
+    visibility var(--ap-dur-exit-panel, 165ms) linear,
+    background-color var(--ap-dur-exit-panel, 165ms)
+      var(--ap-ease-exit, cubic-bezier(0.32, 0, 0.24, 1)) !important;
+  pointer-events: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-apogee-dialog-backdrop='ancestor'][data-ending-style]:not([data-ending-style='false']):not([data-open]),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-apogee-dialog-backdrop='ancestor'][data-ending-style][data-open='false']:not([data-ending-style='false']) {
+  background-color: transparent !important;
+  visibility: hidden !important;
+  transition:
+    visibility var(--ap-dur-reduced-fade, 120ms) linear,
+    background-color var(--ap-dur-reduced-fade, 120ms)
+      var(--ap-ease-reduced-fade, cubic-bezier(0.2, 0, 0, 1)) !important;
+  pointer-events: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-dialog-exit-layer='1']
+  > [data-apogee-dialog-exit-backdrop='1'] {
+  opacity: var(--apogee-dialog-backdrop-opacity, 1);
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-exit-layer='1'][data-apogee-dialog-phase='exiting']
+  > [data-apogee-dialog-exit-backdrop='1'] {
+  opacity: 0 !important;
+  transition: opacity var(--ap-dur-exit-panel, 165ms)
+    var(--ap-ease-exit, cubic-bezier(0.32, 0, 0.24, 1)) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-exit-layer='1'][data-apogee-dialog-phase='exiting']
+  > [data-apogee-dialog-exit-backdrop='1'] {
+  transition: opacity var(--ap-dur-reduced-fade, 120ms)
+    var(--ap-ease-reduced-fade, cubic-bezier(0.2, 0, 0, 1)) !important;
 }
 
 /*
@@ -1347,35 +1498,79 @@
   transition-property: transform !important;
 }
 
-:root[data-apogee-active='1'][data-apogee-stage-active='1']
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
   [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase='starting']:not([data-closed]) {
   transform: scale(0.975) !important;
   transition: none !important;
 }
 
-:root[data-apogee-active='1'][data-apogee-stage-active='1']
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
   [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase='starting']:not([data-closed])
   > :not([data-apogee-glass-host='leaf-plate']) {
   opacity: 0 !important;
   transition: none !important;
 }
 
-:root[data-apogee-active='1'][data-apogee-stage-active='1']
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
   [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase='entering']:not([data-closed]) {
   transform: scale(1) !important;
   transition-duration: var(--ap-dur-smooth, 320ms) !important;
   transition-timing-function: var(--ap-ease-smooth, cubic-bezier(0.16, 1, 0.3, 1)) !important;
 }
 
-:root[data-apogee-active='1'][data-apogee-stage-active='1']
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
   [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase='entering']:not([data-closed])
   > :not([data-apogee-glass-host='leaf-plate']) {
   opacity: 1;
   transition: opacity 150ms var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1));
 }
 
+/* Asymmetric Backdrop-Root-free panel exit (Base UI `[data-ending-style]` + owned exit ghosts) */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase='exiting'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style]:not([data-ending-style='false']):not([data-open]),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style][data-open='false']:not([data-ending-style='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-ending-style]:not([data-ending-style='false']):not([data-open])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-ending-style][data-open='false']:not([data-ending-style='false'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'] {
+  transform: scale(0.975) !important;
+  transition-property: transform !important;
+  transition-duration: var(--ap-dur-exit-panel, 165ms) !important;
+  transition-timing-function: var(--ap-ease-exit, cubic-bezier(0.32, 0, 0.24, 1)) !important;
+  pointer-events: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase='exiting']
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style]:not([data-ending-style='false']):not([data-open])
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style][data-open='false']:not([data-ending-style='false'])
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-ending-style]:not([data-ending-style='false']):not([data-open])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-ending-style][data-open='false']:not([data-ending-style='false'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 0 !important;
+  transition: opacity var(--ap-dur-exit-panel, 165ms)
+    var(--ap-ease-exit, cubic-bezier(0.32, 0, 0.24, 1)) !important;
+}
+
 :root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
-  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase]:not([data-closed]) {
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase='starting']:not([data-closed]),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase='entering']:not([data-closed]) {
   transform: none !important;
   transition-duration: 0.001ms !important;
 }
@@ -1387,22 +1582,178 @@
     var(--ap-ease-reduced-fade, cubic-bezier(0.2, 0, 0, 1)) !important;
 }
 
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase='exiting'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style]:not([data-ending-style='false']):not([data-open]),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style][data-open='false']:not([data-ending-style='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-ending-style]:not([data-ending-style='false']):not([data-open])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-ending-style][data-open='false']:not([data-ending-style='false'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'] {
+  transform: none !important;
+  visibility: hidden !important;
+  transition: visibility var(--ap-dur-reduced-fade, 120ms) linear !important;
+  pointer-events: none !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase='exiting']
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style]:not([data-ending-style='false']):not([data-open])
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style][data-open='false']:not([data-ending-style='false'])
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-ending-style]:not([data-ending-style='false']):not([data-open])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-ending-style][data-open='false']:not([data-ending-style='false'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']) {
+  opacity: 0 !important;
+  transition: opacity var(--ap-dur-reduced-fade, 120ms)
+    var(--ap-ease-reduced-fade, cubic-bezier(0.2, 0, 0, 1)) !important;
+}
+
+/*
+ * Instant 0ms cancel on motion=off, `[data-instant]` (strictly outranking BOTH `precision`
+ * and `reduced` `[data-ending-style]` rules), and bare `[data-closed]` (without `[data-ending-style]`).
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-ending-style][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-ending-style][data-open='false'][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-ending-style][data-instant]:not([data-ending-style='false']):not([data-instant='false'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-ending-style][data-open='false'][data-instant]:not([data-ending-style='false']):not([data-instant='false'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-ending-style][data-instant]:not([data-ending-style='false']):not([data-instant='false'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-ending-style][data-open='false'][data-instant]:not([data-ending-style='false']):not([data-instant='false'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style][data-open='false'][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style][data-instant]:not([data-ending-style='false']):not([data-instant='false'])
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style][data-open='false'][data-instant]:not([data-ending-style='false']):not([data-instant='false'])
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase][data-instant]:not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase][data-instant]:not([data-instant='false'])
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-ending-style][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-ending-style][data-open='false'][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-ending-style][data-instant]:not([data-ending-style='false']):not([data-instant='false'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-ending-style][data-open='false'][data-instant]:not([data-ending-style='false']):not([data-instant='false'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-ending-style][data-instant]:not([data-ending-style='false']):not([data-instant='false'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-ending-style][data-open='false'][data-instant]:not([data-ending-style='false']):not([data-instant='false'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate']
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style][data-open='false'][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style][data-instant]:not([data-ending-style='false']):not([data-instant='false'])
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-ending-style][data-open='false'][data-instant]:not([data-ending-style='false']):not([data-instant='false'])
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase][data-instant]:not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-apogee-dialog-phase][data-instant]:not([data-instant='false'])
+  > :not([data-apogee-glass-host='leaf-plate']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-apogee-dialog-backdrop='ancestor'][data-ending-style][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-shell='1'][data-apogee-dialog-backdrop='ancestor'][data-ending-style][data-open='false'][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-backdrop][data-ending-style][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-backdrop][data-ending-style][data-open='false'][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-backdrop][data-apogee-dialog-phase][data-instant]:not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-apogee-dialog-backdrop='ancestor'][data-ending-style][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-shell='1'][data-apogee-dialog-backdrop='ancestor'][data-ending-style][data-open='false'][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-backdrop][data-ending-style][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-backdrop][data-ending-style][data-open='false'][data-instant]:not([data-ending-style='false']):not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-backdrop][data-apogee-dialog-phase][data-instant]:not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='off']
+  [data-apogee-modal-wrapper='1'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='off']
+  [data-apogee-dialog-shell='1'],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='off']
+  [data-apogee-dialog-backdrop],
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='off']
+  [data-apogee-dialog-exit-backdrop='1'],
 :root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='off']
   [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'],
 :root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='off']
   [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate']
   > *,
 :root[data-apogee-active='1'][data-apogee-stage-active='1']
-  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-closed],
+  [data-apogee-dialog-backdrop][data-instant]:not([data-instant='false']),
 :root[data-apogee-active='1'][data-apogee-stage-active='1']
-  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-closed]
-  > *,
+  [data-apogee-dialog-backdrop][data-closed]:not([data-ending-style]):not([data-apogee-dialog-phase='exiting']),
 :root[data-apogee-active='1'][data-apogee-stage-active='1']
-  [role='dialog'][data-closed]
+  [data-apogee-dialog-shell='1'][data-instant]:not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-dialog-shell='1'][data-instant]:not([data-instant='false'])
   [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'],
 :root[data-apogee-active='1'][data-apogee-stage-active='1']
-  [role='dialog'][data-closed]
+  [data-apogee-dialog-shell='1'][data-instant]:not([data-instant='false'])
   [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate']
+  > *,
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-instant]:not([data-instant='false']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-instant]:not([data-instant='false'])
+  > *,
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-closed]:not([data-ending-style]):not([data-apogee-dialog-phase='exiting']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate'][data-closed]:not([data-ending-style]):not([data-apogee-dialog-phase='exiting'])
+  > *,
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [role='dialog'][data-closed]:not([data-ending-style])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate']:not([data-apogee-dialog-phase='exiting']),
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [role='dialog'][data-closed]:not([data-ending-style])
+  [data-apogee-glass-role='dialog'][data-apogee-glass-host='leaf-plate']:not([data-apogee-dialog-phase='exiting'])
   > * {
   animation: none !important;
   transition: none !important;

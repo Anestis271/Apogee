@@ -14,6 +14,7 @@ import {
 import {
   hasTruthyAttr,
   isElementVisible,
+  parseCssColorAlpha,
   parseFirstCornerPx,
   queryAllIsolated,
   safeRect,
@@ -123,6 +124,8 @@ import type {
   SwarmToolbarDescriptor,
   ViewerChromeTargets,
 } from './host-adapter/types';
+
+export { parseCssColorAlpha };
 
 export type {
   AuxSplitOverlayDescriptor,
@@ -795,6 +798,10 @@ export class HostAdapter {
 
   isIgnorableStreamingMutationRecord(rec: MutationRecord | null | undefined): boolean {
     return isIgnorableStreamingMutationRecord(this.ctx, rec);
+  }
+
+  parseCssColorAlpha(raw: string | null | undefined): number {
+    return parseCssColorAlpha(raw);
   }
 
   inspectDiagnostics(surfaceRole: SurfaceRole = 'primary'): HostDiagnostics {

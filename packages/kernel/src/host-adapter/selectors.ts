@@ -189,6 +189,8 @@ export const FASTPICK_POPUP_SEL = [
 ].join(',');
 export const QUICK_INPUT_POPUP_SEL =
   '.quick-input-widget:not(.settings-modal-container):not([class*="rounded-none"])';
+export const DIALOG_BACKDROP_EXPLICIT_SEL =
+  '[data-backdrop],[data-base-ui-backdrop],[data-radix-dialog-overlay]';
 export const DIALOG_POPUP_SEL = [
   '[role="dialog"].agy-dialog:not([class*="rounded-none"])',
   '[role="alertdialog"].agy-dialog:not([class*="rounded-none"])',
@@ -198,7 +200,7 @@ export const DIALOG_POPUP_SEL = [
 ].join(',');
 export const PORTAL_ROOT_SEL = `[data-base-ui-portal],[data-radix-portal],[data-floating-ui-portal],${tid('modal-root')}`;
 export const POPUP_ANY_SEL = `${OVERVIEW_HOST_SEL},${OVERVIEW_CARD_SEL},${MENU_POPUP_SEL},${POPOVER_POPUP_SEL},${DIALOG_POPUP_SEL},${COMPOSER_FLOATING_WRAPPER_SEL},${COMPOSER_FLOATING_PRESENCE_SEL}`;
-export const DETACHED_POPUP_SEL = `${OVERVIEW_HOST_SEL},${OVERVIEW_CARD_SEL},[role="menu"],${POPOVER_POPUP_SEL},${DIALOG_POPUP_SEL},${COMPOSER_FLOATING_WRAPPER_SEL},${COMPOSER_FLOATING_PRESENCE_SEL},[data-apogee-popup-fade-host],[data-apogee-glass-host="leaf-plate"]`;
+export const DETACHED_POPUP_SEL = `${OVERVIEW_HOST_SEL},${OVERVIEW_CARD_SEL},[role="menu"],${POPOVER_POPUP_SEL},${DIALOG_POPUP_SEL},${COMPOSER_FLOATING_WRAPPER_SEL},${COMPOSER_FLOATING_PRESENCE_SEL},[data-apogee-popup-fade-host],[data-apogee-glass-host="leaf-plate"],[data-apogee-dialog-backdrop]`;
 export const GLASS_PROTECTED_SURFACE_SEL = [
   COMPOSER_OUTER_SEL,
   COMPOSER_CARD_SEL,
@@ -298,6 +300,22 @@ export const OBSERVED_HOST_ATTRIBUTES: ObservedHostAttributes = {
   browserHole: ['data-has-browser-hole', 'data-browser-hole'],
   splitTransition: ['data-split-transition', 'data-split-overlaid'],
   sidePanelState: ['data-side-panel-maximized', 'data-side-panel-docked'],
+  dialogCloneStrip: [
+    'data-base-ui-portal',
+    'data-radix-portal',
+    'data-floating-ui-portal',
+    'data-modal-shell',
+    'data-open',
+    'data-closed',
+    'data-starting-style',
+    'data-ending-style',
+    'data-instant',
+    'data-state',
+    'data-backdrop',
+    'data-base-ui-backdrop',
+    'data-radix-dialog-overlay',
+    'hidden',
+  ],
 };
 export const SIDEBAR_ACCENT_SEL = [
   `${tid('conversation-row-sidebar')}[data-selected="true"]`,

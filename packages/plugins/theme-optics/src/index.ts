@@ -234,6 +234,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       bindPortalObservers: () => popupFades.bindPortalObservers(),
       reconcilePlane2SoftGlass: (targets, options) =>
         plane2.reconcilePlane2SoftGlass(targets, options),
+      clearDialogExitGhosts: () => plane2.clearDialogExitGhosts(),
       syncPopupFadeHosts: (descriptors) => popupFades.syncPopupFadeHosts(descriptors),
       syncPopupsNow: () => popupFades.syncPopupsNow(),
       schedulePortalSync: () => popupFades.schedulePortalSync(),
@@ -705,6 +706,9 @@ const themeOpticsPlugin: ApogeePlugin = {
           ensureSoftGlassEngine();
           syncEnginePointLight(hostScheme);
           const effectiveTier = resolveEffectiveMotionTier(cfg.theme.motion, doc.defaultView);
+          if (effectiveTier === 'off') {
+            plane2.clearDialogExitGhosts();
+          }
           for (const entry of rt.managedPlane2.values()) {
             entry.smoothHeight?.setMotionTier(effectiveTier);
             entry.smoothHeight?.setDisabled(effectiveTier !== 'precision');

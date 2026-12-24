@@ -341,10 +341,24 @@ export interface SoftGlassTargetDescriptor {
    * concentrically via `clip-path` so the outer `leaf-plate` host keeps `overflow: visible`.
    */
   readonly settingsBodyElement?: HTMLElement | null;
-  /** Optional left navigation sidebar (`[data-testid="settings-sidebar"]`) inside a glass Settings modal. */
+  /** Optional left navigation sidebar (`[data-testid="settings-sidebar"]`) inside a glass Settings sidebar. */
   readonly settingsSidebarElement?: HTMLElement | null;
   /** Optional sticky search header (`.sticky.bg-sidebar`) inside a glass Settings sidebar. */
   readonly settingsSidebarStickyElement?: HTMLElement | null;
+  /**
+   * True when an already-attached glass dialog (or its enclosing `[role="dialog"]` /
+   * `[data-modal-shell]`) is actively playing a Base UI `[data-ending-style]` exit transition
+   * (excluding `[data-instant]` dismisses, `hidden` trees, and rapid re-opens).
+   */
+  readonly dialogEnding?: boolean;
+  /**
+   * Optional enclosing `[role="dialog"]` / `[data-modal-shell]` ancestor (distinct from `element`),
+   * stamped with `data-apogee-dialog-shell="1"` from mount so Base UI's synchronous Frame-0
+   * `[data-ending-style]` `getAnimations()` check immediately observes Apogee's Backdrop-Root-free exit.
+   */
+  readonly dialogShellElement?: HTMLElement | null;
+  /** Optional dimming backdrop element associated with a floating dialog (for smooth exit fade). */
+  readonly dialogBackdropElement?: HTMLElement | null;
 }
 
 export type PopupFadeTiming = 'overview' | 'overlay';
@@ -370,6 +384,8 @@ export interface ObservedHostAttributes {
   readonly browserHole: readonly string[];
   readonly splitTransition: readonly string[];
   readonly sidePanelState: readonly string[];
+  /** Host portal/dialog state attributes stripped from cloned detached dialog exit ghosts. */
+  readonly dialogCloneStrip?: readonly string[];
 }
 
 export interface PopupFadeHostDescriptor {

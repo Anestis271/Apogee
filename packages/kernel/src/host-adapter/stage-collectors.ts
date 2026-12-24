@@ -8,6 +8,7 @@ import {
   safeRect,
 } from './color-utils';
 import type { HostAdapterContext } from './context';
+import { isDialogClosed } from './glass-and-popups';
 import {
   AUX_SPLIT_SEL,
   AUX_SPLIT_THREE_LAYER_SEL,
@@ -355,15 +356,11 @@ function isEligibleGlassSettingsShell(
   if (settingsEl.matches(FASTPICK_OR_QUICK_INPUT_RAW_SEL)) return false;
   if (settingsEl.parentElement?.closest(SETTINGS_MODAL_SEL) !== null) return false;
   if (settingsEl.closest(SETTINGS_EXCLUDED_SUBTREE_SEL) !== null) return false;
+  if (isDialogClosed(ctx.doc, settingsEl)) return false;
   let cur: HTMLElement | null = settingsEl;
   while (cur && cur.tagName !== 'BODY' && cur.tagName !== 'HTML') {
     if (cur === settingsEl || cur.matches(DIALOG_TREE_ANCESTOR_SEL)) {
-      if (
-        cur.hidden ||
-        hasTruthyAttr(cur, 'data-closed') ||
-        cur.getAttribute('data-state') === 'closed' ||
-        cur.style.display === 'none'
-      ) {
+      if (cur.style.display === 'none') {
         return false;
       }
     }
