@@ -34,6 +34,7 @@ import {
   DETACHED_POPUP_SEL,
   DIALOG_BACKDROP_EXPLICIT_SEL,
   DIALOG_POPUP_SEL,
+  DIALOG_SURFACE_ANY_SEL,
   DIALOG_TREE_ANCESTOR_SEL,
   FASTPICK_OR_QUICK_INPUT_RAW_SEL,
   FASTPICK_POPUP_SEL,
@@ -554,10 +555,18 @@ function findDialogBackdropElement(
 ): HTMLElement | null {
   const doc = ctx.doc;
 
+  const isActualDialogNode = (cand: HTMLElement): boolean =>
+    cand.matches(DIALOG_SURFACE_ANY_SEL) ||
+    cand.matches(DIALOG_POPUP_SEL) ||
+    (cand.hasAttribute('data-modal-shell') &&
+      !cand.matches(DIALOG_BACKDROP_EXPLICIT_SEL) &&
+      cand.getAttribute('role') !== 'presentation');
+
   const isSafeBackdropCandidate = (cand: HTMLElement): boolean =>
     !isShellStopBoundary(doc, cand) &&
-    !cand.matches(DIALOG_TREE_ANCESTOR_SEL) &&
-    cand.querySelector(DIALOG_TREE_ANCESTOR_SEL) === null;
+    !isActualDialogNode(cand) &&
+    cand.querySelector(DIALOG_SURFACE_ANY_SEL) === null &&
+    cand.querySelector(DIALOG_POPUP_SEL) === null;
 
   const checkSiblingBackdrop = (
     sib: HTMLElement,
@@ -579,9 +588,10 @@ function findDialogBackdropElement(
     }
     if (
       INTERACTIVE_NON_BACKDROP_TAGS.has(sib.tagName) ||
-      sib.matches(DIALOG_TREE_ANCESTOR_SEL) ||
+      isActualDialogNode(sib) ||
       sib.matches(PORTAL_ROOT_SEL) ||
-      sib.querySelector(DIALOG_TREE_ANCESTOR_SEL) !== null
+      sib.querySelector(DIALOG_SURFACE_ANY_SEL) !== null ||
+      sib.querySelector(DIALOG_POPUP_SEL) !== null
     ) {
       return 'stop';
     }

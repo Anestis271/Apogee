@@ -3596,5 +3596,403 @@ describe('theme-optics Dialog Exit Motion (Path 1 Base UI + Path 2 Ghost + Stati
         ).toBe('none');
       }
     });
+
+    it('Full Base UI Settings portal lifecycle ([data-testid="modal-backdrop"][role="presentation"][data-modal-shell][data-open][data-base-ui-inert] + transparent centering wrapper + .agy-dialog.settings-modal-container): preserves open animation, drives Path 1 exiting on both dialog & backdrop, clears on reopen, leaves zero residue on unmount/Stage=none/ac.abort(), and strips data-base-ui-inert in Path 2 clone sanitizer', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const restoreCanvas = installMockCanvasContexts();
+      const styleMap = new Map<Element, Partial<Record<keyof CSSStyleDeclaration, string>>>();
+      const restoreStyles = stubComputedStyles((node) => styleMap.get(node) ?? null);
+
+      const buildBaseUiSettingsPortal = (withInertDialogAttrs = false) => {
+        const portal = el('div', { 'data-base-ui-portal': '' });
+
+        const backdrop = el('div', {
+          'data-testid': 'modal-backdrop',
+          role: 'presentation',
+          'data-modal-shell': '',
+          'data-open': '',
+          'data-base-ui-inert': '',
+          class: 'fixed inset-0',
+        });
+        backdrop.style.position = 'fixed';
+        backdrop.style.inset = '0px';
+        mockRect(backdrop, { top: 0, left: 0, width: 1600, height: 960 });
+        styleMap.set(backdrop, {
+          position: 'fixed',
+          backgroundColor: 'oklab(0.14 -1.49e-8 0.002 / 0.3)',
+          backgroundImage: 'none',
+          backdropFilter: 'none',
+          opacity: '1',
+        });
+
+        const centerWrapper = el('div', {
+          class: 'fixed inset-0 flex items-center justify-center',
+        });
+        centerWrapper.style.position = 'fixed';
+        centerWrapper.style.inset = '0px';
+        centerWrapper.style.backgroundColor = 'transparent';
+        mockRect(centerWrapper, { top: 0, left: 0, width: 1600, height: 960 });
+
+        const dialog = el('div', {
+          id: 'base-ui-settings-dialog',
+          role: 'dialog',
+          'aria-modal': 'true',
+          tabindex: '-1',
+          'data-open': '',
+          ...(withInertDialogAttrs ? { 'data-base-ui-inert': '' } : {}),
+          class: 'agy-dialog settings-modal-container rounded-2xl',
+        });
+        dialog.style.borderRadius = '24px';
+        dialog.style.borderLeftWidth = '1px';
+        dialog.style.borderLeftStyle = 'solid';
+        mockRect(dialog, { top: 80, left: 260, width: 1024, height: 740 });
+
+        const body = el('div', { class: 'flex h-full w-full bg-background' });
+        mockRect(body, { top: 81, left: 261, width: 1022, height: 738 });
+
+        const sidebar = el('div', {
+          'data-testid': 'settings-sidebar',
+          class: 'w-60 shrink-0 overflow-y-auto bg-sidebar',
+        });
+        mockRect(sidebar, { top: 81, left: 261, width: 240, height: 738 });
+
+        const sidebarSticky = el('div', { class: 'sticky top-0 z-10 bg-sidebar px-3 py-2' });
+        sidebar.appendChild(sidebarSticky);
+
+        const contentPane = el('div', { class: 'flex-1 overflow-y-auto p-6' });
+        const inertDescendant = el('div', { 'data-base-ui-inert': 'true', class: 'settings-section' }, 'Appearance');
+        const nestedInertChild = el('span', { 'data-base-ui-inert': '' }, 'Nested inert');
+        inertDescendant.appendChild(nestedInertChild);
+        contentPane.appendChild(inertDescendant);
+
+        body.append(sidebar, contentPane);
+        dialog.appendChild(body);
+        centerWrapper.appendChild(dialog);
+        portal.append(backdrop, centerWrapper);
+
+        return { portal, backdrop, centerWrapper, dialog, body, sidebar, sidebarSticky, contentPane };
+      };
+
+      try {
+        mountBaseWorkbench();
+        const activeCfg = makeDefaultConfig({ theme: { motion: 'precision' } });
+        const h = trackHarness({ config: activeCfg });
+        const ac = trackAc();
+        themeOpticsPlugin.mount(h.ctx, ac.signal);
+        raf!.flushAll();
+
+        // 1. Mount Base UI Settings portal: stamps sibling backdrop from Frame-0 mount while leaving animation untouched
+        const fx1 = buildBaseUiSettingsPortal();
+        document.body.appendChild(fx1.portal);
+
+        await flushMicrotasks(); // Frame 0 (0 rAFs)
+        expect(fx1.backdrop.getAttribute('data-apogee-dialog-backdrop')).toBe('sibling');
+        expect(fx1.backdrop.getAttribute('data-apogee-dialog-phase')).toBeNull();
+        expect(fx1.backdrop.style.animation, 'inline animation untouched while open').toBe('');
+        expect(fx1.backdrop.style.animationName, 'inline animationName untouched while open').toBe('');
+        expect(fx1.centerWrapper.getAttribute('data-apogee-dialog-backdrop')).toBeNull();
+        expect(fx1.dialog.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+        expect(fx1.dialog.getAttribute('data-apogee-glass-role')).toBe('dialog');
+        expect(fx1.body.getAttribute('data-apogee-settings-body')).toBe('1');
+        expect(fx1.body.style.getPropertyValue('--apogee-settings-radius')).toBe('23px');
+        expect(fx1.sidebar.getAttribute('data-apogee-settings-sidebar')).toBe('1');
+        const plate1 = getOwnLeafPlate(fx1.dialog);
+        expect(plate1).not.toBeNull();
+
+        // Settle open state
+        raf!.flushAll();
+        vi.advanceTimersByTime(600);
+        raf!.flushAll();
+        expect(fx1.dialog.getAttribute('data-apogee-dialog-phase')).toBeNull();
+        expect(fx1.backdrop.getAttribute('data-apogee-dialog-backdrop')).toBe('sibling');
+        expect(fx1.backdrop.getAttribute('data-apogee-dialog-phase')).toBeNull();
+        expect(fx1.backdrop.style.animation).toBe('');
+
+        // 2. Path 1 close: remove data-open, add data-closed="" & data-ending-style="" on BOTH dialog and backdrop
+        fx1.dialog.removeAttribute('data-open');
+        fx1.dialog.setAttribute('data-closed', '');
+        fx1.dialog.setAttribute('data-ending-style', '');
+        fx1.backdrop.removeAttribute('data-open');
+        fx1.backdrop.setAttribute('data-closed', '');
+        fx1.backdrop.setAttribute('data-ending-style', '');
+        await flushMicrotasks();
+        raf!.flushAll();
+
+        expect(fx1.dialog.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+        expect(getOwnLeafPlate(fx1.dialog)).toBe(plate1);
+        expect(fx1.dialog.getAttribute('data-apogee-dialog-phase')).toBe('exiting');
+        expect(fx1.backdrop.getAttribute('data-apogee-dialog-backdrop')).toBe('sibling');
+        expect(fx1.backdrop.getAttribute('data-apogee-dialog-phase')).toBe('exiting');
+        expect(fx1.body.getAttribute('data-apogee-settings-body')).toBe('1');
+        expect(fx1.body.style.getPropertyValue('--apogee-settings-radius')).toBe('23px');
+        expect(document.querySelectorAll('[data-apogee-dialog-exit-layer="1"]')).toHaveLength(0);
+
+        // 3. Mid-flight reopen: clears phase cleanly on backdrop and dialog without rebuilding leaf-plate
+        fx1.dialog.removeAttribute('data-ending-style');
+        fx1.dialog.removeAttribute('data-closed');
+        fx1.dialog.setAttribute('data-open', '');
+        fx1.backdrop.removeAttribute('data-ending-style');
+        fx1.backdrop.removeAttribute('data-closed');
+        fx1.backdrop.setAttribute('data-open', '');
+        await flushMicrotasks();
+
+        expect(getOwnLeafPlate(fx1.dialog)).toBe(plate1);
+        expect(fx1.dialog.getAttribute('data-apogee-dialog-phase')).toBe('entering');
+        expect(fx1.backdrop.getAttribute('data-apogee-dialog-backdrop')).toBe('sibling');
+        expect(fx1.backdrop.getAttribute('data-apogee-dialog-phase')).toBeNull();
+        expect(fx1.backdrop.style.animation).toBe('');
+
+        raf!.flushAll();
+        vi.advanceTimersByTime(600);
+        raf!.flushAll();
+        expect(fx1.dialog.getAttribute('data-apogee-dialog-phase')).toBeNull();
+        expect(fx1.backdrop.getAttribute('data-apogee-dialog-phase')).toBeNull();
+
+        // 4. Path 1 close followed by unmount -> zero Apogee residue and zero double-exit ghost
+        fx1.dialog.removeAttribute('data-open');
+        fx1.dialog.setAttribute('data-closed', '');
+        fx1.dialog.setAttribute('data-ending-style', '');
+        fx1.backdrop.removeAttribute('data-open');
+        fx1.backdrop.setAttribute('data-closed', '');
+        fx1.backdrop.setAttribute('data-ending-style', '');
+        await flushMicrotasks();
+        raf!.flushAll();
+        expect(fx1.dialog.getAttribute('data-apogee-dialog-phase')).toBe('exiting');
+        expect(fx1.backdrop.getAttribute('data-apogee-dialog-phase')).toBe('exiting');
+
+        fx1.portal.remove();
+        await flushMicrotasks();
+        raf!.flushAll();
+        expect(collectApogeeAttrsInSubtree(fx1.portal)).toEqual([]);
+        expect(fx1.body.style.getPropertyValue('--apogee-settings-radius')).toBe('');
+        expect(getOwnLeafPlate(fx1.dialog)).toBeNull();
+        expect(document.querySelectorAll('[data-apogee-dialog-exit-layer="1"]')).toHaveLength(0);
+
+        // 5. Path 2 clone sanitizer strips data-base-ui-inert from BOTH cloned dialog root AND descendants
+        const fx2 = buildBaseUiSettingsPortal(true);
+        document.body.appendChild(fx2.portal);
+        await flushMicrotasks();
+        raf!.flushAll();
+        vi.advanceTimersByTime(600);
+        raf!.flushAll();
+        expect(fx2.backdrop.getAttribute('data-apogee-dialog-backdrop')).toBe('sibling');
+        expect(fx2.dialog.hasAttribute('data-base-ui-inert')).toBe(true);
+
+        fx2.portal.remove();
+        await flushMicrotasks();
+
+        const ghost2 = document.querySelector<HTMLElement>('[data-apogee-dialog-exit-ghost="1"]');
+        const exitBd2 = document.querySelector<HTMLElement>('[data-apogee-dialog-exit-backdrop="1"]');
+        expect(ghost2, 'Path 2 Settings ghost must mount').not.toBeNull();
+        expect(exitBd2, 'Path 2 exit backdrop must mount for scientific-notation oklab scrim').not.toBeNull();
+        expect(
+          ghost2!.hasAttribute('data-base-ui-inert'),
+          'Path 2 clone sanitizer must strip data-base-ui-inert from cloned dialog root'
+        ).toBe(false);
+        expect(
+          ghost2!.querySelector('[data-base-ui-inert]'),
+          'Path 2 clone sanitizer must strip data-base-ui-inert from all cloned descendants'
+        ).toBeNull();
+        expect(collectApogeeAttrsInSubtree(fx2.portal)).toEqual([]);
+
+        raf!.flushAll();
+        vi.advanceTimersByTime(600);
+        raf!.flushAll();
+        expect(document.querySelectorAll('[data-apogee-dialog-exit-layer="1"]')).toHaveLength(0);
+
+        // 6. Stage = none and ac.abort() leave zero Apogee residue on Base UI Settings portal & backdrop
+        const fx3 = buildBaseUiSettingsPortal();
+        document.body.appendChild(fx3.portal);
+        await flushMicrotasks();
+        raf!.flushAll();
+        vi.advanceTimersByTime(600);
+        raf!.flushAll();
+        expect(fx3.backdrop.getAttribute('data-apogee-dialog-backdrop')).toBe('sibling');
+        expect(fx3.dialog.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+
+        const noneCfg = makeDefaultConfig({ wallpaper: { source: { kind: 'none' } } });
+        h.setConfig(noneCfg);
+        themeOpticsPlugin.onConfig?.(noneCfg);
+        raf!.flushAll();
+        expect(collectApogeeAttrsInSubtree(fx3.backdrop)).toEqual([]);
+        expect(
+          collectApogeeAttrsInSubtree(fx3.portal).filter((a) => a.attr !== 'data-apogee-surface'),
+          'Stage=none must clear all dialog/backdrop/glass/settings attributes while plugin remains mounted'
+        ).toEqual([]);
+        expect(fx3.body.style.getPropertyValue('--apogee-settings-radius')).toBe('');
+        expect(getOwnLeafPlate(fx3.dialog)).toBeNull();
+        expect(fx3.backdrop.style.animation).toBe('');
+        expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+        // Restore stage -> re-stamps, enter Path 1 exiting -> ac.abort() clears synchronously with zero residue
+        h.setConfig(activeCfg);
+        themeOpticsPlugin.onConfig?.(activeCfg);
+        raf!.flushAll();
+        expect(fx3.backdrop.getAttribute('data-apogee-dialog-backdrop')).toBe('sibling');
+        expect(fx3.dialog.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
+
+        fx3.dialog.removeAttribute('data-open');
+        fx3.dialog.setAttribute('data-closed', '');
+        fx3.dialog.setAttribute('data-ending-style', '');
+        fx3.backdrop.removeAttribute('data-open');
+        fx3.backdrop.setAttribute('data-closed', '');
+        fx3.backdrop.setAttribute('data-ending-style', '');
+        await flushMicrotasks();
+        raf!.flushAll();
+        expect(fx3.dialog.getAttribute('data-apogee-dialog-phase')).toBe('exiting');
+        expect(fx3.backdrop.getAttribute('data-apogee-dialog-phase')).toBe('exiting');
+
+        ac.abort();
+        expect(collectApogeeAttrsInSubtree(fx3.portal)).toEqual([]);
+        expect(collectAllApogeeAttributes()).toEqual([]);
+        expect(getSharedSoftGlassRefCount(document)).toBe(0);
+
+        raf!.flushAll();
+        vi.advanceTimersByTime(2000);
+        raf!.flushAll();
+        expect(collectAllApogeeAttributes()).toEqual([]);
+        expect(document.querySelectorAll('[data-apogee-dialog-exit-layer="1"]')).toHaveLength(0);
+      } finally {
+        restoreStyles();
+        restoreCanvas();
+      }
+    });
+
+    it('W3C CSS cascade invariants (raw + LightningCSS-minified theme.css) for [data-apogee-dialog-backdrop="sibling"]: preserves native animation at rest ([data-open] / reopening) while enforcing animation:none + opacity:0 + 165ms/120ms opacity transition on [data-ending-style] (without truthy data-open) and [data-apogee-dialog-phase="exiting"]', () => {
+      const { code } = lightningTransform({
+        filename: 'theme.css',
+        code: Buffer.from(REAL_THEME_CSS, 'utf8'),
+        minify: true,
+      });
+      const minified = Buffer.from(code).toString('utf8');
+
+      const ruleSets = [
+        ['raw', parseTopLevelCssRules(REAL_THEME_CSS)],
+        ['minified', parseTopLevelCssRules(minified)],
+      ] as const;
+
+      const fmt = (
+        map: Map<string, { value: string; selector: string; specificity: Specificity }>,
+        prop: string
+      ) => {
+        const hit = map.get(prop);
+        return hit ? `${hit.value} (via ${hit.selector} [${hit.specificity.join(',')}])` : '<unset>';
+      };
+
+      for (const [label, rules] of ruleSets) {
+        const html = document.documentElement;
+        html.setAttribute('data-apogee-active', '1');
+        html.setAttribute('data-apogee-stage-active', '1');
+
+        const evalSibling = (motion: 'precision' | 'reduced' | 'off', attrs: Record<string, string>) => {
+          html.setAttribute('data-apogee-motion', motion);
+          const node = el('div', { 'data-apogee-dialog-backdrop': 'sibling', ...attrs });
+          document.body.appendChild(node);
+          try {
+            return resolveCascadedProps(rules, node);
+          } finally {
+            node.remove();
+          }
+        };
+
+        // 1. At rest ([data-open], no [data-ending-style], no [data-apogee-dialog-phase]) AND reopening (truthy data-open + [data-ending-style])
+        //    MUST NOT force animation: none or opacity: 0, preserving native enter fade-in!
+        const nonExitingStates: Array<[string, Record<string, string>]> = [
+          ['rest [data-open]', { 'data-open': '' }],
+          [
+            'rest full Base UI Settings backdrop',
+            {
+              role: 'presentation',
+              'data-modal-shell': '',
+              'data-open': '',
+              'data-base-ui-inert': '',
+            },
+          ],
+          ['enter [data-open][data-starting-style]', { 'data-open': '', 'data-starting-style': '' }],
+          ['reopening [data-open=""][data-ending-style]', { 'data-open': '', 'data-ending-style': '' }],
+          ['reopening [data-open="true"][data-ending-style]', { 'data-open': 'true', 'data-ending-style': '' }],
+          ['false ending [data-ending-style="false"]', { 'data-ending-style': 'false' }],
+        ];
+
+        for (const motion of ['precision', 'reduced'] as const) {
+          for (const [desc, attrs] of nonExitingStates) {
+            const res = evalSibling(motion, attrs);
+            expect(
+              res.get('animation')?.value,
+              `${label}: ${motion} sibling ${desc} must NOT force animation:none (got ${fmt(res, 'animation')})`
+            ).not.toBe('none');
+            expect(
+              res.get('animation-name')?.value,
+              `${label}: ${motion} sibling ${desc} must NOT force animation-name:none (got ${fmt(res, 'animation-name')})`
+            ).not.toBe('none');
+            expect(
+              res.get('opacity')?.value,
+              `${label}: ${motion} sibling ${desc} must NOT force opacity:0 (got ${fmt(res, 'opacity')})`
+            ).not.toBe('0');
+          }
+        }
+
+        // 2. Exiting states: BOTH [data-ending-style] (without truthy data-open) AND [data-apogee-dialog-phase="exiting"]
+        //    MUST enforce animation: none alongside opacity: 0 + 165ms (precision) / 120ms (reduced) opacity transition!
+        const exitingStates: Array<[string, Record<string, string>]> = [
+          ['[data-ending-style] alone', { 'data-ending-style': '' }],
+          ['[data-closed][data-ending-style]', { 'data-closed': '', 'data-ending-style': '' }],
+          [
+            '[data-open="false"][data-closed][data-ending-style]',
+            { 'data-open': 'false', 'data-closed': '', 'data-ending-style': '' },
+          ],
+          ['[data-apogee-dialog-phase="exiting"]', { 'data-apogee-dialog-phase': 'exiting' }],
+          [
+            'full Base UI Settings backdrop exiting',
+            {
+              role: 'presentation',
+              'data-modal-shell': '',
+              'data-closed': '',
+              'data-ending-style': '',
+              'data-base-ui-inert': '',
+              'data-apogee-dialog-phase': 'exiting',
+            },
+          ],
+        ];
+
+        for (const [desc, attrs] of exitingStates) {
+          const pRes = evalSibling('precision', attrs);
+          expect(
+            pRes.get('animation')?.value,
+            `${label}: precision sibling ${desc} must enforce animation:none (got ${fmt(pRes, 'animation')})`
+          ).toBe('none');
+          expect(
+            pRes.get('opacity')?.value,
+            `${label}: precision sibling ${desc} opacity:0 (got ${fmt(pRes, 'opacity')})`
+          ).toBe('0');
+          expect(
+            pRes.get('transition-property')?.value,
+            `${label}: precision sibling ${desc} transition-property:opacity`
+          ).toBe('opacity');
+          expect(
+            pRes.get('transition-duration')?.value,
+            `${label}: precision sibling ${desc} 165ms (got ${fmt(pRes, 'transition-duration')})`
+          ).toMatch(/--ap-dur-exit-panel\s*,\s*(?:165ms|0?\.165s)/);
+
+          const rRes = evalSibling('reduced', attrs);
+          expect(
+            rRes.get('animation')?.value,
+            `${label}: reduced sibling ${desc} must enforce animation:none (got ${fmt(rRes, 'animation')})`
+          ).toBe('none');
+          expect(
+            rRes.get('opacity')?.value,
+            `${label}: reduced sibling ${desc} opacity:0 (got ${fmt(rRes, 'opacity')})`
+          ).toBe('0');
+          expect(
+            rRes.get('transition-property')?.value,
+            `${label}: reduced sibling ${desc} transition-property:opacity`
+          ).toBe('opacity');
+          expect(
+            rRes.get('transition-duration')?.value,
+            `${label}: reduced sibling ${desc} 120ms (got ${fmt(rRes, 'transition-duration')})`
+          ).toMatch(/--ap-dur-reduced-fade\s*,\s*(?:120ms|0?\.12s)/);
+        }
+      }
+    });
   });
 });

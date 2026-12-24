@@ -1778,11 +1778,449 @@ describe('HostAdapter — Dialog Exit SSOT (adversarial black-box)', () => {
       ).toBe(false);
     });
 
-    it('getObservedHostAttributes().dialogCloneStrip includes data-base-ui-backdrop and data-radix-dialog-overlay', () => {
+    it('recognizes [data-testid="modal-backdrop"][role="presentation"][data-modal-shell] and empty fixed dimming [role="presentation"][data-modal-shell] siblings while rejecting non-presentation [data-modal-shell], dialog-bearing/wrapping [data-testid="modal-backdrop"], and owned backdrops', () => {
+      const styleOverrides = new Map<Element, Partial<Record<keyof CSSStyleDeclaration, string>>>();
+
+      const makeSettingsDialog = (rect: RectLike): HTMLElement => {
+        const dialog = el('div', {
+          role: 'dialog',
+          'aria-modal': 'true',
+          'data-open': '',
+          class: 'agy-dialog settings-modal-container rounded-2xl',
+        });
+        dialog.style.borderRadius = '24px';
+        const body = el('div', { class: 'flex h-full w-full bg-background' });
+        body.appendChild(el('div', { 'data-testid': 'settings-sidebar', class: 'w-60 bg-sidebar' }));
+        dialog.appendChild(body);
+        box(dialog, rect);
+        return dialog;
+      };
+
+      const makeTransparentCenterWrapper = (child: HTMLElement): HTMLElement => {
+        const wrapper = el('div', { class: 'fixed inset-0 flex items-center justify-center' });
+        wrapper.style.position = 'fixed';
+        wrapper.style.inset = '0px';
+        wrapper.style.backgroundColor = 'transparent';
+        box(wrapper, { top: 0, left: 0, width: 1600, height: 960 });
+        wrapper.appendChild(child);
+        return wrapper;
+      };
+
+      // 1. Positive A: Full Base UI Settings portal with [data-testid="modal-backdrop"][role="presentation"][data-modal-shell][data-open][data-base-ui-inert]
+      //    as sibling of intermediate centering wrapper around .agy-dialog.settings-modal-container
+      const portalSettings = el('div', { 'data-base-ui-portal': '' });
+      const settingsBackdrop = makeBackdrop({
+        attrs: {
+          'data-testid': 'modal-backdrop',
+          role: 'presentation',
+          'data-modal-shell': '',
+          'data-open': '',
+          'data-base-ui-inert': '',
+        },
+        className: 'fixed inset-0',
+      });
+      styleOverrides.set(settingsBackdrop, {
+        position: 'fixed',
+        backgroundColor: 'oklab(0.14 -1.49e-8 0.002 / 0.3)',
+        opacity: '1',
+      });
+      const settingsDialog = makeSettingsDialog({ top: 80, left: 260, width: 1024, height: 740 });
+      portalSettings.append(settingsBackdrop, makeTransparentCenterWrapper(settingsDialog));
+
+      // 2. Positive A2: Same presentation modal-backdrop separated by focus guard and starting at enter opacity: 0
+      const portalSettingsGuard = el('div', { 'data-base-ui-portal': '' });
+      const settingsBackdropZero = makeBackdrop({
+        attrs: {
+          'data-testid': 'modal-backdrop',
+          role: 'presentation',
+          'data-modal-shell': '',
+          'data-open': '',
+          'data-base-ui-inert': '',
+        },
+        className: 'fixed inset-0',
+        backgroundColor: 'rgba(0, 0, 0, 0.3)',
+        opacity: '0',
+      });
+      const guardSettings = el('span', { 'data-base-ui-focus-guard': '', tabindex: '0', 'aria-hidden': 'true' });
+      const settingsDialogGuard = makeSettingsDialog({ top: 90, left: 280, width: 980, height: 700 });
+      portalSettingsGuard.append(
+        settingsBackdropZero,
+        guardSettings,
+        makeTransparentCenterWrapper(settingsDialogGuard)
+      );
+
+      // 3. Positive B: Empty fixed dimming sibling with [role="presentation"][data-modal-shell] WITHOUT data-testid="modal-backdrop" or data-backdrop
+      const portalBarePres = el('div', { 'data-base-ui-portal': '' });
+      const barePresBackdrop = makeBackdrop({
+        attrs: { role: 'presentation', 'data-modal-shell': '', 'data-open': '' },
+        className: 'fixed inset-0 bg-black/40',
+        backgroundColor: 'rgba(0, 0, 0, 0.4)',
+      });
+      const dlgBarePres = makeDialog({ top: 140, left: 460, width: 520, height: 260 });
+      portalBarePres.append(barePresBackdrop, makeTransparentCenterWrapper(dlgBarePres));
+
+      // 4. Positive B2: Empty absolute dimming sibling with [role="presentation"][data-modal-shell] inside transparent modalWrapper
+      const portalAbsPres = el('div', { 'data-base-ui-portal': '' });
+      const transModalWrap = el('div', {
+        class: 'fixed inset-0 flex items-center justify-center animate-modalFadeIn',
+      });
+      transModalWrap.style.position = 'fixed';
+      transModalWrap.style.inset = '0px';
+      transModalWrap.style.backgroundColor = 'transparent';
+      box(transModalWrap, { top: 0, left: 0, width: 1600, height: 960 });
+      const absPresBackdrop = makeBackdrop({
+        attrs: { role: 'presentation', 'data-modal-shell': '' },
+        position: 'absolute',
+        className: 'absolute inset-0 bg-black/45',
+        backgroundColor: 'rgba(0, 0, 0, 0.45)',
+      });
+      const dlgAbsPres = makeDialog({ top: 180, left: 480, width: 500, height: 240 });
+      transModalWrap.append(absPresBackdrop, dlgAbsPres);
+      portalAbsPres.appendChild(transModalWrap);
+
+      // ---- Adversarial Rejections (ALL MUST return dialogBackdropElement = null) ----
+
+      // R1: Non-presentation [data-modal-shell] sibling (no role="presentation", no explicit backdrop attr)
+      const portalNonPresShell = el('div', { 'data-base-ui-portal': '' });
+      const nonPresShell = makeBackdrop({
+        attrs: { 'data-modal-shell': '' },
+        className: 'fixed inset-0 bg-black/50',
+        backgroundColor: 'rgba(0, 0, 0, 0.5)',
+      });
+      const dlgNonPresShell = makeDialog({ top: 220, left: 100, width: 420, height: 200 });
+      portalNonPresShell.append(nonPresShell, dlgNonPresShell);
+
+      // R2: Non-presentation role="region" + [data-modal-shell] sibling
+      const portalRegionShell = el('div', { 'data-base-ui-portal': '' });
+      const regionShell = makeBackdrop({
+        attrs: { role: 'region', 'data-modal-shell': '' },
+        className: 'fixed inset-0 bg-black/50',
+        backgroundColor: 'rgba(0, 0, 0, 0.5)',
+      });
+      const dlgRegionShell = makeDialog({ top: 220, left: 560, width: 420, height: 200 });
+      portalRegionShell.append(regionShell, dlgRegionShell);
+
+      // R3: [data-testid="modal-backdrop"] carrying role="dialog"
+      const portalBackdropRoleDialog = el('div', { 'data-base-ui-portal': '' });
+      const bdRoleDialog = makeBackdrop({
+        attrs: { 'data-testid': 'modal-backdrop', role: 'dialog' },
+        className: 'fixed inset-0 bg-black/50',
+        backgroundColor: 'rgba(0, 0, 0, 0.5)',
+      });
+      const dlgBdRoleDialog = makeDialog({ top: 440, left: 100, width: 420, height: 200 });
+      portalBackdropRoleDialog.append(bdRoleDialog, dlgBdRoleDialog);
+
+      // R4: [data-testid="modal-backdrop"] carrying role="alertdialog"
+      const portalBackdropRoleAlert = el('div', { 'data-base-ui-portal': '' });
+      const bdRoleAlert = makeBackdrop({
+        attrs: { 'data-testid': 'modal-backdrop', role: 'alertdialog' },
+        className: 'fixed inset-0 bg-black/50',
+        backgroundColor: 'rgba(0, 0, 0, 0.5)',
+      });
+      const dlgBdRoleAlert = makeDialog({ top: 440, left: 560, width: 420, height: 200 });
+      portalBackdropRoleAlert.append(bdRoleAlert, dlgBdRoleAlert);
+
+      // R5a: [data-testid="modal-backdrop"] carrying .agy-dialog (without role="presentation")
+      const portalBackdropAgyPlain = el('div', { 'data-base-ui-portal': '' });
+      const bdAgyPlain = makeBackdrop({
+        attrs: { 'data-testid': 'modal-backdrop' },
+        className: 'fixed inset-0 bg-black/50 agy-dialog',
+        backgroundColor: 'rgba(0, 0, 0, 0.5)',
+      });
+      const dlgBdAgyPlain = makeDialog({ top: 440, left: 1020, width: 420, height: 200 });
+      portalBackdropAgyPlain.append(bdAgyPlain, dlgBdAgyPlain);
+
+      // R5b: [data-testid="modal-backdrop"] carrying .agy-dialog WITH role="presentation"
+      const portalBackdropAgyDialog = el('div', { 'data-base-ui-portal': '' });
+      const bdAgyDialog = makeBackdrop({
+        attrs: { 'data-testid': 'modal-backdrop', role: 'presentation' },
+        className: 'fixed inset-0 bg-black/50 agy-dialog',
+        backgroundColor: 'rgba(0, 0, 0, 0.5)',
+      });
+      const dlgBdAgyDialog = makeDialog({ top: 460, left: 1040, width: 420, height: 200 });
+      portalBackdropAgyDialog.append(bdAgyDialog, dlgBdAgyDialog);
+
+      // R6: [data-testid="modal-backdrop"] wrapping/containing a [role="dialog"]
+      const portalBackdropWrapsRoleDialog = el('div', { 'data-base-ui-portal': '' });
+      const bdWrapsRoleDialog = makeBackdrop({
+        attrs: { 'data-testid': 'modal-backdrop', role: 'presentation', 'data-modal-shell': '' },
+        className: 'fixed inset-0 bg-black/50',
+        backgroundColor: 'rgba(0, 0, 0, 0.5)',
+      });
+      bdWrapsRoleDialog.appendChild(el('div', { role: 'dialog' }));
+      const dlgBdWrapsRoleDialog = makeDialog({ top: 660, left: 100, width: 420, height: 180 });
+      portalBackdropWrapsRoleDialog.append(bdWrapsRoleDialog, dlgBdWrapsRoleDialog);
+
+      // R7: [data-testid="modal-backdrop"] wrapping/containing a [role="alertdialog"]
+      const portalBackdropWrapsAlert = el('div', { 'data-base-ui-portal': '' });
+      const bdWrapsAlert = makeBackdrop({
+        attrs: { 'data-testid': 'modal-backdrop', role: 'presentation' },
+        className: 'fixed inset-0 bg-black/50',
+        backgroundColor: 'rgba(0, 0, 0, 0.5)',
+      });
+      bdWrapsAlert.appendChild(el('div', { role: 'alertdialog' }));
+      const dlgBdWrapsAlert = makeDialog({ top: 660, left: 560, width: 420, height: 180 });
+      portalBackdropWrapsAlert.append(bdWrapsAlert, dlgBdWrapsAlert);
+
+      // R8a: [data-testid="modal-backdrop"] wrapping/containing an .agy-dialog (without role="presentation")
+      const portalBackdropWrapsAgyPlain = el('div', { 'data-base-ui-portal': '' });
+      const bdWrapsAgyPlain = makeBackdrop({
+        attrs: { 'data-testid': 'modal-backdrop' },
+        className: 'fixed inset-0 bg-black/50',
+        backgroundColor: 'rgba(0, 0, 0, 0.5)',
+      });
+      bdWrapsAgyPlain.appendChild(el('div', { class: 'agy-dialog' }));
+      const dlgBdWrapsAgyPlain = makeDialog({ top: 660, left: 1020, width: 420, height: 180 });
+      portalBackdropWrapsAgyPlain.append(bdWrapsAgyPlain, dlgBdWrapsAgyPlain);
+
+      // R8b: [data-testid="modal-backdrop"][role="presentation"] wrapping/containing an .agy-dialog
+      const portalBackdropWrapsAgy = el('div', { 'data-base-ui-portal': '' });
+      const bdWrapsAgy = makeBackdrop({
+        attrs: { 'data-testid': 'modal-backdrop', role: 'presentation' },
+        className: 'fixed inset-0 bg-black/50',
+        backgroundColor: 'rgba(0, 0, 0, 0.5)',
+      });
+      bdWrapsAgy.appendChild(el('div', { class: 'agy-dialog' }));
+      const dlgBdWrapsAgy = makeDialog({ top: 680, left: 1040, width: 420, height: 180 });
+      portalBackdropWrapsAgy.append(bdWrapsAgy, dlgBdWrapsAgy);
+
+      // R9: [data-apogee-owned="1"][data-testid="modal-backdrop"] (plain AND with presentation+modal-shell)
+      const portalOwnedModalBackdrop = el('div', { 'data-base-ui-portal': '' });
+      const ownedModalBackdrop = makeBackdrop({
+        attrs: {
+          'data-apogee-owned': '1',
+          'data-testid': 'modal-backdrop',
+          role: 'presentation',
+          'data-modal-shell': '',
+        },
+        className: 'fixed inset-0 bg-black/50',
+        backgroundColor: 'rgba(0, 0, 0, 0.5)',
+      });
+      const dlgOwnedModalBackdrop = makeDialog({ top: 100, left: 1020, width: 420, height: 180 });
+      portalOwnedModalBackdrop.append(ownedModalBackdrop, dlgOwnedModalBackdrop);
+
+      // R10: [role="presentation"][data-modal-shell] WITHOUT explicit backdrop attr that is transparent or non-empty
+      const portalPresTransparent = el('div', { 'data-base-ui-portal': '' });
+      const presTransparent = makeBackdrop({
+        attrs: { role: 'presentation', 'data-modal-shell': '' },
+        className: 'fixed inset-0',
+        backgroundColor: 'rgba(0, 0, 0, 0)',
+      });
+      const dlgPresTransparent = makeDialog({ top: 280, left: 1020, width: 420, height: 140 });
+      portalPresTransparent.append(presTransparent, dlgPresTransparent);
+
+      const portalPresNonEmpty = el('div', { 'data-base-ui-portal': '' });
+      const presNonEmpty = makeBackdrop({
+        attrs: { role: 'presentation', 'data-modal-shell': '' },
+        className: 'fixed inset-0 bg-black/50',
+        backgroundColor: 'rgba(0, 0, 0, 0.5)',
+      });
+      presNonEmpty.appendChild(el('div', { class: 'nested-content' }, 'HUD'));
+      const dlgPresNonEmpty = makeDialog({ top: 300, left: 1040, width: 420, height: 140 });
+      portalPresNonEmpty.append(presNonEmpty, dlgPresNonEmpty);
+
+      document.body.append(
+        portalSettings,
+        portalSettingsGuard,
+        portalBarePres,
+        portalAbsPres,
+        portalNonPresShell,
+        portalRegionShell,
+        portalBackdropRoleDialog,
+        portalBackdropRoleAlert,
+        portalBackdropAgyPlain,
+        portalBackdropAgyDialog,
+        portalBackdropWrapsRoleDialog,
+        portalBackdropWrapsAlert,
+        portalBackdropWrapsAgyPlain,
+        portalBackdropWrapsAgy,
+        portalOwnedModalBackdrop,
+        portalPresTransparent,
+        portalPresNonEmpty
+      );
+
+      const restoreStyles = stubComputedStyles(styleOverrides);
+      try {
+        const targets = host.collectSoftGlassTargets('primary');
+
+        // Positives
+        const tSettings = findGlassTarget(targets, settingsDialog);
+        expect(tSettings?.role).toBe('dialog');
+        expect(tSettings?.dialogShellElement ?? null, 'sibling [data-modal-shell] is not enclosing dialogShellElement').toBeNull();
+        expect(
+          tSettings?.dialogBackdropElement,
+          'Base UI Settings [data-testid="modal-backdrop"][role="presentation"][data-modal-shell][data-open][data-base-ui-inert]'
+        ).toBe(settingsBackdrop);
+
+        expect(
+          findGlassTarget(targets, settingsDialogGuard)?.dialogBackdropElement,
+          'presentation modal-backdrop past focus guard at enter opacity:0'
+        ).toBe(settingsBackdropZero);
+
+        expect(
+          findGlassTarget(targets, dlgBarePres)?.dialogBackdropElement,
+          'empty fixed dimming [role="presentation"][data-modal-shell] without data-testid/data-backdrop'
+        ).toBe(barePresBackdrop);
+
+        expect(
+          findGlassTarget(targets, dlgAbsPres)?.dialogBackdropElement,
+          'empty absolute dimming [role="presentation"][data-modal-shell] inside transparent modalWrapper'
+        ).toBe(absPresBackdrop);
+
+        // Adversarial rejections — collect all violations so every failing vector is reported together
+        const rejections: Array<[string, HTMLElement]> = [
+          ['non-presentation [data-modal-shell] sibling MUST be rejected', dlgNonPresShell],
+          ['role="region" [data-modal-shell] sibling MUST be rejected', dlgRegionShell],
+          ['[data-testid="modal-backdrop"][role="dialog"] MUST be rejected', dlgBdRoleDialog],
+          ['[data-testid="modal-backdrop"][role="alertdialog"] MUST be rejected', dlgBdRoleAlert],
+          ['[data-testid="modal-backdrop"].agy-dialog (no presentation) MUST be rejected', dlgBdAgyPlain],
+          ['[data-testid="modal-backdrop"][role="presentation"].agy-dialog MUST be rejected', dlgBdAgyDialog],
+          ['[data-testid="modal-backdrop"] wrapping [role="dialog"] MUST be rejected', dlgBdWrapsRoleDialog],
+          ['[data-testid="modal-backdrop"] wrapping [role="alertdialog"] MUST be rejected', dlgBdWrapsAlert],
+          ['[data-testid="modal-backdrop"] wrapping .agy-dialog (no presentation) MUST be rejected', dlgBdWrapsAgyPlain],
+          ['[data-testid="modal-backdrop"][role="presentation"] wrapping .agy-dialog MUST be rejected', dlgBdWrapsAgy],
+          ['[data-apogee-owned="1"][data-testid="modal-backdrop"] MUST be rejected', dlgOwnedModalBackdrop],
+          [
+            'transparent [role="presentation"][data-modal-shell] without explicit backdrop attr MUST be rejected',
+            dlgPresTransparent,
+          ],
+          [
+            'non-empty [role="presentation"][data-modal-shell] without explicit backdrop attr MUST be rejected',
+            dlgPresNonEmpty,
+          ],
+        ];
+        const leakedRejections: string[] = [];
+        for (const [desc, dlg] of rejections) {
+          const got = findGlassTarget(targets, dlg)?.dialogBackdropElement ?? null;
+          if (got !== null) {
+            leakedRejections.push(`${desc} (got <${got.tagName.toLowerCase()} class="${got.className}">)`);
+          }
+        }
+        expect(leakedRejections).toEqual([]);
+      } finally {
+        restoreStyles();
+      }
+    });
+
+    it('parses scientific-notation CSS Color 4 channels and alphas in parseCssColorAlpha() and collectSoftGlassTargets() while rejecting zero/sub-threshold alphas and malformed exponents', () => {
+      // 1. Direct parseCssColorAlpha() positive scientific-notation boundary matrix
+      const validCases: Array<[string, number]> = [
+        ['oklab(0.14 -1.49e-8 0.002 / 0.3)', 0.3],
+        ['oklch(0.2 1.2e-7 240 / 50%)', 0.5],
+        ['color(srgb 0 1e-6 0 / 0.4)', 0.4],
+        ['rgb(0 0 0 / 3e-1)', 0.3],
+        ['oklab(0.14 -1.49E-8 0.002 / 0.35)', 0.35],
+        ['rgb(0 0 0 / 5e+1%)', 0.5],
+        ['oklab(0.14 +1.5e+0 -2.3E-5 / 2.5E-1)', 0.25],
+        ['color(display-p3 1e-3 2e-3 3e-3 / 4E1%)', 0.4],
+        ['oklab(0.14 -1.49e-8 0.002 / 2e-2)', 0.02],
+        ['oklab(0.14 -1.49e-8 0.002 / 1e+2%)', 1],
+        ['oklab(0.14 -1.49e-8 0.002)', 1],
+        ['color(srgb 0 1e-6 0)', 1],
+      ];
+      for (const [color, expected] of validCases) {
+        expect(parseCssColorAlpha(color), `parseCssColorAlpha("${color}")`).toBeCloseTo(expected, 5);
+      }
+
+      // 2. Direct parseCssColorAlpha() zero / sub-threshold / malformed scientific-notation rejections
+      const zeroOrMalformed: Array<[string, number]> = [
+        ['oklab(0.14 -1.49e-8 0.002 / 0)', 0],
+        ['oklab(0.14 -1.49e-8 0.002 / 0e0)', 0],
+        ['oklab(0.14 -1.49e-8 0.002 / 0E-4)', 0],
+        ['oklab(0.14 -1.49e-8 0.002 / 0e+2%)', 0],
+        ['oklab(0.14 -1.49e-8 0.002 / -1e-1)', 0],
+        ['rgb(0 0 0 / 0e0)', 0],
+        ['oklab(0.14 -1.49e-8 0.002 / 1e-5)', 1e-5],
+        ['oklab(0.14 1e / 0.5)', 0],
+        ['oklab(0.14 1e+ / 0.5)', 0],
+        ['oklab(0.14 1e- / 0.5)', 0],
+        ['oklab(0.14 1E / 0.5)', 0],
+        ['oklab(0.14 0 0 / 1e)', 0],
+        ['oklab(0.14 0 0 / 1e+)', 0],
+        ['oklab(0.14 0 0 / 1e-)', 0],
+        ['oklab(0.14 0 0 / e5)', 0],
+        ['color(srgb 0 1e+ 0 / 0.4)', 0],
+        ['rgb(0 0 0 / 1e2e3)', 0],
+      ];
+      for (const [color, expected] of zeroOrMalformed) {
+        expect(parseCssColorAlpha(color), `parseCssColorAlpha("${color}")`).toBeCloseTo(expected, 7);
+      }
+
+      // 3. End-to-end collectSoftGlassTargets('primary') across BOTH bare fixed sibling scrims and full-viewport ancestors
+      const styleOverrides = new Map<Element, Partial<Record<keyof CSSStyleDeclaration, string>>>();
+      const acceptedFills = [
+        'oklab(0.14 -1.49e-8 0.002 / 0.3)',
+        'oklch(0.2 1.2e-7 240 / 50%)',
+        'color(srgb 0 1e-6 0 / 0.4)',
+        'rgb(0 0 0 / 3e-1)',
+        'oklab(0.14 -1.49E-8 0.002 / 0.35)',
+        'oklab(0.14 -1.49e-8 0.002 / 2e-2)',
+      ];
+      const rejectedFills = [
+        'oklab(0.14 -1.49e-8 0.002 / 0)',
+        'oklab(0.14 -1.49e-8 0.002 / 0e0)',
+        'oklab(0.14 -1.49e-8 0.002 / 1e-5)',
+        'oklab(0.14 -1.49e-8 0.002 / 1e-2)',
+        'oklab(0.14 1e / 0.5)',
+        'oklab(0.14 1e+ / 0.5)',
+        'oklab(0.14 0 0 / 1e)',
+        'color(srgb 0 1e+ 0 / 0.4)',
+      ];
+
+      const checks: Array<{ label: string; dlg: HTMLElement; expected: HTMLElement | null }> = [];
+      let idx = 0;
+
+      for (const [isAccepted, fills] of [
+        [true, acceptedFills],
+        [false, rejectedFills],
+      ] as const) {
+        for (const fill of fills) {
+          // Bare fixed empty sibling scrim (no explicit backdrop attr — fill alpha decides!)
+          const pSib = el('div', { 'data-base-ui-portal': '' });
+          const scrim = makeBackdrop({ position: 'fixed', className: 'fixed inset-0' });
+          styleOverrides.set(scrim, { position: 'fixed', backgroundColor: fill, backgroundImage: 'none', backdropFilter: 'none' });
+          const dlgSib = makeDialog({ top: 40 + idx * 8, left: 100, width: 400, height: 180 });
+          pSib.append(scrim, dlgSib);
+          document.body.appendChild(pSib);
+          checks.push({ label: `sibling ${fill}`, dlg: dlgSib, expected: isAccepted ? scrim : null });
+
+          // Full-viewport fixed ancestor
+          const pAnc = el('div', { 'data-base-ui-portal': '' });
+          const anc = el('div', { class: 'fixed inset-0 flex items-center justify-center' });
+          anc.style.position = 'fixed';
+          anc.style.inset = '0px';
+          box(anc, { top: 0, left: 0, width: 1600, height: 960 });
+          styleOverrides.set(anc, { position: 'fixed', backgroundColor: fill, backgroundImage: 'none', backdropFilter: 'none' });
+          const dlgAnc = makeDialog({ top: 40 + idx * 8, left: 600, width: 400, height: 180 });
+          anc.appendChild(dlgAnc);
+          pAnc.appendChild(anc);
+          document.body.appendChild(pAnc);
+          checks.push({ label: `ancestor ${fill}`, dlg: dlgAnc, expected: isAccepted ? anc : null });
+
+          idx += 1;
+        }
+      }
+
+      const restoreStyles = stubComputedStyles(styleOverrides);
+      try {
+        const targets = host.collectSoftGlassTargets('primary');
+        for (const check of checks) {
+          expect(
+            findGlassTarget(targets, check.dlg)?.dialogBackdropElement ?? null,
+            check.label
+          ).toBe(check.expected);
+        }
+      } finally {
+        restoreStyles();
+      }
+    });
+
+    it('getObservedHostAttributes().dialogCloneStrip includes data-base-ui-backdrop, data-radix-dialog-overlay, and data-base-ui-inert', () => {
       const attrs = host.getObservedHostAttributes();
       expect(attrs.dialogCloneStrip).toBeDefined();
       expect(attrs.dialogCloneStrip).toContain('data-base-ui-backdrop');
       expect(attrs.dialogCloneStrip).toContain('data-radix-dialog-overlay');
+      expect(attrs.dialogCloneStrip).toContain('data-base-ui-inert');
     });
 
     it('fails safely without throwing when a sibling backdrop candidate has a poisoned getBoundingClientRect()', () => {

@@ -1359,6 +1359,7 @@
   [data-apogee-dialog-backdrop='sibling'][data-ending-style]:not([data-ending-style='false']):not([data-open]),
 :root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
   [data-apogee-dialog-backdrop='sibling'][data-ending-style][data-open='false']:not([data-ending-style='false']) {
+  animation: none !important;
   opacity: 0 !important;
   transition: opacity var(--ap-dur-exit-panel, 165ms)
     var(--ap-ease-exit, cubic-bezier(0.32, 0, 0.24, 1)) !important;
@@ -1371,6 +1372,7 @@
   [data-apogee-dialog-backdrop='sibling'][data-ending-style]:not([data-ending-style='false']):not([data-open]),
 :root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
   [data-apogee-dialog-backdrop='sibling'][data-ending-style][data-open='false']:not([data-ending-style='false']) {
+  animation: none !important;
   opacity: 0 !important;
   transition: opacity var(--ap-dur-reduced-fade, 120ms)
     var(--ap-ease-reduced-fade, cubic-bezier(0.2, 0, 0, 1)) !important;

@@ -189,8 +189,7 @@ export const FASTPICK_POPUP_SEL = [
 ].join(',');
 export const QUICK_INPUT_POPUP_SEL =
   '.quick-input-widget:not(.settings-modal-container):not([class*="rounded-none"])';
-export const DIALOG_BACKDROP_EXPLICIT_SEL =
-  '[data-backdrop],[data-base-ui-backdrop],[data-radix-dialog-overlay]';
+export const DIALOG_BACKDROP_EXPLICIT_SEL = `${tid('modal-backdrop')},[data-backdrop],[data-base-ui-backdrop],[data-radix-dialog-overlay]`;
 export const DIALOG_POPUP_SEL = [
   '[role="dialog"].agy-dialog:not([class*="rounded-none"])',
   '[role="alertdialog"].agy-dialog:not([class*="rounded-none"])',
@@ -242,7 +241,9 @@ export const POPUP_MUTATION_ATTRS = new Set([
   'hidden',
   'style',
 ]);
-export const DIALOG_TREE_ANCESTOR_SEL = '[role="dialog"],[role="alertdialog"],[data-modal-shell]';
+export const DIALOG_ROLE_SEL = '[role="dialog"],[role="alertdialog"]';
+export const DIALOG_SURFACE_ANY_SEL = `${DIALOG_ROLE_SEL},.agy-dialog`;
+export const DIALOG_TREE_ANCESTOR_SEL = `${DIALOG_ROLE_SEL},[data-modal-shell]`;
 export const CLOSED_POPUP_ANCESTOR_SEL = [
   '[role="menu"][data-closed]:not([data-closed="false"])',
   '[data-popover-popup][data-closed]:not([data-closed="false"])',
@@ -313,6 +314,7 @@ export const OBSERVED_HOST_ATTRIBUTES: ObservedHostAttributes = {
     'data-state',
     'data-backdrop',
     'data-base-ui-backdrop',
+    'data-base-ui-inert',
     'data-radix-dialog-overlay',
     'hidden',
   ],

@@ -119,7 +119,7 @@ const INLINE_SURFACE_FG_PROPS = ['--foreground', '--vscode-foreground'] as const
 const LIGHT_LUMA_THRESHOLD = 0.6;
 const DARK_LUMA_THRESHOLD = 0.4;
 const MIN_SCHEME_COLOR_ALPHA = 0.5;
-const CSS_NUM_OR_PCT_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(%?)$/;
+const CSS_NUM_OR_PCT_RE = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%?)$/;
 const CSS_PCT_ONLY_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))%$/;
 const CSS_HUE_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(deg|rad|grad|turn)?$/;
 
@@ -361,7 +361,8 @@ export function isElementVisible(
 }
 
 const CSS_COLOR_SPACE_RE = /^[a-z][a-z0-9-]*$/;
-const CSS_NON_SRGB_CHANNEL_RE = /^(?:none|[+-]?(?:\d+\.?\d*|\.\d+)(?:%|deg|rad|grad|turn)?)$/;
+const CSS_NON_SRGB_CHANNEL_RE =
+  /^(?:none|[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(?:%|deg|rad|grad|turn)?)$/;
 
 export function parseCssColorAlpha(raw: string | null | undefined): number {
   if (!raw) return 0;
