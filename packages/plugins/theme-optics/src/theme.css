@@ -1352,7 +1352,37 @@
   pointer-events: none !important;
 }
 
-/* Sibling dimming backdrop (`<Dialog.Backdrop>` / fixed-or-absolute scrim): GPU-composited exit fade */
+/*
+ * Sibling dimming backdrop (`<Dialog.Backdrop>` / modal backdrop scrim):
+ * Neutralize host `@keyframes` (e.g. `.animate-backdropFadeIn` with base `opacity: 0` + `forwards`
+ * fill, which otherwise causes Blink to evaluate `before-change style` as `opacity: 0` when
+ * cancelled on `[data-ending-style]` and skip the exit transition with `getAnimations() === []`)
+ * and drive BOTH enter (`150ms` / `120ms` reduced) and exit (`165ms` / `120ms` reduced) via pure
+ * GPU-composited `@apogee/motion` `opacity` transitions.
+ */
+:root[data-apogee-active='1'][data-apogee-stage-active='1']
+  [data-apogee-dialog-backdrop='sibling'] {
+  animation: none !important;
+  opacity: var(--apogee-dialog-backdrop-opacity, 1) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-backdrop='sibling']:not([data-closed]) {
+  transition: opacity 150ms var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1'][data-apogee-motion='reduced']
+  [data-apogee-dialog-backdrop='sibling']:not([data-closed]) {
+  transition: opacity var(--ap-dur-reduced-fade, 120ms)
+    var(--ap-ease-reduced-fade, cubic-bezier(0.2, 0, 0, 1)) !important;
+}
+
+:root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
+  [data-apogee-dialog-backdrop='sibling'][data-apogee-dialog-phase='starting']:not([data-closed]) {
+  opacity: 0 !important;
+  transition: none !important;
+}
+
 :root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])
   [data-apogee-dialog-backdrop='sibling'][data-apogee-dialog-phase='exiting'],
 :root[data-apogee-active='1'][data-apogee-stage-active='1']:not([data-apogee-motion='off'])

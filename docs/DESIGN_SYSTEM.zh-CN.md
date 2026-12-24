@@ -185,7 +185,7 @@ Apogee 在全部宿主弹出层、柔光玻璃形变、Shadow DOM 控件及 Mile
 ### 6.3 柔光玻璃无 Backdrop-Root 动效契约与交互纪律
 1. **宿主仅做合成器 `transform`**：所有柔光玻璃 `leaf-plate` 宿主及外层包装节点必须恒定锁定 `opacity: 1; will-change: auto`，仅动画合成器 `transform`；同步透明度淡变严格转发至直系非嵌套子节点（叶背板 + 局部点光源 + 内容节点，排除子菜单宿主）。严禁在柔光玻璃宿主上直接动画 `opacity < 1` 或 `filter: blur(...)`。
 2. **等比光学缩放与来源连续性**：弹出层统一采用等比 `scale(0.975)`（彻底替代原生非等比 `scaleY(0.95)` / `scaleX(0.95)` 挤压），配合来自锚点方向（`top | bottom | left | right | top-right`）的 5–8 px 微滑，并严格禁止覆写 Floating UI / Base UI 的内联定位 `transform`。
-3. **非对称快退场、同步遮罩恢复与即时释放点击**：退场节奏比入场快约 2 倍（`115 ms` 弹出层 / `165 ms` 大面板），进入退场瞬间立刻设置 `pointer-events: none` 不阻挡下层点击，且中途重开时直接无缝折返入场而不卸载重建 SVG `<filter>`。模态框压暗背景遮罩与弹窗本体严格同频退场（`precision` `165 ms` / `reduced` `120 ms` / `off`、`[data-instant]` 与裸 `[data-closed]` `0 ms`）：祖先遮罩锁定 `opacity: 1` 并通过 `background-color` 渐变（零 Chromium Backdrop Root）、兄弟遮罩在 Frame 0 `[data-ending-style]` / `exiting` 上执行 `opacity` 淡出，同步卸载的遮罩则由自有退场遮罩残影按稳态颜色/不透明度/渐变/滤镜接力淡出且绝不叠加双层变暗。
+3. **非对称快退场、同步遮罩恢复与即时释放点击**：退场节奏比入场快约 2 倍（`115 ms` 弹出层 / `165 ms` 大面板），进入退场瞬间立刻设置 `pointer-events: none` 不阻挡下层点击，且中途重开时直接无缝折返入场而不卸载重建 SVG `<filter>`。模态框压暗背景遮罩与弹窗本体以严格零 `@keyframes` 的方式同频进退场（`precision` `150 ms` 入场 / `165 ms` 退场、`reduced` `120 ms`、`off`/`[data-instant]` 与裸 `[data-closed]` `0 ms`）：祖先遮罩锁定 `opacity: 1` 并通过 `background-color` 渐变（零 Chromium Backdrop Root）、兄弟遮罩挂载时即清除宿主 `forwards` 入场关键帧（`animation: none`）并通过 `opacity` 过渡完成从 Frame 0 `starting` 到 `[data-ending-style]`/`exiting` 的完整闭环（实色半透遮罩经 `--apogee-dialog-backdrop-opacity` 保留目标不透明度），同步卸载的遮罩则由自有退场遮罩残影按稳态颜色/不透明度/渐变/滤镜接力淡出且绝不叠加双层变暗。
 4. **锚点触发按钮克制**：弹出菜单/Popover/抽屉的锚点按钮禁止按压缩放（防止锚点矩形偏移），`scale(0.97)` 仅用于非锚点操作按钮与芯片。
 5. **三档 `MotionTier` 完整约束**：
    - `precision`（默认）：全量临界阻尼弹簧、等比来源微滑、FLIP 形变、速度继承 `SmoothHeight`、磁吸档位与等宽滚动数字。

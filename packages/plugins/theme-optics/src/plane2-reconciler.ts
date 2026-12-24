@@ -523,6 +523,44 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
   const isAncestorBackdrop = (backdropEl: HTMLElement | null, hostEl: HTMLElement): boolean =>
     backdropEl !== null && backdropEl !== hostEl && backdropEl.contains(hostEl);
 
+  /**
+   * Preserves native sub-1 resting opacity on opaque-fill sibling scrims (e.g. `bg-black opacity-50`)
+   * before neutralizing host `@keyframes` with `opacity: var(--apogee-dialog-backdrop-opacity, 1)`.
+   * Never captures transient `0` or mid-keyframe opacity on translucent fills (e.g. `bg-black/30`).
+   */
+  const clearBackdropOpacityVar = (el: HTMLElement) => {
+    if (el.style.getPropertyValue('--apogee-dialog-backdrop-opacity')) {
+      el.style.removeProperty('--apogee-dialog-backdrop-opacity');
+    }
+  };
+
+  const stampDialogBackdrop = (backdropEl: HTMLElement, isAncestor: boolean) => {
+    if (!isAncestor) {
+      const view = doc.defaultView;
+      try {
+        const cs = view?.getComputedStyle(backdropEl);
+        if (cs) {
+          const bgAlpha = ctx.host.parseCssColorAlpha(cs.backgroundColor);
+          const rawOp = Number.parseFloat(cs.opacity ?? '1');
+          const hasAnim = Boolean(cs.animationName && cs.animationName !== 'none');
+          if (bgAlpha >= 0.99 && !hasAnim && Number.isFinite(rawOp) && rawOp > 0.01 && rawOp < 0.99) {
+            const nextVal = String(rawOp);
+            if (backdropEl.style.getPropertyValue('--apogee-dialog-backdrop-opacity') !== nextVal) {
+              backdropEl.style.setProperty('--apogee-dialog-backdrop-opacity', nextVal);
+            }
+          } else {
+            clearBackdropOpacityVar(backdropEl);
+          }
+        }
+      } catch {
+        // Ignore style read errors on detached backdrops.
+      }
+    } else {
+      clearBackdropOpacityVar(backdropEl);
+    }
+    backdropEl.setAttribute('data-apogee-dialog-backdrop', isAncestor ? 'ancestor' : 'sibling');
+  };
+
   const clearDialogEnterState = (entry: ManagedPlane2Surface) => {
     clearDialogEnterTimers(entry);
     entry.dialogPhase = 'steady';
@@ -651,6 +689,8 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
       el.style.removeProperty('--apogee-glass-scroll-radius');
     } else if (field === 'settingsBodyEl') {
       el.style.removeProperty('--apogee-settings-radius');
+    } else if (field === 'dialogBackdropEl') {
+      clearBackdropOpacityVar(el);
     }
   };
 
@@ -1243,10 +1283,7 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
           existing.dialogBackdropEl = nextDialogBackdrop;
           existing.dialogBackdropIsAncestor = nextDialogBackdropIsAncestor;
           if (nextDialogBackdrop) {
-            nextDialogBackdrop.setAttribute(
-              'data-apogee-dialog-backdrop',
-              nextDialogBackdropIsAncestor ? 'ancestor' : 'sibling'
-            );
+            stampDialogBackdrop(nextDialogBackdrop, nextDialogBackdropIsAncestor);
             if (existing.dialogPhase === 'exiting') {
               nextDialogBackdrop.setAttribute('data-apogee-dialog-phase', 'exiting');
             }
@@ -1537,10 +1574,7 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
         const dialogBackdropEl = target.dialogBackdropElement ?? null;
         const dialogBackdropIsAncestor = isAncestorBackdrop(dialogBackdropEl, target.element);
         if (dialogBackdropEl) {
-          dialogBackdropEl.setAttribute(
-            'data-apogee-dialog-backdrop',
-            dialogBackdropIsAncestor ? 'ancestor' : 'sibling'
-          );
+          stampDialogBackdrop(dialogBackdropEl, dialogBackdropIsAncestor);
         }
         const scrollBodyEl = target.scrollBodyElement ?? null;
         if (scrollBodyEl) {
@@ -1764,7 +1798,7 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
             entry.dialogPhase = 'starting';
             entry.dialogEnteredOnce = false;
             target.element.setAttribute('data-apogee-dialog-phase', 'starting');
-            if (dialogBackdropEl && dialogBackdropIsAncestor) {
+            if (dialogBackdropEl) {
               dialogBackdropEl.setAttribute('data-apogee-dialog-phase', 'starting');
             }
             entry.dialogEnterRafId = raf.call(view, () => {

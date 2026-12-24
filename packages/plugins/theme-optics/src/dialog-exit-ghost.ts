@@ -186,8 +186,10 @@ export function createDialogExitGhostController(
     const isAncestorControlled =
       el.getAttribute('data-apogee-modal-wrapper') === '1' ||
       el.getAttribute('data-apogee-dialog-backdrop') === 'ancestor';
+    const isSiblingControlled = el.getAttribute('data-apogee-dialog-backdrop') === 'sibling';
     const isEnteringControlled =
-      isAncestorControlled && (dialogPhase === 'starting' || dialogPhase === 'entering');
+      (isAncestorControlled || isSiblingControlled) &&
+      (dialogPhase === 'starting' || dialogPhase === 'entering');
 
     if (isEnteringControlled && prev) {
       return prev;
@@ -202,6 +204,14 @@ export function createDialogExitGhostController(
     const rawOp = Number.parseFloat(cs.opacity ?? '1');
     const clampedOp = Number.isFinite(rawOp) ? Math.min(1, Math.max(0, rawOp)) : 1;
     let opacity = isAncestorControlled ? 1 : clampedOp;
+    if (isSiblingControlled && opacity <= 0.01) {
+      const targetOpVar = Number.parseFloat(
+        el.style.getPropertyValue('--apogee-dialog-backdrop-opacity').trim()
+      );
+      if (Number.isFinite(targetOpVar) && targetOpVar > 0.01) {
+        opacity = Math.min(1, targetOpVar);
+      }
+    }
 
     const zIndex = parseElementZIndex(doc, el);
 

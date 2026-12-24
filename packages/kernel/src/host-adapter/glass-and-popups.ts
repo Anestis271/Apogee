@@ -445,6 +445,13 @@ function isShellStopBoundary(doc: Document, el: HTMLElement): boolean {
 }
 
 function hasVisibleBackdropSurface(ctx: HostAdapterContext, cand: HTMLElement): boolean {
+  if (
+    cand.getAttribute('data-apogee-dialog-backdrop') === 'ancestor' &&
+    (cand.getAttribute('data-apogee-dialog-phase') === 'starting' ||
+      cand.getAttribute('data-apogee-dialog-phase') === 'exiting')
+  ) {
+    return true;
+  }
   const cs = ctx.safeComputedStyle(cand);
   if (!cs) return false;
   if (parseCssColorAlpha(cs.backgroundColor) > 0.01) return true;
