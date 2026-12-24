@@ -348,7 +348,7 @@ function findRangeRowByTitle(
     const titleEl = row.querySelector<HTMLElement>('.ap-row-title');
     if (titleEl?.textContent?.trim() !== title) continue;
     const input = row.querySelector<HTMLInputElement>('input[type="range"].ap-range');
-    const valueEl = row.querySelector<HTMLElement>('.ap-mono');
+    const valueEl = row.querySelector<HTMLElement>('.ap-range-value');
     if (input && valueEl) {
       return { row, titleEl, valueEl, input };
     }
@@ -803,7 +803,7 @@ describe('Adversarial Black-Box: AGY-Aligned Console UI Kit, RangeRow, Card Grou
       expect(veil.row.querySelector('.ap-row-title')?.textContent?.trim()).toBe(
         msg.stage.readabilityVeil
       );
-      expect(relief.row.querySelector('.ap-mono')?.textContent?.trim()).toBe('0%');
+      expect(relief.row.querySelector('.ap-range-value')?.textContent?.trim()).toBe('0%');
 
       // 3. Stage tab (aurora-ripple): all 4 Aurora Ripple sliders update & reset accurately
       h.setConfig(makeConfig({ source: { kind: 'aurora-ripple' } }));

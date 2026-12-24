@@ -1500,21 +1500,21 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
 
       const tokensRules = parseCssRules(rawTokensCss);
       const consoleRules = parseCssRules(rawConsoleCss);
-      const bareMenuRule = findMatchingRules(tokensRules, '.ap-select-menu', {
+      const bareMenuHostRule = findMatchingRules(tokensRules, '.ap-select-menu-host', {
         topLevelOnly: true,
       })[0];
-      const bareMenuTop = bareMenuRule ? getDecl(bareMenuRule, 'top') : undefined;
+      const bareMenuTop = bareMenuHostRule ? getDecl(bareMenuHostRule, 'top') : undefined;
       const portalLayerResetsTop = [
-        ...findMatchingRules(consoleRules, '.ap-popover-layer > .ap-select-menu', {
+        ...findMatchingRules(consoleRules, '.ap-popover-layer > .ap-select-menu-host', {
           topLevelOnly: true,
         }),
-        ...findMatchingRules(consoleRules, '.ap-popover-layer .ap-select-menu', {
+        ...findMatchingRules(consoleRules, '.ap-popover-layer .ap-select-menu-host', {
           topLevelOnly: true,
         }),
-        ...findMatchingRules(tokensRules, '.ap-popover-layer > .ap-select-menu', {
+        ...findMatchingRules(tokensRules, '.ap-popover-layer > .ap-select-menu-host', {
           topLevelOnly: true,
         }),
-        ...findMatchingRules(tokensRules, '.ap-popover-layer .ap-select-menu', {
+        ...findMatchingRules(tokensRules, '.ap-popover-layer .ap-select-menu-host', {
           topLevelOnly: true,
         }),
       ].some((r) => getDecl(r, 'top') === 'auto');
@@ -1522,7 +1522,7 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
         if (bareMenuTop && bareMenuTop !== 'auto' && !portalLayerResetsTop) {
           expect(
             el.style.top,
-            `Upward-flipped portaled .ap-select-menu must set inline top:'auto' (or scope CSS 'top: ${bareMenuTop}' away from portaled menus) so it does not collide with inline bottom:${el.style.bottom}`
+            `Upward-flipped portaled .ap-select-menu-host must set inline top:'auto' (or scope CSS 'top: ${bareMenuTop}' away from portaled menus) so it does not collide with inline bottom:${el.style.bottom}`
           ).toBe('auto');
         } else {
           expect(['', 'auto']).toContain(el.style.top);
@@ -1532,29 +1532,31 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
       // Case 1: Ample space below (spaceBelow = 760 - 230 - 14 = 516 >= 180) -> downward
       applyCurrentRects();
       trigger.click();
+      let menuHost = popoverLayer.querySelector<HTMLElement>('.ap-select-menu-host')!;
       let listbox = popoverLayer.querySelector<HTMLElement>('.ap-select-menu[role="listbox"]')!;
+      expect(menuHost).not.toBeNull();
       expect(listbox).not.toBeNull();
-      expect(listbox.style.position).toBe('absolute');
-      expect(listbox.style.left).toBe('26px');
-      expect(listbox.style.width).toBe('346px');
-      expect(listbox.style.top).toBe('176px');
-      expect(['', 'auto']).toContain(listbox.style.bottom);
+      expect(menuHost.style.position).toBe('absolute');
+      expect(menuHost.style.left).toBe('26px');
+      expect(menuHost.style.width).toBe('346px');
+      expect(menuHost.style.top).toBe('176px');
+      expect(['', 'auto']).toContain(menuHost.style.bottom);
       expect(listbox.style.maxHeight).toBe('232px');
 
       // Case 2: Exact boundary spaceBelow === 180 (hr.bottom=760, tr.bottom=566 => 760-566-14=180) -> stays downward!
       triggerRect = { top: 536, left: 626, width: 346, height: 30 };
       applyCurrentRects();
       window.dispatchEvent(new Event('resize'));
-      expect(listbox.style.top).toBe('512px');
-      expect(['', 'auto']).toContain(listbox.style.bottom);
+      expect(menuHost.style.top).toBe('512px');
+      expect(['', 'auto']).toContain(menuHost.style.bottom);
 
       // Case 3: Exact boundary spaceBelow === 179 (tr.bottom=567, spaceBelow=179 < 180, spaceAbove=463 > 179) -> flips upward!
       triggerRect = { top: 537, left: 626, width: 346, height: 30 };
       applyCurrentRects();
       window.dispatchEvent(new Event('resize'));
-      expect(listbox.style.bottom).toBe('229px'); // hr.bottom(760) - tr.top(537) + gap(6) = 229
+      expect(menuHost.style.bottom).toBe('229px'); // hr.bottom(760) - tr.top(537) + gap(6) = 229
       expect(listbox.style.maxHeight).toBe('232px');
-      assertNoConflictingTopOnFlip(listbox);
+      assertNoConflictingTopOnFlip(menuHost);
 
       // Case 4: Close & reopen directly near bottom (spaceBelow = 66 < 180, spaceAbove = 576) -> opens flipped upward
       trigger.click();
@@ -1562,9 +1564,10 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
       triggerRect = { top: 650, left: 626, width: 346, height: 30 };
       applyCurrentRects();
       trigger.click();
+      menuHost = popoverLayer.querySelector<HTMLElement>('.ap-select-menu-host')!;
       listbox = popoverLayer.querySelector<HTMLElement>('.ap-select-menu[role="listbox"]')!;
-      expect(listbox.style.bottom).toBe('116px');
-      assertNoConflictingTopOnFlip(listbox);
+      expect(menuHost.style.bottom).toBe('116px');
+      assertNoConflictingTopOnFlip(menuHost);
 
       // Case 5: Tiny viewport where spaceBelow < 180 AND spaceAbove <= spaceBelow -> stays downward, max-height floored >= 96px
       hostRect = { top: 0, left: 600, width: 398, height: 150 };
@@ -1572,9 +1575,9 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
       // spaceBelow = 150 - 60 - 14 = 76 (< 180), spaceAbove = 30 - 0 - 14 = 16 (<= spaceBelow)
       applyCurrentRects();
       window.dispatchEvent(new Event('resize'));
-      expect(listbox.style.top).toBe('66px');
-      expect(['', 'auto']).toContain(listbox.style.bottom);
-      expect(listbox.style.left).toBe('8px'); // Math.max(8, 2)
+      expect(menuHost.style.top).toBe('66px');
+      expect(['', 'auto']).toContain(menuHost.style.bottom);
+      expect(menuHost.style.left).toBe('8px'); // Math.max(8, 2)
       expect(listbox.style.maxHeight).toBe('96px'); // Math.max(96, 76)
     });
 
@@ -1688,15 +1691,23 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
         expect(cssText).not.toMatch(/backdrop-filter/i);
         const rules = parseCssRules(cssText);
 
-        // .ap-select-menu geometry & zero backdrop-filter
-        const menuRule = findMatchingRules(rules, '.ap-select-menu', { topLevelOnly: true })[0];
-        expect(menuRule, '.ap-select-menu rule must exist').toBeDefined();
-        expect(getDecl(menuRule, 'border-radius')).toBe('12px');
-        expect(getDecl(menuRule, 'padding')).toBe('5px');
-        expect(getDecl(menuRule, 'background') ?? getDecl(menuRule, 'background-color')).toBe(
+        // .ap-select-menu-host outer geometry + fallback surface + Soft Glass leaf-plate & zero backdrop-filter
+        const menuHostRule = findMatchingRules(rules, '.ap-select-menu-host', {
+          topLevelOnly: true,
+        })[0];
+        expect(menuHostRule, '.ap-select-menu-host rule must exist').toBeDefined();
+        expect(getDecl(menuHostRule, 'border-radius')).toBe('12px');
+        expect(getDecl(menuHostRule, 'background') ?? getDecl(menuHostRule, 'background-color')).toBe(
           'var(--ap-popover-bg)'
         );
-        expect(getDecl(menuRule, 'box-shadow')).toBe('var(--ap-menu-shadow)');
+        expect(getDecl(menuHostRule, 'box-shadow')).toBe('var(--ap-menu-shadow)');
+        expect(getDecl(menuHostRule, 'backdrop-filter')).toBeUndefined();
+
+        // .ap-select-menu scrollable inner list (concentric padding + inherited radius)
+        const menuRule = findMatchingRules(rules, '.ap-select-menu', { topLevelOnly: true })[0];
+        expect(menuRule, '.ap-select-menu rule must exist').toBeDefined();
+        expect(getDecl(menuRule, 'border-radius')).toBe('inherit');
+        expect(getDecl(menuRule, 'padding')).toBe('5px');
         expect(getDecl(menuRule, 'backdrop-filter')).toBeUndefined();
 
         // .ap-select-option concentric 7px radius & zero backdrop-filter
@@ -2010,13 +2021,22 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
             const innerChildren = Array.from(railInner.children);
             expect(
               innerChildren.map((el) => `${el.tagName}.${el.className}`),
-              `${label}: railInner has only header, tabs, body, popover-layer (zero footer)`
+              `${label}: railInner has only header, tabs, body (zero footer & non-nested popover-layer)`
             ).toEqual([
               'HEADER.ap-header',
               'NAV.ap-tabs',
               'DIV.ap-body',
-              'DIV.ap-popover-layer',
             ]);
+            const popoverLayer = shadow.querySelector<HTMLElement>('.ap-popover-layer');
+            expect(popoverLayer, `${label}: .ap-popover-layer must exist`).not.toBeNull();
+            expect(
+              rail.nextElementSibling,
+              `${label}: .ap-popover-layer must be a non-nested sibling of .ap-rail`
+            ).toBe(popoverLayer);
+            expect(
+              popoverLayer!.closest('[data-apogee-glass-host]'),
+              `${label}: .ap-popover-layer must never be nested inside any Soft Glass host`
+            ).toBeNull();
           };
 
           // Verify across ALL 4 tabs: Appearance (0), Stage (1), Workbench (2), System (3)

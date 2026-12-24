@@ -246,7 +246,7 @@ function findRangeRowByTitle(
     if (titleEl?.textContent?.trim() === title) {
       const input = row.querySelector<HTMLInputElement>('input[type="range"]');
       if (!input) continue;
-      const valueEl = row.querySelector<HTMLElement>('.ap-mono');
+      const valueEl = row.querySelector<HTMLElement>('.ap-range-value');
       return {
         row,
         input,

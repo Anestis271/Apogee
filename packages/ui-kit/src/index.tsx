@@ -346,7 +346,7 @@ export function RangeRow(props: {
     <div class="ap-row ap-range-row">
       <div class="ap-range-head">
         <span class="ap-row-title">{props.title}</span>
-        <span class="ap-range-value ap-mono">{props.valueLabel}</span>
+        <span class="ap-range-value ap-tabular-num">{props.valueLabel}</span>
       </div>
       {props.description ? <span class="ap-row-desc">{props.description}</span> : null}
       <input
@@ -422,7 +422,7 @@ export function AnimatedNumber(props: {
   });
 
   return (
-    <span ref={spanEl} class={props.class ? `ap-mono ap-tabular-num ${props.class}` : 'ap-mono ap-tabular-num'}>
+    <span ref={spanEl} class={props.class ? `ap-tabular-num ${props.class}` : 'ap-tabular-num'}>
       {display()}
     </span>
   );
@@ -549,14 +549,18 @@ export function Select(props: {
   ariaLabel: string;
   onChange: (nextValue: string) => void;
   popoverHost?: () => HTMLElement | null;
+  onMenuMount?: (hostEl: HTMLElement, plateEl: HTMLElement) => (() => void) | void;
   onStopKeyEvent?: (e: KeyboardEvent) => void;
 }) {
   const listboxId = `ap-select-list-${nextUiKitUid++}`;
   const [open, setOpen] = createSignal(false);
   const [highlightedIdx, setHighlightedIdx] = createSignal(0);
-  const [menuStyle, setMenuStyle] = createSignal<JSX.CSSProperties>({});
+  const [menuHostStyle, setMenuHostStyle] = createSignal<JSX.CSSProperties>({});
+  const [menuScrollStyle, setMenuScrollStyle] = createSignal<JSX.CSSProperties>({});
 
   let triggerEl: HTMLButtonElement | undefined;
+  let menuHostEl: HTMLDivElement | undefined;
+  let menuPlateEl: HTMLDivElement | undefined;
   let menuEl: HTMLDivElement | undefined;
   let scrollHideTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -580,13 +584,15 @@ export function Select(props: {
     if (!triggerEl) return;
     const host = props.popoverHost?.() ?? null;
     if (!host) {
-      setMenuStyle({});
+      setMenuHostStyle({});
+      setMenuScrollStyle({});
       return;
     }
     const tr = triggerEl.getBoundingClientRect();
     const hr = host.getBoundingClientRect();
     if (tr.width <= 0 || hr.width <= 0) {
-      setMenuStyle({});
+      setMenuHostStyle({});
+      setMenuScrollStyle({});
       return;
     }
     const gap = 6;
@@ -597,25 +603,24 @@ export function Select(props: {
     const maxHeight = Math.max(96, Math.min(desiredMaxH, Math.floor(flipUp ? spaceAbove : spaceBelow)));
     const left = Math.max(8, Math.round(tr.left - hr.left));
     const width = Math.round(tr.width);
+    setMenuScrollStyle({ 'max-height': `${maxHeight}px` });
     if (flipUp) {
       const bottom = Math.round(hr.bottom - tr.top + gap);
-      setMenuStyle({
+      setMenuHostStyle({
         position: 'absolute',
         top: 'auto',
         left: `${left}px`,
         bottom: `${bottom}px`,
         width: `${width}px`,
-        'max-height': `${maxHeight}px`,
       });
     } else {
       const top = Math.round(tr.bottom - hr.top + gap);
-      setMenuStyle({
+      setMenuHostStyle({
         position: 'absolute',
         bottom: 'auto',
         left: `${left}px`,
         top: `${top}px`,
         width: `${width}px`,
-        'max-height': `${maxHeight}px`,
       });
     }
   };
@@ -654,11 +659,17 @@ export function Select(props: {
 
   createEffect(() => {
     if (!open()) return;
+    let detachMenuGlass: (() => void) | void;
+    if (props.onMenuMount && menuHostEl && menuPlateEl) {
+      detachMenuGlass = props.onMenuMount(menuHostEl, menuPlateEl);
+    }
+
     const win = triggerEl?.ownerDocument?.defaultView ?? window;
     const onPointerDown = (e: Event) => {
       const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
       if (
         (triggerEl && path.includes(triggerEl)) ||
+        (menuHostEl && path.includes(menuHostEl)) ||
         (menuEl && path.includes(menuEl))
       ) {
         return;
@@ -681,6 +692,7 @@ export function Select(props: {
     win.addEventListener('resize', onResize);
     scrollParent?.addEventListener('scroll', onAncestorScroll, { passive: true });
     onCleanup(() => {
+      if (typeof detachMenuGlass === 'function') detachMenuGlass();
       win.removeEventListener('pointerdown', onPointerDown, true);
       win.removeEventListener('keydown', onWindowKeyDown, true);
       win.removeEventListener('resize', onResize);
@@ -736,66 +748,89 @@ export function Select(props: {
   const renderMenu = () => (
     <div
       ref={(el) => {
-        menuEl = el;
+        menuHostEl = el;
         onCleanup(() => {
-          if (menuEl === el) menuEl = undefined;
+          if (menuHostEl === el) menuHostEl = undefined;
         });
       }}
-      id={listboxId}
-      class="ap-select-menu"
-      role="listbox"
-      aria-label={props.ariaLabel}
-      style={menuStyle()}
-      onScroll={(e) => {
-        const el = e.currentTarget;
-        el.setAttribute('data-apogee-scrolling', '1');
-        clearScrollTimer();
-        scrollHideTimer = setTimeout(() => {
-          scrollHideTimer = null;
-          el.removeAttribute('data-apogee-scrolling');
-        }, 700);
-      }}
+      class="ap-select-menu-host"
+      style={menuHostStyle()}
     >
-      <For each={props.options}>
-        {(opt, idx) => {
-          const isSelected = () => opt.value === props.value;
-          const isHighlighted = () => idx() === highlightedIdx();
-          return (
-            <button
-              type="button"
-              role="option"
-              class="ap-select-option"
-              data-value={opt.value}
-              aria-selected={isSelected() ? 'true' : 'false'}
-              data-highlighted={isHighlighted() ? '1' : undefined}
-              on:mouseenter={() => setHighlightedIdx(idx())}
-              on:mousedown={(e) => {
-                // Keep focus lifecycle clean and select immediately before blur
-                e.preventDefault();
-              }}
-              onClick={() => selectByIndex(idx())}
-            >
-              <span class="ap-select-option-label">{opt.label}</span>
-              <Show when={isSelected()}>
-                <svg
-                  class="ap-select-check"
-                  viewBox="0 0 14 14"
-                  width="13"
-                  height="13"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M2.8 7.4l2.8 2.8 5.6-6" />
-                </svg>
-              </Show>
-            </button>
-          );
+      <div
+        ref={(el) => {
+          menuPlateEl = el;
+          onCleanup(() => {
+            if (menuPlateEl === el) menuPlateEl = undefined;
+          });
         }}
-      </For>
+        class="ap-select-menu-glass-plate"
+        data-apogee-owned="1"
+        data-apogee-glass-plate="1"
+        aria-hidden="true"
+      />
+      <div
+        ref={(el) => {
+          menuEl = el;
+          onCleanup(() => {
+            if (menuEl === el) menuEl = undefined;
+          });
+        }}
+        id={listboxId}
+        class="ap-select-menu"
+        role="listbox"
+        aria-label={props.ariaLabel}
+        style={menuScrollStyle()}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          el.setAttribute('data-apogee-scrolling', '1');
+          clearScrollTimer();
+          scrollHideTimer = setTimeout(() => {
+            scrollHideTimer = null;
+            el.removeAttribute('data-apogee-scrolling');
+          }, 700);
+        }}
+      >
+        <For each={props.options}>
+          {(opt, idx) => {
+            const isSelected = () => opt.value === props.value;
+            const isHighlighted = () => idx() === highlightedIdx();
+            return (
+              <button
+                type="button"
+                role="option"
+                class="ap-select-option"
+                data-value={opt.value}
+                aria-selected={isSelected() ? 'true' : 'false'}
+                data-highlighted={isHighlighted() ? '1' : undefined}
+                on:mouseenter={() => setHighlightedIdx(idx())}
+                on:mousedown={(e) => {
+                  // Keep focus lifecycle clean and select immediately before blur
+                  e.preventDefault();
+                }}
+                onClick={() => selectByIndex(idx())}
+              >
+                <span class="ap-select-option-label">{opt.label}</span>
+                <Show when={isSelected()}>
+                  <svg
+                    class="ap-select-check"
+                    viewBox="0 0 14 14"
+                    width="13"
+                    height="13"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M2.8 7.4l2.8 2.8 5.6-6" />
+                  </svg>
+                </Show>
+              </button>
+            );
+          }}
+        </For>
+      </div>
     </div>
   );
 

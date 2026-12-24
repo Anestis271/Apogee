@@ -15,6 +15,7 @@ export interface WorkbenchTabProps {
   readonly selectedLocaleValue: Accessor<string>;
   readonly onApplyLocaleSelection: (nextLocale: string) => void;
   readonly popoverHost?: () => HTMLElement | null;
+  readonly onSelectMenuMount?: (hostEl: HTMLElement, plateEl: HTMLElement) => (() => void) | void;
   readonly onStopInputEvent: (e: Event) => void;
 }
 
@@ -67,6 +68,7 @@ export function WorkbenchTab(props: WorkbenchTabProps) {
                   if (nextVal) props.onApplyLocaleSelection(nextVal);
                 }}
                 popoverHost={props.popoverHost}
+                onMenuMount={props.onSelectMenuMount}
                 onStopKeyEvent={(e) => props.onStopInputEvent(e)}
               />
             </div>

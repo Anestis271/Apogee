@@ -1106,12 +1106,17 @@ describe('GatewayModuleLoader (adversarial)', () => {
     });
 
     let releaseFetch!: (res: Response) => void;
+    let markFetchStarted!: () => void;
+    const fetchStarted = new Promise<void>((resolve) => {
+      markFetchStarted = resolve;
+    });
     vi.stubGlobal(
       'fetch',
       vi.fn(
         () =>
           new Promise<Response>((resolve) => {
             releaseFetch = resolve;
+            markFetchStarted();
           })
       )
     );
@@ -1119,9 +1124,8 @@ describe('GatewayModuleLoader (adversarial)', () => {
     const loader = new GatewayModuleLoader(CFG);
     const pendingLoad = loader.load('plugins/slow.js').catch(() => {});
 
-    // Wait until fetch is actually in flight
-    await flushMicrotasks(10);
-    await new Promise((r) => setTimeout(r, 10));
+    // Wait deterministically until fallback fetch is actually in flight
+    await fetchStarted;
 
     // Dispose while fetch is still pending
     loader.dispose();

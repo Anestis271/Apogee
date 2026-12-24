@@ -533,7 +533,73 @@ const consolePlugin: ApogeePlugin = {
       }
     };
 
+    const activePopoverGlassCleanups = new Set<() => void>();
+
+    const detachAllPopoverGlass = () => {
+      for (const cleanup of Array.from(activePopoverGlassCleanups)) {
+        try {
+          cleanup();
+        } catch {
+          // Ignore already disposed handle.
+        }
+      }
+      activePopoverGlassCleanups.clear();
+    };
+
+    const attachSelectMenuGlass = (menuHostEl: HTMLElement, plateEl: HTMLElement): (() => void) | void => {
+      if (
+        signal.aborted ||
+        !railEngine ||
+        railEngine.isDisposed() ||
+        !menuHostEl.isConnected ||
+        !plateEl.isConnected
+      ) {
+        return;
+      }
+      // Strict runtime anti-nesting guard: floating Select menu MUST be a non-nested sibling of .ap-rail
+      if (menuHostEl.parentElement?.closest('[data-apogee-glass-host]')) {
+        return;
+      }
+      menuHostEl.setAttribute('data-apogee-soft-glass', '1');
+      menuHostEl.setAttribute('data-apogee-glass-host', 'leaf-plate');
+      plateEl.setAttribute('data-apogee-glass-attached', '1');
+      const handle = railEngine.attachSurface(plateEl, {
+        shape: { kind: 'rect' },
+        params: {
+          cornerRadius: 12,
+          squircleExponent: 2.0,
+        },
+        viewportCulling: false,
+        pointLightLayer: 'local-underlay',
+        label: 'console-select-menu',
+      });
+      railEngine.notifySurfaceOrderChanged();
+      readSoftGlassDiagnostics();
+
+      let disposed = false;
+      const cleanup = () => {
+        if (disposed) return;
+        disposed = true;
+        activePopoverGlassCleanups.delete(cleanup);
+        try {
+          handle.dispose();
+        } catch {
+          // Ignore already disposed handle.
+        }
+        plateEl.removeAttribute('data-apogee-glass-attached');
+        menuHostEl.removeAttribute('data-apogee-glass-host');
+        menuHostEl.removeAttribute('data-apogee-soft-glass');
+        if (railEngine && !railEngine.isDisposed()) {
+          railEngine.notifySurfaceOrderChanged();
+        }
+        readSoftGlassDiagnostics();
+      };
+      activePopoverGlassCleanups.add(cleanup);
+      return cleanup;
+    };
+
     const detachRailGlass = () => {
+      detachAllPopoverGlass();
       if (railHandle) {
         try {
           railHandle.dispose();
@@ -1805,6 +1871,7 @@ const consolePlugin: ApogeePlugin = {
                         selectedLocaleValue={selectedLocaleValue}
                         onApplyLocaleSelection={applyLocaleSelection}
                         popoverHost={() => popoverLayerEl}
+                        onSelectMenuMount={attachSelectMenuGlass}
                         onStopInputEvent={stopInputEvent}
                       />
                     </Match>
@@ -1825,17 +1892,17 @@ const consolePlugin: ApogeePlugin = {
                   </Switch>
                   </div>
                 </div>
-                <div
-                  ref={(el) => {
-                    popoverLayerEl = el;
-                    onCleanup(() => {
-                      if (popoverLayerEl === el) popoverLayerEl = null;
-                    });
-                  }}
-                  class="ap-popover-layer"
-                />
                 </div>
               </aside>
+              <div
+                ref={(el) => {
+                  popoverLayerEl = el;
+                  onCleanup(() => {
+                    if (popoverLayerEl === el) popoverLayerEl = null;
+                  });
+                }}
+                class="ap-popover-layer"
+              />
             </Show>
           </>
         );
