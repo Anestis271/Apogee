@@ -1040,8 +1040,16 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
       let overflowUnlockMode: 'visible' | 'clip-x' | null = null;
       if (wantsInFlowBlit) {
         const cs = doc.defaultView?.getComputedStyle(target.element);
-        const isStatic = !cs || cs.position === '' || cs.position === 'static';
-        const isAutoZ = !cs || cs.zIndex === '' || cs.zIndex === 'auto';
+        const isStatic =
+          !cs ||
+          cs.position === '' ||
+          cs.position === 'static' ||
+          target.element.getAttribute('data-apogee-seg-static') === '1';
+        const isAutoZ =
+          !cs ||
+          cs.zIndex === '' ||
+          cs.zIndex === 'auto' ||
+          target.element.getAttribute('data-apogee-seg-auto-z') === '1';
         target.element.setAttribute('data-apogee-gpu-glass-blitted', '1');
         if (isStatic) {
           target.element.setAttribute('data-apogee-gpu-host-static', '1');
@@ -1531,10 +1539,18 @@ export function createPlane2Reconciler(rt: ThemeOpticsRuntime): Plane2Reconciler
           dialogExitGhost.clearAll();
         }
         const cs = doc.defaultView?.getComputedStyle(target.element);
-        const isStatic = !cs || cs.position === '' || cs.position === 'static';
+        const isStatic =
+          !cs ||
+          cs.position === '' ||
+          cs.position === 'static' ||
+          target.element.getAttribute('data-apogee-seg-static') === '1';
         const mountedWithInlineRelative =
           !isStatic && target.element.style.position === 'relative';
-        const isAutoZ = !cs || cs.zIndex === '' || cs.zIndex === 'auto';
+        const isAutoZ =
+          !cs ||
+          cs.zIndex === '' ||
+          cs.zIndex === 'auto' ||
+          target.element.getAttribute('data-apogee-seg-auto-z') === '1';
         const initialHidden =
           target.role === 'floating-button' ? Boolean(target.hiddenByOpacity) : false;
 

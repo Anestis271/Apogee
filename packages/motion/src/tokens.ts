@@ -99,6 +99,8 @@ export function buildLightDomMotionCss(): string {
     `@media (prefers-reduced-motion: reduce) {`,
     `  :root[data-apogee-active='1']:not([data-apogee-motion='off']) {\n${buildReducedDeclarations()}\n  }`,
     `}`,
+    `/* Zero-DOM-injection pseudo-element gliding indicator geometry (WAAPI-compatible: no !important on animated props) */`,
+    `:root[data-apogee-active='1']:not([data-apogee-motion='off']) [data-apogee-seg-glide='1'][data-apogee-seg-ready='1']::before {\n  content: '' !important;\n  position: absolute !important;\n  top: 0 !important;\n  left: 0 !important;\n  z-index: 0 !important;\n  pointer-events: none !important;\n  box-sizing: border-box !important;\n  border-radius: var(--ap-glide-r, 9999px);\n  width: var(--ap-glide-w, 0px);\n  height: var(--ap-glide-h, 0px);\n  transform: translate3d(var(--ap-glide-x, 0px), var(--ap-glide-y, 0px), 0);\n  opacity: var(--ap-glide-op, 0);\n}`,
   ].join('\n\n');
 }
 

@@ -49,6 +49,12 @@ import {
   isOpenPresentationPositioner,
 } from './host-adapter/glass-and-popups';
 import {
+  collectSegmentedControls,
+  getSegmentedObservationRoots,
+  hasSegmentedControlMutation,
+  resolveSegmentedControlState,
+} from './host-adapter/segmented-controls';
+import {
   AUX_SPLIT_SEL,
   CHROME_SLOTS,
   COMPOSER_FLOATING_PRESENCE_SEL,
@@ -112,6 +118,9 @@ import type {
   PopupPhaseSnapshot,
   RegionAFrame,
   RegionBBorderTargets,
+  SegmentedControlDescriptor,
+  SegmentedControlState,
+  SegmentedObservationRoots,
   SidebarAccentTargets,
   SidebarModifierScope,
   SidebarRowFadeDescriptor,
@@ -126,6 +135,7 @@ import type {
 } from './host-adapter/types';
 
 export { parseCssColorAlpha };
+export type { SegmentedControlKind } from './host-adapter/types';
 
 export type {
   AuxSplitOverlayDescriptor,
@@ -154,6 +164,9 @@ export type {
   PopupPhaseSnapshot,
   RegionAFrame,
   RegionBBorderTargets,
+  SegmentedControlDescriptor,
+  SegmentedControlState,
+  SegmentedObservationRoots,
   SidebarAccentTargets,
   SidebarModifierScope,
   SidebarRowFadeDescriptor,
@@ -776,6 +789,22 @@ export class HostAdapter {
 
   collectFloatingComposerPresences(): HTMLElement[] {
     return collectFloatingComposerPresences(this.ctx);
+  }
+
+  collectSegmentedControls(): SegmentedControlDescriptor[] {
+    return collectSegmentedControls(this.ctx);
+  }
+
+  resolveSegmentedControlState(container: HTMLElement): SegmentedControlState | null {
+    return resolveSegmentedControlState(this.ctx, container);
+  }
+
+  getSegmentedObservationRoots(surfaceRole: SurfaceRole = 'primary'): SegmentedObservationRoots {
+    return getSegmentedObservationRoots(this.ctx, surfaceRole);
+  }
+
+  hasSegmentedControlMutation(records: readonly MutationRecord[]): boolean {
+    return hasSegmentedControlMutation(this.ctx, records);
   }
 
   collectTerminalHandles(): HostTerminalHandle[] {

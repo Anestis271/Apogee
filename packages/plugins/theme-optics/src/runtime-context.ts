@@ -319,4 +319,5 @@ export interface ThemeOpticsRuntime {
   syncRegionAGlass(frame: RegionAFrame | null): void;
   ensureRegionAElement(): HTMLDivElement | null;
   scheduleRegionAGeometrySync(): void;
+  reconcileSegmentedControls(): void;
 }

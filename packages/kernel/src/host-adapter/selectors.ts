@@ -104,6 +104,28 @@ export const CODE_BLOCK_SURFACE_SEL = '.md-code-surface,.mermaid-wrapper';
 export const CODE_BLOCK_EXCLUDED_ANCESTOR_SEL =
   '[role="dialog"],[role="alertdialog"],.settings-modal-container,[data-select-popup],[role="listbox"],[data-hover-card-popup],[data-popover-popup],[role="menu"]';
 export const TOGGLE_GROUP_SEL = `[data-slot="toggle-group"],${tid('code-block-preview-toggle')}`;
+export const SEGMENTED_EXPLICIT_SEL = [
+  '[data-slot="toggle-group"]',
+  tid('code-block-preview-toggle'),
+  tid('plugins-tabs'),
+  tid('customizations-environment-switcher'),
+].join(',');
+export const SEGMENTED_SEMANTIC_SEL = '[role="tablist"],[role="radiogroup"],[role="group"]';
+export const SEGMENTED_ALL_CANDIDATE_SEL = `${SEGMENTED_EXPLICIT_SEL},${SEGMENTED_SEMANTIC_SEL}`;
+export const SEGMENTED_EXCLUDED_CONTAINER_SEL = `${tid('editor-tabs')},.tabs-and-actions-container`;
+export const SEGMENTED_EXCLUDED_ANCESTOR_SEL = [
+  OWNED,
+  BROWSER_HOLE_ACTIVE_SEL,
+  '[data-has-browser-hole="true"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[data-select-popup]',
+  '.monaco-editor',
+  '.xterm',
+  'pre',
+  'code',
+].join(',');
+export const SEGMENTED_ITEM_TAG_SEL = 'button,a,[role="tab"],[role="radio"]';
 export const MEDIA_VIEWPORT_TOOLBAR_SEL = tid('media-viewport-toolbar');
 export const AGENT_BROWSER_BANNER_SEL = tid('agent-browser-cross-window-banner');
 export const TOOLBAR_CLEAR_SEL = `${MEDIA_VIEWPORT_TOOLBAR_SEL},${AGENT_BROWSER_BANNER_SEL}`;
@@ -301,6 +323,21 @@ export const OBSERVED_HOST_ATTRIBUTES: ObservedHostAttributes = {
   browserHole: ['data-has-browser-hole', 'data-browser-hole'],
   splitTransition: ['data-split-transition', 'data-split-overlaid'],
   sidePanelState: ['data-side-panel-maximized', 'data-side-panel-docked'],
+  segmentedItem: [
+    'aria-pressed',
+    'data-pressed',
+    'aria-selected',
+    'aria-checked',
+    'data-checked',
+    'aria-current',
+    'data-state',
+    'data-active',
+    'data-selected',
+    'data-orientation',
+    'aria-orientation',
+    'class',
+  ],
+  segmentedDiscovery: ['data-open', 'data-closed', 'hidden'],
   dialogCloneStrip: [
     'data-base-ui-portal',
     'data-radix-portal',

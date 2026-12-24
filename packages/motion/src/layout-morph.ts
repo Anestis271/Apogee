@@ -1,5 +1,6 @@
 import type { MotionTier } from '@apogee/protocol';
 import {
+  REDUCED_FADE_MS,
   SPRING_PRESETS,
   compileSpringLinear,
   evaluateCriticallyDamped,
@@ -9,18 +10,38 @@ import {
 /**
  * Shared-Element Gliding Indicator & Compositor FLIP Primitives.
  *
- * - `createGlidingIndicator`: Drives an `aria-hidden` active highlight pill/underline across
- *   sibling buttons/tabs using layout offsets (`offsetLeft` / `offsetWidth`, immune to ancestor
+ * - `createGlidingIndicator`: Drives an `aria-hidden` active highlight pill/underline (or a
+ *   zero-DOM-injection `::before` / `::after` pseudo-element) across sibling buttons/tabs using
+ *   layout offsets (`offsetLeft` / `offsetTop` / `offsetWidth` / `offsetHeight`, immune to ancestor
  *   `scale()` transforms) and velocity-preserving zero-overshoot `linear()` WAAPI curves.
  * - `captureFlipSnapshot` / `animateFlip` / `animateListReorder`: Pure compositor `translate3d`
  *   FLIP for shared layouts and gap-closing list changes.
  */
 
+export type GlidingIndicatorPseudoElement = '::before' | '::after';
+
+export interface GlidingIndicatorBox {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly radius: string | null;
+}
+
 export interface GlidingIndicatorOptions {
   /** Positioned container holding the indicator and item elements. */
   container: HTMLElement;
-  /** The `aria-hidden` pill or underline indicator element. */
-  indicator: HTMLElement;
+  /**
+   * The `aria-hidden` pill or underline indicator element.
+   * Omit when using `pseudoElement` (`'::before'` / `'::after'`) zero-DOM-injection mode.
+   */
+  indicator?: HTMLElement;
+  /**
+   * Optional zero-DOM-injection pseudo-element target (`'::before'` or `'::after'`).
+   * Commits resting 2D geometry to `--ap-glide-{x,y,w,h,r,op}` CSS custom properties on
+   * `container` and runs WAAPI on `container.animate(..., { pseudoElement })`.
+   */
+  pseudoElement?: GlidingIndicatorPseudoElement;
   /** Layout axis: `'horizontal'` (tabs / segmented pills) or `'vertical'` (sidebar rail items). */
   axis?: 'horizontal' | 'vertical';
   /** Spring preset (default `'snappy'`). */
@@ -29,6 +50,13 @@ export interface GlidingIndicatorOptions {
   motionTier?: MotionTier;
   /** Inset padding in px between item edge and pill edge (default `0`). */
   insetPx?: number;
+  /**
+   * When true (default in `pseudoElement` mode), samples `target`'s computed `borderRadius`
+   * into `--ap-glide-r`.
+   */
+  matchTargetRadius?: boolean;
+  /** Optional callback invoked whenever a valid positive box is committed. */
+  onBoxCommit?: (box: GlidingIndicatorBox) => void;
 }
 
 export interface GlidingIndicatorHandle {
@@ -40,51 +68,111 @@ export interface GlidingIndicatorHandle {
   dispose(): void;
 }
 
-interface IndicatorBox {
-  pos: number;
-  size: number;
+const GLIDE_CSS_VARS = [
+  '--ap-glide-x',
+  '--ap-glide-y',
+  '--ap-glide-w',
+  '--ap-glide-h',
+  '--ap-glide-r',
+  '--ap-glide-op',
+] as const;
+
+function formatPxNum(value: number): string {
+  const rounded = Math.round(value * 100) / 100;
+  return `${Object.is(rounded, -0) ? 0 : rounded}px`;
+}
+
+function readTargetBorderRadius(target: HTMLElement): string | null {
+  const win = target.ownerDocument?.defaultView ?? globalThis;
+  if (typeof win.getComputedStyle !== 'function') return null;
+  try {
+    const raw = win.getComputedStyle(target).borderRadius?.trim() ?? '';
+    return raw.length > 0 ? raw : null;
+  } catch {
+    return null;
+  }
 }
 
 function measureRelativeBox(
   container: HTMLElement,
   target: HTMLElement,
   axis: 'horizontal' | 'vertical',
-  insetPx: number
-): IndicatorBox | null {
+  insetPx: number,
+  require2D: boolean,
+  sampleRadius: boolean
+): GlidingIndicatorBox | null {
   if (!container.isConnected || !target.isConnected) return null;
 
-  // Prefer layout offsets (`offsetLeft`/`offsetWidth`) because they are unaffected by parent
-  // CSS `transform: scale(...)` animations (e.g. while Console `.ap-rail` enters).
-  let pos = 0;
-  let size = 0;
-  if (target.offsetParent === container) {
-    pos = axis === 'horizontal' ? target.offsetLeft : target.offsetTop;
-    size = axis === 'horizontal' ? target.offsetWidth : target.offsetHeight;
+  // Prefer layout offsets (`offsetLeft`/`offsetTop`/`offsetWidth`/`offsetHeight`) because they
+  // are unaffected by parent CSS `transform: scale(...)` animations (e.g. Console `.ap-rail`
+  // or Settings modal entrance). Fall back to `getBoundingClientRect()` (adjusting for
+  // `container.clientLeft/clientTop` border inset) when `offsetParent !== container` or offsets
+  // are unmeasured.
+  let x = 0;
+  let y = 0;
+  let width = 0;
+  let height = 0;
+
+  const useOffsets =
+    target.offsetParent === container &&
+    (require2D
+      ? target.offsetWidth > 0 && target.offsetHeight > 0
+      : (axis === 'horizontal' ? target.offsetWidth : target.offsetHeight) > 0);
+
+  if (useOffsets) {
+    x = target.offsetLeft;
+    y = target.offsetTop;
+    width = target.offsetWidth;
+    height = target.offsetHeight;
   } else {
     const cRect = container.getBoundingClientRect();
     const tRect = target.getBoundingClientRect();
-    if (cRect.width > 0 && tRect.width > 0) {
-      pos = axis === 'horizontal' ? tRect.left - cRect.left : tRect.top - cRect.top;
-      size = axis === 'horizontal' ? tRect.width : tRect.height;
+    const rectValid = require2D
+      ? cRect.width > 0 && cRect.height > 0 && tRect.width > 0 && tRect.height > 0
+      : cRect.width > 0 && (axis === 'horizontal' ? tRect.width > 0 : tRect.height > 0);
+    if (rectValid) {
+      const borderLeft = Number.isFinite(container.clientLeft) ? container.clientLeft : 0;
+      const borderTop = Number.isFinite(container.clientTop) ? container.clientTop : 0;
+      x = tRect.left - cRect.left - borderLeft;
+      y = tRect.top - cRect.top - borderTop;
+      width = tRect.width;
+      height = tRect.height;
     } else {
-      pos = axis === 'horizontal' ? target.offsetLeft : target.offsetTop;
-      size = axis === 'horizontal' ? target.offsetWidth : target.offsetHeight;
+      x = target.offsetLeft;
+      y = target.offsetTop;
+      width = target.offsetWidth;
+      height = target.offsetHeight;
     }
   }
 
-  if (!Number.isFinite(pos) || !Number.isFinite(size) || size <= 0) {
+  const primarySize = axis === 'horizontal' ? width : height;
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    primarySize <= 0 ||
+    (require2D && (width <= 0 || height <= 0))
+  ) {
     return null;
   }
-  const adjPos = pos + insetPx;
-  const adjSize = Math.max(0, size - insetPx * 2);
-  return { pos: adjPos, size: adjSize };
+
+  const adjX = x + insetPx;
+  const adjY = y + insetPx;
+  const adjW = Math.max(0, width - insetPx * 2);
+  const adjH = Math.max(0, height - insetPx * 2);
+  const radius = sampleRadius ? readTargetBorderRadius(target) : null;
+  return { x: adjX, y: adjY, width: adjW, height: adjH, radius };
 }
 
 export function createGlidingIndicator(options: GlidingIndicatorOptions): GlidingIndicatorHandle {
-  const { container, indicator } = options;
+  const { container, indicator, pseudoElement } = options;
+  const usePseudo = !indicator && Boolean(pseudoElement);
   const axis = options.axis ?? 'horizontal';
   const preset = SPRING_PRESETS[options.preset ?? 'snappy'];
-  const insetPx = typeof options.insetPx === 'number' && Number.isFinite(options.insetPx) ? options.insetPx : 0;
+  const insetPx =
+    typeof options.insetPx === 'number' && Number.isFinite(options.insetPx) ? options.insetPx : 0;
+  const matchTargetRadius = options.matchTargetRadius ?? usePseudo;
 
   let motionTier: MotionTier = options.motionTier ?? 'precision';
   let currentTarget: HTMLElement | null = null;
@@ -92,15 +180,14 @@ export function createGlidingIndicator(options: GlidingIndicatorOptions): Glidin
   let disposed = false;
 
   let activeAnim: Animation | null = null;
+  let activeAnimIsSpatial = false;
   let animStartTs = 0;
   let animDurationMs = preset.durationMs;
-  let animFromPos = 0;
-  let animToPos = 0;
-  let animFromSize = 0;
-  let animToSize = 0;
+  let animFromBox: GlidingIndicatorBox = { x: 0, y: 0, width: 0, height: 0, radius: null };
+  let animToBox: GlidingIndicatorBox = { x: 0, y: 0, width: 0, height: 0, radius: null };
   let animInitVelNorm = 0;
 
-  let lastBox: IndicatorBox = { pos: 0, size: 0 };
+  let lastBox: GlidingIndicatorBox = { x: 0, y: 0, width: 0, height: 0, radius: null };
   let ro: ResizeObserver | null = null;
 
   const nowMs = (): number => {
@@ -110,16 +197,37 @@ export function createGlidingIndicator(options: GlidingIndicatorOptions): Glidin
       : Date.now();
   };
 
-  const applyStaticBox = (box: IndicatorBox): void => {
-    if (axis === 'horizontal') {
-      indicator.style.transform = `translate3d(${box.pos}px, 0, 0)`;
-      indicator.style.width = `${box.size}px`;
-    } else {
-      indicator.style.transform = `translate3d(0, ${box.pos}px, 0)`;
-      indicator.style.height = `${box.size}px`;
+  const setOpacityHidden = (): void => {
+    if (indicator) {
+      indicator.style.opacity = '0';
+    } else if (usePseudo) {
+      container.style.setProperty('--ap-glide-op', '0');
     }
-    indicator.style.opacity = box.size > 0 ? '1' : '0';
+  };
+
+  const applyStaticBox = (box: GlidingIndicatorBox): void => {
+    if (indicator) {
+      if (axis === 'horizontal') {
+        indicator.style.transform = `translate3d(${box.x}px, 0, 0)`;
+        indicator.style.width = `${box.width}px`;
+        indicator.style.opacity = box.width > 0 ? '1' : '0';
+      } else {
+        indicator.style.transform = `translate3d(0, ${box.y}px, 0)`;
+        indicator.style.height = `${box.height}px`;
+        indicator.style.opacity = box.height > 0 ? '1' : '0';
+      }
+    } else if (usePseudo) {
+      container.style.setProperty('--ap-glide-x', formatPxNum(box.x));
+      container.style.setProperty('--ap-glide-y', formatPxNum(box.y));
+      container.style.setProperty('--ap-glide-w', formatPxNum(box.width));
+      container.style.setProperty('--ap-glide-h', formatPxNum(box.height));
+      if (box.radius) {
+        container.style.setProperty('--ap-glide-r', box.radius);
+      }
+      container.style.setProperty('--ap-glide-op', box.width > 0 && box.height > 0 ? '1' : '0');
+    }
     lastBox = box;
+    options.onBoxCommit?.(box);
   };
 
   const cancelAnim = (): void => {
@@ -132,25 +240,52 @@ export function createGlidingIndicator(options: GlidingIndicatorOptions): Glidin
       // Ignore already-cancelled animations.
     }
     activeAnim = null;
+    activeAnimIsSpatial = false;
   };
 
-  const sampleCurrentState = (): { pos: number; size: number; velPos: number } => {
-    if (!activeAnim) {
-      return { pos: lastBox.pos, size: lastBox.size, velPos: 0 };
+  const sampleCurrentState = (): {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    velX: number;
+    velY: number;
+  } => {
+    if (!activeAnim || !activeAnimIsSpatial) {
+      return {
+        x: lastBox.x,
+        y: lastBox.y,
+        width: lastBox.width,
+        height: lastBox.height,
+        velX: 0,
+        velY: 0,
+      };
     }
     const elapsedSec = Math.max(0, (nowMs() - animStartTs) / 1000);
     const durSec = Math.max(0.04, animDurationMs / 1000);
     if (elapsedSec >= durSec) {
-      return { pos: animToPos, size: animToSize, velPos: 0 };
+      return {
+        x: animToBox.x,
+        y: animToBox.y,
+        width: animToBox.width,
+        height: animToBox.height,
+        velX: 0,
+        velY: 0,
+      };
     }
     const st = evaluateCriticallyDamped(elapsedSec, -1, animInitVelNorm, preset.perceptualMs);
     const progress = Math.min(1, Math.max(-0.04, 1 + st.error));
-    const deltaPos = animToPos - animFromPos;
-    const deltaSize = animToSize - animFromSize;
+    const dx = animToBox.x - animFromBox.x;
+    const dy = animToBox.y - animFromBox.y;
+    const dw = animToBox.width - animFromBox.width;
+    const dh = animToBox.height - animFromBox.height;
     return {
-      pos: animFromPos + deltaPos * progress,
-      size: Math.max(0, animFromSize + deltaSize * progress),
-      velPos: deltaPos * st.velocity,
+      x: animFromBox.x + dx * progress,
+      y: animFromBox.y + dy * progress,
+      width: Math.max(0, animFromBox.width + dw * progress),
+      height: Math.max(0, animFromBox.height + dh * progress),
+      velX: dx * st.velocity,
+      velY: dy * st.velocity,
     };
   };
 
@@ -160,23 +295,67 @@ export function createGlidingIndicator(options: GlidingIndicatorOptions): Glidin
     if (!target) {
       cancelAnim();
       seeded = false;
-      indicator.style.opacity = '0';
+      setOpacityHidden();
       return;
     }
 
-    const nextBox = measureRelativeBox(container, target, axis, insetPx);
+    const nextBox = measureRelativeBox(
+      container,
+      target,
+      axis,
+      insetPx,
+      usePseudo,
+      matchTargetRadius
+    );
     if (!nextBox) {
       return;
     }
 
-    const shouldSnap =
-      instant ||
-      !seeded ||
-      motionTier !== 'precision' ||
-      typeof indicator.animate !== 'function' ||
-      (Math.abs(nextBox.pos - lastBox.pos) < 0.5 && Math.abs(nextBox.size - lastBox.size) < 0.5);
+    const moved = usePseudo
+      ? Math.abs(nextBox.x - lastBox.x) >= 0.5 ||
+        Math.abs(nextBox.y - lastBox.y) >= 0.5 ||
+        Math.abs(nextBox.width - lastBox.width) >= 0.5 ||
+        Math.abs(nextBox.height - lastBox.height) >= 0.5
+      : axis === 'horizontal'
+        ? Math.abs(nextBox.x - lastBox.x) >= 0.5 || Math.abs(nextBox.width - lastBox.width) >= 0.5
+        : Math.abs(nextBox.y - lastBox.y) >= 0.5 || Math.abs(nextBox.height - lastBox.height) >= 0.5;
+
+    const animHost = indicator ?? (usePseudo ? container : null);
+    const canAnimate = Boolean(animHost && typeof animHost.animate === 'function');
+
+    // Reduced motion tier in pseudo-element mode: zero spatial travel, restrained 120ms opacity fade.
+    if (!instant && seeded && motionTier === 'reduced' && usePseudo && moved && canAnimate) {
+      cancelAnim();
+      applyStaticBox(nextBox);
+      try {
+        const anim = animHost!.animate([{ opacity: 0.45 }, { opacity: 1 }], {
+          duration: REDUCED_FADE_MS,
+          easing: 'cubic-bezier(0.2, 0, 0, 1)',
+          pseudoElement,
+        });
+        anim.finished?.catch(() => {});
+        activeAnim = anim;
+        activeAnimIsSpatial = false;
+        anim.onfinish = () => {
+          if (activeAnim === anim) activeAnim = null;
+        };
+        anim.oncancel = () => {
+          if (activeAnim === anim) activeAnim = null;
+        };
+      } catch {
+        // Ignore WAAPI pseudoElement failures on unsupported environments.
+      }
+      return;
+    }
+
+    const shouldSnap = instant || !seeded || motionTier !== 'precision' || !canAnimate || !moved;
 
     if (shouldSnap) {
+      // Idempotent guard: when an active spatial animation is already gliding toward the exact
+      // unchanged destination box (`!moved`) in `precision` mode, do not kill it on routine refresh.
+      if (!moved && seeded && activeAnim && motionTier === 'precision') {
+        return;
+      }
       cancelAnim();
       applyStaticBox(nextBox);
       seeded = true;
@@ -186,11 +365,14 @@ export function createGlidingIndicator(options: GlidingIndicatorOptions): Glidin
     const cur = sampleCurrentState();
     cancelAnim();
 
-    const deltaPos = nextBox.pos - cur.pos;
+    const dx = nextBox.x - cur.x;
+    const dy = nextBox.y - cur.y;
+    const useXVel = axis === 'horizontal' ? Math.abs(dx) >= 1 || Math.abs(dy) < 1 : Math.abs(dy) < 1;
+    const deltaAxis = useXVel ? dx : dy;
+    const velAxis = useXVel ? cur.velX : cur.velY;
+
     const initialVelocityNorm =
-      Math.abs(deltaPos) >= 1 && Math.abs(cur.velPos) > 1
-        ? cur.velPos / deltaPos
-        : 0;
+      Math.abs(deltaAxis) >= 1 && Math.abs(velAxis) > 1 ? velAxis / deltaAxis : 0;
 
     const compiled =
       Math.abs(initialVelocityNorm) > 0.05
@@ -201,40 +383,72 @@ export function createGlidingIndicator(options: GlidingIndicatorOptions): Glidin
           })
         : preset;
 
-    const fromFrame: Keyframe =
-      axis === 'horizontal'
-        ? { transform: `translate3d(${cur.pos}px, 0, 0)`, width: `${cur.size}px` }
-        : { transform: `translate3d(0, ${cur.pos}px, 0)`, height: `${cur.size}px` };
-    const toFrame: Keyframe =
-      axis === 'horizontal'
-        ? { transform: `translate3d(${nextBox.pos}px, 0, 0)`, width: `${nextBox.size}px` }
-        : { transform: `translate3d(0, ${nextBox.pos}px, 0)`, height: `${nextBox.size}px` };
+    const prevRadius = lastBox.radius;
+    const fromFrame: Keyframe = usePseudo
+      ? {
+          transform: `translate3d(${formatPxNum(cur.x)}, ${formatPxNum(cur.y)}, 0)`,
+          width: formatPxNum(cur.width),
+          height: formatPxNum(cur.height),
+          ...(prevRadius && nextBox.radius && prevRadius !== nextBox.radius
+            ? { borderRadius: prevRadius }
+            : {}),
+        }
+      : axis === 'horizontal'
+        ? { transform: `translate3d(${cur.x}px, 0, 0)`, width: `${cur.width}px` }
+        : { transform: `translate3d(0, ${cur.y}px, 0)`, height: `${cur.height}px` };
+
+    const toFrame: Keyframe = usePseudo
+      ? {
+          transform: `translate3d(${formatPxNum(nextBox.x)}, ${formatPxNum(nextBox.y)}, 0)`,
+          width: formatPxNum(nextBox.width),
+          height: formatPxNum(nextBox.height),
+          ...(prevRadius && nextBox.radius && prevRadius !== nextBox.radius
+            ? { borderRadius: nextBox.radius }
+            : {}),
+        }
+      : axis === 'horizontal'
+        ? { transform: `translate3d(${nextBox.x}px, 0, 0)`, width: `${nextBox.width}px` }
+        : { transform: `translate3d(0, ${nextBox.y}px, 0)`, height: `${nextBox.height}px` };
 
     // Commit final destination styles underneath WAAPI so completion leaves zero visual jump.
     applyStaticBox(nextBox);
 
     try {
-      const anim = indicator.animate([fromFrame, toFrame], {
-        duration: compiled.durationMs,
-        easing: compiled.easing,
-      });
+      const animOptions: KeyframeAnimationOptions = usePseudo
+        ? {
+            duration: compiled.durationMs,
+            easing: compiled.easing,
+            pseudoElement,
+          }
+        : {
+            duration: compiled.durationMs,
+            easing: compiled.easing,
+          };
+      const anim = animHost!.animate([fromFrame, toFrame], animOptions);
       anim.finished?.catch(() => {});
       activeAnim = anim;
+      activeAnimIsSpatial = true;
       animStartTs = nowMs();
       animDurationMs = compiled.durationMs;
-      animFromPos = cur.pos;
-      animToPos = nextBox.pos;
-      animFromSize = cur.size;
-      animToSize = nextBox.size;
+      animFromBox = {
+        x: cur.x,
+        y: cur.y,
+        width: cur.width,
+        height: cur.height,
+        radius: prevRadius,
+      };
+      animToBox = nextBox;
       animInitVelNorm = initialVelocityNorm;
       anim.onfinish = () => {
         if (activeAnim === anim) {
           activeAnim = null;
+          activeAnimIsSpatial = false;
         }
       };
       anim.oncancel = () => {
         if (activeAnim === anim) {
           activeAnim = null;
+          activeAnimIsSpatial = false;
         }
       };
     } catch {
@@ -275,6 +489,11 @@ export function createGlidingIndicator(options: GlidingIndicatorOptions): Glidin
     ro?.disconnect();
     ro = null;
     currentTarget = null;
+    if (usePseudo) {
+      for (const prop of GLIDE_CSS_VARS) {
+        container.style.removeProperty(prop);
+      }
+    }
   };
 
   return {

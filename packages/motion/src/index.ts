@@ -55,8 +55,10 @@ export {
   type FlipAnimateOptions,
   type FlipRect,
   type FlipSnapshot,
+  type GlidingIndicatorBox,
   type GlidingIndicatorHandle,
   type GlidingIndicatorOptions,
+  type GlidingIndicatorPseudoElement,
 } from './layout-morph';
 
 export {

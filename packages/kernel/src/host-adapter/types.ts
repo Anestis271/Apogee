@@ -194,6 +194,26 @@ export interface CodeBlockChromeTargets {
   readonly toggleGroups: HTMLElement[];
 }
 
+export type SegmentedControlKind = 'toggle-group' | 'page-tabs' | 'semantic-pill';
+
+export interface SegmentedControlState {
+  readonly items: HTMLElement[];
+  readonly activeItem: HTMLElement | null;
+  readonly activeCount: number;
+  readonly axis: 'horizontal' | 'vertical';
+}
+
+export interface SegmentedControlDescriptor {
+  readonly container: HTMLElement;
+  readonly kind: SegmentedControlKind;
+  readonly state: SegmentedControlState;
+}
+
+export interface SegmentedObservationRoots {
+  readonly subtreeRoots: HTMLElement[];
+  readonly directChildRoots: HTMLElement[];
+}
+
 export interface ViewerChromeTargets {
   readonly toolbarClears: HTMLElement[];
   readonly floatingWells: HTMLElement[];
@@ -384,6 +404,10 @@ export interface ObservedHostAttributes {
   readonly browserHole: readonly string[];
   readonly splitTransition: readonly string[];
   readonly sidePanelState: readonly string[];
+  /** Item & container attributes observed on tracked segmented pill controls. */
+  readonly segmentedItem?: readonly string[];
+  /** Dialog/visibility attributes observed on segmented discovery subtree roots. */
+  readonly segmentedDiscovery?: readonly string[];
   /** Host portal/dialog state attributes stripped from cloned detached dialog exit ghosts. */
   readonly dialogCloneStrip?: readonly string[];
 }

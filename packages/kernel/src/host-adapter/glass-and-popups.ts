@@ -1717,6 +1717,16 @@ export function hasPopupMutation(
       if (rec.type === 'attributes') {
         if (!rec.attributeName || !POPUP_MUTATION_ATTRS.has(rec.attributeName)) return;
         if (rec.target instanceof Element) {
+          // Segmented pill indicator CSS var updates (`--ap-glide-*` / `--apogee-seg-*`) on a
+          // non-popup segmented control inside a dialog/popover are self-caused and must not
+          // trigger full synchronous portal popup reconciliation on every toggle click.
+          if (
+            rec.attributeName === 'style' &&
+            rec.target.hasAttribute('data-apogee-seg-glide') &&
+            !rec.target.matches(POPUP_ANY_SEL)
+          ) {
+            return;
+          }
           if (
             rec.target.matches(POPUP_ANY_SEL) ||
             rec.target.closest(POPUP_ANY_SEL) !== null ||

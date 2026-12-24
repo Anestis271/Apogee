@@ -40,6 +40,9 @@ import {
   sanitizeDampingRatio,
   sanitizePerceptualMs,
   setGlobalSpringClockSuspended,
+  type GlidingIndicatorBox,
+  type GlidingIndicatorOptions,
+  type GlidingIndicatorPseudoElement,
   type PresencePhase,
   type SpringPresetName,
 } from '../index';
@@ -892,6 +895,62 @@ describe('Adversarial: Motion Token Sheets & MotionTier Resolution (tokens.ts)',
     expect(minShadow).toContain(':host');
   });
 
+  it('enforces zero-DOM-injection ::before gliding indicator invariants in LIGHT_DOM_MOTION_CSS (raw + LightningCSS minified)', () => {
+    const raw = LIGHT_DOM_MOTION_CSS;
+    const min = assertValidCssWithLightning(raw, 'light-motion-glide.css');
+
+    // Hard boundary checks on raw and minified output
+    for (const css of [raw, min]) {
+      expect(css).not.toMatch(/@keyframes\b/i);
+      expect(css).not.toMatch(/@property\b/i);
+      expect(css).not.toMatch(/backdrop-filter/i);
+      expect(css).not.toMatch(/data-testid\s*=/i);
+      expect(css).not.toMatch(/(?:^|[^\w-])\.agy-/);
+    }
+
+    // Must declare the ::before rule scoped to active & non-off motion
+    const rawRuleMatch = raw.match(
+      /:root\[data-apogee-active=['"]1['"]\]:not\(\[data-apogee-motion=['"]off['"]\]\)\s+\[data-apogee-seg-glide=['"]1['"]\]\[data-apogee-seg-ready=['"]1['"]\]::before\s*\{([^}]+)\}/
+    );
+    expect(rawRuleMatch, 'LIGHT_DOM_MOTION_CSS missing scoped ::before gliding rule').not.toBeNull();
+    const rawBody = rawRuleMatch![1];
+
+    const minRuleMatch = min.match(
+      /:root\[data-apogee-active=["']?1["']?\]:not\(\[data-apogee-motion=["']?off["']?\]\)\s+\[data-apogee-seg-glide=["']?1["']?\]\[data-apogee-seg-ready=["']?1["']?\]::?before\{([^}]+)\}/
+    );
+    expect(minRuleMatch, `Minified LIGHT_DOM_MOTION_CSS missing ::before gliding rule: ${min}`).not.toBeNull();
+    const minBody = minRuleMatch![1];
+
+    // All 5 WAAPI-animated properties MUST consume --ap-glide-* vars and STRICTLY omit !important
+    // (otherwise CSS !important overrides WAAPI keyframes on ::before in Chromium).
+    const waapiAnimatedProps: ReadonlyArray<[string, RegExp]> = [
+      ['transform', /transform\s*:\s*([^;]+)/i],
+      ['width', /(?:^|[;\s])width\s*:\s*([^;]+)/i],
+      ['height', /(?:^|[;\s])height\s*:\s*([^;]+)/i],
+      ['border-radius', /border-radius\s*:\s*([^;]+)/i],
+      ['opacity', /(?:^|[;\s])opacity\s*:\s*([^;]+)/i],
+    ];
+
+    for (const [label, body] of [
+      ['raw', rawBody],
+      ['minified', minBody],
+    ] as const) {
+      for (const [prop, re] of waapiAnimatedProps) {
+        const m = body.match(re);
+        expect(m, `${label} ::before rule missing ${prop}`).not.toBeNull();
+        expect(
+          m![1],
+          `${label} ::before rule MUST NOT put !important on WAAPI-animated ${prop}`
+        ).not.toMatch(/!important/i);
+        expect(m![1], `${label} ::before ${prop} must reference --ap-glide-*`).toContain('--ap-glide-');
+      }
+      // Static non-animated scaffolding must exist
+      expect(body).toMatch(/content\s*:/i);
+      expect(body).toMatch(/position\s*:\s*absolute/i);
+      expect(body).toMatch(/pointer-events\s*:\s*none/i);
+    }
+  });
+
   it('enforces MotionTier precedence (off > reduced > OS prefers-reduced-motion > precision) and idempotent observeReducedMotion cleanup', () => {
     const listeners = new Set<(ev: MediaQueryListEvent) => void>();
     const mql = {
@@ -1571,6 +1630,296 @@ describe('Adversarial: Gliding Indicator & Compositor FLIP (layout-morph.ts)', (
     const detached = document.createElement('button');
     expect(() => vHandle.moveTo(detached)).not.toThrow();
     vHandle.dispose();
+  });
+
+  it('drives 2D pseudo-element (::before & ::after) gliding with zero injected child nodes, bordered clientLeft/clientTop fallback, velocity-preserving WAAPI reversal (0% overshoot), reduced/off tiers, deferred 0x0 ResizeObserver commit, and zero-residue dispose', async () => {
+    const container = document.createElement('div');
+    const btn0 = document.createElement('button');
+    const btn1 = document.createElement('button');
+    const btn2 = document.createElement('button');
+    btn0.style.borderRadius = '6px';
+    btn1.style.borderRadius = '10px';
+    btn2.style.borderRadius = '6px';
+    container.append(btn0, btn1, btn2);
+    document.body.appendChild(container);
+
+    const initialChildCount = container.children.length;
+    expect(initialChildCount).toBe(3);
+
+    // Bordered container (border: 1px solid -> clientLeft=1, clientTop=1; p-0.5 -> 2px padding)
+    // Simulate offsetParent !== container (e.g. ancestor layout) so getBoundingClientRect fallback runs!
+    Object.defineProperty(container, 'clientLeft', { configurable: true, get: () => 1 });
+    Object.defineProperty(container, 'clientTop', { configurable: true, get: () => 1 });
+    setRect(container, { left: 200, top: 100, width: 122, height: 32 });
+    setBoxMetrics(container, { offsetWidth: 122, offsetHeight: 32 });
+
+    // btn0 (44x26 at content x=2, y=2 => viewport left=203, top=103), btn1 (72x26 at content x=46, y=2),
+    // btn2 on a shifted Y row (58x28 at content x=14, y=34) to prove true 2D commitment
+    setBoxMetrics(btn0, { offsetLeft: 999, offsetTop: 999, offsetWidth: 44, offsetHeight: 26, offsetParent: document.body });
+    setBoxMetrics(btn1, { offsetLeft: 999, offsetTop: 999, offsetWidth: 72, offsetHeight: 26, offsetParent: document.body });
+    setBoxMetrics(btn2, { offsetLeft: 999, offsetTop: 999, offsetWidth: 58, offsetHeight: 28, offsetParent: document.body });
+    setRect(btn0, { left: 203, top: 103, width: 44, height: 26 });
+    setRect(btn1, { left: 247, top: 103, width: 72, height: 26 });
+    setRect(btn2, { left: 215, top: 135, width: 58, height: 28 });
+
+    const anims = createRejectingWaapiMock(container);
+    const commits: GlidingIndicatorBox[] = [];
+    let nowVal = 2000;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowVal);
+
+    try {
+      const pseudoTarget: GlidingIndicatorPseudoElement = '::before';
+      const opts: GlidingIndicatorOptions = {
+        container,
+        pseudoElement: pseudoTarget,
+        axis: 'horizontal',
+        preset: 'snappy',
+        motionTier: 'precision',
+        matchTargetRadius: true,
+        onBoxCommit: (box) => commits.push(box),
+      };
+      const handle = createGlidingIndicator(opts);
+
+      // 1. Zero injected child elements inside container
+      expect(container.children.length).toBe(initialChildCount);
+      expect(container.querySelector('[data-apogee-owned="1"]')).toBeNull();
+
+      // 2. Initial instant snap: subtracts clientLeft(1) & clientTop(1) -> exact (2, 2, 44, 26, '6px')
+      handle.moveTo(btn0, true);
+      expect(anims.length).toBe(0);
+      expect(container.children.length).toBe(initialChildCount);
+      expect(container.style.getPropertyValue('--ap-glide-x')).toBe('2px');
+      expect(container.style.getPropertyValue('--ap-glide-y')).toBe('2px');
+      expect(container.style.getPropertyValue('--ap-glide-w')).toBe('44px');
+      expect(container.style.getPropertyValue('--ap-glide-h')).toBe('26px');
+      expect(container.style.getPropertyValue('--ap-glide-r')).toBe('6px');
+      expect(container.style.getPropertyValue('--ap-glide-op')).toBe('1');
+      expect(commits).toEqual([{ x: 2, y: 2, width: 44, height: 26, radius: '6px' }]);
+
+      // 3. Border compensation verification with thicker asymmetric border (clientLeft=3, clientTop=5)
+      Object.defineProperty(container, 'clientLeft', { configurable: true, get: () => 3 });
+      Object.defineProperty(container, 'clientTop', { configurable: true, get: () => 5 });
+      handle.refresh();
+      expect(container.style.getPropertyValue('--ap-glide-x')).toBe('0px');
+      expect(container.style.getPropertyValue('--ap-glide-y')).toBe('-2px');
+      // Restore 1px border
+      Object.defineProperty(container, 'clientLeft', { configurable: true, get: () => 1 });
+      Object.defineProperty(container, 'clientTop', { configurable: true, get: () => 1 });
+      handle.refresh();
+      expect(container.style.getPropertyValue('--ap-glide-x')).toBe('2px');
+      expect(container.style.getPropertyValue('--ap-glide-y')).toBe('2px');
+
+      // 4. Precision WAAPI glide btn0 -> btn1 targeting { pseudoElement: '::before' } with snappy curve
+      handle.moveTo(btn1, false);
+      expect(anims.length).toBe(1);
+      const a0Opts = anims[0].options as KeyframeAnimationOptions;
+      expect(a0Opts.pseudoElement).toBe('::before');
+      expect(a0Opts.duration).toBe(SPRING_PRESETS.snappy.durationMs);
+      expect(a0Opts.easing).toBe(SPRING_PRESETS.snappy.easing);
+      const a0Kf = anims[0].keyframes as Keyframe[];
+      expect(a0Kf[0]).toMatchObject({
+        transform: 'translate3d(2px, 2px, 0)',
+        width: '44px',
+        height: '26px',
+        borderRadius: '6px',
+      });
+      expect(a0Kf[1]).toMatchObject({
+        transform: 'translate3d(46px, 2px, 0)',
+        width: '72px',
+        height: '26px',
+        borderRadius: '10px',
+      });
+      // Resting CSS vars are committed underneath WAAPI immediately for zero visual jump on finish
+      expect(container.style.getPropertyValue('--ap-glide-x')).toBe('46px');
+      expect(container.style.getPropertyValue('--ap-glide-w')).toBe('72px');
+      expect(container.style.getPropertyValue('--ap-glide-r')).toBe('10px');
+
+      // 5. Velocity-preserving mid-flight reversal at +50ms (btn1 -> btn0): 0% overshoot, cancels anim 0
+      nowVal += 50;
+      handle.moveTo(btn0, false);
+      expect(anims.length).toBe(2);
+      expect(anims[0].cancelled).toBe(true);
+      const a1Opts = anims[1].options as KeyframeAnimationOptions;
+      expect(a1Opts.pseudoElement).toBe('::before');
+      expect(typeof a1Opts.easing).toBe('string');
+      expect(a1Opts.easing).not.toBe(SPRING_PRESETS.snappy.easing); // dynamic velocity-compiled curve
+      const revStops = parseCssLinearStops(a1Opts.easing as string);
+      expect(revStops[0]).toEqual({ t: 0, y: 0 });
+      expect(revStops[revStops.length - 1]).toEqual({ t: 1, y: 1 });
+      for (const s of revStops) {
+        expect(s.y).toBeLessThanOrEqual(1 + 1e-6);
+        expect(s.y).toBeGreaterThanOrEqual(-0.032); // maxReversalDip = 0.03 + rounding tolerance
+      }
+      // Starting keyframe originates mid-flight strictly between 2px and 46px (zero jump!)
+      const a1Kf = anims[1].keyframes as Keyframe[];
+      const midXMatch = /translate3d\(([-0-9.]+)px,\s*([-0-9.]+)px,\s*0\)/.exec(String(a1Kf[0].transform));
+      expect(midXMatch).not.toBeNull();
+      const midX = Number(midXMatch![1]);
+      expect(midX).toBeGreaterThan(2);
+      expect(midX).toBeLessThan(46);
+      expect(a1Kf[1].transform).toBe('translate3d(2px, 2px, 0)');
+      expect(a1Kf[1].width).toBe('44px');
+      // Resting vars already at btn0
+      expect(container.style.getPropertyValue('--ap-glide-x')).toBe('2px');
+      expect(container.style.getPropertyValue('--ap-glide-w')).toBe('44px');
+      anims[1].finish();
+
+      // 6. 2D Y-axis movement (btn0 -> btn2) updates both x, y, w, h
+      handle.moveTo(btn2, false);
+      expect(anims.length).toBe(3);
+      expect(container.style.getPropertyValue('--ap-glide-x')).toBe('14px');
+      expect(container.style.getPropertyValue('--ap-glide-y')).toBe('34px');
+      expect(container.style.getPropertyValue('--ap-glide-w')).toBe('58px');
+      expect(container.style.getPropertyValue('--ap-glide-h')).toBe('28px');
+      anims[2].finish();
+
+      // 7. Reduced motion tier: immediate 0-travel spatial snap + 120ms opacity-only crossfade on ::before
+      handle.setMotionTier('reduced');
+      handle.moveTo(btn1, false);
+      expect(anims.length).toBe(4);
+      expect(container.style.getPropertyValue('--ap-glide-x')).toBe('46px');
+      expect(container.style.getPropertyValue('--ap-glide-y')).toBe('2px');
+      expect(container.style.getPropertyValue('--ap-glide-w')).toBe('72px');
+      expect(container.style.getPropertyValue('--ap-glide-h')).toBe('26px');
+      const redOpts = anims[3].options as KeyframeAnimationOptions;
+      expect(redOpts.pseudoElement).toBe('::before');
+      expect(redOpts.duration).toBe(REDUCED_FADE_MS);
+      const redKf = anims[3].keyframes as Keyframe[];
+      expect(redKf).toHaveLength(2);
+      for (const frame of redKf) {
+        expect(frame).toHaveProperty('opacity');
+        expect(frame).not.toHaveProperty('transform');
+        expect(frame).not.toHaveProperty('width');
+        expect(frame).not.toHaveProperty('height');
+      }
+      anims[3].finish();
+
+      // 8. Off motion tier: instant snap with ZERO WAAPI calls; switching to off mid-flight cancels running anim
+      handle.setMotionTier('precision');
+      handle.moveTo(btn0, false);
+      expect(anims.length).toBe(5);
+      handle.setMotionTier('off');
+      expect(anims[4].cancelled).toBe(true);
+      const countAtOff = anims.length;
+      handle.moveTo(btn1, false);
+      expect(anims.length).toBe(countAtOff);
+      expect(container.style.getPropertyValue('--ap-glide-x')).toBe('46px');
+      expect(container.style.getPropertyValue('--ap-glide-w')).toBe('72px');
+
+      // 9. Running animation cancelled + ResizeObserver disconnected + ALL --ap-glide-* stripped on dispose()
+      handle.setMotionTier('precision');
+      handle.moveTo(btn0, false);
+      expect(anims.length).toBe(countAtOff + 1);
+      const runningAnim = anims[anims.length - 1];
+      expect(runningAnim.cancelled).toBe(false);
+
+      handle.dispose();
+      handle.dispose(); // idempotent
+      expect(runningAnim.cancelled).toBe(true);
+      for (const ro of ControlledResizeObserver.instances) {
+        expect(ro.observed.has(container)).toBe(false);
+      }
+      for (const prop of [
+        '--ap-glide-x',
+        '--ap-glide-y',
+        '--ap-glide-w',
+        '--ap-glide-h',
+        '--ap-glide-r',
+        '--ap-glide-op',
+      ]) {
+        expect(container.style.getPropertyValue(prop), `dispose() leaked ${prop}`).toBe('');
+      }
+      // Post-dispose calls are strict no-ops
+      const countAfterDispose = anims.length;
+      handle.moveTo(btn1, false);
+      handle.refresh();
+      handle.setMotionTier('reduced');
+      expect(anims.length).toBe(countAfterDispose);
+      expect(container.style.getPropertyValue('--ap-glide-x')).toBe('');
+      expect(container.children.length).toBe(initialChildCount);
+
+      // 10. Verify '::after' pseudo-element target works identically
+      const afterAnims = createRejectingWaapiMock(container);
+      const afterHandle = createGlidingIndicator({
+        container,
+        pseudoElement: '::after',
+        axis: 'horizontal',
+        preset: 'snappy',
+        motionTier: 'precision',
+      });
+      afterHandle.moveTo(btn0, true);
+      afterHandle.moveTo(btn1, false);
+      expect(afterAnims.length).toBe(1);
+      expect((afterAnims[0].options as KeyframeAnimationOptions).pseudoElement).toBe('::after');
+      afterHandle.dispose();
+      expect(afterAnims[0].cancelled).toBe(true);
+      expect(container.style.getPropertyValue('--ap-glide-op')).toBe('');
+    } finally {
+      perfSpy.mockRestore();
+    }
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(unhandledRejections).toEqual([]);
+  });
+
+  it('defers 0x0 unmeasured pseudo-element target until ResizeObserver commits positive box and triggers onBoxCommit before enabling glides', async () => {
+    const container = document.createElement('div');
+    const btn0 = document.createElement('button');
+    const btn1 = document.createElement('button');
+    btn0.style.borderRadius = '8px';
+    btn1.style.borderRadius = '8px';
+    container.append(btn0, btn1);
+    document.body.appendChild(container);
+
+    // Initially hidden / 0x0 unmeasured
+    setRect(container, { left: 0, top: 0, width: 0, height: 0 });
+    setRect(btn0, { left: 0, top: 0, width: 0, height: 0 });
+    setRect(btn1, { left: 0, top: 0, width: 0, height: 0 });
+    setBoxMetrics(btn0, { offsetLeft: 0, offsetTop: 0, offsetWidth: 0, offsetHeight: 0, offsetParent: container });
+    setBoxMetrics(btn1, { offsetLeft: 0, offsetTop: 0, offsetWidth: 0, offsetHeight: 0, offsetParent: container });
+
+    const anims = createRejectingWaapiMock(container);
+    const commits: GlidingIndicatorBox[] = [];
+    const handle = createGlidingIndicator({
+      container,
+      pseudoElement: '::before',
+      axis: 'horizontal',
+      motionTier: 'precision',
+      onBoxCommit: (box) => commits.push(box),
+    });
+
+    handle.moveTo(btn0, false);
+    expect(commits).toHaveLength(0);
+    expect(anims).toHaveLength(0);
+    expect(container.style.getPropertyValue('--ap-glide-w')).toBe('');
+    expect(container.style.getPropertyValue('--ap-glide-op')).toBe('');
+
+    // Layout becomes visible; ResizeObserver triggers deferred instant commit (zero fly-in from 0,0)
+    setRect(container, { left: 40, top: 20, width: 120, height: 30 });
+    setBoxMetrics(btn0, { offsetLeft: 2, offsetTop: 2, offsetWidth: 44, offsetHeight: 26, offsetParent: container });
+    setBoxMetrics(btn1, { offsetLeft: 46, offsetTop: 2, offsetWidth: 72, offsetHeight: 26, offsetParent: container });
+    ControlledResizeObserver.triggerAll(container, 120, 30);
+
+    expect(commits).toEqual([{ x: 2, y: 2, width: 44, height: 26, radius: '8px' }]);
+    expect(anims).toHaveLength(0);
+    expect(container.style.getPropertyValue('--ap-glide-x')).toBe('2px');
+    expect(container.style.getPropertyValue('--ap-glide-y')).toBe('2px');
+    expect(container.style.getPropertyValue('--ap-glide-w')).toBe('44px');
+    expect(container.style.getPropertyValue('--ap-glide-h')).toBe('26px');
+    expect(container.style.getPropertyValue('--ap-glide-op')).toBe('1');
+
+    // Now that the indicator is seeded via deferred commit, moving to btn1 animates via WAAPI!
+    handle.moveTo(btn1, false);
+    expect(anims).toHaveLength(1);
+    expect((anims[0].options as KeyframeAnimationOptions).pseudoElement).toBe('::before');
+    expect(commits).toHaveLength(2);
+    expect(commits[1]).toEqual({ x: 46, y: 2, width: 72, height: 26, radius: '8px' });
+
+    handle.dispose();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(unhandledRejections).toEqual([]);
   });
 });
 

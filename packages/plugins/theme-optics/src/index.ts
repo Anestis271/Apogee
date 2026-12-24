@@ -64,6 +64,7 @@ import { createPageScrollViewportsController } from './page-scroll-viewports';
 import { createPlane2Reconciler } from './plane2-reconciler';
 import { createPopupFadesController } from './popup-fades';
 import { computeRegionASidebarArmX, createRegionAController } from './region-a';
+import { createSegmentedGlideController } from './segmented-glide';
 import {
   MOTION_STYLE_ID,
   STAGE_ID,
@@ -247,9 +248,11 @@ const themeOpticsPlugin: ApogeePlugin = {
       syncRegionAGlass: (frame) => regionA.syncRegionAGlass(frame),
       ensureRegionAElement: () => regionA.ensureRegionAElement(),
       scheduleRegionAGeometrySync: () => regionA.scheduleRegionAGeometrySync(),
+      reconcileSegmentedControls: () => segmentedGlide.reconcileNow(),
     };
 
     const terminalFontSync = createTerminalFontSyncController(rt);
+    const segmentedGlide = createSegmentedGlideController(rt);
     const regionA = createRegionAController(rt);
     const convFades = createConversationFadesController(rt);
     const pageScrollViewports = createPageScrollViewportsController(rt);
@@ -555,6 +558,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         const hiveStages = ctx.host.collectSwarmHiveStages();
         plane2.reconcilePlane2SoftGlass(subTargets);
         subpanelBridge.syncSwarmHiveGlass(hiveStages);
+        segmentedGlide.reconcileNow();
         if (rt.subPanelGpuDelegated) {
           subpanelBridge.publishSubPanelGlassSurfaces(false);
         }
@@ -660,6 +664,7 @@ const themeOpticsPlugin: ApogeePlugin = {
           convFades.bindConversationTopFadeObservers(topFadeViewports);
           pageScrollViewports.bindPageScrollViewportObservers(pageViewports);
           plane2.reconcilePlane2SoftGlass(softGlassTargets);
+          segmentedGlide.reconcileNow();
           convFades.syncConversationTopFades(topFadeViewports, true);
           popupFades.syncPopupFadeHosts(popupFadeHosts);
           if (engine) {
@@ -698,6 +703,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         const resolved = resolveColorTheme(cfg, hostScheme, rt.latestAdaptive, hostTokens);
         const active = rt.stageEnabled(cfg);
         const stageActive = ctx.surfaceRole === 'primary' && active;
+        const effectiveTier = resolveEffectiveMotionTier(cfg.theme.motion, doc.defaultView);
 
         applyRootTokens(rt, doc, cfg, resolved, ctx.surfaceRole, stageActive);
         syncSurfaceBindings(rt);
@@ -705,7 +711,6 @@ const themeOpticsPlugin: ApogeePlugin = {
         if (stageActive) {
           ensureSoftGlassEngine();
           syncEnginePointLight(hostScheme);
-          const effectiveTier = resolveEffectiveMotionTier(cfg.theme.motion, doc.defaultView);
           if (effectiveTier === 'off') {
             plane2.clearDialogExitGhosts();
           }
@@ -732,7 +737,6 @@ const themeOpticsPlugin: ApogeePlugin = {
           }
           subpanelBridge.syncSubPanelListeners();
           releaseSubPanelEngineIfIdle();
-          const effectiveTier = resolveEffectiveMotionTier(cfg.theme.motion, doc.defaultView);
           for (const entry of rt.managedGpuCards.values()) {
             entry.smoothHeight?.setMotionTier(effectiveTier);
             entry.smoothHeight?.setDisabled(effectiveTier !== 'precision');
@@ -747,6 +751,16 @@ const themeOpticsPlugin: ApogeePlugin = {
         } else {
           teardownSoftGlassPipeline();
           subpanelBridge.clearSwarmStickyClips();
+        }
+
+        // Native segmented pill gliding indicator runs whenever `motion !== 'off'`
+        // across both Stage-active and Stage = none modes (Primary & Sub-panel).
+        segmentedGlide.syncConfig(
+          effectiveTier,
+          stageActive || (ctx.surfaceRole === 'sub-panel' && active)
+        );
+        if (effectiveTier !== 'off') {
+          segmentedGlide.refreshAllVisuals();
         }
 
         // Mirror lightweight palette + typography into accessible same-origin embedded iframes.
@@ -864,7 +878,8 @@ const themeOpticsPlugin: ApogeePlugin = {
       if (
         ev.hostAttrChanged ||
         ev.schemeChanged ||
-        (rt.latestCfg.theme.colorScheme?.mode === 'follow-host' && ev.tokensChanged)
+        (ev.tokensChanged &&
+          (rt.latestCfg.theme.colorScheme?.mode === 'follow-host' || !rt.stageEnabled()))
       ) {
         applyVisualTargets(rt.latestCfg, rt.latestActivity);
       }
@@ -996,6 +1011,7 @@ const themeOpticsPlugin: ApogeePlugin = {
         setGlobalSpringClockSuspended(false, doc.defaultView ?? undefined);
         detachShellObserver();
         detachLayoutObservers();
+        segmentedGlide.disposeAll();
         terminalFontSync.restoreAllTrackedTerminalFonts();
         teardownSoftGlassPipeline();
         subpanelBridge.clearSwarmStickyClips();

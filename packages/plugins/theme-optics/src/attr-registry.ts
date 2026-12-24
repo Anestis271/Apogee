@@ -120,6 +120,11 @@ export const ATTR_COMPOSER_SNOW = 'data-apogee-composer-snow';
 export const ATTR_COMPOSER_SNOW_DISMISS = 'data-apogee-composer-snow-dismiss';
 export const ATTR_COMPOSER_CONTEXT_WRAPPER = 'data-apogee-composer-context-wrapper';
 export const ATTR_FLOATING_PRESENCE = 'data-apogee-floating-presence';
+export const ATTR_SEG_GLIDE = 'data-apogee-seg-glide';
+export const ATTR_SEG_READY = 'data-apogee-seg-ready';
+export const ATTR_SEG_STATIC = 'data-apogee-seg-static';
+export const ATTR_SEG_AUTO_Z = 'data-apogee-seg-auto-z';
+export const ATTR_SEG_ACTIVE_ITEM = 'data-apogee-seg-active-item';
 
 export function sameElementList(a: readonly HTMLElement[], b: readonly HTMLElement[]): boolean {
   if (a.length !== b.length) return false;

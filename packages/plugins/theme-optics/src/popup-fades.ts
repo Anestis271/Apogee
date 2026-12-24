@@ -473,6 +473,7 @@ export function createPopupFadesController(rt: ThemeOpticsRuntime): PopupFadesCo
       });
       if (changed || rt.stamps.bucket(ATTR_TOGGLE_GROUP).size > 0) {
         rt.stamps.sync(ATTR_TOGGLE_GROUP, ctx.host.collectCodeBlockChrome().toggleGroups, true);
+        rt.reconcileSegmentedControls();
       }
       syncPopupFadeHosts(fadeHosts);
       if (engine) {
@@ -508,6 +509,7 @@ export function createPopupFadesController(rt: ThemeOpticsRuntime): PopupFadesCo
         const changed = rt.reconcilePlane2SoftGlass(targets);
         if (changed || rt.stamps.bucket(ATTR_TOGGLE_GROUP).size > 0) {
           rt.stamps.sync(ATTR_TOGGLE_GROUP, ctx.host.collectCodeBlockChrome().toggleGroups, true);
+          rt.reconcileSegmentedControls();
         }
         syncPopupFadeHosts(fadeHosts);
         rt.softGlassEngine?.setPointLightOccluderRects(occluders);
