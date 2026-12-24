@@ -2361,10 +2361,17 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     // zh-TW chip must be pressed
     expect(quickChips[2].getAttribute('aria-pressed')).toBe('true');
 
-    const langSelect = controlsBlock!.querySelector<HTMLSelectElement>('select.ap-select');
+    const langSelect = controlsBlock!.querySelector<HTMLButtonElement>('button.ap-select[role="combobox"]');
     expect(langSelect).not.toBeNull();
-    expect(Array.from(langSelect!.options).map((o) => o.value)).toEqual(['auto', ...supported]);
-    expect(langSelect!.value).toBe('zh-TW');
+    expect(langSelect!.getAttribute('data-value')).toBe('zh-TW');
+    langSelect!.click();
+    const openListbox = shadow.querySelector<HTMLElement>('[role="listbox"]');
+    expect(openListbox).not.toBeNull();
+    const initialOptions = Array.from(openListbox!.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    expect(initialOptions.map((o) => o.getAttribute('data-value'))).toEqual(['auto', ...supported]);
+    // Close dropdown before clicking quick-chip
+    langSelect!.click();
+    expect(shadow.querySelector('[role="listbox"]')).toBeNull();
 
     // Click quick-chip `日本語` -> dispatches exact i18n patch with enabled: true, locale: 'ja'
     h.patchConfig.mockClear();
@@ -2375,7 +2382,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     });
 
     // Regression: when daemon confirms locale='ja' and uiLocale flips zh-TW -> en (rebuilding option labels),
-    // `<select>.value` MUST stay synchronized to 'ja' instead of resetting to 'auto'.
+    // custom Select value MUST stay synchronized to 'ja' instead of resetting to 'auto'.
     const jaCfg = makeDefaultConfig();
     jaCfg.theme.motion = 'off';
     jaCfg.i18n = { enabled: true, locale: 'ja', localizeSwarm: true };
@@ -2388,7 +2395,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       supportedLocales: supported,
     });
     h.emitStateChange();
-    expect(langSelect!.value).toBe('ja');
+    expect(langSelect!.getAttribute('data-value')).toBe('ja');
 
     // Restore zh-TW state before continuing checks
     h.setConfig(initial);
@@ -2400,12 +2407,15 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       supportedLocales: supported,
     });
     h.emitStateChange();
-    expect(langSelect!.value).toBe('zh-TW');
+    expect(langSelect!.getAttribute('data-value')).toBe('zh-TW');
 
-    // Change <select> to `es-419` -> dispatches exact i18n patch with enabled: true, locale: 'es-419'
+    // Open custom Select & choose `es-419` -> dispatches exact i18n patch with enabled: true, locale: 'es-419'
     h.patchConfig.mockClear();
-    langSelect!.value = 'es-419';
-    langSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    langSelect!.click();
+    const esOpt = shadow.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="es-419"]');
+    expect(esOpt).not.toBeNull();
+    esOpt!.click();
+    expect(shadow.querySelector('[role="listbox"]')).toBeNull();
     expect(h.patchConfig).toHaveBeenCalledTimes(1);
     expect(h.patchConfig).toHaveBeenCalledWith({
       i18n: { enabled: true, locale: 'es-419', localizeSwarm: true },
@@ -2466,7 +2476,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     tabs()[2].click(); // Tools
     const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
     expect(shadow.querySelector('[data-apogee-i18n-controls="1"]')).toBeNull();
-    expect(shadow.querySelector('select.ap-select')).toBeNull();
+    expect(shadow.querySelector('.ap-select')).toBeNull();
     expect(rail.textContent).not.toContain('Host Localization');
     expect(rail.textContent).not.toContain('Interface Language');
     expect(rail.textContent).not.toContain('Localize Swarm Panel');
@@ -2485,7 +2495,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     h.emitStateChange();
     expect(tabs().map((t) => t.textContent?.trim())).toEqual(['光学', '舞台', '工具', '核心']);
     expect(shadow.querySelector('[data-apogee-i18n-controls="1"]')).toBeNull();
-    expect(shadow.querySelector('select.ap-select')).toBeNull();
+    expect(shadow.querySelector('.ap-select')).toBeNull();
     expect(rail.textContent).not.toContain('宿主界面本地化');
     expect(rail.textContent).not.toContain('汉化 Swarm 协作面板');
     expect(rail.textContent).toContain('配额与上下文遥测栏');
@@ -4809,7 +4819,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
             const btn = getResetBtn();
             expect(btn, `reset button missing on tab "${tab.textContent}" in ${effLocale}`).not.toBeNull();
             expect(btn!.textContent?.trim()).toBe(expectedMsgs.resetDefaults);
-            expect(btn!.getAttribute('title')).toBe(expectedMsgs.resetDefaultsTitle);
+            expect(btn!.hasAttribute('title')).toBe(false);
             expect(btn!.getAttribute('aria-label')).toBe(expectedMsgs.resetDefaultsTitle);
             expect(btn!.getAttribute('data-apogee-reset-done')).toBeNull();
           }

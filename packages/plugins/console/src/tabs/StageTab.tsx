@@ -58,13 +58,14 @@ export function StageTab(props: StageTabProps) {
   return (
     <>
       <HairlineSection title={props.msg().sections.fullBleedStage}>
-        <div class="ap-subhead">{props.msg().stage.stageSource}</div>
-        <div
-          class="ap-source-grid"
-          data-apogee-highlight={props.stageSourceHighlight() ? '1' : undefined}
-          role="group"
-          aria-label={props.msg().stage.stageSource}
-        >
+        <div class="ap-card-pad">
+          <div class="ap-subhead">{props.msg().stage.stageSource}</div>
+          <div
+            class="ap-source-grid"
+            data-apogee-highlight={props.stageSourceHighlight() ? '1' : undefined}
+            role="group"
+            aria-label={props.msg().stage.stageSource}
+          >
           <For each={props.stageSourceOptions()}>
             {(opt) => (
               <button
@@ -103,6 +104,7 @@ export function StageTab(props: StageTabProps) {
               </button>
             )}
           </For>
+          </div>
         </div>
 
         <Show when={isWallpaperEngineSource(props.cfg().wallpaper.source)}>

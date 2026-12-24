@@ -2448,48 +2448,57 @@ describe('Adversarial Integration: HostAdapter & theme-optics Popup Motion + Lif
       makeDefaultConfig({ wallpaper: { source: { kind: 'aurora-ripple' } } })
     );
     const ac = new AbortController();
-    themeOpticsPlugin.mount(h.ctx, ac.signal);
+    let activeSpring: SpringValue | null = null;
+    try {
+      themeOpticsPlugin.mount(h.ctx, ac.signal);
 
-    // Flush rAF-batched reads/writes
-    await new Promise((r) => setTimeout(r, 40));
+      // Deterministically flush rAF-batched reads/writes (immune to parallel worker CPU jitter)
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
 
-    expect(document.getElementById('apogee-motion-tokens-css')).not.toBeNull();
-    expect(document.getElementById('apogee-motion-tokens-css')?.getAttribute('data-apogee-owned')).toBe('1');
+      expect(document.getElementById('apogee-motion-tokens-css')).not.toBeNull();
+      expect(document.getElementById('apogee-motion-tokens-css')?.getAttribute('data-apogee-owned')).toBe('1');
 
-    // Clean menu gets upgraded motion; Floating UI inline-transformed menu MUST NEVER get data-apogee-popup-motion="1"!
-    expect(cleanMenu.getAttribute('data-apogee-popup-fade-host')).toBe('self');
-    expect(cleanMenu.getAttribute('data-apogee-popup-side')).toBe('top');
-    expect(cleanMenu.getAttribute('data-apogee-popup-motion')).toBe('1');
+      // Clean menu gets upgraded motion; Floating UI inline-transformed menu MUST NEVER get data-apogee-popup-motion="1"!
+      expect(cleanMenu.getAttribute('data-apogee-popup-fade-host')).toBe('self');
+      expect(cleanMenu.getAttribute('data-apogee-popup-side')).toBe('top');
+      expect(cleanMenu.getAttribute('data-apogee-popup-motion')).toBe('1');
 
-    expect(floatingMenu.getAttribute('data-apogee-popup-fade-host')).toBe('self');
-    expect(floatingMenu.getAttribute('data-apogee-popup-side')).toBe('left');
-    expect(floatingMenu.hasAttribute('data-apogee-popup-motion')).toBe(false);
+      expect(floatingMenu.getAttribute('data-apogee-popup-fade-host')).toBe('self');
+      expect(floatingMenu.getAttribute('data-apogee-popup-side')).toBe('left');
+      expect(floatingMenu.hasAttribute('data-apogee-popup-motion')).toBe(false);
 
-    // PerfGovernor blurred/hidden suspends the global spring clock; active & abort resume it
-    const activeSpring = new SpringValue({ initial: 0, perceptualMs: 240, window });
-    activeSpring.setTarget(100);
-    expect(getSpringClockStats(window).rafRunning).toBe(true);
-    themeOpticsPlugin.onActivity?.('blurred');
-    expect(getSpringClockStats(window).rafRunning).toBe(false);
-    themeOpticsPlugin.onActivity?.('active');
-    expect(getSpringClockStats(window).rafRunning).toBe(true);
-    themeOpticsPlugin.onActivity?.('hidden');
-    expect(getSpringClockStats(window).rafRunning).toBe(false);
+      // PerfGovernor blurred/hidden suspends the global spring clock; active & abort resume it
+      activeSpring = new SpringValue({ initial: 0, perceptualMs: 240, window });
+      activeSpring.setTarget(100);
+      expect(getSpringClockStats(window).rafRunning).toBe(true);
+      themeOpticsPlugin.onActivity?.('blurred');
+      expect(getSpringClockStats(window).rafRunning).toBe(false);
+      themeOpticsPlugin.onActivity?.('active');
+      expect(getSpringClockStats(window).rafRunning).toBe(true);
+      themeOpticsPlugin.onActivity?.('hidden');
+      expect(getSpringClockStats(window).rafRunning).toBe(false);
 
-    // Abort must strip ALL popup motion/side attributes, resume spring clock, AND remove #apogee-motion-tokens-css
-    ac.abort();
-    expect(getSpringClockStats(window).rafRunning).toBe(true);
-    activeSpring.dispose();
-    expect(document.getElementById('apogee-motion-tokens-css')).toBeNull();
-    for (const el of [cleanMenu, floatingMenu]) {
-      expect(el.hasAttribute('data-apogee-popup-fade-host')).toBe(false);
-      expect(el.hasAttribute('data-apogee-popup-timing')).toBe(false);
-      expect(el.hasAttribute('data-apogee-popup-side')).toBe(false);
-      expect(el.hasAttribute('data-apogee-popup-motion')).toBe(false);
-      expect(el.hasAttribute('data-apogee-popup-phase')).toBe(false);
+      // Abort must strip ALL popup motion/side attributes, resume spring clock, AND remove #apogee-motion-tokens-css
+      ac.abort();
+      expect(getSpringClockStats(window).rafRunning).toBe(true);
+      activeSpring.dispose();
+      activeSpring = null;
+      expect(document.getElementById('apogee-motion-tokens-css')).toBeNull();
+      for (const el of [cleanMenu, floatingMenu]) {
+        expect(el.hasAttribute('data-apogee-popup-fade-host')).toBe(false);
+        expect(el.hasAttribute('data-apogee-popup-timing')).toBe(false);
+        expect(el.hasAttribute('data-apogee-popup-side')).toBe(false);
+        expect(el.hasAttribute('data-apogee-popup-motion')).toBe(false);
+        expect(el.hasAttribute('data-apogee-popup-phase')).toBe(false);
+      }
+      expect(getSharedSoftGlassRefCount(document)).toBe(0);
+    } finally {
+      activeSpring?.dispose();
+      if (!ac.signal.aborted) ac.abort();
+      h.cleanup();
     }
-    expect(getSharedSoftGlassRefCount(document)).toBe(0);
-    h.cleanup();
   });
 });
 

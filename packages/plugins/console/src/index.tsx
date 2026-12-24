@@ -42,6 +42,7 @@ import {
   type SurfaceHandle,
 } from '@apogee/soft-glass';
 import {
+  Tooltip,
   applyHostGeometry,
   applyMotionTier,
   createPresence,
@@ -886,10 +887,14 @@ const consolePlugin: ApogeePlugin = {
         e.preventDefault();
         setConsoleOpen((v) => !v);
       } else if (e.key === 'Escape' && open()) {
+        if (e.defaultPrevented || hostEl?.shadowRoot?.querySelector('[role="listbox"]')) {
+          return;
+        }
         const activeInShadow = hostEl?.shadowRoot?.activeElement;
         if (
           activeInShadow instanceof HTMLInputElement ||
-          activeInShadow instanceof HTMLSelectElement
+          activeInShadow instanceof HTMLSelectElement ||
+          (activeInShadow instanceof HTMLElement && activeInShadow.getAttribute('role') === 'combobox')
         ) {
           e.preventDefault();
           activeInShadow.blur();
@@ -1148,20 +1153,20 @@ const consolePlugin: ApogeePlugin = {
         let mediaInputEl: HTMLInputElement | null = null;
         let workshopInputEl: HTMLInputElement | null = null;
         let monoInputEl: HTMLInputElement | null = null;
-        let localeSelectEl: HTMLSelectElement | null = null;
+        let popoverLayerEl: HTMLDivElement | null = null;
+        let bodyScrollHideTimer: ReturnType<typeof setTimeout> | null = null;
+
+        const clearBodyScrollTimer = () => {
+          if (bodyScrollHideTimer !== null) {
+            clearTimeout(bodyScrollHideTimer);
+            bodyScrollHideTimer = null;
+          }
+        };
 
         createEffect(() => {
           if (canFollowBg()) {
             setFollowBgTooltipOpen(false);
             setFollowBgGuideOpen(false);
-          }
-        });
-
-        createEffect(() => {
-          const targetVal = selectedLocaleValue();
-          void allLocaleCodes();
-          if (localeSelectEl && localeSelectEl.value !== targetVal) {
-            localeSelectEl.value = targetVal;
           }
         });
         const stopInputEvent = (e: Event) => {
@@ -1392,6 +1397,7 @@ const consolePlugin: ApogeePlugin = {
         });
 
         onCleanup(() => {
+          clearBodyScrollTimer();
           tabsIndicatorHandle?.dispose();
           tabsIndicatorHandle = null;
           tabBtnById.clear();
@@ -1423,6 +1429,7 @@ const consolePlugin: ApogeePlugin = {
                   railEl = el;
                   railPresence.bind(el);
                   onCleanup(() => {
+                    clearBodyScrollTimer();
                     railPresence.bind(null);
                     if (railEl === el) {
                       stopDiagPoll();
@@ -1455,20 +1462,82 @@ const consolePlugin: ApogeePlugin = {
                     <ApogeeWordmark />
                   </div>
                   <div class="ap-header-actions">
-                    <button
-                      type="button"
-                      class="ap-reset-btn"
-                      data-apogee-reset-defaults="1"
-                      data-apogee-reset-done={resetDefaultsDone() ? '1' : undefined}
-                      title={msg().resetDefaultsTitle}
-                      aria-label={msg().resetDefaultsTitle}
-                      onClick={handleRestoreDefaults}
+                    <Tooltip
+                      label={
+                        resetDefaultsDone() ? msg().resetDefaultsDone : msg().resetDefaultsTitle
+                      }
+                      placement="bottom-end"
                     >
-                      {resetDefaultsDone() ? msg().resetDefaultsDone : msg().resetDefaults}
-                    </button>
-                    <button type="button" class="ap-close" onClick={() => setConsoleOpen(false)}>
-                      {msg().closeEsc}
-                    </button>
+                      <button
+                        type="button"
+                        class="ap-reset-btn"
+                        data-apogee-reset-defaults="1"
+                        data-apogee-reset-done={resetDefaultsDone() ? '1' : undefined}
+                        aria-label={msg().resetDefaultsTitle}
+                        onClick={handleRestoreDefaults}
+                      >
+                        <Show
+                          when={resetDefaultsDone()}
+                          fallback={
+                            <svg
+                              class="ap-header-icon"
+                              viewBox="0 0 16 16"
+                              width="14"
+                              height="14"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="1.5"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M2.5 8a5.5 5.5 0 1 0 1.4-3.7L2.5 5.7" />
+                              <path d="M2.5 2.7v3h3" />
+                            </svg>
+                          }
+                        >
+                          <svg
+                            class="ap-header-icon"
+                            viewBox="0 0 16 16"
+                            width="14"
+                            height="14"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M3.2 8.4l3.1 3.1L12.8 5" />
+                          </svg>
+                        </Show>
+                        <span class="ap-sr-only">
+                          {resetDefaultsDone() ? msg().resetDefaultsDone : msg().resetDefaults}
+                        </span>
+                      </button>
+                    </Tooltip>
+                    <Tooltip label={msg().closeEsc} placement="bottom-end">
+                      <button
+                        type="button"
+                        class="ap-close"
+                        aria-label={msg().closeEsc}
+                        onClick={() => setConsoleOpen(false)}
+                      >
+                        <svg
+                          class="ap-close-icon"
+                          viewBox="0 0 14 14"
+                          width="13"
+                          height="13"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.6"
+                          stroke-linecap="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M3 3l8 8M11 3l-8 8" />
+                        </svg>
+                      </button>
+                    </Tooltip>
                   </div>
                 </header>
 
@@ -1529,7 +1598,20 @@ const consolePlugin: ApogeePlugin = {
                   </For>
                 </nav>
 
-                <div class="ap-body">
+                <div
+                  class="ap-body"
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    el.setAttribute('data-apogee-scrolling', '1');
+                    clearBodyScrollTimer();
+                    bodyScrollHideTimer = setTimeout(() => {
+                      bodyScrollHideTimer = null;
+                      if (!signal.aborted) {
+                        el.removeAttribute('data-apogee-scrolling');
+                      }
+                    }, 700);
+                  }}
+                >
                   <div
                     ref={(el) => {
                       bodyContentEl = el;
@@ -1722,17 +1804,7 @@ const consolePlugin: ApogeePlugin = {
                         allLocaleCodes={allLocaleCodes}
                         selectedLocaleValue={selectedLocaleValue}
                         onApplyLocaleSelection={applyLocaleSelection}
-                        onLocaleSelectRef={(el) => {
-                          localeSelectEl = el;
-                          queueMicrotask(() => {
-                            if (localeSelectEl === el) {
-                              el.value = selectedLocaleValue();
-                            }
-                          });
-                          return () => {
-                            if (localeSelectEl === el) localeSelectEl = null;
-                          };
-                        }}
+                        popoverHost={() => popoverLayerEl}
                         onStopInputEvent={stopInputEvent}
                       />
                     </Match>
@@ -1753,11 +1825,15 @@ const consolePlugin: ApogeePlugin = {
                   </Switch>
                   </div>
                 </div>
-
-                <footer class="ap-statusbar ap-mono">
-                  <span>GOV:{activity().toUpperCase()}</span>
-                  <span>{msg().system.footerLocalBadge}</span>
-                </footer>
+                <div
+                  ref={(el) => {
+                    popoverLayerEl = el;
+                    onCleanup(() => {
+                      if (popoverLayerEl === el) popoverLayerEl = null;
+                    });
+                  }}
+                  class="ap-popover-layer"
+                />
                 </div>
               </aside>
             </Show>

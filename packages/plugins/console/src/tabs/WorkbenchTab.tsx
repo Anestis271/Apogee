@@ -1,7 +1,7 @@
 import type { HostLocaleState, PluginContext } from '@apogee/kernel';
 import type { ApogeeConfig } from '@apogee/protocol';
-import { HairlineSection, ToggleRow } from '@apogee/ui-kit';
-import { For, Show, onCleanup, type Accessor } from 'solid-js';
+import { HairlineSection, Select, ToggleRow, type SelectOption } from '@apogee/ui-kit';
+import { For, Show, createMemo, type Accessor } from 'solid-js';
 import { formatLocaleNativeName } from '../i18n';
 import type { ConsoleMessages } from './types';
 
@@ -14,11 +14,18 @@ export interface WorkbenchTabProps {
   readonly allLocaleCodes: Accessor<readonly string[]>;
   readonly selectedLocaleValue: Accessor<string>;
   readonly onApplyLocaleSelection: (nextLocale: string) => void;
-  readonly onLocaleSelectRef: (el: HTMLSelectElement) => () => void;
+  readonly popoverHost?: () => HTMLElement | null;
   readonly onStopInputEvent: (e: Event) => void;
 }
 
 export function WorkbenchTab(props: WorkbenchTabProps) {
+  const localeOptions = createMemo((): readonly SelectOption[] =>
+    props.allLocaleCodes().map((code) => ({
+      value: code,
+      label: formatLocaleNativeName(code, props.hostLocale().uiLocale),
+    }))
+  );
+
   return (
     <>
       <HairlineSection title={props.msg().sections.localizationTelemetry}>
@@ -52,28 +59,16 @@ export function WorkbenchTab(props: WorkbenchTabProps) {
                   )}
                 </For>
               </div>
-              <select
-                ref={(el) => {
-                  const release = props.onLocaleSelectRef(el);
-                  onCleanup(release);
-                }}
-                class="ap-select"
-                aria-label={props.msg().tools.allLanguagesAria}
+              <Select
+                options={localeOptions()}
                 value={props.selectedLocaleValue()}
-                on:change={(e) => {
-                  const nextVal = e.currentTarget.value;
+                ariaLabel={props.msg().tools.allLanguagesAria}
+                onChange={(nextVal) => {
                   if (nextVal) props.onApplyLocaleSelection(nextVal);
                 }}
-                on:keydown={props.onStopInputEvent}
-              >
-                <For each={props.allLocaleCodes()}>
-                  {(code) => (
-                    <option value={code} selected={props.selectedLocaleValue() === code}>
-                      {formatLocaleNativeName(code, props.hostLocale().uiLocale)}
-                    </option>
-                  )}
-                </For>
-              </select>
+                popoverHost={props.popoverHost}
+                onStopKeyEvent={(e) => props.onStopInputEvent(e)}
+              />
             </div>
             <ToggleRow
               title={props.msg().tools.localizeSwarm}

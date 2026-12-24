@@ -57,11 +57,12 @@ export function AppearanceTab(props: AppearanceTabProps) {
   return (
     <>
       <HairlineSection title={props.msg().sections.colorScheme}>
-        <div
-          class="ap-color-grid"
-          role="group"
-          aria-label={props.msg().colorThemes.schemeAria}
-        >
+        <div class="ap-card-pad">
+          <div
+            class="ap-color-grid"
+            role="group"
+            aria-label={props.msg().colorThemes.schemeAria}
+          >
           <For each={props.colorPresetOptions()}>
             {(opt) => (
               <button
@@ -195,6 +196,7 @@ export function AppearanceTab(props: AppearanceTabProps) {
             {props.msg().colorThemes.followBgMonoHint}
           </div>
         </Show>
+        </div>
       </HairlineSection>
 
       <HairlineSection title={props.msg().sections.softGlass}>
@@ -302,6 +304,7 @@ export function AppearanceTab(props: AppearanceTabProps) {
           }
         />
         <Show when={props.showFontSyncCard()}>
+          <div class="ap-card-pad">
           <div
             class="ap-font-sync-card"
             data-apogee-font-sync-card="1"
@@ -378,6 +381,7 @@ export function AppearanceTab(props: AppearanceTabProps) {
                     : props.msg().fontSync.downloadAction}
               </button>
             </div>
+          </div>
           </div>
         </Show>
       </HairlineSection>

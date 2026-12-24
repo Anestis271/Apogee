@@ -13,8 +13,8 @@ import {
 } from '@apogee/motion';
 import type { MotionTier } from '@apogee/protocol';
 import type { Accessor, JSX } from 'solid-js';
-import { For, Show, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
-import { render } from 'solid-js/web';
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
+import { Portal, render } from 'solid-js/web';
 import tokensCss from './tokens.css?inline';
 
 export type { HostGeometryTokens, PresencePhase, PresenceTimingKind };
@@ -197,7 +197,7 @@ export function HairlineSection(props: { title: string; children: JSX.Element })
   return (
     <section class="ap-section">
       <h3 class="ap-eyebrow">{props.title}</h3>
-      {props.children}
+      <div class="ap-card-group">{props.children}</div>
     </section>
   );
 }
@@ -318,6 +318,19 @@ export function Segmented<T extends string>(props: {
   );
 }
 
+export function computeRangeFillPercent(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value) || !Number.isFinite(min) || !Number.isFinite(max)) return 0;
+  if (max <= min) return 0;
+  if (value <= min) return 0;
+  if (value >= max) return 100;
+  const span = max - min;
+  const pct = Number.isFinite(span)
+    ? ((value - min) / span) * 100
+    : ((value / 2 - min / 2) / (max / 2 - min / 2)) * 100;
+  if (!Number.isFinite(pct)) return 0;
+  return Math.max(0, Math.min(100, pct));
+}
+
 export function RangeRow(props: {
   title: string;
   description?: string;
@@ -328,21 +341,30 @@ export function RangeRow(props: {
   value: number;
   onChange: (next: number) => void;
 }) {
+  const fillPct = () => `${computeRangeFillPercent(props.value, props.min, props.max).toFixed(2)}%`;
   return (
-    <div class="ap-row">
-      <div class="ap-row-label">
+    <div class="ap-row ap-range-row">
+      <div class="ap-range-head">
         <span class="ap-row-title">{props.title}</span>
-        <span class="ap-row-desc ap-mono">{props.valueLabel}</span>
-        {props.description ? <span class="ap-row-desc">{props.description}</span> : null}
+        <span class="ap-range-value ap-mono">{props.valueLabel}</span>
       </div>
+      {props.description ? <span class="ap-row-desc">{props.description}</span> : null}
       <input
         type="range"
         class="ap-range"
+        style={{ '--ap-range-pct': fillPct() }}
         min={props.min}
         max={props.max}
         step={props.step}
         value={props.value}
-        onInput={(e) => props.onChange(Number(e.currentTarget.value))}
+        onInput={(e) => {
+          const next = Number(e.currentTarget.value);
+          e.currentTarget.style.setProperty(
+            '--ap-range-pct',
+            `${computeRangeFillPercent(next, props.min, props.max).toFixed(2)}%`
+          );
+          props.onChange(next);
+        }}
       />
     </div>
   );
@@ -430,6 +452,396 @@ export function Disclosure(props: {
       </button>
       <Show when={expanded()}>
         <div class="ap-disclosure-body">{props.children}</div>
+      </Show>
+    </div>
+  );
+}
+
+let nextUiKitUid = 1;
+
+/**
+ * AGY-aligned compact pill tooltip (replaces unstyled native OS `title` tooltips).
+ * Supports hover delay, immediate keyboard focus reveal, and zero stray timers on unmount.
+ */
+export function Tooltip(props: {
+  label: string;
+  id?: string;
+  placement?: 'bottom-end' | 'bottom' | 'top-end' | 'top';
+  delayMs?: number;
+  children: JSX.Element;
+}) {
+  const tooltipId = props.id ?? `ap-tooltip-${nextUiKitUid++}`;
+  const [open, setOpen] = createSignal(false);
+  let hoverTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearTimer = () => {
+    if (hoverTimer !== null) {
+      clearTimeout(hoverTimer);
+      hoverTimer = null;
+    }
+  };
+
+  const showDelayed = () => {
+    clearTimer();
+    const delay = props.delayMs ?? 150;
+    if (delay <= 0) {
+      setOpen(true);
+      return;
+    }
+    hoverTimer = setTimeout(() => {
+      hoverTimer = null;
+      setOpen(true);
+    }, delay);
+  };
+
+  const hideNow = () => {
+    clearTimer();
+    setOpen(false);
+  };
+
+  onCleanup(() => {
+    clearTimer();
+  });
+
+  const placement = () => props.placement ?? 'bottom-end';
+
+  return (
+    <span
+      class="ap-tooltip-host"
+      on:mouseenter={showDelayed}
+      on:mouseleave={hideNow}
+      on:focusin={() => {
+        clearTimer();
+        setOpen(true);
+      }}
+      on:focusout={hideNow}
+      on:keydown={(e) => {
+        if (e.key === 'Escape') hideNow();
+      }}
+    >
+      {props.children}
+      <Show when={open() && props.label.trim().length > 0}>
+        <div
+          id={tooltipId}
+          class="ap-tooltip"
+          role="tooltip"
+          data-placement={placement()}
+        >
+          {props.label}
+        </div>
+      </Show>
+    </span>
+  );
+}
+
+export interface SelectOption {
+  readonly value: string;
+  readonly label: string;
+}
+
+/**
+ * AGY-aligned custom pill combobox trigger + concentric 12px/7px floating listbox popup
+ * (replaces unstyled OS-native `<select>` popups inside Shadow DOM).
+ */
+export function Select(props: {
+  options: readonly SelectOption[];
+  value: string;
+  ariaLabel: string;
+  onChange: (nextValue: string) => void;
+  popoverHost?: () => HTMLElement | null;
+  onStopKeyEvent?: (e: KeyboardEvent) => void;
+}) {
+  const listboxId = `ap-select-list-${nextUiKitUid++}`;
+  const [open, setOpen] = createSignal(false);
+  const [highlightedIdx, setHighlightedIdx] = createSignal(0);
+  const [menuStyle, setMenuStyle] = createSignal<JSX.CSSProperties>({});
+
+  let triggerEl: HTMLButtonElement | undefined;
+  let menuEl: HTMLDivElement | undefined;
+  let scrollHideTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearScrollTimer = () => {
+    if (scrollHideTimer !== null) {
+      clearTimeout(scrollHideTimer);
+      scrollHideTimer = null;
+    }
+  };
+
+  const selectedIndex = createMemo(() => {
+    const idx = props.options.findIndex((o) => o.value === props.value);
+    return idx >= 0 ? idx : 0;
+  });
+
+  const selectedLabel = createMemo(
+    () => props.options[selectedIndex()]?.label ?? props.value
+  );
+
+  const computeMenuPosition = () => {
+    if (!triggerEl) return;
+    const host = props.popoverHost?.() ?? null;
+    if (!host) {
+      setMenuStyle({});
+      return;
+    }
+    const tr = triggerEl.getBoundingClientRect();
+    const hr = host.getBoundingClientRect();
+    if (tr.width <= 0 || hr.width <= 0) {
+      setMenuStyle({});
+      return;
+    }
+    const gap = 6;
+    const desiredMaxH = 232;
+    const spaceBelow = hr.bottom - tr.bottom - gap - 8;
+    const spaceAbove = tr.top - hr.top - gap - 8;
+    const flipUp = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(96, Math.min(desiredMaxH, Math.floor(flipUp ? spaceAbove : spaceBelow)));
+    const left = Math.max(8, Math.round(tr.left - hr.left));
+    const width = Math.round(tr.width);
+    if (flipUp) {
+      const bottom = Math.round(hr.bottom - tr.top + gap);
+      setMenuStyle({
+        position: 'absolute',
+        top: 'auto',
+        left: `${left}px`,
+        bottom: `${bottom}px`,
+        width: `${width}px`,
+        'max-height': `${maxHeight}px`,
+      });
+    } else {
+      const top = Math.round(tr.bottom - hr.top + gap);
+      setMenuStyle({
+        position: 'absolute',
+        bottom: 'auto',
+        left: `${left}px`,
+        top: `${top}px`,
+        width: `${width}px`,
+        'max-height': `${maxHeight}px`,
+      });
+    }
+  };
+
+  const closeMenu = (restoreFocus = false) => {
+    if (!open()) return;
+    clearScrollTimer();
+    setOpen(false);
+    if (restoreFocus) {
+      triggerEl?.focus();
+    }
+  };
+
+  const openMenu = () => {
+    if (props.options.length === 0) return;
+    setHighlightedIdx(selectedIndex());
+    computeMenuPosition();
+    setOpen(true);
+    queueMicrotask(() => {
+      if (!menuEl) return;
+      const activeOpt = menuEl.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (activeOpt && typeof activeOpt.scrollIntoView === 'function') {
+        activeOpt.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  };
+
+  const selectByIndex = (idx: number) => {
+    const opt = props.options[idx];
+    if (!opt) return;
+    closeMenu(true);
+    if (opt.value !== props.value) {
+      props.onChange(opt.value);
+    }
+  };
+
+  createEffect(() => {
+    if (!open()) return;
+    const win = triggerEl?.ownerDocument?.defaultView ?? window;
+    const onPointerDown = (e: Event) => {
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      if (
+        (triggerEl && path.includes(triggerEl)) ||
+        (menuEl && path.includes(menuEl))
+      ) {
+        return;
+      }
+      closeMenu(false);
+    };
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenu(true);
+      }
+    };
+    const onResize = () => computeMenuPosition();
+    const scrollParent = triggerEl?.closest('.ap-body') ?? null;
+    const onAncestorScroll = () => closeMenu(false);
+
+    win.addEventListener('pointerdown', onPointerDown, true);
+    win.addEventListener('keydown', onWindowKeyDown, true);
+    win.addEventListener('resize', onResize);
+    scrollParent?.addEventListener('scroll', onAncestorScroll, { passive: true });
+    onCleanup(() => {
+      win.removeEventListener('pointerdown', onPointerDown, true);
+      win.removeEventListener('keydown', onWindowKeyDown, true);
+      win.removeEventListener('resize', onResize);
+      scrollParent?.removeEventListener('scroll', onAncestorScroll);
+    });
+  });
+
+  onCleanup(() => {
+    clearScrollTimer();
+  });
+
+  const handleKeyDown = (e: KeyboardEvent) => {
+    props.onStopKeyEvent?.(e);
+    const count = props.options.length;
+    if (count === 0) return;
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!open()) {
+        openMenu();
+      } else {
+        setHighlightedIdx((i) => (i + 1) % count);
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!open()) {
+        openMenu();
+      } else {
+        setHighlightedIdx((i) => (i - 1 + count) % count);
+      }
+    } else if (e.key === 'Home' && open()) {
+      e.preventDefault();
+      setHighlightedIdx(0);
+    } else if (e.key === 'End' && open()) {
+      e.preventDefault();
+      setHighlightedIdx(count - 1);
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (!open()) {
+        openMenu();
+      } else {
+        selectByIndex(highlightedIdx());
+      }
+    } else if (e.key === 'Escape' && open()) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMenu(true);
+    } else if (e.key === 'Tab' && open()) {
+      closeMenu(false);
+    }
+  };
+
+  const renderMenu = () => (
+    <div
+      ref={(el) => {
+        menuEl = el;
+        onCleanup(() => {
+          if (menuEl === el) menuEl = undefined;
+        });
+      }}
+      id={listboxId}
+      class="ap-select-menu"
+      role="listbox"
+      aria-label={props.ariaLabel}
+      style={menuStyle()}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        el.setAttribute('data-apogee-scrolling', '1');
+        clearScrollTimer();
+        scrollHideTimer = setTimeout(() => {
+          scrollHideTimer = null;
+          el.removeAttribute('data-apogee-scrolling');
+        }, 700);
+      }}
+    >
+      <For each={props.options}>
+        {(opt, idx) => {
+          const isSelected = () => opt.value === props.value;
+          const isHighlighted = () => idx() === highlightedIdx();
+          return (
+            <button
+              type="button"
+              role="option"
+              class="ap-select-option"
+              data-value={opt.value}
+              aria-selected={isSelected() ? 'true' : 'false'}
+              data-highlighted={isHighlighted() ? '1' : undefined}
+              on:mouseenter={() => setHighlightedIdx(idx())}
+              on:mousedown={(e) => {
+                // Keep focus lifecycle clean and select immediately before blur
+                e.preventDefault();
+              }}
+              onClick={() => selectByIndex(idx())}
+            >
+              <span class="ap-select-option-label">{opt.label}</span>
+              <Show when={isSelected()}>
+                <svg
+                  class="ap-select-check"
+                  viewBox="0 0 14 14"
+                  width="13"
+                  height="13"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M2.8 7.4l2.8 2.8 5.6-6" />
+                </svg>
+              </Show>
+            </button>
+          );
+        }}
+      </For>
+    </div>
+  );
+
+  return (
+    <div class="ap-select-wrap">
+      <button
+        ref={(el) => {
+          triggerEl = el;
+          onCleanup(() => {
+            if (triggerEl === el) triggerEl = undefined;
+          });
+        }}
+        type="button"
+        role="combobox"
+        class="ap-select"
+        aria-haspopup="listbox"
+        aria-expanded={open() ? 'true' : 'false'}
+        aria-controls={open() ? listboxId : undefined}
+        aria-label={props.ariaLabel}
+        data-value={props.value}
+        onClick={() => {
+          if (open()) closeMenu(false);
+          else openMenu();
+        }}
+        on:keydown={handleKeyDown}
+      >
+        <span class="ap-select-label">{selectedLabel()}</span>
+        <svg
+          class="ap-select-chevron"
+          viewBox="0 0 12 12"
+          width="12"
+          height="12"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M3 4.5l3 3 3-3" />
+        </svg>
+      </button>
+      <Show when={open()}>
+        <Show when={props.popoverHost?.()} fallback={renderMenu()}>
+          {(host) => <Portal mount={host()}>{renderMenu()}</Portal>}
+        </Show>
       </Show>
     </div>
   );

@@ -93,6 +93,43 @@ function readTargetBorderRadius(target: HTMLElement): string | null {
   }
 }
 
+function resolveContainerRectScale(
+  container: HTMLElement,
+  cRect: DOMRect
+): { scaleX: number; scaleY: number } {
+  const ow = container.offsetWidth;
+  const oh = container.offsetHeight;
+  const hasX =
+    ow > 0 && cRect.width > 0 && Number.isFinite(cRect.width) && Math.abs(cRect.width - ow) > 0.6;
+  const hasY =
+    oh > 0 && cRect.height > 0 && Number.isFinite(cRect.height) && Math.abs(cRect.height - oh) > 0.6;
+  let scaleX = hasX ? cRect.width / ow : 1;
+  let scaleY = hasY ? cRect.height / oh : 1;
+  if (
+    hasX &&
+    !hasY &&
+    oh > 0 &&
+    cRect.height > 0 &&
+    Number.isFinite(cRect.height) &&
+    Math.abs(cRect.height - oh * scaleX) <= 0.6
+  ) {
+    scaleY = scaleX;
+  } else if (
+    hasY &&
+    !hasX &&
+    ow > 0 &&
+    cRect.width > 0 &&
+    Number.isFinite(cRect.width) &&
+    Math.abs(cRect.width - ow * scaleY) <= 0.6
+  ) {
+    scaleX = scaleY;
+  }
+  return {
+    scaleX: Number.isFinite(scaleX) && scaleX > 0 ? scaleX : 1,
+    scaleY: Number.isFinite(scaleY) && scaleY > 0 ? scaleY : 1,
+  };
+}
+
 function measureRelativeBox(
   container: HTMLElement,
   target: HTMLElement,
@@ -124,6 +161,44 @@ function measureRelativeBox(
     y = target.offsetTop;
     width = target.offsetWidth;
     height = target.offsetHeight;
+
+    // Refine integer-rounded `offsetLeft`/`offsetWidth` with scale-compensated sub-pixel
+    // `getBoundingClientRect()` precision when both agree within 1px (eliminates ±1px
+    // cumulative rounding drift on fractional grid columns while staying immune to ancestor
+    // CSS `transform: scale(...)` animations and offset-only unit test mocks).
+    const cRect = container.getBoundingClientRect();
+    const tRect = target.getBoundingClientRect();
+    const { scaleX, scaleY } = resolveContainerRectScale(container, cRect);
+    if (
+      cRect.width > 0 &&
+      container.offsetWidth > 0 &&
+      tRect.width > 0 &&
+      Number.isFinite(cRect.width) &&
+      Number.isFinite(tRect.width)
+    ) {
+      const borderLeft = Number.isFinite(container.clientLeft) ? container.clientLeft : 0;
+      const rx = (tRect.left - cRect.left) / scaleX - borderLeft;
+      const rw = tRect.width / scaleX;
+      if (Math.abs(rx - x) <= 1.0 && Math.abs(rw - width) <= 1.0) {
+        x = Math.round(rx * 100) / 100;
+        width = Math.round(rw * 100) / 100;
+      }
+    }
+    if (
+      cRect.height > 0 &&
+      container.offsetHeight > 0 &&
+      tRect.height > 0 &&
+      Number.isFinite(cRect.height) &&
+      Number.isFinite(tRect.height)
+    ) {
+      const borderTop = Number.isFinite(container.clientTop) ? container.clientTop : 0;
+      const ry = (tRect.top - cRect.top) / scaleY - borderTop;
+      const rh = tRect.height / scaleY;
+      if (Math.abs(ry - y) <= 1.0 && Math.abs(rh - height) <= 1.0) {
+        y = Math.round(ry * 100) / 100;
+        height = Math.round(rh * 100) / 100;
+      }
+    }
   } else {
     const cRect = container.getBoundingClientRect();
     const tRect = target.getBoundingClientRect();
@@ -131,12 +206,13 @@ function measureRelativeBox(
       ? cRect.width > 0 && cRect.height > 0 && tRect.width > 0 && tRect.height > 0
       : cRect.width > 0 && (axis === 'horizontal' ? tRect.width > 0 : tRect.height > 0);
     if (rectValid) {
+      const { scaleX, scaleY } = resolveContainerRectScale(container, cRect);
       const borderLeft = Number.isFinite(container.clientLeft) ? container.clientLeft : 0;
       const borderTop = Number.isFinite(container.clientTop) ? container.clientTop : 0;
-      x = tRect.left - cRect.left - borderLeft;
-      y = tRect.top - cRect.top - borderTop;
-      width = tRect.width;
-      height = tRect.height;
+      x = Math.round(((tRect.left - cRect.left) / scaleX - borderLeft) * 100) / 100;
+      y = Math.round(((tRect.top - cRect.top) / scaleY - borderTop) * 100) / 100;
+      width = Math.round((tRect.width / scaleX) * 100) / 100;
+      height = Math.round((tRect.height / scaleY) * 100) / 100;
     } else {
       x = target.offsetLeft;
       y = target.offsetTop;
