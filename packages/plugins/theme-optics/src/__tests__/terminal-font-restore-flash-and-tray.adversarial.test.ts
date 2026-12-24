@@ -47,6 +47,7 @@ function makeConfig(overrides: {
     wallpaper: {
       source: stageKind === 'none' ? { kind: 'none' } : { kind: 'aurora-ripple' },
       readabilityVeil: 0,
+      glassVeilRelief: 0,
       pixelated: false,
       maxFps: 60,
       pauseOnBlur: false,

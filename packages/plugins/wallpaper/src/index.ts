@@ -1,6 +1,7 @@
 import type { ApogeePlugin, PluginContext } from '@apogee/kernel';
 import type { ActivityState, ApogeeConfig, WallpaperStatus } from '@apogee/protocol';
 import {
+  computeEffectiveGlassStageOpacity,
   computeEffectiveStageOpacity,
   isMediaBackedStage,
   isStageActive,
@@ -236,9 +237,13 @@ const wallpaperPlugin: ApogeePlugin = {
         const source = latestCfg.wallpaper.source;
         const isMediaStage = isMediaBackedStage(source);
         const effectiveOpacity = computeEffectiveStageOpacity(latestCfg.wallpaper);
+        const effectiveGlassOpacity = computeEffectiveGlassStageOpacity(latestCfg.wallpaper);
         const opacityStr = String(effectiveOpacity);
+        const glassOpacityStr = String(effectiveGlassOpacity);
         const prevOpacityAttr = stage.getAttribute('data-apogee-stage-opacity');
+        const prevGlassOpacityAttr = stage.getAttribute('data-apogee-stage-glass-opacity');
         const opacityChanged = prevOpacityAttr !== opacityStr;
+        const glassOpacityChanged = prevGlassOpacityAttr !== glassOpacityStr;
         const pixelated = isMediaStage && Boolean(latestCfg.wallpaper.pixelated);
         const prevPixelated = stage.getAttribute('data-apogee-stage-pixelated') === '1';
         const pixelatedChanged = pixelated !== prevPixelated;
@@ -246,6 +251,7 @@ const wallpaperPlugin: ApogeePlugin = {
         stage.style.opacity = '1';
         stage.style.backgroundColor = isMediaStage ? 'var(--apogee-zone-b)' : '';
         stage.setAttribute('data-apogee-stage-opacity', opacityStr);
+        stage.setAttribute('data-apogee-stage-glass-opacity', glassOpacityStr);
         if (pixelated) {
           stage.setAttribute('data-apogee-stage-pixelated', '1');
         } else {
@@ -287,7 +293,7 @@ const wallpaperPlugin: ApogeePlugin = {
           } else {
             auroraEngine.updateConfig(runtimeCfg);
             auroraEngine.setSuspended(shouldPauseNow());
-            if (opacityChanged) {
+            if (opacityChanged || glassOpacityChanged) {
               emitStageFrame();
             }
           }
@@ -311,7 +317,7 @@ const wallpaperPlugin: ApogeePlugin = {
             applyMediaPresentation(mediaEl);
           }
           syncVideoPlayback();
-          if (opacityChanged || pixelatedChanged) {
+          if (opacityChanged || glassOpacityChanged || pixelatedChanged) {
             emitStageFrame();
           }
           return;

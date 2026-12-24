@@ -48,6 +48,7 @@ fn populated_non_default_config() -> ApogeeConfig {
                 path: r"C:\Walls\pixel-city.png".to_string(),
             },
             readability_veil: 0.45,
+            glass_veil_relief: 0.0,
             pixelated: true,
             max_fps: 48,
             pause_on_blur: true,

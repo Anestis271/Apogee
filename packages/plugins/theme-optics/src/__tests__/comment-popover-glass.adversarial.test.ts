@@ -38,6 +38,7 @@ function createConfig(stageActive: boolean): ApogeeConfig {
     wallpaper: {
       source: stageActive ? { kind: 'aurora-ripple' } : { kind: 'none' },
       readabilityVeil: 0,
+      glassVeilRelief: 0,
       pixelated: false,
       maxFps: 60,
       pauseOnBlur: false,

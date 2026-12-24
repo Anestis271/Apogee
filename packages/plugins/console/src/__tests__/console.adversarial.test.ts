@@ -64,6 +64,7 @@ function makeDefaultConfig(): ApogeeConfig {
     wallpaper: {
       source: { kind: 'aurora-ripple' },
       readabilityVeil: 0,
+      glassVeilRelief: 0,
       pixelated: false,
       maxFps: 30,
       pauseOnBlur: true,
@@ -1913,6 +1914,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     initial.wallpaper = {
       source: { kind: 'aurora-ripple' },
       readabilityVeil: 0.25,
+      glassVeilRelief: 0,
       pixelated: false,
       maxFps: 45,
       pauseOnBlur: false,
@@ -2004,6 +2006,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       wallpaper: {
         source: { kind: 'aurora-ripple' },
         readabilityVeil: 0.25,
+        glassVeilRelief: 0,
         pixelated: false,
         maxFps: 45,
         pauseOnBlur: false,
@@ -4174,6 +4177,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       initial.wallpaper = {
         source: { kind: 'aurora-ripple' },
         readabilityVeil: 0.18,
+        glassVeilRelief: 0,
         pixelated: false,
         maxFps: 45,
         pauseOnBlur: false,
@@ -4539,6 +4543,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
         wallpaper: {
           source,
           readabilityVeil: 0.58,
+          glassVeilRelief: 0.35,
           pixelated: true,
           maxFps: 12,
           pauseOnBlur: true,
@@ -4671,6 +4676,7 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           wallpaper: {
             source,
             readabilityVeil: 0.0,
+            glassVeilRelief: 0.0,
             pixelated: false,
             maxFps: 30,
             pauseOnBlur: false,

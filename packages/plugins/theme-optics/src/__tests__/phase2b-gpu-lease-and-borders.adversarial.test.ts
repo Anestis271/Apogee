@@ -45,6 +45,7 @@ function makeConfig(stageKind: 'aurora-ripple' | 'none'): ApogeeConfig {
     wallpaper: {
       source: stageKind === 'aurora-ripple' ? { kind: 'aurora-ripple' } : { kind: 'none' },
       readabilityVeil: 0,
+      glassVeilRelief: 0,
       pixelated: false,
       maxFps: 30,
       pauseOnBlur: false,

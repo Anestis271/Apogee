@@ -427,10 +427,11 @@ export interface GpuGlassSurfaceDescriptor {
   borderTopPx?: number;
   /**
    * When `true`, renders an unblurred, native-DPR pixel-exact Plane-0 Stage passthrough
-   * (exact `object-fit: cover` crop, `readabilityVeil` opacity blend over `--apogee-zone-b`,
-   * `pixelated` filtering, and browser-hole cutouts) with `0px` quad pad, zero bevel/rim/blur,
-   * and `alpha = 1.0` — ideal for occluding scrolling content beneath sticky headers seamlessly
-   * over static, video, or Aurora Ripple stages. Ignored on untrusted sub-panel clamped surfaces.
+   * (exact `object-fit: cover` crop, bare `readabilityVeil` opacity blend over `--apogee-zone-b`
+   * without `glassVeilRelief`, `pixelated` filtering, and browser-hole cutouts) with `0px` quad
+   * pad, zero bevel/rim/blur, and `alpha = 1.0` — ideal for occluding scrolling content beneath
+   * sticky headers seamlessly over static, video, or Aurora Ripple stages. Ignored on untrusted
+   * sub-panel clamped surfaces.
    */
   rawStagePassthrough?: boolean;
 }

@@ -2965,6 +2965,7 @@ describe('Schema v4: PluginRegistry & bootApogee wallpaper source.kind gating + 
       wallpaper: {
         source,
         readabilityVeil: 0,
+        glassVeilRelief: 0,
         pixelated: false,
         maxFps: 30,
         pauseOnBlur: true,

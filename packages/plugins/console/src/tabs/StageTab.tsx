@@ -6,7 +6,7 @@ import type {
   WallpaperSource,
   WallpaperStatus,
 } from '@apogee/protocol';
-import { isMediaBackedStage } from '@apogee/soft-glass';
+import { computeEffectiveGlassVeil, isMediaBackedStage } from '@apogee/soft-glass';
 import { HairlineSection, RangeRow, Segmented, ToggleRow } from '@apogee/ui-kit';
 import { For, Show, onCleanup, type Accessor } from 'solid-js';
 import {
@@ -348,6 +348,37 @@ export function StageTab(props: StageTabProps) {
             onChange={(readabilityVeil) =>
               props.ctx.patchConfig({
                 wallpaper: { ...props.cfg().wallpaper, readabilityVeil },
+              })
+            }
+          />
+          <RangeRow
+            title={props.msg().stage.glassVeilRelief}
+            description={props.msg().stage.glassVeilReliefDesc}
+            valueLabel={(() => {
+              const rawRelief = props.cfg().wallpaper.glassVeilRelief;
+              const relief =
+                typeof rawRelief === 'number' && Number.isFinite(rawRelief)
+                  ? Math.max(0, Math.min(0.5, rawRelief))
+                  : 0;
+              const reliefPct = Math.round(relief * 100);
+              if (reliefPct <= 0) return '0%';
+              const glassVeilPct = Math.round(
+                computeEffectiveGlassVeil(props.cfg().wallpaper) * 100
+              );
+              return props.msg().stage.glassVeilEffective(reliefPct, glassVeilPct);
+            })()}
+            min={0}
+            max={0.5}
+            step={0.05}
+            value={(() => {
+              const rawRelief = props.cfg().wallpaper.glassVeilRelief;
+              return typeof rawRelief === 'number' && Number.isFinite(rawRelief)
+                ? Math.max(0, Math.min(0.5, rawRelief))
+                : 0;
+            })()}
+            onChange={(glassVeilRelief) =>
+              props.ctx.patchConfig({
+                wallpaper: { ...props.cfg().wallpaper, glassVeilRelief },
               })
             }
           />

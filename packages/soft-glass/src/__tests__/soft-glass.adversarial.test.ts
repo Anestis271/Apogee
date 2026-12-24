@@ -19048,6 +19048,7 @@ describe('Adversarial: Schema v4 Unified Color Themes SSOT (color-themes.ts)', (
       wallpaper: {
         source: overrides?.source ?? { kind: 'none' },
         readabilityVeil: 0,
+        glassVeilRelief: 0,
         pixelated: false,
         maxFps: 30,
         pauseOnBlur: true,

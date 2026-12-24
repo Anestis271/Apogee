@@ -45,6 +45,7 @@ function makeConfig(overrides?: {
     wallpaper: {
       source: overrides?.source ?? { kind: 'aurora-ripple' },
       readabilityVeil: overrides?.readabilityVeil ?? 0,
+      glassVeilRelief: 0,
       pixelated: overrides?.pixelated ?? false,
       maxFps: 30,
       pauseOnBlur: false,

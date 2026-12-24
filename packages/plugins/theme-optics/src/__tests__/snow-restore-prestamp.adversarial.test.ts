@@ -35,6 +35,7 @@ function makeActiveStageConfig(
     wallpaper: {
       source,
       readabilityVeil: 0,
+      glassVeilRelief: 0,
       pixelated: false,
       maxFps: 30,
       pauseOnBlur: false,

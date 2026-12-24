@@ -571,6 +571,55 @@ export function computeEffectiveStageOpacity(
   return Number((1 - veil).toFixed(4));
 }
 
+/**
+ * Computes the effective Soft Glass media veil `[0..0.85]` after applying relative
+ * `glassVeilRelief` (`0..0.50`): `max(0, clamp(readabilityVeil, 0, 0.85) - clamp(glassVeilRelief, 0, 0.50))`.
+ * - Non-media stages (`none`, `aurora-ripple`) always return `0`.
+ */
+export function computeEffectiveGlassVeil(
+  wallpaper:
+    | (Pick<ApogeeConfig['wallpaper'], 'source' | 'readabilityVeil'> & {
+        readonly glassVeilRelief?: number;
+      })
+    | null
+    | undefined
+): number {
+  if (!wallpaper || !isMediaBackedStage(wallpaper.source)) {
+    return 0;
+  }
+  const rawVeil = wallpaper.readabilityVeil;
+  const veil =
+    typeof rawVeil === 'number' && Number.isFinite(rawVeil)
+      ? Math.max(0, Math.min(0.85, rawVeil))
+      : 0;
+  const rawRelief = wallpaper.glassVeilRelief;
+  const relief =
+    typeof rawRelief === 'number' && Number.isFinite(rawRelief)
+      ? Math.max(0, Math.min(0.5, rawRelief))
+      : 0;
+  return Number(Math.max(0, veil - relief).toFixed(4));
+}
+
+/**
+ * Computes the effective Tier-1 Soft Glass media blend factor `[effectiveStageOpacity..1]`.
+ * - External media stages return `1 - max(0, readabilityVeil - glassVeilRelief)`, preserving
+ *   vivid refraction/blur optics even when bare Plane-0 reading areas use a stronger veil.
+ * - `aurora-ripple` and `none` always return `1.0`.
+ */
+export function computeEffectiveGlassStageOpacity(
+  wallpaper:
+    | (Pick<ApogeeConfig['wallpaper'], 'source' | 'readabilityVeil'> & {
+        readonly glassVeilRelief?: number;
+      })
+    | null
+    | undefined
+): number {
+  if (!wallpaper || !isMediaBackedStage(wallpaper.source)) {
+    return 1;
+  }
+  return Number((1 - computeEffectiveGlassVeil(wallpaper)).toFixed(4));
+}
+
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }

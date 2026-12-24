@@ -363,6 +363,10 @@ pub struct WallpaperConfig {
     /// external media stages (`StaticImage`, `VideoLoop`, `WallpaperEngineBaked`, `WallpaperEngineLive`)
     /// to protect text contrast over bright or busy wallpapers without dimming `AuroraRipple`.
     pub readability_veil: f32,
+    /// Relative readability veil reduction (`0.0..=0.50`, default `0.0`) applied exclusively to
+    /// Tier-1 Soft Glass media refraction/blur (`effective_glass_veil = max(0, readability_veil - glass_veil_relief)`),
+    /// keeping bare Plane-0 reading backgrounds legible while preserving vivid glass optics.
+    pub glass_veil_relief: f32,
     /// Nearest-neighbor pixel-art scaling (`image-rendering: pixelated` + WebGL `GL_NEAREST`)
     /// for external media stages (`false` by default).
     pub pixelated: bool,
@@ -386,6 +390,7 @@ impl Default for WallpaperConfig {
         Self {
             source: WallpaperSource::None,
             readability_veil: 0.0,
+            glass_veil_relief: 0.0,
             pixelated: false,
             max_fps: 30,
             pause_on_blur: false,
@@ -616,6 +621,12 @@ impl ApogeeConfig {
             0.85,
             default_wallpaper.readability_veil,
         );
+        self.wallpaper.glass_veil_relief = clamp_range(
+            self.wallpaper.glass_veil_relief,
+            0.0,
+            0.50,
+            default_wallpaper.glass_veil_relief,
+        );
         self.wallpaper.max_fps = self.wallpaper.max_fps.clamp(1, 60);
 
         let default_aurora = AuroraRippleConfig::default();
@@ -755,6 +766,13 @@ pub fn parse_config_json(raw: &str) -> ApogeeConfig {
 
     if let Some(serde_json::Value::Object(wallpaper_map)) = map.get_mut("wallpaper") {
         clamp_json_u8_field(wallpaper_map, "maxFps");
+        for float_key in ["readabilityVeil", "glassVeilRelief"] {
+            if let Some(v) = wallpaper_map.get(float_key)
+                && !v.is_number()
+            {
+                wallpaper_map.remove(float_key);
+            }
+        }
         if let Some(ar_val) = wallpaper_map.get("auroraRipple")
             && serde_json::from_value::<AuroraRippleConfig>(ar_val.clone()).is_err()
         {

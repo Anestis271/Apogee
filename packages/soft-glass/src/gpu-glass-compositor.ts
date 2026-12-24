@@ -2622,6 +2622,7 @@ export class GpuGlassCompositor {
     srcH: number;
     isMedia: boolean;
     opacity: number;
+    glassOpacity: number;
     pixelated: boolean;
     kind: string;
   } {
@@ -2633,6 +2634,7 @@ export class GpuGlassCompositor {
         srcH: 0,
         isMedia: false,
         opacity: 1,
+        glassOpacity: 1,
         pixelated: false,
         kind: 'none',
       };
@@ -2641,6 +2643,12 @@ export class GpuGlassCompositor {
     const rawOp = stage.getAttribute('data-apogee-stage-opacity') ?? stage.style.opacity;
     const parsedOp = rawOp ? Number.parseFloat(rawOp) : 1;
     const opacity = Number.isFinite(parsedOp) ? clamp(parsedOp, 0, 1) : 1;
+    const rawGlassOp = stage.getAttribute('data-apogee-stage-glass-opacity');
+    const parsedGlassOp = rawGlassOp ? Number.parseFloat(rawGlassOp) : Number.NaN;
+    // Monotonic defense-in-depth: Soft Glass media blend is never dimmer than bare Plane 0.
+    const mediaGlassOpacity = Number.isFinite(parsedGlassOp)
+      ? Math.max(opacity, clamp(parsedGlassOp, 0, 1))
+      : opacity;
     const pixelated = stage.getAttribute('data-apogee-stage-pixelated') === '1';
 
     const children = stage.children;
@@ -2656,6 +2664,7 @@ export class GpuGlassCompositor {
             srcH: c.height,
             isMedia: false,
             opacity,
+            glassOpacity: opacity,
             pixelated: false,
             kind,
           };
@@ -2669,6 +2678,7 @@ export class GpuGlassCompositor {
             srcH: img.naturalHeight,
             isMedia: true,
             opacity,
+            glassOpacity: mediaGlassOpacity,
             pixelated,
             kind,
           };
@@ -2682,6 +2692,7 @@ export class GpuGlassCompositor {
             srcH: vid.videoHeight,
             isMedia: true,
             opacity,
+            glassOpacity: mediaGlassOpacity,
             pixelated,
             kind,
           };
@@ -2694,6 +2705,7 @@ export class GpuGlassCompositor {
       srcH: 0,
       isMedia: false,
       opacity,
+      glassOpacity: opacity,
       pixelated: false,
       kind,
     };
@@ -2786,7 +2798,7 @@ export class GpuGlassCompositor {
       gl.uniform1f(this.stageUniforms.uHasSource, uploaded ? 1 : 0);
       gl.uniform2f(this.stageUniforms.uCoverScale, cover.scaleX, cover.scaleY);
       gl.uniform2f(this.stageUniforms.uCoverOffset, cover.offsetX, cover.offsetY);
-      gl.uniform1f(this.stageUniforms.uStageOpacity, src.opacity);
+      gl.uniform1f(this.stageUniforms.uStageOpacity, src.glassOpacity);
       gl.uniform3f(
         this.stageUniforms.uZoneBColor,
         this.zoneBRgb[0],

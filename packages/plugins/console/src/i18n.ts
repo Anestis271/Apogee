@@ -105,6 +105,9 @@ export interface ConsoleMessages {
     readonly stageSource: string;
     readonly readabilityVeil: string;
     readonly readabilityVeilDesc: string;
+    readonly glassVeilRelief: string;
+    readonly glassVeilReliefDesc: string;
+    readonly glassVeilEffective: (reliefPct: number, effectiveGlassVeilPct: number) => string;
     readonly pixelated: string;
     readonly pixelatedDesc: string;
     readonly localMediaPath: string;
@@ -279,6 +282,10 @@ const MESSAGES_EN: ConsoleMessages = {
     stageSource: 'Stage Source',
     readabilityVeil: 'Readability Veil',
     readabilityVeilDesc: 'Blend background tone over media to keep text crisp',
+    glassVeilRelief: 'Glass Veil Relief',
+    glassVeilReliefDesc: 'Reduce veil inside Soft Glass surfaces to keep refraction vivid',
+    glassVeilEffective: (reliefPct, effectiveGlassVeilPct) =>
+      `-${reliefPct}% (glass ${effectiveGlassVeilPct}%)`,
     pixelated: 'Pixelated Rendering',
     pixelatedDesc: 'Use crisp nearest-neighbor pixels for pixel-art wallpapers',
     localMediaPath: 'Local Media Path',
@@ -450,6 +457,10 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
     stageSource: '背景源',
     readabilityVeil: '可读性护盾',
     readabilityVeilDesc: '在媒体壁纸上叠加底色蒙层以保障文字清晰可读',
+    glassVeilRelief: '玻璃护盾减免',
+    glassVeilReliefDesc: '降低柔光玻璃内的蒙层浓度，兼顾正文可读性与折射质感',
+    glassVeilEffective: (reliefPct, effectiveGlassVeilPct) =>
+      `−${reliefPct}%（玻璃 ${effectiveGlassVeilPct}%）`,
     pixelated: '像素风锐利渲染',
     pixelatedDesc: '使用最近邻采样保持像素画壁纸的锐利边缘',
     localMediaPath: '本地媒体路径',
@@ -621,6 +632,10 @@ const MESSAGES_ZH_TW: ConsoleMessages = {
     stageSource: '背景來源',
     readabilityVeil: '可讀性護盾',
     readabilityVeilDesc: '在媒體桌布上疊加底色遮罩以確保文字清晰可讀',
+    glassVeilRelief: '玻璃護盾減免',
+    glassVeilReliefDesc: '降低柔光玻璃內的遮罩濃度，兼顧內文可讀性與折射質感',
+    glassVeilEffective: (reliefPct, effectiveGlassVeilPct) =>
+      `−${reliefPct}%（玻璃 ${effectiveGlassVeilPct}%）`,
     pixelated: '像素風銳利渲染',
     pixelatedDesc: '使用最近鄰取樣保持像素畫桌布的銳利邊緣',
     localMediaPath: '本機媒體路徑',

@@ -148,6 +148,7 @@ export function buildDefaultConfigResetPatch(current: ApogeeConfig): ApogeeConfi
     wallpaper: {
       source: current.wallpaper.source,
       readabilityVeil: 0.0,
+      glassVeilRelief: 0.0,
       pixelated: false,
       maxFps: 30,
       pauseOnBlur: false,
