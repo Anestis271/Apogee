@@ -11,7 +11,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DomEventHub,
-  HOST_LOCALE_API,
   HostAdapter,
   HostLifecycleStream,
   LocalFontLoader,
@@ -69,7 +68,6 @@ function makeConfig(stageKind: 'aurora-ripple' | 'none'): ApogeeConfig {
       },
     },
     mascot: { enabled: false, variant: 'deepy', stackable: true, pauseOnStreaming: true },
-    i18n: { enabled: false, locale: 'en', localizeSwarm: false },
     telemetry: { enabled: true, showHomeDashboard: true, showQuotaBar: true },
     workbench: {
       effortSlider: true,
@@ -387,7 +385,6 @@ function createTestContext(
     perf,
     rpc,
     surfaceRole: role,
-    locale: HOST_LOCALE_API,
     getConfig: () => cfg,
     patchConfig: () => {},
     getCapabilities: () => null,

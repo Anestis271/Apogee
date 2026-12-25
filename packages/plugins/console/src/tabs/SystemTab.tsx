@@ -2,7 +2,6 @@ import type { HostDiagnostics, HostLocaleState, PluginContext } from '@apogee/ke
 import type { ActivityState, TelemetrySnapshot, WallpaperStatus } from '@apogee/protocol';
 import { HairlineSection } from '@apogee/ui-kit';
 import type { Accessor } from 'solid-js';
-import { formatHostI18nDiagnostic } from '../i18n';
 import type { ConsoleMessages, SoftGlassDiagnosticView } from './types';
 
 export interface SystemTabProps {
@@ -87,14 +86,8 @@ export function SystemTab(props: SystemTabProps) {
           </span>
         </div>
         <div class="ap-kv">
-          <span class="ap-kv-k">{props.msg().system.hostI18n}</span>
-          <span class="ap-kv-v ap-tabular-num">
-            {formatHostI18nDiagnostic(
-              props.hostLocale().mode,
-              props.hostLocale().effectiveLocale,
-              props.hostLocale().uiLocale
-            )}
-          </span>
+          <span class="ap-kv-k">{props.msg().system.hostLocale}</span>
+          <span class="ap-kv-v ap-tabular-num">{props.hostLocale().effectiveLocale}</span>
         </div>
         <div class="ap-kv">
           <span class="ap-kv-k">{props.msg().system.hostTokenPrefixes}</span>

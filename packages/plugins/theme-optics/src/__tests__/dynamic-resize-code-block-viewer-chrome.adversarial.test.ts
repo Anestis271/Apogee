@@ -541,7 +541,7 @@ function installFullWebGL2And2DMock(webgl2InitiallyAvailable = true): FullWebGL2
 }
 
 function createHarness(options?: Parameters<typeof createThemeOpticsHarness>[0]) {
-  const base = createThemeOpticsHarness({ withLocale: true, ...options });
+  const base = createThemeOpticsHarness({ ...options });
   return {
     ...base,
     setConfig(next: ApogeeConfig) {

@@ -424,7 +424,6 @@ function makeDefaultPluginConfig(overrides?: {
       },
     },
     mascot: { enabled: false, variant: 'deepy', stackable: true, pauseOnStreaming: true },
-    i18n: { enabled: false, locale: 'zh-CN', localizeSwarm: true },
     telemetry: { enabled: true, showHomeDashboard: true, showQuotaBar: true },
     workbench: {
       effortSlider: true,

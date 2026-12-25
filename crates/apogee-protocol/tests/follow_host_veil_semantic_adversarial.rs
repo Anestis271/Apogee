@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use apogee_protocol::{
     AdaptivePalette, ApogeeConfig, ApogeeConfigPatch, AuroraFrameRate, AuroraRippleConfig,
     CURRENT_SCHEMA_VERSION, ClientMessage, ColorSchemeConfig, ColorThemeMode, ColorThemePreset,
-    DaemonCapabilities, I18nConfig, MascotConfig, MotionTier, PaletteTokenSet, ServerMessage,
+    DaemonCapabilities, MascotConfig, MotionTier, PaletteTokenSet, ServerMessage,
     SoftGlassConfig, TelemetryConfig, ThemeConfig, TypographyConfig, WallpaperConfig,
     WallpaperSource, WallpaperStatus, WorkbenchConfig, parse_config_json,
 };
@@ -76,11 +76,6 @@ fn populated_non_default_config() -> ApogeeConfig {
             variant: "kestrel".to_string(),
             stackable: false,
             pause_on_streaming: false,
-        },
-        i18n: I18nConfig {
-            enabled: false,
-            locale: "zh-TW".to_string(),
-            localize_swarm: false,
         },
         telemetry: TelemetryConfig {
             enabled: false,
@@ -222,7 +217,6 @@ fn color_theme_mode_apply_patch_all_transitions_preserve_siblings_and_preset() {
     let expected_typography = cfg.typography.clone();
     let expected_wallpaper = cfg.wallpaper.clone();
     let expected_mascot = cfg.mascot.clone();
-    let expected_i18n = cfg.i18n.clone();
     let expected_telemetry = cfg.telemetry.clone();
     let expected_workbench = cfg.workbench.clone();
 
@@ -300,7 +294,6 @@ fn color_theme_mode_apply_patch_all_transitions_preserve_siblings_and_preset() {
         assert_eq!(cfg.typography, expected_typography);
         assert_eq!(cfg.wallpaper, expected_wallpaper);
         assert_eq!(cfg.mascot, expected_mascot);
-        assert_eq!(cfg.i18n, expected_i18n);
         assert_eq!(cfg.telemetry, expected_telemetry);
         assert_eq!(cfg.workbench, expected_workbench);
     }
@@ -385,7 +378,6 @@ fn color_theme_mode_malformed_values_rejected_by_serde_and_recovered_by_parse_co
         assert!(cfg.wallpaper.pixelated);
         assert_eq!(cfg.wallpaper.max_fps, 45);
         assert!(cfg.mascot.enabled);
-        assert_eq!(cfg.i18n.locale, "ja-JP");
         assert!(!cfg.telemetry.enabled);
         assert!(cfg.workbench.chat_mode);
     }
@@ -816,7 +808,6 @@ fn wallpaper_pixelated_roundtrip_toggle_and_malformed_type_recovery() {
         assert!((cfg.soft_glass.master_intensity - 1.85).abs() < 1e-6);
         assert!(cfg.soft_glass.pure_white_light);
         assert_eq!(cfg.typography.mono_family, "Cascadia Code");
-        assert_eq!(cfg.i18n.locale, "zh-CN");
     }
 }
 

@@ -1,7 +1,7 @@
 use apogee_protocol::{
     ActivityState, AdaptivePalette, ApogeeConfig, ApogeeConfigPatch, AuroraFrameRate,
     AuroraRippleConfig, CURRENT_SCHEMA_VERSION, ClientMessage, ColorSchemeConfig, ColorThemeMode,
-    ColorThemePreset, DaemonCapabilities, I18nConfig, MascotConfig, MotionTier, PaletteTokenSet,
+    ColorThemePreset, DaemonCapabilities, MascotConfig, MotionTier, PaletteTokenSet,
     ServerMessage, SoftGlassConfig, StageSource, TelemetryConfig, ThemeConfig, TypographyConfig,
     WallpaperConfig, WallpaperSource, WallpaperStatus, WorkbenchConfig, parse_config_json,
 };
@@ -186,14 +186,6 @@ fn parse_v4_full_config_preserves_all_active_sections() {
         }
     );
     assert_eq!(
-        cfg.i18n,
-        I18nConfig {
-            enabled: true,
-            locale: "ja-JP".to_string(),
-            localize_swarm: false,
-        }
-    );
-    assert_eq!(
         cfg.telemetry,
         TelemetryConfig {
             enabled: false,
@@ -312,8 +304,6 @@ fn parse_partial_json_and_corrupt_sibling_sections_preserve_valid_sections() {
     assert!(!cfg.typography.prefer_vf_cjk);
     assert!(!cfg.typography.use_local_fonts);
     assert_eq!(cfg.typography.mono_family, "JetBrains Mono");
-    assert!(cfg.i18n.enabled);
-    assert_eq!(cfg.i18n.locale, "zh-TW");
     assert!(cfg.workbench.chat_mode);
     assert!(cfg.workbench.effort_slider);
 }
@@ -399,7 +389,6 @@ fn parse_ignores_unknown_extra_fields_at_root_and_nested_sections() {
     assert_eq!(cfg.typography.mono_family, "Cascadia Code");
     assert_eq!(cfg.wallpaper.source, WallpaperSource::AuroraRipple);
     assert!(cfg.mascot.enabled);
-    assert!(cfg.i18n.enabled);
     assert!(!cfg.telemetry.enabled);
     assert!(cfg.workbench.chat_mode);
 }
@@ -1122,8 +1111,6 @@ fn parse_recovers_malformed_nested_aurora_ripple_while_preserving_siblings() {
         assert!(!cfg.typography.prefer_vf_cjk);
         assert!(cfg.mascot.enabled);
         assert_eq!(cfg.mascot.variant, "kestrel");
-        assert!(cfg.i18n.enabled);
-        assert_eq!(cfg.i18n.locale, "ja-JP");
     }
 }
 
@@ -1400,7 +1387,6 @@ fn migrate_malformed_aurora_frame_rate_recovers_aurora_defaults_while_preserving
             assert!(cfg.soft_glass.pure_white_light);
             assert_eq!(cfg.typography.mono_family, "Cascadia Code");
             assert!(cfg.mascot.enabled);
-            assert_eq!(cfg.i18n.locale, "zh-TW");
             assert!(!cfg.telemetry.enabled);
             assert!(cfg.workbench.chat_mode);
         }
@@ -1563,318 +1549,6 @@ fn host_focus_changed_rejects_malformed_wire_payloads_and_exports_ts_binding() {
             text.contains("foreground_title"),
             "ServerMessage.ts must include foreground_title field"
         );
-    }
-}
-
-#[test]
-fn i18n_config_defaults_and_camel_case_wire_format() {
-    let i18n_default = I18nConfig::default();
-    assert!(
-        i18n_default.enabled,
-        "I18nConfig::default().enabled must be true"
-    );
-    assert_eq!(
-        i18n_default.locale, "auto",
-        "I18nConfig::default().locale must be \"auto\""
-    );
-    assert!(
-        i18n_default.localize_swarm,
-        "I18nConfig::default().localize_swarm must be true"
-    );
-
-    let root_default = ApogeeConfig::default();
-    assert_eq!(root_default.i18n, i18n_default);
-
-    let val = serde_json::to_value(&i18n_default).expect("serialize I18nConfig::default()");
-    assert_eq!(val.get("enabled").and_then(|v| v.as_bool()), Some(true));
-    assert_eq!(val.get("locale").and_then(|v| v.as_str()), Some("auto"));
-    assert_eq!(
-        val.get("localizeSwarm").and_then(|v| v.as_bool()),
-        Some(true)
-    );
-    assert!(
-        val.get("localize_swarm").is_none(),
-        "I18nConfig must serialize localizeSwarm in camelCase, got {val}"
-    );
-
-    let from_empty: I18nConfig =
-        serde_json::from_str("{}").expect("deserialize empty I18nConfig object");
-    assert_eq!(from_empty, i18n_default);
-
-    let roundtrip: I18nConfig =
-        serde_json::from_value(val).expect("roundtrip I18nConfig::default()");
-    assert_eq!(roundtrip, i18n_default);
-}
-
-#[test]
-fn i18n_locale_sanitization_across_sanitize_apply_patch_and_migrate() {
-    // Valid locales (including surrounding whitespace and exact 64-char boundary) MUST be preserved trimmed
-    let exact_64 = format!("en-{}", "a".repeat(61));
-    assert_eq!(exact_64.len(), 64);
-
-    let valid_cases = [
-        ("zh-CN", "zh-CN"),
-        ("  zh-CN  ", "zh-CN"),
-        ("\tzh-TW\r\n", "zh-TW"),
-        ("ja", "ja"),
-        ("en", "en"),
-        ("es-419", "es-419"),
-        ("zh-Hans-CN", "zh-Hans-CN"),
-        ("zh-Hant-HK", "zh-Hant-HK"),
-        ("pt-BR", "pt-BR"),
-        ("a", "a"),
-        (exact_64.as_str(), exact_64.as_str()),
-        // Case-insensitive "auto" MUST normalize to lowercase "auto"
-        ("auto", "auto"),
-        ("AUTO", "auto"),
-        ("Auto", "auto"),
-        ("  aUtO  ", "auto"),
-        ("\tAUTO\r\n", "auto"),
-    ];
-
-    for (raw, expected) in valid_cases {
-        // 1. Direct sanitize()
-        let mut cfg = ApogeeConfig::default();
-        cfg.i18n.enabled = false;
-        cfg.i18n.localize_swarm = false;
-        cfg.i18n.locale = raw.to_string();
-        cfg.sanitize();
-        assert_config_invariants(&cfg);
-        assert_eq!(
-            cfg.i18n.locale, expected,
-            "sanitize() failed for valid/auto locale {raw:?}"
-        );
-        assert!(!cfg.i18n.enabled, "sanitize() must preserve i18n.enabled");
-        assert!(
-            !cfg.i18n.localize_swarm,
-            "sanitize() must preserve i18n.localize_swarm"
-        );
-        // Idempotency check
-        let snapshot = cfg.clone();
-        cfg.sanitize();
-        assert_eq!(cfg, snapshot, "sanitize() must be idempotent for {raw:?}");
-
-        // 2. apply_patch()
-        let mut patched = ApogeeConfig::default();
-        patched.apply_patch(ApogeeConfigPatch {
-            i18n: Some(I18nConfig {
-                enabled: false,
-                locale: raw.to_string(),
-                localize_swarm: false,
-            }),
-            ..Default::default()
-        });
-        assert_config_invariants(&patched);
-        assert_eq!(
-            patched.i18n.locale, expected,
-            "apply_patch() failed for valid/auto locale {raw:?}"
-        );
-        assert!(!patched.i18n.enabled);
-        assert!(!patched.i18n.localize_swarm);
-
-        // 3. parse_config_json()
-        let json = serde_json::json!({
-            "schemaVersion": 4,
-            "i18n": {
-                "enabled": false,
-                "locale": raw,
-                "localizeSwarm": false
-            }
-        })
-        .to_string();
-        let parsed = parse_config_json(&json);
-        assert_config_invariants(&parsed);
-        assert_eq!(
-            parsed.i18n.locale, expected,
-            "parse_config_json() failed for valid/auto locale {raw:?}"
-        );
-        assert!(!parsed.i18n.enabled);
-        assert!(!parsed.i18n.localize_swarm);
-    }
-
-    // Malformed / adversarial locales MUST ALL sanitize to "auto"
-    let over_64 = format!("en-{}", "a".repeat(62));
-    assert_eq!(over_64.len(), 65);
-    let huge = "a".repeat(512);
-
-    let invalid_locales: Vec<&str> = vec![
-        "",
-        "   ",
-        "\t\r\n",
-        over_64.as_str(),
-        huge.as_str(),
-        // Leading / trailing / double / lone hyphens
-        "-",
-        "--",
-        "-zh",
-        "-zh-CN",
-        "zh-",
-        "zh-CN-",
-        "zh--CN",
-        "zh-Hans--CN",
-        "en---US",
-        // Underscores
-        "zh_CN",
-        "en_US",
-        "_en",
-        "en_",
-        // Path traversal & path separators
-        "../zh-CN",
-        "../../etc/passwd",
-        "zh-CN/../en",
-        "zh/CN",
-        "/etc/passwd",
-        "zh\\CN",
-        "..\\..\\Windows\\System32",
-        ".",
-        "..",
-        "zh.CN",
-        // Query & fragment injection
-        "zh-CN?v=1",
-        "zh-CN#frag",
-        "en?foo=bar#baz",
-        "?v=1",
-        "#hash",
-        // Internal whitespace
-        "zh CN",
-        "zh\tCN",
-        "zh\nCN",
-        "zh\rCN",
-        "en US",
-        // Control characters
-        "zh\0CN",
-        "en\x01",
-        "en\x1f",
-        "zh\x7fCN",
-        "en\x08",
-        // Encoded / protocol / punctuation / non-ASCII homoglyphs
-        "zh%2FCN",
-        "..%2F..%2Fetc",
-        "http://evil.example/en",
-        "zh:CN",
-        "zh;CN",
-        "zh@CN",
-        "中文",
-        "zh-ＣＮ",
-        "en-é",
-    ];
-
-    for bad in invalid_locales {
-        // 1. Direct sanitize()
-        let mut cfg = ApogeeConfig::default();
-        cfg.i18n.enabled = false;
-        cfg.i18n.localize_swarm = false;
-        cfg.i18n.locale = bad.to_string();
-        cfg.sanitize();
-        assert_config_invariants(&cfg);
-        assert_eq!(
-            cfg.i18n.locale, "auto",
-            "sanitize() must reject adversarial locale {bad:?} -> \"auto\""
-        );
-        assert!(
-            !cfg.i18n.enabled && !cfg.i18n.localize_swarm,
-            "sanitizing bad locale {bad:?} must not clobber explicit i18n booleans"
-        );
-
-        // 2. apply_patch()
-        let mut patched = ApogeeConfig::default();
-        patched.apply_patch(ApogeeConfigPatch {
-            i18n: Some(I18nConfig {
-                enabled: false,
-                locale: bad.to_string(),
-                localize_swarm: false,
-            }),
-            ..Default::default()
-        });
-        assert_config_invariants(&patched);
-        assert_eq!(
-            patched.i18n.locale, "auto",
-            "apply_patch() must reject adversarial locale {bad:?} -> \"auto\""
-        );
-        assert!(!patched.i18n.enabled && !patched.i18n.localize_swarm);
-
-        // 3. parse_config_json()
-        let json = serde_json::json!({
-            "schemaVersion": 4,
-            "i18n": {
-                "enabled": false,
-                "locale": bad,
-                "localizeSwarm": false
-            }
-        })
-        .to_string();
-        let parsed = parse_config_json(&json);
-        assert_config_invariants(&parsed);
-        assert_eq!(
-            parsed.i18n.locale, "auto",
-            "parse_config_json() must reject adversarial locale {bad:?} -> \"auto\""
-        );
-        assert!(!parsed.i18n.enabled && !parsed.i18n.localize_swarm);
-    }
-}
-
-#[test]
-fn parse_config_json_preserves_explicit_i18n_disable_and_locales() {
-    for (raw, expected_enabled, expected_locale, expected_swarm) in [
-        (
-            r#"{"schemaVersion": 4, "i18n": {"enabled": false, "locale": "zh-TW", "localizeSwarm": false}}"#,
-            false,
-            "zh-TW",
-            false,
-        ),
-        (
-            r#"{"schemaVersion": 4, "i18n": {"enabled": false, "locale": "ja"}}"#,
-            false,
-            "ja",
-            true,
-        ),
-        (
-            r#"{"schemaVersion": 4, "i18n": {"enabled": false, "locale": "  es-419  ", "localizeSwarm": true}}"#,
-            false,
-            "es-419",
-            true,
-        ),
-        (
-            r#"{"i18n": {"enabled": true, "locale": "zh-TW", "localizeSwarm": false}}"#,
-            true,
-            "zh-TW",
-            false,
-        ),
-        (
-            r#"{"schemaVersion": 4, "i18n": {"enabled": false}}"#,
-            false,
-            "auto",
-            true,
-        ),
-    ] {
-        let cfg = parse_config_json(raw);
-        assert_config_invariants(&cfg);
-        assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(cfg.i18n.enabled, expected_enabled, "raw={raw}");
-        assert_eq!(cfg.i18n.locale, expected_locale, "raw={raw}");
-        assert_eq!(cfg.i18n.localize_swarm, expected_swarm, "raw={raw}");
-    }
-
-    let missing_i18n = r#"{"schemaVersion": 4, "theme": {"colorScheme": {"mode": "preset", "preset": "amber"}}}"#;
-    let cfg_missing = parse_config_json(missing_i18n);
-    assert_config_invariants(&cfg_missing);
-    assert_eq!(cfg_missing.i18n, I18nConfig::default());
-    assert_eq!(cfg_missing.theme.color_scheme.preset, ColorThemePreset::Amber);
-
-    for corrupt_i18n in [
-        r#"{"schemaVersion": 4, "i18n": "zh-CN", "theme": {"colorScheme": {"mode": "preset", "preset": "cobalt"}}}"#,
-        r#"{"schemaVersion": 4, "i18n": 42, "theme": {"colorScheme": {"mode": "preset", "preset": "cobalt"}}}"#,
-        r#"{"schemaVersion": 4, "i18n": {"enabled": "false", "locale": "ja"}, "theme": {"colorScheme": {"mode": "preset", "preset": "cobalt"}}}"#,
-        r#"{"schemaVersion": 4, "i18n": {"enabled": false, "locale": 123}, "theme": {"colorScheme": {"mode": "preset", "preset": "cobalt"}}}"#,
-    ] {
-        let cfg = parse_config_json(corrupt_i18n);
-        assert_config_invariants(&cfg);
-        assert_eq!(
-            cfg.i18n,
-            I18nConfig::default(),
-            "corrupt i18n must fall back to default for {corrupt_i18n}"
-        );
-        assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Cobalt);
     }
 }
 
@@ -2660,8 +2334,6 @@ fn aurora_edge_aurora_malformed_fallback_partial_default_and_patch_toggle() {
         assert!(!cfg.typography.prefer_vf_cjk);
         assert!(cfg.mascot.enabled);
         assert_eq!(cfg.mascot.variant, "kestrel");
-        assert_eq!(cfg.i18n.locale, "zh-TW");
-        assert!(!cfg.i18n.localize_swarm);
         assert!(!cfg.telemetry.enabled);
         assert!(cfg.workbench.chat_mode);
     }
@@ -2679,7 +2351,6 @@ fn aurora_edge_aurora_malformed_fallback_partial_default_and_patch_toggle() {
     };
     cfg.typography.mono_family = "JetBrains Mono".to_string();
     cfg.mascot.enabled = true;
-    cfg.i18n.locale = "zh-CN".to_string();
     cfg.telemetry.enabled = false;
     cfg.workbench.chat_mode = true;
     cfg.wallpaper.source = WallpaperSource::AuroraRipple;
@@ -2744,7 +2415,6 @@ fn aurora_edge_aurora_malformed_fallback_partial_default_and_patch_toggle() {
     assert_eq!(cfg.soft_glass, baseline.soft_glass);
     assert_eq!(cfg.typography, baseline.typography);
     assert_eq!(cfg.mascot, baseline.mascot);
-    assert_eq!(cfg.i18n, baseline.i18n);
     assert_eq!(cfg.telemetry, baseline.telemetry);
     assert_eq!(cfg.workbench, baseline.workbench);
 
@@ -2969,9 +2639,6 @@ fn aurora_dot_mode_permanently_removed_and_legacy_dot_mode_silently_ignored() {
             assert!(!cfg.typography.use_local_fonts);
             assert!(cfg.mascot.enabled);
             assert_eq!(cfg.mascot.variant, "kestrel");
-            assert!(!cfg.i18n.enabled);
-            assert_eq!(cfg.i18n.locale, "zh-TW");
-            assert!(!cfg.i18n.localize_swarm);
             assert!(!cfg.telemetry.enabled);
             assert!(cfg.workbench.chat_mode);
         }
@@ -3146,5 +2813,305 @@ fn protocol_v4_calibrated_defaults_and_isolated_nan_bounds_sanitization() {
         assert!((cfg.soft_glass.master_intensity - 1.65).abs() < 1e-6);
         assert!(cfg.soft_glass.pure_white_light);
         assert_eq!(cfg.wallpaper.aurora_ripple, custom_ar);
+    }
+}
+
+#[test]
+fn host_i18n_permanently_removed_and_legacy_i18n_payloads_silently_ignored() {
+    use apogee_protocol::PluginId;
+
+    // 1. I18nConfig, PluginId::HostI18n, localize_swarm, sanitize_i18n_locale, and "host-i18n"
+    //    MUST be permanently absent from apogee-protocol/src/lib.rs, serialized defaults,
+    //    and generated TypeScript bindings.
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let lib_rs = std::fs::read_to_string(manifest_dir.join("src/lib.rs"))
+        .expect("read crates/apogee-protocol/src/lib.rs");
+    for forbidden in [
+        "I18nConfig",
+        "HostI18n",
+        "localize_swarm",
+        "sanitize_i18n_locale",
+        "host-i18n",
+    ] {
+        assert!(
+            !lib_rs.contains(forbidden),
+            "removed host-i18n identifier '{forbidden}' must be permanently absent from crates/apogee-protocol/src/lib.rs"
+        );
+    }
+
+    // Serialized default ApogeeConfig & ApogeeConfigPatch must contain zero i18n keys.
+    let default_val =
+        serde_json::to_value(&ApogeeConfig::default()).expect("serialize default ApogeeConfig");
+    let default_obj = default_val
+        .as_object()
+        .expect("ApogeeConfig must serialize as JSON object");
+    assert!(
+        !default_obj.contains_key("i18n"),
+        "default ApogeeConfig JSON must not contain removed 'i18n' key"
+    );
+    let default_json = serde_json::to_string(&default_val).expect("stringify default ApogeeConfig");
+    for forbidden in ["I18nConfig", "HostI18n", "host-i18n", "localizeSwarm", "\"i18n\""] {
+        assert!(
+            !default_json.contains(forbidden),
+            "default ApogeeConfig JSON must not contain '{forbidden}'"
+        );
+    }
+
+    let patch_json = serde_json::to_string(&ApogeeConfigPatch::default())
+        .expect("serialize default ApogeeConfigPatch");
+    assert!(!patch_json.contains("i18n"));
+
+    // Generated TypeScript bindings must purge I18nConfig.ts and omit all host-i18n symbols.
+    let gen_dir = manifest_dir.join("../../packages/generated-types/src");
+    assert!(gen_dir.is_dir(), "generated-types/src must exist");
+    assert!(
+        !gen_dir.join("I18nConfig.ts").exists(),
+        "stale generated binding I18nConfig.ts must not exist"
+    );
+
+    let plugin_id_ts = std::fs::read_to_string(gen_dir.join("PluginId.ts"))
+        .expect("read generated PluginId.ts");
+    assert!(
+        !plugin_id_ts.contains("host-i18n"),
+        "PluginId.ts must not contain \"host-i18n\""
+    );
+
+    for entry in std::fs::read_dir(&gen_dir).expect("read generated-types/src") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) == Some("ts") {
+            let text = std::fs::read_to_string(&path).expect("read generated .ts");
+            for forbidden in [
+                "I18nConfig",
+                "HostI18n",
+                "host-i18n",
+                "localizeSwarm",
+                "localize_swarm",
+                "sanitize_i18n_locale",
+            ] {
+                assert!(
+                    !text.contains(forbidden),
+                    "removed host-i18n identifier '{forbidden}' leaked into {}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    // 2. Deserializing "host-i18n" (and case/punctuation variants) as PluginId MUST fail cleanly.
+    for bad_plugin_id in [
+        "\"host-i18n\"",
+        "\"HostI18n\"",
+        "\"host_i18n\"",
+        "\"HOST-I18N\"",
+        "\" host-i18n\"",
+        "\"host-i18n \"",
+        "\"i18n\"",
+    ] {
+        let res = serde_json::from_str::<PluginId>(bad_plugin_id);
+        assert!(
+            res.is_err(),
+            "deserializing removed PluginId {bad_plugin_id} must return Err, got {res:?}"
+        );
+    }
+
+    // All remaining valid PluginId variants roundtrip cleanly and never serialize as "host-i18n".
+    for valid_wire in [
+        "\"theme-optics\"",
+        "\"console\"",
+        "\"telemetry-hud\"",
+        "\"effort-slider\"",
+        "\"workbench\"",
+        "\"omni-viewer\"",
+        "\"chat-mode\"",
+        "\"wallpaper\"",
+        "\"mascot\"",
+    ] {
+        let decoded: PluginId = serde_json::from_str(valid_wire)
+            .unwrap_or_else(|e| panic!("expected valid PluginId {valid_wire}: {e}"));
+        let reencoded = serde_json::to_string(&decoded).expect("re-encode PluginId");
+        assert_eq!(reencoded, valid_wire);
+        assert_ne!(reencoded, "\"host-i18n\"");
+    }
+
+    // 3. parse_config_json MUST silently ignore legacy, malformed, deeply nested, and adversarial
+    //    "i18n" JSON payloads while preserving every non-default sibling section and schemaVersion == 4.
+    let mut deeply_nested = serde_json::json!({ "locale": "../../../etc/passwd", "enabled": true });
+    for depth in 0..24 {
+        deeply_nested = serde_json::json!({ format!("level_{depth}"): deeply_nested });
+    }
+
+    let adversarial_i18n_payloads = [
+        serde_json::json!({ "enabled": true, "locale": "zh-CN", "localizeSwarm": true }),
+        serde_json::json!({ "enabled": false, "locale": "auto", "localizeSwarm": false }),
+        serde_json::json!({ "enabled": true, "locale": "../../../etc/passwd", "localizeSwarm": true }),
+        serde_json::json!({ "enabled": true, "locale": "..\\..\\Windows\\System32\\cmd.exe" }),
+        serde_json::json!({ "enabled": "yes", "locale": "en\u{0000}\r\n<script>alert(1)</script>", "localizeSwarm": 999 }),
+        serde_json::json!({ "locale": "a".repeat(4096) }),
+        serde_json::json!(42),
+        serde_json::json!(-3.14),
+        serde_json::json!("zh-TW"),
+        serde_json::json!(""),
+        serde_json::json!(["zh-CN", true, null, { "locale": "ja" }]),
+        serde_json::json!(null),
+        serde_json::json!(true),
+        serde_json::json!(false),
+        deeply_nested.clone(),
+    ];
+
+    for payload in &adversarial_i18n_payloads {
+        let raw_doc = serde_json::json!({
+            "schemaVersion": 4,
+            "theme": {
+                "colorScheme": { "mode": "follow-background", "preset": "nebula" },
+                "motion": "reduced",
+                "smoothCaret": false,
+                "streamingInkFade": false
+            },
+            "softGlass": {
+                "masterIntensity": 2.15,
+                "pureWhiteLight": true
+            },
+            "typography": {
+                "preferVfCjk": false,
+                "useLocalFonts": true,
+                "monoFamily": "JetBrains Mono",
+                "terminalFontFamily": "Maple Mono NF CN"
+            },
+            "wallpaper": {
+                "source": { "kind": "static-image", "path": "D:/Walls/aurora.png" },
+                "readabilityVeil": 0.40,
+                "glassVeilRelief": 0.15,
+                "pixelated": true,
+                "maxFps": 45,
+                "pauseOnBlur": true,
+                "pauseOnStreaming": true
+            },
+            "mascot": {
+                "enabled": true,
+                "variant": "kestrel",
+                "stackable": false,
+                "pauseOnStreaming": false
+            },
+            "telemetry": {
+                "enabled": false,
+                "showHomeDashboard": false,
+                "showQuotaBar": false
+            },
+            "workbench": {
+                "effortSlider": false,
+                "inlineDiff": false,
+                "omniViewer": false,
+                "chatMode": true,
+                "codeFolding": false,
+                "railOutline": false,
+                "contextMenuBtw": false,
+                "composerDraftGuard": false,
+                "projectPartitions": true
+            },
+            "i18n": payload
+        });
+
+        let cfg = parse_config_json(&raw_doc.to_string());
+        assert_config_invariants(&cfg);
+        assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(cfg.schema_version, 4);
+
+        // Every sibling section MUST remain completely intact
+        assert_eq!(cfg.theme.color_scheme.mode, ColorThemeMode::FollowBackground);
+        assert_eq!(cfg.theme.color_scheme.preset, ColorThemePreset::Nebula);
+        assert_eq!(cfg.theme.motion, MotionTier::Reduced);
+        assert!(!cfg.theme.smooth_caret);
+        assert!(!cfg.theme.streaming_ink_fade);
+
+        assert!((cfg.soft_glass.master_intensity - 2.15).abs() < 1e-6);
+        assert!(cfg.soft_glass.pure_white_light);
+
+        assert!(!cfg.typography.prefer_vf_cjk);
+        assert!(cfg.typography.use_local_fonts);
+        assert_eq!(cfg.typography.mono_family, "JetBrains Mono");
+        assert_eq!(
+            cfg.typography.terminal_font_family.as_deref(),
+            Some("Maple Mono NF CN")
+        );
+
+        assert_eq!(
+            cfg.wallpaper.source,
+            WallpaperSource::StaticImage {
+                path: "D:/Walls/aurora.png".to_string()
+            }
+        );
+        assert!((cfg.wallpaper.readability_veil - 0.40).abs() < 1e-6);
+        assert!((cfg.wallpaper.glass_veil_relief - 0.15).abs() < 1e-6);
+        assert!(cfg.wallpaper.pixelated);
+        assert_eq!(cfg.wallpaper.max_fps, 45);
+        assert!(cfg.wallpaper.pause_on_blur);
+        assert!(cfg.wallpaper.pause_on_streaming);
+
+        assert!(cfg.mascot.enabled);
+        assert_eq!(cfg.mascot.variant, "kestrel");
+        assert!(!cfg.mascot.stackable);
+        assert!(!cfg.mascot.pause_on_streaming);
+
+        assert!(!cfg.telemetry.enabled);
+        assert!(!cfg.telemetry.show_home_dashboard);
+        assert!(!cfg.telemetry.show_quota_bar);
+
+        assert!(!cfg.workbench.effort_slider);
+        assert!(cfg.workbench.chat_mode);
+        assert!(cfg.workbench.project_partitions);
+
+        // 4. ClientMessage::PatchConfig carrying legacy/adversarial "i18n" (both standalone and
+        //    alongside real sibling patches) MUST deserialize cleanly and apply without corrupting
+        //    any sibling fields or schemaVersion.
+        let standalone_patch_wire = serde_json::json!({
+            "type": "patch_config",
+            "patch": {
+                "i18n": payload
+            }
+        });
+        let standalone_msg: ClientMessage = serde_json::from_value(standalone_patch_wire)
+            .unwrap_or_else(|e| panic!("PatchConfig with only i18n={payload} must succeed: {e}"));
+        let mut patched_only_i18n = cfg.clone();
+        match standalone_msg {
+            ClientMessage::PatchConfig { patch } => patched_only_i18n.apply_patch(patch),
+            other => panic!("expected PatchConfig, got {other:?}"),
+        }
+        assert_eq!(patched_only_i18n, cfg);
+        assert_eq!(patched_only_i18n.schema_version, 4);
+
+        let mixed_patch_wire = serde_json::json!({
+            "type": "patch_config",
+            "patch": {
+                "i18n": payload,
+                "softGlass": {
+                    "masterIntensity": 1.25,
+                    "pureWhiteLight": false
+                },
+                "theme": {
+                    "colorScheme": { "mode": "preset", "preset": "cobalt" },
+                    "motion": "precision",
+                    "smoothCaret": true,
+                    "streamingInkFade": true
+                }
+            }
+        });
+        let mixed_msg: ClientMessage = serde_json::from_value(mixed_patch_wire)
+            .unwrap_or_else(|e| panic!("PatchConfig with i18n={payload} + siblings must succeed: {e}"));
+        let mut patched_mixed = cfg.clone();
+        match mixed_msg {
+            ClientMessage::PatchConfig { patch } => patched_mixed.apply_patch(patch),
+            other => panic!("expected PatchConfig, got {other:?}"),
+        }
+        assert_config_invariants(&patched_mixed);
+        assert_eq!(patched_mixed.schema_version, 4);
+        assert!((patched_mixed.soft_glass.master_intensity - 1.25).abs() < 1e-6);
+        assert!(!patched_mixed.soft_glass.pure_white_light);
+        assert_eq!(patched_mixed.theme.color_scheme.preset, ColorThemePreset::Cobalt);
+        // Untouched siblings MUST survive intact
+        assert_eq!(patched_mixed.typography, cfg.typography);
+        assert_eq!(patched_mixed.wallpaper, cfg.wallpaper);
+        assert_eq!(patched_mixed.mascot, cfg.mascot);
+        assert_eq!(patched_mixed.telemetry, cfg.telemetry);
+        assert_eq!(patched_mixed.workbench, cfg.workbench);
     }
 }

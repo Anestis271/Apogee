@@ -20,7 +20,6 @@ pub enum SurfaceRole {
 pub enum PluginId {
     ThemeOptics,
     Console,
-    HostI18n,
     TelemetryHud,
     EffortSlider,
     Workbench,
@@ -423,24 +422,6 @@ impl Default for MascotConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default, rename_all = "camelCase")]
-pub struct I18nConfig {
-    pub enabled: bool,
-    pub locale: String,
-    pub localize_swarm: bool,
-}
-
-impl Default for I18nConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            locale: "auto".to_string(),
-            localize_swarm: true,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(default, rename_all = "camelCase")]
 pub struct TelemetryConfig {
     pub enabled: bool,
     pub show_home_dashboard: bool,
@@ -498,7 +479,6 @@ pub struct ApogeeConfig {
     pub typography: TypographyConfig,
     pub wallpaper: WallpaperConfig,
     pub mascot: MascotConfig,
-    pub i18n: I18nConfig,
     pub telemetry: TelemetryConfig,
     pub workbench: WorkbenchConfig,
 }
@@ -512,7 +492,6 @@ impl Default for ApogeeConfig {
             typography: TypographyConfig::default(),
             wallpaper: WallpaperConfig::default(),
             mascot: MascotConfig::default(),
-            i18n: I18nConfig::default(),
             telemetry: TelemetryConfig::default(),
             workbench: WorkbenchConfig::default(),
         }
@@ -533,8 +512,6 @@ pub struct ApogeeConfigPatch {
     pub wallpaper: Option<WallpaperConfig>,
     #[ts(optional)]
     pub mascot: Option<MascotConfig>,
-    #[ts(optional)]
-    pub i18n: Option<I18nConfig>,
     #[ts(optional)]
     pub telemetry: Option<TelemetryConfig>,
     #[ts(optional)]
@@ -562,21 +539,6 @@ fn sanitize_remembered_stage_field(raw: &str) -> String {
         || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
     {
         return String::new();
-    }
-    trimmed.to_string()
-}
-
-fn sanitize_i18n_locale(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 64
-        || trimmed.eq_ignore_ascii_case("auto")
-        || trimmed.starts_with('-')
-        || trimmed.ends_with('-')
-        || trimmed.contains("--")
-        || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    {
-        return "auto".to_string();
     }
     trimmed.to_string()
 }
@@ -701,11 +663,6 @@ impl ApogeeConfig {
             }
             WallpaperSource::None | WallpaperSource::AuroraRipple => {}
         }
-
-        let sanitized_locale = sanitize_i18n_locale(&self.i18n.locale);
-        if sanitized_locale != self.i18n.locale {
-            self.i18n.locale = sanitized_locale;
-        }
     }
 
     pub fn apply_patch(&mut self, patch: ApogeeConfigPatch) {
@@ -723,9 +680,6 @@ impl ApogeeConfig {
         }
         if let Some(mascot) = patch.mascot {
             self.mascot = mascot;
-        }
-        if let Some(i18n) = patch.i18n {
-            self.i18n = i18n;
         }
         if let Some(telemetry) = patch.telemetry {
             self.telemetry = telemetry;
@@ -844,13 +798,6 @@ pub fn parse_config_json(raw: &str) -> ApogeeConfig {
         .and_then(|v| serde_json::from_value::<MascotConfig>(v).ok())
     {
         cfg.mascot = mascot;
-    }
-    if let Some(i18n) = map
-        .get("i18n")
-        .cloned()
-        .and_then(|v| serde_json::from_value::<I18nConfig>(v).ok())
-    {
-        cfg.i18n = i18n;
     }
     if let Some(telemetry) = map
         .get("telemetry")
@@ -1235,7 +1182,6 @@ mod tests {
         assert!(cfg.wallpaper.is_stage_active());
         assert!(cfg.wallpaper.source.supports_follow_background());
         assert_eq!(cfg.wallpaper.max_fps, 45);
-        assert!(cfg.i18n.enabled);
         assert_eq!(cfg.typography, TypographyConfig::default());
         assert_eq!(
             cfg.wallpaper.remembered_sources.static_image_path,
@@ -1428,7 +1374,6 @@ mod tests {
         RememberedStageSources::export_all_to(&out_dir).expect("export RememberedStageSources");
         WallpaperConfig::export_all_to(&out_dir).expect("export WallpaperConfig");
         MascotConfig::export_all_to(&out_dir).expect("export MascotConfig");
-        I18nConfig::export_all_to(&out_dir).expect("export I18nConfig");
         TelemetryConfig::export_all_to(&out_dir).expect("export TelemetryConfig");
         WorkbenchConfig::export_all_to(&out_dir).expect("export WorkbenchConfig");
         ApogeeConfig::export_all_to(&out_dir).expect("export ApogeeConfig");

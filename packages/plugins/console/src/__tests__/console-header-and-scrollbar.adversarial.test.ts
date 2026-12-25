@@ -3,9 +3,7 @@ import path from 'node:path';
 import { transform as lightningTransform } from 'lightningcss';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DEFAULT_SUPPORTED_HOST_LOCALES,
   DomEventHub,
-  HOST_LOCALE_API,
   HostAdapter,
   HostLifecycleStream,
   LocalFontLoader,
@@ -227,7 +225,7 @@ function minifyCssWithLightning(rawCss: string): string {
   return new TextDecoder().decode(res.code);
 }
 
-function makeConfig(overrides?: { i18nLocale?: string }): ApogeeConfig {
+function makeConfig(): ApogeeConfig {
   return {
     schemaVersion: 4,
     theme: {
@@ -277,11 +275,6 @@ function makeConfig(overrides?: { i18nLocale?: string }): ApogeeConfig {
       stackable: false,
       pauseOnStreaming: false,
     },
-    i18n: {
-      enabled: true,
-      locale: overrides?.i18nLocale ?? 'en',
-      localizeSwarm: false,
-    },
     telemetry: {
       enabled: false,
       showHomeDashboard: false,
@@ -305,9 +298,6 @@ function makeHostLocale(uiLocale: ApogeeUiLocale): HostLocaleState {
   return {
     effectiveLocale: uiLocale,
     uiLocale,
-    officialEnabled: true,
-    mode: 'official-bridge',
-    supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
   };
 }
 
@@ -387,7 +377,6 @@ function createHarness(initialConfig: ApogeeConfig, uiLocale: ApogeeUiLocale = '
     perf,
     rpc,
     surfaceRole: 'primary',
-    locale: HOST_LOCALE_API,
     getConfig: () => config,
     patchConfig,
     getCapabilities: () => capabilities,
@@ -608,7 +597,7 @@ describe('Adversarial Black-Box: Console Transparent-Idle Header Icon Buttons & 
       'locale %s: renders circular SVG icon buttons, swaps SVG geometry + .ap-sr-only + title on click, and restores after 1400ms',
       (locale, expectedIdleSr, expectedIdleTitle, expectedDoneText) => {
         vi.useFakeTimers();
-        const harness = createHarness(makeConfig({ i18nLocale: locale }), locale);
+        const harness = createHarness(makeConfig(), locale);
         harnesses.push(harness);
         const ac = new AbortController();
         controllers.push(ac);
@@ -708,7 +697,7 @@ describe('Adversarial Black-Box: Console Transparent-Idle Header Icon Buttons & 
 
     it('updates .ap-sr-only and title reactively across live en -> zh-CN -> zh-TW switches (including mid-done-state) and resets debounce timer on rapid double-click', () => {
       vi.useFakeTimers();
-      const harness = createHarness(makeConfig({ i18nLocale: 'en' }), 'en');
+      const harness = createHarness(makeConfig(), 'en');
       harnesses.push(harness);
       const ac = new AbortController();
       controllers.push(ac);

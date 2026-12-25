@@ -500,7 +500,7 @@ function installFullGpuMock(options?: { disableWebGL2?: boolean }): FullGpuMock 
 }
 
 const createHarness = (options?: Parameters<typeof createThemeOpticsHarness>[0]) =>
-  createThemeOpticsHarness({ withLocale: true, ...options });
+  createThemeOpticsHarness({ ...options });
 
 interface CssRuleBlock {
   readonly index: number;

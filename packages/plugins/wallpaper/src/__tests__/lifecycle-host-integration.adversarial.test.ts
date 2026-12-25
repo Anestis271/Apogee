@@ -78,7 +78,6 @@ function makeConfig(mode: 'preset' | 'follow-host' = 'follow-host'): ApogeeConfi
       },
     },
     mascot: { enabled: false, variant: 'deepy', stackable: true, pauseOnStreaming: true },
-    i18n: { enabled: false, locale: 'en', localizeSwarm: false },
     telemetry: { enabled: false, showHomeDashboard: false, showQuotaBar: false },
     workbench: {
       effortSlider: false,

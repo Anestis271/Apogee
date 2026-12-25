@@ -131,7 +131,6 @@ function installControlledResizeAndAnimate(): ControlledResizeHarness {
 
 const createHarness = (options?: Parameters<typeof createThemeOpticsHarness>[0]) =>
   createThemeOpticsHarness({
-    withLocale: true,
     activePlugins: ['theme-optics', 'console'],
     ...options,
   });

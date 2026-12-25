@@ -44,7 +44,6 @@ const makeDefaultConfig = (overrides?: ConfigOverrides) =>
         },
         ...overrides?.wallpaper,
       },
-      i18n: { enabled: false, locale: 'zh-CN', localizeSwarm: true, ...overrides?.i18n },
     },
     { kind: 'none' }
   );

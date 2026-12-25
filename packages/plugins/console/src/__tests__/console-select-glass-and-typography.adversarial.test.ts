@@ -1,13 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { transform as lightningTransform } from 'lightningcss';
-import { createSignal } from 'solid-js';
+import { createEffect, createSignal, onCleanup } from 'solid-js';
 import { render } from 'solid-js/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DEFAULT_SUPPORTED_HOST_LOCALES,
   DomEventHub,
-  HOST_LOCALE_API,
   HostAdapter,
   HostLifecycleStream,
   LocalFontLoader,
@@ -43,8 +41,6 @@ import {
   type SelectOption,
 } from '@apogee/ui-kit';
 import consolePlugin from '../index';
-import { getConsoleMessages } from '../i18n';
-import { WorkbenchTab } from '../tabs/WorkbenchTab';
 
 const CONSOLE_HOST_ID = 'apogee-console-host';
 const TOKENS_CSS_PATH = path.resolve(import.meta.dirname, '../../../../ui-kit/src/tokens.css');
@@ -309,9 +305,6 @@ function minifyCss(filename: string, rawCss: string): string {
 function makeConfig(overrides?: {
   source?: WallpaperSource;
   motion?: MotionTier;
-  i18nEnabled?: boolean;
-  i18nLocale?: string;
-  localizeSwarm?: boolean;
   readabilityVeil?: number;
   glassVeilRelief?: number;
   masterIntensity?: number;
@@ -366,11 +359,6 @@ function makeConfig(overrides?: {
       stackable: true,
       pauseOnStreaming: true,
     },
-    i18n: {
-      enabled: overrides?.i18nEnabled ?? true,
-      locale: overrides?.i18nLocale ?? 'auto',
-      localizeSwarm: overrides?.localizeSwarm ?? true,
-    },
     telemetry: {
       enabled: true,
       showHomeDashboard: true,
@@ -392,14 +380,11 @@ function makeConfig(overrides?: {
 
 function makeHostLocale(
   uiLocale: ApogeeUiLocale = 'en',
-  opts?: { officialEnabled?: boolean; effectiveLocale?: string }
+  opts?: { effectiveLocale?: string }
 ): HostLocaleState {
   return {
     effectiveLocale: opts?.effectiveLocale ?? uiLocale,
     uiLocale,
-    officialEnabled: opts?.officialEnabled ?? false,
-    mode: 'official-bridge',
-    supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
   };
 }
 
@@ -453,7 +438,7 @@ function createHarness(
   }
 ) {
   let config = initialConfig;
-  let localeState = opts?.hostLocale ?? makeHostLocale('en', { officialEnabled: false });
+  let localeState = opts?.hostLocale ?? makeHostLocale('en');
   let fontSyncState: FontSyncState | null = opts?.fontSyncState ?? null;
   let capabilities: DaemonCapabilities = {
     platform: opts?.platform ?? 'windows',
@@ -501,7 +486,6 @@ function createHarness(
       ...(patch.typography ? { typography: patch.typography } : {}),
       ...(patch.wallpaper ? { wallpaper: patch.wallpaper } : {}),
       ...(patch.mascot ? { mascot: patch.mascot } : {}),
-      ...(patch.i18n ? { i18n: patch.i18n } : {}),
       ...(patch.telemetry ? { telemetry: patch.telemetry } : {}),
       ...(patch.workbench ? { workbench: patch.workbench } : {}),
     };
@@ -516,7 +500,6 @@ function createHarness(
     perf,
     rpc,
     surfaceRole: 'primary',
-    locale: HOST_LOCALE_API,
     getConfig: () => config,
     patchConfig,
     getCapabilities: () => capabilities,
@@ -895,38 +878,171 @@ describe('Adversarial Black-Box: Console Select Tier-2 Soft Glass, Anti-Nesting 
   });
 
   // =========================================================================
-  // 1. Non-Nested Overlapping Tier-2 Soft Glass on Console Select Dropdown
+  // 1. Non-Nested Overlapping Tier-2 Soft Glass on @apogee/ui-kit Select Dropdown
   // =========================================================================
-  describe('1. Non-Nested Overlapping Tier-2 Soft Glass on Console Select Dropdown', () => {
-    it('mounts .ap-popover-layer as a non-nested sibling of .ap-rail, attaches Tier-2 leaf-plate Soft Glass under Console ShadowRoot TreeScope with exact params/options, and cleanly cycles 1 -> 2 -> 1 across every close vector', () => {
+  describe('1. Non-Nested Overlapping Tier-2 Soft Glass on @apogee/ui-kit Select Dropdown', () => {
+    const SELECT_OPTIONS: readonly SelectOption[] = [
+      { value: 'auto', label: 'Auto' },
+      { value: 'en', label: 'English' },
+      { value: 'zh-CN', label: '简体中文' },
+      { value: 'ja', label: '日本語' },
+    ];
+
+    function mountSelectGlassFixture(options?: { withRailGlass?: boolean }) {
+      const ac = new AbortController();
+      controllers.push(ac);
+      const [val, setVal] = createSignal('en');
+      const [showSelect, setShowSelect] = createSignal(true);
+      const engine = getSharedSoftGlassEngine(document);
+      let railHandle: ReturnType<SoftGlassEngine['attachSurface']> | null = null;
+      const popoverCleanups = new Set<() => void>();
+      let popoverLayerEl: HTMLDivElement | null = null;
+      let railEl: HTMLElement | null = null;
+      let railPlateEl: HTMLDivElement | null = null;
+
+      const attachSelectGlass = (menuHostEl: HTMLElement, plateEl: HTMLElement): (() => void) | void => {
+        if (ac.signal.aborted || engine.isDisposed() || !menuHostEl.isConnected || !plateEl.isConnected) {
+          return;
+        }
+        if (menuHostEl.parentElement?.closest('[data-apogee-glass-host]')) {
+          return;
+        }
+        menuHostEl.setAttribute('data-apogee-soft-glass', '1');
+        menuHostEl.setAttribute('data-apogee-glass-host', 'leaf-plate');
+        plateEl.setAttribute('data-apogee-glass-attached', '1');
+        const handle = engine.attachSurface(plateEl, {
+          shape: { kind: 'rect' },
+          params: { cornerRadius: 12, squircleExponent: 2.0 },
+          viewportCulling: false,
+          pointLightLayer: 'local-underlay',
+          label: 'ui-select-menu',
+        });
+        engine.notifySurfaceOrderChanged();
+        let disposed = false;
+        const cleanup = () => {
+          if (disposed) return;
+          disposed = true;
+          popoverCleanups.delete(cleanup);
+          try {
+            handle.dispose();
+          } catch {
+            // Ignore already disposed handle.
+          }
+          plateEl.removeAttribute('data-apogee-glass-attached');
+          menuHostEl.removeAttribute('data-apogee-glass-host');
+          menuHostEl.removeAttribute('data-apogee-soft-glass');
+          if (!engine.isDisposed()) engine.notifySurfaceOrderChanged();
+        };
+        popoverCleanups.add(cleanup);
+        return cleanup;
+      };
+
+      const hostEl = mountShadowSolid(
+        'apogee-test-select-glass-host',
+        `.ap-popover-layer { position: fixed; inset: 0; z-index: 2147483002; pointer-events: none; }
+         .ap-popover-layer > * { pointer-events: auto; }`,
+        () => {
+          const frag = document.createDocumentFragment();
+          const rail = document.createElement('aside');
+          rail.className = 'ap-rail';
+          railEl = rail;
+
+          const plate = document.createElement('div');
+          plate.className = 'ap-rail-glass-plate';
+          plate.setAttribute('data-apogee-owned', '1');
+          plate.setAttribute('data-apogee-glass-plate', '1');
+          railPlateEl = plate;
+
+          const inner = document.createElement('div');
+          inner.className = 'ap-rail-inner';
+          const header = document.createElement('header');
+          header.className = 'ap-header';
+          const body = document.createElement('div');
+          body.className = 'ap-body';
+          inner.append(header, body);
+          rail.append(plate, inner);
+
+          const layer = document.createElement('div');
+          layer.className = 'ap-popover-layer';
+          popoverLayerEl = layer;
+
+          let disposeSelect: (() => void) | null = null;
+          createEffect(() => {
+            disposeSelect?.();
+            disposeSelect = null;
+            if (showSelect()) {
+              disposeSelect = render(
+                () =>
+                  Select({
+                    options: SELECT_OPTIONS,
+                    get value() {
+                      return val();
+                    },
+                    ariaLabel: 'Select Test',
+                    onChange: (next) => setVal(next),
+                    popoverHost: () => popoverLayerEl,
+                    onMenuMount: attachSelectGlass,
+                  }),
+                body
+              );
+            }
+          });
+          onCleanup(() => {
+            disposeSelect?.();
+            disposeSelect = null;
+          });
+
+          frag.append(rail, layer);
+          return frag as unknown as HTMLElement;
+        },
+        ac.signal
+      );
+
+      if (options?.withRailGlass !== false && railEl && railPlateEl) {
+        (railEl as HTMLElement).setAttribute('data-apogee-soft-glass', '1');
+        (railEl as HTMLElement).setAttribute('data-apogee-glass-host', 'leaf-plate');
+        (railPlateEl as HTMLElement).setAttribute('data-apogee-glass-attached', '1');
+        railHandle = engine.attachSurface(railPlateEl, {
+          shape: { kind: 'rect' },
+          params: { cornerRadius: 12, squircleExponent: 2.0 },
+          viewportCulling: false,
+          pointLightLayer: 'local-underlay',
+          label: 'fixture-rail',
+        });
+        engine.notifySurfaceOrderChanged();
+      }
+
+      ac.signal.addEventListener(
+        'abort',
+        () => {
+          for (const c of Array.from(popoverCleanups)) c();
+          railHandle?.dispose();
+          railHandle = null;
+          releaseSharedSoftGlassEngine(document);
+        },
+        { once: true }
+      );
+
+      const shadow = hostEl.shadowRoot!;
+      return {
+        ac,
+        engine,
+        shadow,
+        rail: railEl!,
+        railPlate: railPlateEl!,
+        popoverLayer: popoverLayerEl!,
+        setVal,
+        setShowSelect,
+      };
+    }
+
+    it('mounts Select menu inside non-nested sibling .ap-popover-layer, attaches Tier-2 leaf-plate Soft Glass under ShadowRoot TreeScope with exact params/options, and cleanly cycles 1 -> 2 -> 1 across every close vector', () => {
       useFakeJsTimers();
       const attachSpy = spyAttachSurfaceWithRects();
       try {
-        const h = createHarness(
-          makeConfig({
-            motion: 'off',
-            i18nEnabled: true,
-            i18nLocale: 'en',
-            localizeSwarm: true,
-          }),
-          {
-            hostLocale: makeHostLocale('en', { officialEnabled: false }),
-            autoApplyPatch: true,
-          }
-        );
-        harnesses.push(h);
-        const ac = new AbortController();
-        controllers.push(ac);
-
-        consolePlugin.mount(h.ctx, ac.signal);
-        const shadow = openConsole(raf!);
-        selectTab(shadow, 2);
-
-        const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
-        const popoverLayer = shadow.querySelector<HTMLElement>('.ap-popover-layer')!;
+        const fx = mountSelectGlassFixture();
+        const { shadow, rail, popoverLayer, engine } = fx;
         const trigger = shadow.querySelector<HTMLButtonElement>('button.ap-select[role="combobox"]')!;
-        expect(rail).not.toBeNull();
-        expect(popoverLayer).not.toBeNull();
         expect(trigger).not.toBeNull();
 
         // Structural non-nesting contract: .ap-popover-layer is immediate sibling of .ap-rail
@@ -934,37 +1050,30 @@ describe('Adversarial Black-Box: Console Select Tier-2 Soft Glass, Anti-Nesting 
         expect(rail.contains(popoverLayer)).toBe(false);
         expect(popoverLayer.closest('[data-apogee-glass-host]')).toBeNull();
 
-        const engine = attachSpy.getLatestEngine()!;
-        expect(engine).not.toBeNull();
         expect(getSharedSoftGlassRefCount(document)).toBe(1);
         expect(engine.getSurfaceCount()).toBe(1);
 
-        // ShadowRoot TreeScope SVG <defs> isolation (zero Light DOM SVG defs for Console)
+        // ShadowRoot TreeScope SVG <defs> isolation (zero Light DOM SVG defs)
         const shadowSvgDefs = shadow.querySelector('svg[data-apogee-owned="1"] defs');
-        expect(shadowSvgDefs, 'Console Soft Glass SVG <defs> must live in ShadowRoot TreeScope').not.toBeNull();
+        expect(shadowSvgDefs).not.toBeNull();
         expect(document.querySelector('svg[data-apogee-owned="1"]')).toBeNull();
 
         const verifyOpenSelectGlass = (stageLabel: string) => {
           const menuHost = popoverLayer.querySelector<HTMLElement>('.ap-select-menu-host')!;
           expect(menuHost, `${stageLabel}: .ap-select-menu-host must mount inside .ap-popover-layer`).not.toBeNull();
-          expect(popoverLayer.contains(menuHost)).toBe(true);
           expect(menuHost.getAttribute('data-apogee-soft-glass')).toBe('1');
           expect(menuHost.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
-          expect(
-            menuHost.parentElement?.closest('[data-apogee-glass-host]'),
-            `${stageLabel}: zero ancestor [data-apogee-glass-host] above .ap-select-menu-host`
-          ).toBeNull();
+          expect(menuHost.parentElement?.closest('[data-apogee-glass-host]')).toBeNull();
 
           const menuPlate = menuHost.querySelector<HTMLElement>(':scope > .ap-select-menu-glass-plate')!;
           const menuListbox = menuHost.querySelector<HTMLElement>(':scope > .ap-select-menu[role="listbox"]')!;
-          expect(menuPlate, `${stageLabel}: direct child .ap-select-menu-glass-plate required`).not.toBeNull();
-          expect(menuListbox, `${stageLabel}: direct child .ap-select-menu[role="listbox"] required`).not.toBeNull();
+          expect(menuPlate).not.toBeNull();
+          expect(menuListbox).not.toBeNull();
           expect(menuPlate.getAttribute('data-apogee-owned')).toBe('1');
           expect(menuPlate.getAttribute('data-apogee-glass-plate')).toBe('1');
           expect(menuPlate.getAttribute('data-apogee-glass-attached')).toBe('1');
           expect(menuPlate.getRootNode()).toBe(shadow);
 
-          // Shared SoftGlassEngine incremented 1 -> 2 and registered exact surface options
           expect(engine.getSurfaceCount(), `${stageLabel}: active surface count must be 2`).toBe(2);
           const lastAttach = attachSpy.records[attachSpy.records.length - 1];
           expect(lastAttach.el).toBe(menuPlate);
@@ -974,12 +1083,10 @@ describe('Adversarial Black-Box: Console Select Tier-2 Soft Glass, Anti-Nesting 
           expect(lastAttach.opts?.viewportCulling).toBe(false);
           expect(lastAttach.opts?.pointLightLayer).toBe('local-underlay');
 
-          // Per-TreeScope SVG filter verification inside Console ShadowRoot
           const filterId = extractFilterIdFromElement(menuPlate);
-          expect(filterId, `${stageLabel}: plate backdrop-filter must reference ShadowRoot filterId`).not.toBeNull();
+          expect(filterId).not.toBeNull();
           expect(
-            shadow.querySelector(`svg[data-apogee-owned="1"] defs filter#${CSS.escape(filterId!)}`),
-            `${stageLabel}: referenced <filter> must exist inside Console ShadowRoot <defs>`
+            shadow.querySelector(`svg[data-apogee-owned="1"] defs filter#${CSS.escape(filterId!)}`)
           ).not.toBeNull();
           expect(document.querySelector('svg[data-apogee-owned="1"]')).toBeNull();
 
@@ -993,32 +1100,27 @@ describe('Adversarial Black-Box: Console Select Tier-2 Soft Glass, Anti-Nesting 
           expect(popoverLayer.querySelector('.ap-select-menu-host'), `${stageLabel}: host removed`).toBeNull();
           expect(popoverLayer.querySelector('canvas.sg-point-light-local'), `${stageLabel}: zero dangling canvas`).toBeNull();
           expect(engine.getSurfaceCount(), `${stageLabel}: active surface count back to 1`).toBe(1);
-          expect(detached.menuHost.hasAttribute('data-apogee-soft-glass'), `${stageLabel}: stale soft-glass attr`).toBe(false);
-          expect(detached.menuHost.hasAttribute('data-apogee-glass-host'), `${stageLabel}: stale glass-host attr`).toBe(false);
-          expect(detached.menuPlate.hasAttribute('data-apogee-glass-attached'), `${stageLabel}: stale attached attr`).toBe(false);
+          expect(detached.menuHost.hasAttribute('data-apogee-soft-glass')).toBe(false);
+          expect(detached.menuHost.hasAttribute('data-apogee-glass-host')).toBe(false);
+          expect(detached.menuPlate.hasAttribute('data-apogee-glass-attached')).toBe(false);
           expect(
-            shadow.querySelector(`svg[data-apogee-owned="1"] defs filter#${CSS.escape(detached.filterId)}`),
-            `${stageLabel}: unused Select <filter> detached from live ShadowRoot <defs>`
+            shadow.querySelector(`svg[data-apogee-owned="1"] defs filter#${CSS.escape(detached.filterId)}`)
           ).toBeNull();
         };
 
         // Close Vector 1: Option pick (new value)
         trigger.click();
         const open1 = verifyOpenSelectGlass('option-pick-new');
-        open1.menuListbox
-          .querySelector<HTMLButtonElement>('[role="option"][data-value="ja"]')!
-          .click();
+        open1.menuListbox.querySelector<HTMLButtonElement>('[role="option"][data-value="ja"]')!.click();
         verifyCleanClose('option-pick-new', open1);
 
         // Close Vector 2: Option pick (already-selected value)
         trigger.click();
         const open2 = verifyOpenSelectGlass('option-pick-same');
-        open2.menuListbox
-          .querySelector<HTMLButtonElement>('[role="option"][data-value="ja"]')!
-          .click();
+        open2.menuListbox.querySelector<HTMLButtonElement>('[role="option"][data-value="ja"]')!.click();
         verifyCleanClose('option-pick-same', open2);
 
-        // Close Vector 3: Escape key (on trigger, option, and window)
+        // Close Vector 3: Escape key (trigger, option, window)
         for (const [label, getTarget] of [
           ['escape-trigger', () => trigger],
           ['escape-option', () => popoverLayer.querySelector<HTMLElement>('[role="option"]')!],
@@ -1028,7 +1130,6 @@ describe('Adversarial Black-Box: Console Select Tier-2 Soft Glass, Anti-Nesting 
           const opened = verifyOpenSelectGlass(label);
           dispatchKey(getTarget(), 'Escape');
           verifyCleanClose(label, opened);
-          expect(rail.isConnected).toBe(true);
         }
 
         // Close Vector 4: Outside pointerdown (Shadow DOM header + Light DOM document.body)
@@ -1049,7 +1150,6 @@ describe('Adversarial Black-Box: Console Select Tier-2 Soft Glass, Anti-Nesting 
         const open5 = verifyOpenSelectGlass('ancestor-body-scroll');
         body.dispatchEvent(new Event('scroll', { bubbles: false }));
         verifyCleanClose('ancestor-body-scroll', open5);
-        vi.advanceTimersByTime(700);
 
         // Close Vector 6: Trigger toggle click & Tab key
         trigger.click();
@@ -1073,39 +1173,21 @@ describe('Adversarial Black-Box: Console Select Tier-2 Soft Glass, Anti-Nesting 
           : { top: 58, left: 1030, width: 398, height: 830 }
       );
       try {
-        const h = createHarness(makeConfig({ motion: 'precision', i18nEnabled: true }), {
-          hostLocale: makeHostLocale('en', { officialEnabled: false }),
-          autoApplyPatch: true,
-        });
-        harnesses.push(h);
-        const ac = new AbortController();
-        controllers.push(ac);
-
-        consolePlugin.mount(h.ctx, ac.signal);
-        const shadow = openConsole(raf!);
-        selectTab(shadow, 2);
-
-        const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
-        const railPlate = rail.querySelector<HTMLElement>(':scope > .ap-rail-glass-plate')!;
+        const fx = mountSelectGlassFixture();
+        const { shadow, rail, railPlate, popoverLayer, engine } = fx;
         const railInner = rail.querySelector<HTMLElement>(':scope > .ap-rail-inner')!;
-        const popoverLayer = shadow.querySelector<HTMLElement>('.ap-popover-layer')!;
         const trigger = shadow.querySelector<HTMLButtonElement>('button.ap-select')!;
 
-        const engine = attachSpy.getLatestEngine()!;
         engine.setPointLightCursor(1190, 200, true, true);
-
         const railLocalCanvas = railPlate.nextElementSibling as HTMLCanvasElement | null;
         expect(railLocalCanvas).not.toBeNull();
         expect(railLocalCanvas!.tagName).toBe('CANVAS');
         expect(railLocalCanvas!.classList.contains('sg-point-light-local')).toBe(true);
         expect(Array.from(rail.children)).toEqual([railPlate, railLocalCanvas, railInner]);
 
-        // Open Select dropdown and illuminate cursor across BOTH overlapping surfaces
         trigger.click();
         expect(engine.getSurfaceCount()).toBe(2);
-
         const menuHost = popoverLayer.querySelector<HTMLElement>('.ap-select-menu-host')!;
-        expect(menuHost, '.ap-select-menu-host must mount inside .ap-popover-layer').not.toBeNull();
         const menuPlate = menuHost.querySelector<HTMLElement>(':scope > .ap-select-menu-glass-plate')!;
         const menuListbox = menuHost.querySelector<HTMLElement>(':scope > .ap-select-menu[role="listbox"]')!;
 
@@ -1113,295 +1195,80 @@ describe('Adversarial Black-Box: Console Select Tier-2 Soft Glass, Anti-Nesting 
         raf!.flushAll();
 
         const menuLocalCanvas = menuPlate.nextElementSibling as HTMLCanvasElement | null;
-        expect(
-          menuLocalCanvas,
-          'canvas.sg-point-light-local must mount immediately after .ap-select-menu-glass-plate'
-        ).not.toBeNull();
+        expect(menuLocalCanvas).not.toBeNull();
         expect(menuLocalCanvas!.tagName).toBe('CANVAS');
         expect(menuLocalCanvas!.classList.contains('sg-point-light-local')).toBe(true);
         expect(menuLocalCanvas!.getAttribute('data-apogee-owned')).toBe('1');
         expect(menuLocalCanvas!.style.zIndex).toBe('-1');
         expect(menuLocalCanvas).not.toBe(railLocalCanvas);
 
-        // Exact child stacking order inside .ap-select-menu-host: [plate(-2), localCanvas(-1), listbox(0)]
-        expect(Array.from(menuHost.children)).toEqual([menuPlate, menuLocalCanvas, menuListbox]);
-        // .ap-rail child stacking order MUST remain strictly untouched
-        expect(Array.from(rail.children)).toEqual([railPlate, railLocalCanvas, railInner]);
-
-        // Live optical config patch (pureWhiteLight / masterIntensity), dark<->light scheme switch,
-        // and window resize while open all preserve surface count & exact child stacking order
-        h.ctx.patchConfig({
-          softGlass: { masterIntensity: 2.2, pureWhiteLight: true },
-        });
-        document.documentElement.setAttribute('data-theme', 'light');
-        document.documentElement.style.colorScheme = 'light';
-        h.emitStateChange();
-        window.dispatchEvent(new Event('resize'));
-        engine.setPointLightCursor(1210, 360, true, true);
-        expect(engine.getSurfaceCount()).toBe(2);
         expect(Array.from(menuHost.children)).toEqual([menuPlate, menuLocalCanvas, menuListbox]);
         expect(Array.from(rail.children)).toEqual([railPlate, railLocalCanvas, railInner]);
-        document.documentElement.removeAttribute('data-theme');
-        document.documentElement.style.colorScheme = '';
 
-        // Close Select -> local canvas removed, zero dangling canvases, rail remains intact
         dispatchKey(window, 'Escape');
         expect(popoverLayer.querySelector('.ap-select-menu-host')).toBeNull();
         expect(menuLocalCanvas!.isConnected).toBe(false);
         expect(shadow.querySelectorAll('canvas.sg-point-light-local')).toHaveLength(1);
         expect(shadow.querySelector('canvas.sg-point-light-local')).toBe(railLocalCanvas);
-        expect(Array.from(rail.children)).toEqual([railPlate, railLocalCanvas, railInner]);
         expect(engine.getSurfaceCount()).toBe(1);
-
-        // Subsequent cursor lighting throws zero errors after menu canvas teardown
         expect(() => engine.setPointLightCursor(1160, 220, true, true)).not.toThrow();
-        expect(shadow.querySelectorAll('canvas.sg-point-light-local')).toHaveLength(1);
       } finally {
         attachSpy.restore();
       }
     });
 
-    it('survives rapid open/close churn, tab switches while open, Console close (.ap-close / Escape / precision & reduced presence exit / mid-flight reopen), ac.abort() while open, and multi-plugin engine sharing with zero leaks', () => {
+    it('survives rapid open/close churn, reactive unmount while open, and ac.abort() while open with zero leaked surfaces or timers', () => {
       useFakeJsTimers();
       const attachSpy = spyAttachSurfaceWithRects();
       try {
-        // --- Part A: Rapid open/close churn + Tab switches while open ---
-        {
-          const h = createHarness(makeConfig({ motion: 'precision', i18nEnabled: true }), {
-            hostLocale: makeHostLocale('en', { officialEnabled: false }),
-            autoApplyPatch: true,
-          });
-          harnesses.push(h);
-          const ac = new AbortController();
-          controllers.push(ac);
+        const fx = mountSelectGlassFixture();
+        const { shadow, popoverLayer, engine, setShowSelect, ac } = fx;
+        const body = shadow.querySelector<HTMLElement>('.ap-body')!;
+        const getTrigger = () => shadow.querySelector<HTMLButtonElement>('button.ap-select')!;
 
-          consolePlugin.mount(h.ctx, ac.signal);
-          const shadow = openConsole(raf!);
-          selectTab(shadow, 2);
-
-          const engine = attachSpy.getLatestEngine()!;
-          const popoverLayer = shadow.querySelector<HTMLElement>('.ap-popover-layer')!;
-          const body = shadow.querySelector<HTMLElement>('.ap-body')!;
-          const getTrigger = () => shadow.querySelector<HTMLButtonElement>('button.ap-select')!;
-
-          // 20 rapid open/close cycles mixing click, keyboard, outside pointerdown, and scroll
-          for (let i = 0; i < 20; i += 1) {
+        for (let i = 0; i < 20; i += 1) {
+          getTrigger().click();
+          expect(engine.getSurfaceCount()).toBe(2);
+          engine.setPointLightCursor(1180 + (i % 5) * 8, 340 + (i % 4) * 6, true, true);
+          if (i % 4 === 0) {
+            dispatchKey(window, 'Escape');
+          } else if (i % 4 === 1) {
+            dispatchPointerDown(document.body);
+          } else if (i % 4 === 2) {
+            body.dispatchEvent(new Event('scroll', { bubbles: false }));
+          } else {
             getTrigger().click();
-            expect(engine.getSurfaceCount()).toBe(2);
-            engine.setPointLightCursor(1180 + (i % 5) * 8, 340 + (i % 4) * 6, true, true);
-            if (i % 4 === 0) {
-              dispatchKey(window, 'Escape');
-            } else if (i % 4 === 1) {
-              dispatchPointerDown(document.body);
-            } else if (i % 4 === 2) {
-              body.dispatchEvent(new Event('scroll', { bubbles: false }));
-            } else {
-              getTrigger().click();
-            }
-            expect(engine.getSurfaceCount()).toBe(1);
-            expect(popoverLayer.children).toHaveLength(0);
           }
-          vi.advanceTimersByTime(1000);
-          expect(shadow.querySelectorAll('canvas.sg-point-light-local').length).toBeLessThanOrEqual(1);
-
-          // Tab switching while Select is open across Appearance (0), Stage (1), System (3)
-          for (const targetTab of [0, 1, 3] as const) {
-            selectTab(shadow, 2);
-            getTrigger().click();
-            const capturedHost = popoverLayer.querySelector<HTMLElement>('.ap-select-menu-host')!;
-            const capturedPlate = capturedHost.querySelector<HTMLElement>('.ap-select-menu-glass-plate')!;
-            engine.setPointLightCursor(1200, 350, true, true);
-            expect(engine.getSurfaceCount()).toBe(2);
-
-            selectTab(shadow, targetTab);
-            expect(popoverLayer.querySelector('.ap-select-menu-host')).toBeNull();
-            expect(popoverLayer.querySelector('canvas.sg-point-light-local')).toBeNull();
-            expect(engine.getSurfaceCount()).toBe(1);
-            expect(capturedHost.hasAttribute('data-apogee-soft-glass')).toBe(false);
-            expect(capturedHost.hasAttribute('data-apogee-glass-host')).toBe(false);
-            expect(capturedPlate.hasAttribute('data-apogee-glass-attached')).toBe(false);
-          }
-
-          // Reactive unmount of <Select> while open via i18n.enabled -> false AND officialEnabled -> true
-          selectTab(shadow, 2);
-          getTrigger().click();
-          const capturedHostI18n = popoverLayer.querySelector<HTMLElement>('.ap-select-menu-host')!;
-          const capturedPlateI18n = capturedHostI18n.querySelector<HTMLElement>('.ap-select-menu-glass-plate')!;
-          engine.setPointLightCursor(1200, 350, true, true);
-          expect(engine.getSurfaceCount()).toBe(2);
-
-          h.ctx.patchConfig({ i18n: { ...h.ctx.getConfig().i18n, enabled: false } });
-          expect(popoverLayer.querySelector('.ap-select-menu-host')).toBeNull();
-          expect(popoverLayer.querySelector('canvas.sg-point-light-local')).toBeNull();
           expect(engine.getSurfaceCount()).toBe(1);
-          expect(capturedHostI18n.hasAttribute('data-apogee-soft-glass')).toBe(false);
-          expect(capturedHostI18n.hasAttribute('data-apogee-glass-host')).toBe(false);
-          expect(capturedPlateI18n.hasAttribute('data-apogee-glass-attached')).toBe(false);
-
-          h.ctx.patchConfig({ i18n: { ...h.ctx.getConfig().i18n, enabled: true } });
-          getTrigger().click();
-          expect(engine.getSurfaceCount()).toBe(2);
-          h.setHostLocale(makeHostLocale('en', { officialEnabled: true }));
-          h.emitStateChange();
-          expect(popoverLayer.querySelector('.ap-select-menu-host')).toBeNull();
-          expect(engine.getSurfaceCount()).toBe(1);
-          h.setHostLocale(makeHostLocale('en', { officialEnabled: false }));
-          h.emitStateChange();
-
-          // Console close via .ap-close (realistic pointerdown + click) under motion: 'precision'
-          selectTab(shadow, 2);
-          getTrigger().click();
-          engine.setPointLightCursor(1200, 350, true, true);
-          expect(engine.getSurfaceCount()).toBe(2);
-          const closeBtn = shadow.querySelector<HTMLButtonElement>('.ap-close')!;
-          dispatchPointerDown(closeBtn);
-          closeBtn.click();
-          raf!.flushAll();
-          vi.advanceTimersByTime(500);
-          raf!.flushAll();
-          expect(shadow.querySelector('.ap-rail')).toBeNull();
-          expect(shadow.querySelector('.ap-popover-layer')).toBeNull();
-          expect(engine.getSurfaceCount()).toBe(0);
-          expect(getSharedSoftGlassRefCount(document)).toBe(0);
-          expect(engine.isDisposed()).toBe(true);
-
-          // Reopen Console -> Open Select -> Escape sequence (1: close Select, 2: blur combobox, 3: close Console)
-          openConsole(raf!);
-          selectTab(shadow, 2);
-          const engine2 = attachSpy.getLatestEngine()!;
-          expect(engine2.isDisposed()).toBe(false);
-          expect(engine2.getSurfaceCount()).toBe(1);
-          getTrigger().click();
-          expect(engine2.getSurfaceCount()).toBe(2);
-
-          dispatchKey(window, 'Escape'); // closes Select only
-          expect(engine2.getSurfaceCount()).toBe(1);
-          expect(shadow.querySelector('.ap-rail')).not.toBeNull();
-          dispatchKey(window, 'Escape'); // blurs focused combobox trigger
-          expect(shadow.querySelector('.ap-rail')).not.toBeNull();
-          dispatchKey(window, 'Escape'); // closes Console (presence exit)
-          raf!.flushAll();
-          vi.advanceTimersByTime(500);
-          raf!.flushAll();
-          expect(shadow.querySelector('.ap-rail')).toBeNull();
-          expect(engine2.getSurfaceCount()).toBe(0);
-          expect(getSharedSoftGlassRefCount(document)).toBe(0);
-          expect(engine2.isDisposed()).toBe(true);
-
-          // Reopen Console -> Open Select -> Keyboard Alt+Shift+A presence exit with mid-flight reopen, then full exit
-          openConsole(raf!);
-          selectTab(shadow, 2);
-          const engine3 = attachSpy.getLatestEngine()!;
-          getTrigger().click();
-          engine3.setPointLightCursor(1200, 350, true, true);
-          expect(engine3.getSurfaceCount()).toBe(2);
-
-          // Begin presence exit while Select is open (no preceding pointerdown)
-          toggleConsoleShortcut(raf!);
-          vi.advanceTimersByTime(50);
-          // Interrupt exit mid-flight by reopening Console
-          toggleConsoleShortcut(raf!);
-          expect(shadow.querySelector('.ap-rail')).not.toBeNull();
-          // Now close cleanly and allow full presence exit to complete
-          toggleConsoleShortcut(raf!);
-          vi.advanceTimersByTime(500);
-          raf!.flushAll();
-          expect(shadow.querySelector('.ap-rail')).toBeNull();
-          expect(shadow.querySelector('.ap-popover-layer')).toBeNull();
-          expect(engine3.getSurfaceCount()).toBe(0);
-          expect(getSharedSoftGlassRefCount(document)).toBe(0);
-          expect(engine3.isDisposed()).toBe(true);
-
-          // ac.abort() while Select is open + local-underlay point-light + listbox scroll timer active
-          openConsole(raf!);
-          selectTab(shadow, 2);
-          const engine4 = attachSpy.getLatestEngine()!;
-          getTrigger().click();
-          engine4.setPointLightCursor(1200, 350, true, true);
-          shadow
-            .querySelector<HTMLElement>('.ap-select-menu[role="listbox"]')!
-            .dispatchEvent(new Event('scroll', { bubbles: false }));
-          expect(engine4.getSurfaceCount()).toBe(2);
-
-          expect(() => ac.abort()).not.toThrow();
-          expect(document.getElementById(CONSOLE_HOST_ID)).toBeNull();
-          expect(engine4.getSurfaceCount()).toBe(0);
-          expect(getSharedSoftGlassRefCount(document)).toBe(0);
-          expect(engine4.isDisposed()).toBe(true);
-          expect(vi.getTimerCount()).toBe(0);
-          expect(() => vi.advanceTimersByTime(2000)).not.toThrow();
+          expect(popoverLayer.children).toHaveLength(0);
         }
 
-        // --- Part B: Console close while Select is open under motion: 'reduced' ---
-        {
-          const h = createHarness(makeConfig({ motion: 'reduced', i18nEnabled: true }), {
-            hostLocale: makeHostLocale('en', { officialEnabled: false }),
-          });
-          harnesses.push(h);
-          const ac = new AbortController();
-          controllers.push(ac);
+        // Reactive unmount while Select is open cleans up glass handle & attributes
+        getTrigger().click();
+        const capturedHost = popoverLayer.querySelector<HTMLElement>('.ap-select-menu-host')!;
+        const capturedPlate = capturedHost.querySelector<HTMLElement>('.ap-select-menu-glass-plate')!;
+        expect(engine.getSurfaceCount()).toBe(2);
 
-          consolePlugin.mount(h.ctx, ac.signal);
-          const shadow = openConsole(raf!);
-          selectTab(shadow, 2);
-          const engine = attachSpy.getLatestEngine()!;
+        setShowSelect(false);
+        expect(popoverLayer.querySelector('.ap-select-menu-host')).toBeNull();
+        expect(engine.getSurfaceCount()).toBe(1);
+        expect(capturedHost.hasAttribute('data-apogee-soft-glass')).toBe(false);
+        expect(capturedHost.hasAttribute('data-apogee-glass-host')).toBe(false);
+        expect(capturedPlate.hasAttribute('data-apogee-glass-attached')).toBe(false);
 
-          shadow.querySelector<HTMLButtonElement>('button.ap-select')!.click();
-          expect(engine.getSurfaceCount()).toBe(2);
+        // Remount, open with scroll timer active, then ac.abort()
+        setShowSelect(true);
+        getTrigger().click();
+        popoverLayer
+          .querySelector<HTMLElement>('.ap-select-menu[role="listbox"]')!
+          .dispatchEvent(new Event('scroll', { bubbles: false }));
+        expect(engine.getSurfaceCount()).toBe(2);
 
-          // Direct click on .ap-close without pointerdown under reduced motion
-          shadow.querySelector<HTMLButtonElement>('.ap-close')!.click();
-          raf!.flushAll();
-          vi.advanceTimersByTime(400);
-          raf!.flushAll();
-          expect(shadow.querySelector('.ap-rail')).toBeNull();
-          expect(engine.getSurfaceCount()).toBe(0);
-          expect(getSharedSoftGlassRefCount(document)).toBe(0);
-          expect(engine.isDisposed()).toBe(true);
-          ac.abort();
-        }
-
-        // --- Part C: Coexistence with an external plugin holding shared SoftGlassEngine ---
-        {
-          const externalEngine = getSharedSoftGlassEngine(document);
-          const externalPlate = document.createElement('div');
-          document.body.appendChild(externalPlate);
-          mockRect(externalPlate, { top: 0, left: 0, width: 320, height: 600 });
-          const externalHandle = externalEngine.attachSurface(externalPlate, {
-            shape: { kind: 'rect' },
-            viewportCulling: false,
-            pointLightLayer: 'local-underlay',
-          });
-          expect(getSharedSoftGlassRefCount(document)).toBe(1);
-          expect(externalEngine.getSurfaceCount()).toBe(1);
-
-          const h = createHarness(makeConfig({ motion: 'off', i18nEnabled: true }), {
-            hostLocale: makeHostLocale('en', { officialEnabled: false }),
-          });
-          harnesses.push(h);
-          const ac = new AbortController();
-          controllers.push(ac);
-
-          consolePlugin.mount(h.ctx, ac.signal);
-          const shadow = openConsole(raf!);
-          selectTab(shadow, 2);
-          expect(getSharedSoftGlassRefCount(document)).toBe(2);
-          expect(externalEngine.getSurfaceCount()).toBe(2);
-
-          shadow.querySelector<HTMLButtonElement>('button.ap-select')!.click();
-          expect(externalEngine.getSurfaceCount()).toBe(3);
-
-          // Abort Console while Select is open: MUST release only Console's 2 surfaces & 1 refcount
-          ac.abort();
-          expect(externalEngine.isDisposed()).toBe(false);
-          expect(getSharedSoftGlassRefCount(document)).toBe(1);
-          expect(externalEngine.getSurfaceCount()).toBe(1);
-
-          externalHandle.dispose();
-          releaseSharedSoftGlassEngine(document);
-          expect(getSharedSoftGlassRefCount(document)).toBe(0);
-          expect(externalEngine.isDisposed()).toBe(true);
-        }
+        expect(() => ac.abort()).not.toThrow();
+        expect(engine.getSurfaceCount()).toBe(0);
+        expect(getSharedSoftGlassRefCount(document)).toBe(0);
+        expect(engine.isDisposed()).toBe(true);
+        expect(vi.getTimerCount()).toBe(0);
       } finally {
         attachSpy.restore();
       }
@@ -1412,119 +1279,13 @@ describe('Adversarial Black-Box: Console Select Tier-2 Soft Glass, Anti-Nesting 
   // 2. Runtime Anti-Nesting Guard
   // =========================================================================
   describe('2. Runtime Anti-Nesting Guard', () => {
-    it('strictly refuses to attach nested Soft Glass in live Console when .ap-popover-layer descends from .ap-rail[data-apogee-glass-host], descends from another [data-apogee-glass-host], carries [data-apogee-glass-host] itself, or is detached', () => {
-      const attachSpy = spyAttachSurfaceWithRects();
-      try {
-        const h = createHarness(makeConfig({ motion: 'off', i18nEnabled: true }), {
-          hostLocale: makeHostLocale('en', { officialEnabled: false }),
-          autoApplyPatch: true,
-        });
-        harnesses.push(h);
-        const ac = new AbortController();
-        controllers.push(ac);
-
-        consolePlugin.mount(h.ctx, ac.signal);
-        const shadow = openConsole(raf!);
-        selectTab(shadow, 2);
-
-        const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
-        const railInner = shadow.querySelector<HTMLElement>('.ap-rail-inner')!;
-        const popoverLayer = shadow.querySelector<HTMLElement>('.ap-popover-layer')!;
-        const trigger = shadow.querySelector<HTMLButtonElement>('button.ap-select')!;
-        const engine = attachSpy.getLatestEngine()!;
-        expect(engine.getSurfaceCount()).toBe(1);
-
-        const assertRefusedNestedGlass = (label: string, expectConnected: boolean) => {
-          trigger.click();
-          const menuHost = popoverLayer.querySelector<HTMLElement>('.ap-select-menu-host')!;
-          const menuPlate = menuHost.querySelector<HTMLElement>('.ap-select-menu-glass-plate')!;
-          expect(menuHost, `${label}: menuHost must still render`).not.toBeNull();
-          expect(menuPlate, `${label}: menuPlate must exist`).not.toBeNull();
-          expect(menuHost.isConnected, `${label}: connected state`).toBe(expectConnected);
-
-          // Strict anti-nesting assertions
-          expect(
-            menuHost.hasAttribute('data-apogee-soft-glass'),
-            `${label}: MUST NOT set data-apogee-soft-glass="1" on nested host`
-          ).toBe(false);
-          expect(
-            menuHost.hasAttribute('data-apogee-glass-host'),
-            `${label}: MUST NOT set data-apogee-glass-host on nested host`
-          ).toBe(false);
-          expect(
-            menuPlate.hasAttribute('data-apogee-glass-attached'),
-            `${label}: MUST NOT set data-apogee-glass-attached="1" on nested plate`
-          ).toBe(false);
-          expect(
-            engine.getSurfaceCount(),
-            `${label}: engine surface count must stay strictly 1 (never 2)`
-          ).toBe(1);
-
-          // Point-light must never attach a local-underlay canvas into refused menuHost
-          engine.setPointLightCursor(1200, 350, true, true);
-          expect(menuHost.querySelector('canvas.sg-point-light-local')).toBeNull();
-
-          // Menu still closes cleanly without throwing or corrupting engine count
-          dispatchKey(window, 'Escape');
-          expect(popoverLayer.querySelector('.ap-select-menu-host')).toBeNull();
-          expect(engine.getSurfaceCount()).toBe(1);
-        };
-
-        // Case A: Reparent .ap-popover-layer directly INSIDE .ap-rail-inner (descendant of .ap-rail[data-apogee-glass-host="leaf-plate"])
-        railInner.appendChild(popoverLayer);
-        expect(popoverLayer.closest('[data-apogee-glass-host]')).toBe(rail);
-        assertRefusedNestedGlass('nested-inside-rail', true);
-
-        // Case B: Wrap .ap-popover-layer inside deeply nested arbitrary [data-apogee-glass-host] containers
-        // (both named "direct" and empty-string "" attribute value)
-        for (const hostAttrVal of ['direct', ''] as const) {
-          const outerHostWrapper = document.createElement('div');
-          outerHostWrapper.setAttribute('data-apogee-glass-host', hostAttrVal);
-          const midWrapper = document.createElement('div');
-          outerHostWrapper.appendChild(midWrapper);
-          rail.parentElement!.appendChild(outerHostWrapper);
-          midWrapper.appendChild(popoverLayer);
-          assertRefusedNestedGlass(`nested-inside-host-${hostAttrVal || 'empty'}`, true);
-          rail.after(popoverLayer);
-          outerHostWrapper.remove();
-        }
-
-        // Case C: Stamp [data-apogee-glass-host] directly on .ap-popover-layer
-        popoverLayer.setAttribute('data-apogee-glass-host', 'leaf-plate');
-        assertRefusedNestedGlass('popover-layer-itself-is-glass-host', true);
-        popoverLayer.removeAttribute('data-apogee-glass-host');
-
-        // Case D: Detach .ap-popover-layer from live DOM
-        popoverLayer.remove();
-        assertRefusedNestedGlass('detached-popover-layer', false);
-
-        // Case E: Restoring .ap-popover-layer as a clean non-nested sibling re-enables Tier-2 Soft Glass cleanly
-        rail.after(popoverLayer);
-        trigger.click();
-        const recoveredHost = popoverLayer.querySelector<HTMLElement>('.ap-select-menu-host')!;
-        expect(recoveredHost.getAttribute('data-apogee-soft-glass')).toBe('1');
-        expect(recoveredHost.getAttribute('data-apogee-glass-host')).toBe('leaf-plate');
-        expect(
-          recoveredHost
-            .querySelector<HTMLElement>('.ap-select-menu-glass-plate')!
-            .getAttribute('data-apogee-glass-attached')
-        ).toBe('1');
-        expect(engine.getSurfaceCount()).toBe(2);
-        dispatchKey(window, 'Escape');
-        expect(engine.getSurfaceCount()).toBe(1);
-      } finally {
-        attachSpy.restore();
-      }
-    });
-
-    it('rendering <Select> or WorkbenchTab inline without a non-nested popoverHost inside a [data-apogee-glass-host] container never sets Soft Glass attributes and falls back cleanly to flat --ap-popover-bg', () => {
+    it('strictly refuses to attach nested Soft Glass when Select portal descends from [data-apogee-glass-host], carries [data-apogee-glass-host], or is detached, and falls back to flat --ap-popover-bg when rendered inline', () => {
       const sampleOptions: readonly SelectOption[] = [
         { value: 'auto', label: 'Auto' },
         { value: 'en', label: 'English' },
         { value: 'zh-CN', label: '简体中文' },
       ];
 
-      // 1. Standalone <Select> rendered with popoverHost={undefined} and popoverHost={() => null} inside [data-apogee-glass-host]
       for (const [label, popoverHost] of [
         ['popoverHost-undefined', undefined],
         ['popoverHost-returns-null', () => null],
@@ -1569,55 +1330,9 @@ describe('Adversarial Black-Box: Console Select Tier-2 Soft Glass, Anti-Nesting 
         expect(menuPlate.hasAttribute('data-apogee-glass-attached')).toBe(false);
         expect(getSharedSoftGlassRefCount(document)).toBe(0);
 
-        // Selecting an option still works cleanly in flat fallback mode
         menuHost.querySelector<HTMLButtonElement>('[role="option"][data-value="zh-CN"]')!.click();
         expect(wrap.querySelector('.ap-select-menu-host')).toBeNull();
       }
-
-      // 2. WorkbenchTab rendered directly inside [data-apogee-glass-host] without popoverHost
-      const h = createHarness(makeConfig({ motion: 'off', i18nEnabled: true }), {
-        hostLocale: makeHostLocale('en', { officialEnabled: false }),
-      });
-      harnesses.push(h);
-      const acWb = new AbortController();
-      controllers.push(acWb);
-
-      const wbHost = mountShadowSolid(
-        'apogee-test-workbench-nested',
-        '',
-        () => {
-          const glassAncestor = document.createElement('div');
-          glassAncestor.setAttribute('data-apogee-glass-host', 'leaf-plate');
-          const dispose = render(
-            () =>
-              WorkbenchTab({
-                ctx: h.ctx,
-                cfg: () => h.ctx.getConfig(),
-                msg: () => getConsoleMessages('en'),
-                hostLocale: () => makeHostLocale('en', { officialEnabled: false }),
-                quickLocaleCodes: () => ['auto', 'en', 'zh-CN'],
-                allLocaleCodes: () => ['auto', 'en', 'zh-CN', 'ja'],
-                selectedLocaleValue: () => 'en',
-                onApplyLocaleSelection: vi.fn(),
-                onStopInputEvent: (e) => e.stopPropagation(),
-              }),
-            glassAncestor
-          );
-          solidDisposers.push(dispose);
-          return glassAncestor;
-        },
-        acWb.signal
-      );
-
-      const wbShadow = wbHost.shadowRoot!;
-      const wbTrigger = wbShadow.querySelector<HTMLButtonElement>('button.ap-select')!;
-      wbTrigger.click();
-      const wbMenuHost = wbShadow.querySelector<HTMLElement>('.ap-select-menu-host')!;
-      const wbMenuPlate = wbMenuHost.querySelector<HTMLElement>('.ap-select-menu-glass-plate')!;
-      expect(wbMenuHost).not.toBeNull();
-      expect(wbMenuHost.hasAttribute('data-apogee-soft-glass')).toBe(false);
-      expect(wbMenuHost.hasAttribute('data-apogee-glass-host')).toBe(false);
-      expect(wbMenuPlate.hasAttribute('data-apogee-glass-attached')).toBe(false);
     });
   });
 
@@ -1645,11 +1360,9 @@ describe('Adversarial Black-Box: Console Select Tier-2 Soft Glass, Anti-Nesting 
         makeConfig({
           motion: 'off',
           source: { kind: 'aurora-ripple' },
-          i18nEnabled: true,
-          i18nLocale: 'en',
         }),
         {
-          hostLocale: makeHostLocale('en', { officialEnabled: false }),
+          hostLocale: makeHostLocale('en'),
           autoApplyPatch: true,
           recommendedFonts: missingFonts,
           platform: 'windows',
@@ -1814,18 +1527,15 @@ describe('Adversarial Black-Box: Console Select Tier-2 Soft Glass, Anti-Nesting 
       expect(weLiveInputs).toHaveLength(1);
       expect(weLiveInputs[0].classList.contains('ap-mono')).toBe(false);
 
-      // --- Tab 2: Workbench (closed & open Select) ---
+      // --- Tab 2: Workbench ---
       selectTab(shadow, 2);
-      assertNoApMonoAnywhere('Workbench (Select closed)');
-      shadow.querySelector<HTMLButtonElement>('button.ap-select')!.click();
-      expect(shadow.querySelector('.ap-popover-layer [role="listbox"]')).not.toBeNull();
-      assertNoApMonoAnywhere('Workbench (Select open)');
-      dispatchKey(window, 'Escape');
+      assertNoApMonoAnywhere('Workbench');
+      expect(shadow.querySelector('button.ap-select')).toBeNull();
 
       // --- Tab 3: System (all diagnostic .ap-kv-v rows across en / zh-CN / zh-TW) ---
       selectTab(shadow, 3);
       for (const locale of ['en', 'zh-CN', 'zh-TW'] as const) {
-        h.setHostLocale(makeHostLocale(locale, { officialEnabled: false }));
+        h.setHostLocale(makeHostLocale(locale));
         h.emitStateChange();
         assertNoApMonoAnywhere(`System (${locale})`);
         const kvValues = Array.from(shadow.querySelectorAll<HTMLElement>('.ap-kv-v'));
@@ -1927,29 +1637,13 @@ describe('Adversarial Black-Box: Console Select Tier-2 Soft Glass, Anti-Nesting 
         const tokensRules = parseCssRules(tokensCss);
         const consoleRules = parseCssRules(consoleCss);
 
-        // --- 4a. .ap-popover-layer & .ap-rail stacking invariant ---
+        // --- 4a. .ap-rail stacking invariant (dead .ap-popover-layer removed from console.css) ---
         const railRule = findMatchingRules(consoleRules, '.ap-rail', { topLevelOnly: true })[0];
-        const popoverLayerRule = findMatchingRules(consoleRules, '.ap-popover-layer', {
-          topLevelOnly: true,
-        })[0];
-        const popoverChildRule = findMatchingRules(consoleRules, '.ap-popover-layer > *', {
-          topLevelOnly: true,
-        })[0];
-
         expect(railRule, '.ap-rail rule required').toBeDefined();
-        expect(popoverLayerRule, '.ap-popover-layer rule required').toBeDefined();
-        expect(popoverChildRule, '.ap-popover-layer > * rule required').toBeDefined();
-
-        const railZ = Number(getDecl(railRule, 'z-index'));
-        const popoverZ = Number(getDecl(popoverLayerRule, 'z-index'));
-        expect(railZ).toBe(2147483001);
-        expect(popoverZ).toBe(2147483002);
-        expect(popoverZ).toBeGreaterThan(railZ);
-
-        expect(getDecl(popoverLayerRule, 'position')).toBe('fixed');
-        expect(hasZeroInset(popoverLayerRule), '.ap-popover-layer must have inset: 0').toBe(true);
-        expect(getDecl(popoverLayerRule, 'pointer-events')).toBe('none');
-        expect(getDecl(popoverChildRule, 'pointer-events')).toBe('auto');
+        expect(Number(getDecl(railRule, 'z-index'))).toBe(2147483001);
+        expect(
+          findMatchingRules(consoleRules, '.ap-popover-layer', { topLevelOnly: true })
+        ).toHaveLength(0);
 
         // --- 4b. .ap-select-menu-host Soft Glass & flat fallback rules ---
         const menuHostFlat = findMatchingRules(tokensRules, '.ap-select-menu-host', {

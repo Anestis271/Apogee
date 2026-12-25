@@ -522,15 +522,6 @@ export const PROTECTED_CONTROL_TAGS = new Set([
 ]);
 export const SCRIM_PROTECTED_ANCESTOR_SEL =
   'button,input,textarea,select,pre,code,[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-popover-popup],[data-hover-card-popup],[data-select-popup],[role="tooltip"],[role="button"],[contenteditable]:not([contenteditable="false"])';
-export const CHROME_SLOTS: readonly HostSlotId[] = [
-  'titleBar',
-  'activityBar',
-  'sidebar',
-  'auxiliaryBar',
-  'statusBar',
-  'tabBar',
-  'composerFooter',
-];
 export const SWARM_SLOTS: readonly HostSlotId[] = ['swarmRoot', 'swarmSidebar', 'swarmBoard'];
 
 export const DEFAULT_FONT_SANS_WIN =

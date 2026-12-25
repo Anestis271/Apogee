@@ -1,7 +1,6 @@
 import { vi } from 'vitest';
 import {
   DomEventHub,
-  HOST_LOCALE_API,
   HostAdapter,
   HostLifecycleStream,
   HostPointerHub,
@@ -30,7 +29,6 @@ export interface ConfigOverrides {
   softGlass?: Partial<ApogeeConfig['softGlass']>;
   typography?: Partial<ApogeeConfig['typography']>;
   wallpaper?: Partial<ApogeeConfig['wallpaper']>;
-  i18n?: Partial<ApogeeConfig['i18n']>;
 }
 
 export function makeDefaultConfig(
@@ -92,12 +90,6 @@ export function makeDefaultConfig(
       variant: 'deepy',
       stackable: true,
       pauseOnStreaming: true,
-    },
-    i18n: {
-      enabled: false,
-      locale: 'en',
-      localizeSwarm: false,
-      ...overrides?.i18n,
     },
     telemetry: {
       enabled: true,
@@ -456,7 +448,6 @@ export interface ThemeOpticsHarnessOptions {
   sameOriginFrames?: Document[];
   pointer?: HostPointerHub;
   withPointer?: boolean;
-  withLocale?: boolean;
   activePlugins?: import('@apogee/protocol').PluginId[];
 }
 
@@ -514,7 +505,6 @@ export function createThemeOpticsHarness(
     perf,
     rpc,
     surfaceRole,
-    ...(options?.withLocale ? { locale: HOST_LOCALE_API } : {}),
     ...(pointer ? { pointer } : {}),
     getConfig: () => config,
     patchConfig,

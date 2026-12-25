@@ -98,61 +98,6 @@ describe('HostAdapter (adversarial)', () => {
     expect(adapter.isStreamingActive()).toBe(true);
   });
 
-  it('protects all code, editor, input, markdown, detached, and Apogee-owned nodes', () => {
-    const adapter = new HostAdapter(document);
-
-    const protectedFactories: Array<() => HTMLElement> = [
-      () => el('pre', {}, 'const x = 1;'),
-      () => el('code', {}, 'inlineCode()'),
-      () => el('textarea', {}, 'draft'),
-      () => el('input', { type: 'text', value: 'hello' }),
-      () => el('div', { contenteditable: 'true' }, 'rich editor'),
-      () => el('div', { class: 'monaco-editor' }, 'editor'),
-      () => el('div', { class: 'rendered-markdown' }, 'markdown'),
-      () => el('article', { class: 'prose' }, 'prose body'),
-      () => el('div', { 'data-apogee-owned': '1' }, 'apogee panel'),
-    ];
-
-    for (const make of protectedFactories) {
-      const container = make();
-      const nestedSpan = el('span');
-      const nestedText = document.createTextNode('leaf');
-      nestedSpan.appendChild(nestedText);
-      container.appendChild(nestedSpan);
-      document.body.appendChild(container);
-
-      expect(adapter.isProtectedContentNode(container)).toBe(true);
-      expect(adapter.isProtectedContentNode(nestedSpan)).toBe(true);
-      expect(adapter.isProtectedContentNode(nestedText)).toBe(true);
-    }
-
-    // Detached text node with no parentElement must be treated as protected (fail-safe)
-    const detachedText = document.createTextNode('orphan');
-    expect(adapter.isProtectedContentNode(detachedText)).toBe(true);
-
-    // Normal host chrome button label must NOT be protected
-    const sidebar = el('aside', { 'data-testid': 'sidebar-split' });
-    const btn = el('button');
-    const labelText = document.createTextNode('Settings');
-    btn.appendChild(labelText);
-    sidebar.appendChild(btn);
-    document.body.appendChild(sidebar);
-
-    expect(adapter.isProtectedContentNode(btn)).toBe(false);
-    expect(adapter.isProtectedContentNode(labelText)).toBe(false);
-  });
-
-  it('protects HTML boolean contenteditable elements (contenteditable="")', () => {
-    const adapter = new HostAdapter(document);
-    const editable = el('div', { contenteditable: '' });
-    const text = document.createTextNode('editable text');
-    editable.appendChild(text);
-    document.body.appendChild(editable);
-
-    expect(adapter.isProtectedContentNode(editable)).toBe(true);
-    expect(adapter.isProtectedContentNode(text)).toBe(true);
-  });
-
   it('recovers cleanly when a cached slot node is removed from the DOM and replaced', () => {
     const adapter = new HostAdapter(document);
     const sidebarA = el('aside', { 'data-testid': 'sidebar-split' }, 'Sidebar A');
@@ -178,39 +123,6 @@ describe('HostAdapter (adversarial)', () => {
     document.body.prepend(primaryTitle);
     adapter.invalidateCache();
     expect(adapter.getSlot('titleBar')).toBe(primaryTitle);
-  });
-
-  it('handles getChromeContainers primary vs sub-panel fallback and swarm deduplication', () => {
-    const adapter = new HostAdapter(document);
-
-    // Empty DOM: primary returns [], sub-panel falls back to [document.body]
-    expect(adapter.getChromeContainers(false, 'primary')).toEqual([]);
-    expect(adapter.getChromeContainers(true, 'primary')).toEqual([]);
-    expect(adapter.getChromeContainers(false, 'sub-panel')).toEqual([document.body]);
-    expect(adapter.getChromeContainers(true, 'sub-panel')).toEqual([document.body]);
-
-    // When chrome or swarm slots exist, return matched slots without duplicating or adding body
-    const titleBar = el('div', { 'data-testid': 'title-menu-bar' });
-    const swarmShared = el('section', {
-      'data-testid': 'swarm-root',
-      id: 'swarm-root',
-    });
-    const swarmSidebar = el('aside', { 'data-testid': 'swarm-roster' });
-    document.body.append(titleBar, swarmShared, swarmSidebar);
-
-    const withoutSwarm = adapter.getChromeContainers(false, 'primary');
-    expect(withoutSwarm).toEqual([titleBar]);
-
-    const withSwarm = adapter.getChromeContainers(true, 'primary');
-    expect(withSwarm).toContain(titleBar);
-    expect(withSwarm).toContain(swarmShared);
-    expect(withSwarm).toContain(swarmSidebar);
-    expect(withSwarm).toHaveLength(3);
-
-    // Sub-panel with matched slots should NOT add document.body
-    const subPanelMatched = adapter.getChromeContainers(true, 'sub-panel');
-    expect(subPanelMatched).not.toContain(document.body);
-    expect(subPanelMatched).toHaveLength(3);
   });
 
   it('inspectDiagnostics accurately partitions slots, filters frames, and detects host tokens', () => {
@@ -2993,7 +2905,6 @@ describe('Schema v4: PluginRegistry & bootApogee wallpaper source.kind gating + 
         },
       },
       mascot: { enabled: false, variant: 'deepy', stackable: true, pauseOnStreaming: true },
-      i18n: { enabled: false, locale: 'auto', localizeSwarm: true },
       telemetry: { enabled: false, showHomeDashboard: false, showQuotaBar: false },
       workbench: {
         effortSlider: false,

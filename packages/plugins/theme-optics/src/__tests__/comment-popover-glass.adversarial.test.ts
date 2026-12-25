@@ -67,11 +67,6 @@ function createConfig(stageActive: boolean): ApogeeConfig {
       stackable: false,
       pauseOnStreaming: true,
     },
-    i18n: {
-      enabled: false,
-      locale: 'auto',
-      localizeSwarm: false,
-    },
     telemetry: {
       enabled: false,
       showHomeDashboard: false,

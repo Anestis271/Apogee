@@ -15,7 +15,7 @@ import type { DomEventHub } from './dom-hub';
 import type { LocalFontLoader } from './font-loader';
 import type { HostAdapter, HostDiagnostics } from './host-adapter';
 import type { HostLifecycleStream } from './host-lifecycle';
-import type { HostLocaleApi, HostLocaleState } from './host-locale';
+import type { HostLocaleState } from './host-locale';
 import type { HostPointerHub } from './host-pointer';
 import type { PerfGovernor } from './perf-governor';
 import type { FontSyncStatusListener, RpcClient } from './rpc-client';
@@ -27,7 +27,6 @@ export interface PluginContext {
   readonly perf: PerfGovernor;
   readonly rpc: RpcClient;
   readonly surfaceRole: SurfaceRole;
-  readonly locale?: HostLocaleApi;
   readonly pointer?: HostPointerHub;
   readonly lifecycle: HostLifecycleStream;
   getConfig(): ApogeeConfig;
@@ -40,7 +39,6 @@ export interface PluginContext {
   onFontSyncStatus?(fn: FontSyncStatusListener, signal?: AbortSignal): () => void;
   syncFonts?(mirror?: string): void;
   getHostLocale?(): HostLocaleState;
-  reportHostLocale?(patch: Partial<HostLocaleState>): void;
   getActivePlugins(): readonly PluginId[];
   getDiagnostics(): HostDiagnostics;
   onStateChange(fn: () => void, signal: AbortSignal): void;

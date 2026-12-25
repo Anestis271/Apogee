@@ -46,7 +46,6 @@ export default defineConfig({
         'plugins/console': resolve(root, 'packages/plugins/console/src/index.tsx'),
         'plugins/wallpaper': resolve(root, 'packages/plugins/wallpaper/src/index.ts'),
         'plugins/mascot': resolve(root, 'packages/plugins/mascot/src/index.ts'),
-        'plugins/host-i18n': resolve(root, 'packages/plugins/host-i18n/src/index.ts'),
       },
       output: {
         format: 'es',

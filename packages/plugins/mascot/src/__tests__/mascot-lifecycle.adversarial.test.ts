@@ -49,7 +49,6 @@ function makeConfig(pauseOnStreaming = true): ApogeeConfig {
       },
     },
     mascot: { enabled: true, variant: 'deepy', stackable: true, pauseOnStreaming },
-    i18n: { enabled: false, locale: 'en', localizeSwarm: false },
     telemetry: { enabled: false, showHomeDashboard: false, showQuotaBar: false },
     workbench: {
       effortSlider: false,

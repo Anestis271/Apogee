@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DEFAULT_SUPPORTED_HOST_LOCALES,
   DomEventHub,
-  HOST_LOCALE_API,
   HostAdapter,
   HostLifecycleStream,
   LocalFontLoader,
@@ -78,11 +76,6 @@ function makeConfig(overrides?: {
       stackable: true,
       pauseOnStreaming: true,
     },
-    i18n: {
-      enabled: true,
-      locale: 'en',
-      localizeSwarm: true,
-    },
     telemetry: {
       enabled: true,
       showHomeDashboard: true,
@@ -106,9 +99,6 @@ function makeHostLocale(uiLocale: ApogeeUiLocale): HostLocaleState {
   return {
     effectiveLocale: uiLocale,
     uiLocale,
-    officialEnabled: true,
-    mode: 'official-bridge',
-    supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
   };
 }
 
@@ -177,7 +167,6 @@ function createHarness(initialConfig: ApogeeConfig, uiLocale: ApogeeUiLocale = '
     perf,
     rpc,
     surfaceRole: 'primary',
-    locale: HOST_LOCALE_API,
     getConfig: () => config,
     patchConfig,
     getCapabilities: () => ({

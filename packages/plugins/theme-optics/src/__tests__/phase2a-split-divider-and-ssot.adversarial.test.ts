@@ -16,7 +16,7 @@ import {
 } from './_harness';
 
 const createHarness = (options?: Parameters<typeof createThemeOpticsHarness>[0]) =>
-  createThemeOpticsHarness({ withLocale: true, ...options });
+  createThemeOpticsHarness({ ...options });
 
 function mountThreeLayerSplitWorkbench() {
   const shell = document.createElement('div');

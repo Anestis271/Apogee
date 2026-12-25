@@ -69,14 +69,13 @@
 │            ├─ console        (Tier 1*)◄─┐ │ └─────────────────────────────┘
 │            │   └── 共享 @apogee/soft-glass│
 │            │       (SVG 滤镜 + WebGL2 点光源；仅主工作台 Primary)
-│            ├─ host-i18n      (Tier 1)     │
 │            ├─ telemetry-hud  (Tier 1* M3) │  * 仅主工作台挂载；
 │            ├─ effort-slider  (Tier 1* M3) │    独立子面板（Swarm UI、
 │            ├─ workbench      (Tier 1* M3) │    Artifact Webview、OOPIF）
 │            ├─ omni-viewer    (Tier 1* M3) │    以轻量卫星模式仅挂载
 │            ├─ chat-mode      (Tier 1* M3) │    `theme-optics`（色板/字体，
-│            ├─ wallpaper      (Tier 2*)    │    不启 WebGL2 柔光玻璃）+
-│            └─ mascot         (Tier 2*)    │    可选 `host-i18n`。
+│            ├─ wallpaper      (Tier 2*)    │    不启 WebGL2 柔光玻璃）。
+│            └─ mascot         (Tier 2*)    │
 └───────────────────────────────────────────┘
 ```
 
@@ -101,7 +100,7 @@ CDP 调用永久限定在以下 **精确 8 个方法**内：
   - `TargetRole::Primary`：明确宿主协议（`vscode-file://`、`app://`、`file://`）的主工作台 `page` 目标。
   - `TargetRole::SubPanel`：受信任的本地 `webview` / OOPIF `iframe` 目标（`vscode-webview://`、`webview://`、`plugin://`、`plugin:` 或可信宿主协议）。
   - **硬安全排除**：公网来源以及**任意未显式授权的 `http(s)://localhost:*` / `127.0.0.1:*` / `[::1]:*` 页面**默认一律拒绝，防止用户在 Antigravity 内置 `Browser` 面板打开第三方本地开发服务器时泄露 256-bit `sessionToken` 并经 `/media/file` 读取本地文件。本地 HTTP 联调仅允许通过 `APOGEE_DEV_HOST_ORIGIN` 显式授权单一严格回环来源。`devtools://`、`chrome://`、`chrome-extension://`、`about:`、`data:`、`blob:` 与 Apogee 自身网关来源永久拦截。
-- **`SubPanel` 卫星模式**：注入带 `role: "sub-panel"` 的 `< 1.5 KB` bootstrap，仅挂载轻量 `theme-optics`（色板 Token、VF 排版与背景透底 —— **柔光玻璃 SVG/WebGL2 引擎严格限定于 `surfaceRole === 'primary'`**）与（当 `localizeSwarm` 开启时）`host-i18n`。
+- **`SubPanel` 卫星模式**：注入带 `role: "sub-panel"` 的 `< 1.5 KB` bootstrap，仅挂载轻量 `theme-optics`（色板 Token、VF 排版与背景透底 —— **柔光玻璃 SVG/WebGL2 引擎严格限定于 `surfaceRole === 'primary'`**）。
 - **两级 CSP 回退**：
   - *一级回退（Implemented）*：`GatewayModuleLoader` 在原生 ESM `import()` 被阻断时自动降级为带 `X-Apogee-Token` 的 `fetch()` + 递归相对依赖（`./`、`../`）`blob:` 重写，具备按路径 Blob 缓存、并发循环导入防死锁与 `dispose()` 释放。正因 `@apogee/kernel` 绝不引入 `@apogee/soft-glass`，`kernel.js` 保持单 chunk 保障 bootstrap 回退安全；同时 `theme-optics` 与 `console` 即使在 Blob ESM 回退下也命中同一个 `@apogee/soft-glass` 活模块单例。
   - *二级兜底 — 零网络严格 CSP 子面板直推 `[Planned]`*：若沙箱 Webview 彻底封禁 `127.0.0.1` 的 `connect-src`/`ws:`，daemon 在超时未收到 `/ws` `Hello`（或收到 `Runtime.evaluate` 失败信号）后切换为**直推 CSS 模式**：经既有扁平 CDP 会话使用 `document.adoptedStyleSheets`（`new CSSStyleSheet()`，规避 `style-src 'nonce-...'`）注入样式、响应 `config_updated` 增量更新并注册零残留清理钩子。
@@ -132,7 +131,7 @@ CDP 调用永久限定在以下 **精确 8 个方法**内：
     - `pureWhiteLight: bool`（默认 `false`）—— 可选纯白光源覆写开关，开启后将指针点光源切换为中性柔和白光（`#fffdf7`），同时保持按钮强调色、UI 渐变与 `Aurora Ripple` 舞台继续同步统一配色方案。
   - **统一背景舞台源、媒体可读性护盾、玻璃护盾减免与像素风渲染（`WallpaperConfig`）**：移除冗余的 `wallpaper.enabled` 开关与旧 `wallpaper.opacity`。`WallpaperSource::None` 关闭 Plane-0 舞台并 100% 保留宿主官方 `/theme` 壁纸、首页毛玻璃标题与顶部光晕；`AuroraRipple`（跟随配色方案）、`StaticImage`、`VideoLoop`、`WallpaperEngineBaked` 与 `WallpaperEngineLive` 激活舞台（提供 `is_active()`、`is_media_backed()`、`supports_follow_background()`、`extractable_media_path()`），并仅在舞台激活期通过 `HostAdapter.collectPluginThemeWallpaperTargets()` 干净抑制冲突的 `/theme` 壁纸与装饰光晕。外部媒体舞台提供 `readabilityVeil: f32`（`0.0..=0.85`，默认 `0.0`，5% 步进连续滑块，通过 `effectiveOpacity = 1 - readabilityVeil` 在 `--apogee-zone-b` 底色上无额外 GPU Pass 叠加保护蒙层；`None`/`AuroraRipple` 隐藏该项并恒以 `1.0` 渲染）、`glassVeilRelief: f32`（`0.0..=0.50`，默认 `0.0`，5% 步进相对减免，通过 `effectiveGlassOpacity = 1 - max(0, readabilityVeil - glassVeilRelief)` 仅作用于 Tier-1 柔光玻璃 Pass 0 归一化，裸露阅读背景与 `rawStagePassthrough` 吸顶标题栏继续保持 `effectiveOpacity`）及 `pixelated: bool`（默认 `false`，`image-rendering: pixelated` + `GpuGlassCompositor` `GL_NEAREST` 最近邻采样）。`WallpaperConfig.auroraRipple` 保留 `frameRate`（`"native"` | `"60"` | `"30"`）、强度/速度滑块与交互开关。
   - **扩展 `AdaptivePalette`、WCAG AA 语义状态色、终端与推荐字体能力及清理生命周期**：`PaletteTokenSet` 纳入经 WCAG AA 校验的语义色（`success`、`warning`、`error` `>= 3.2:1`；`link`、`code_foreground` `>= 4.5:1`）及 `ui_gradient_stops`（深/浅各自 6 色标 `#rrggbb`），配套 `AdaptivePalette.is_monochrome`、`DaemonCapabilities.we_workshop_supported`、`DaemonCapabilities.system_terminal_font`（由 `apogee-platform::probe_system_terminal_font()` 只读探测）、`DaemonCapabilities.recommended_fonts`（由 `apogee-platform::probe_recommended_fonts()` 零子进程探测）、`config.json` 可选覆盖项 `TypographyConfig.terminal_font_family`（在 `ApogeeConfig::sanitize()` 中做裁剪与控制字符/长度清洗）、显式按需缺失字体同步协议 `ClientMessage::SyncFonts` / `ServerMessage::FontSyncStatus`，以及 `ServerMessage::AdaptivePaletteCleared`（可取色媒体路径变更或切回 `None`/`AuroraRipple` 时立即清除缓存、广播清零事件并将 `apogee-wallpaper` 停机至 `0 B` 内存）。
-- **纯净解析契约（`parse_config_json`）**：配置结构每层标注 `#[serde(default)]`。`parse_config_json()` 直接解析 Schema v4 `config.json`（零历史 v1/v2/v3 迁移分支），自动忽略未知/已移除字段（含旧 `wallpaper.opacity`）、钳位越界或 `NaN` 数值（`readabilityVeil` 钳位至 `0.0..=0.85`、`glassVeilRelief` 钳位至 `0.0..=0.50`）并在字段类型畸形时单字段隔离而不丢失同级 `wallpaper` 配置，并在单一分段畸形时独立保留其余合法配置段（`theme`、`softGlass`、`typography`、`wallpaper`、`mascot`、`i18n`、`telemetry`、`workbench`）。
+- **纯净解析契约（`parse_config_json`）**：配置结构每层标注 `#[serde(default)]`。`parse_config_json()` 直接解析 Schema v4 `config.json`（零历史 v1/v2/v3 迁移分支），自动忽略未知/已移除字段（含旧 `wallpaper.opacity` 与旧 `i18n`）、钳位越界或 `NaN` 数值（`readabilityVeil` 钳位至 `0.0..=0.85`、`glassVeilRelief` 钳位至 `0.0..=0.50`）并在字段类型畸形时单字段隔离而不丢失同级 `wallpaper` 配置，并在单一分段畸形时独立保留其余合法配置段（`theme`、`softGlass`、`typography`、`wallpaper`、`mascot`、`telemetry`、`workbench`）。
 
 ### 3.6 未来社区主题包安全纵深模板 `[Planned M3/M4 规范]`
 未来里程碑若支持用户导入社区主题包或自定义壁纸资源包，解析器与资源加载器必须严格遵循以下安全纵深契约：
@@ -167,7 +166,7 @@ CDP 调用永久限定在以下 **精确 8 个方法**内：
 | 插件层级 | 模块示例 | `Active` | `Typing` | `Scrolling` / `Streaming` | `Idle` | `Blurred` / `Hidden` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Tier 0（`core`）** | `theme-optics`、`HostAdapter`、`DomEventHub` | 全速 | 全速 | 全速 | 全速 | 最小化 |
-| **Tier 1（`workbench`）** | `console`、`host-i18n`、`telemetry-hud`、`effort-slider`、`workbench`、`omni-viewer`、`chat-mode` | 全速 | 全速 | 节流非关键读取（`i18n` 物理跳过正文） | 全速 | 暂停定时器 |
+| **Tier 1（`workbench`）** | `console`、`telemetry-hud`、`effort-slider`、`workbench`、`omni-viewer`、`chat-mode` | 全速 | 全速 | 节流非关键读取 | 全速 | 暂停定时器 |
 | **Tier 2（`ambient`）** | `wallpaper`（全部 Stage 源）、`mascot` | 按帧率上限 | 正常 | **强制停帧（`0 FPS`）*** | 可选低帧率 / 休眠提示 | **强制停帧（`0 FPS`）*** |
 
 *\*`PerfGovernor` 支持按需在 `scrolling`/`streaming`/`blurred`/`hidden` 期间将 Tier-2 环境层硬停帧至 `0 FPS`：`WallpaperConfig.pauseOnStreaming` / `pauseOnBlur` 默认均为 `false` 以保持持续流畅的动态极光观感（可在控制台按需开启节能停帧），`MascotConfig.pauseOnStreaming` 默认为 `true`。Plane-3 `GlassPointLightEngine` 在 `blurred`（窗口未聚焦）时保持开启以支持未遮挡区域悬停点亮（由 `@apogee/kernel` 双源 `HostPointerHub` 与 `apogee-daemon` 只读 OS `HostPointerTracker` 指针流共同驱动，彻底消除 `-webkit-app-region: drag` 拖动标题栏、Swarm 跨源 `<iframe>` 与内置浏览器 `WebContentsView` 盲区），仅在 `hidden` 或 `theme.motion === 'off'` 时硬挂起，并在光标阻尼收敛或指针离开窗口时自动取消 `requestAnimationFrame` 进入 `0 FPS` 休眠。*
@@ -251,9 +250,9 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
 2. **`DomEventHub` 与 `HostLifecycleStream`（`packages/kernel/src/dom-hub.ts`、`host-lifecycle.ts`）`[Implemented]`**：全局唯一 `ResizeObserver` 结合 rAF 分批 `getBoundingClientRect()` 返回真实视口坐标（并监听 `window.resize`）、支持完整选项并集（保留 `attributeOldValue`/`characterDataOldValue`/`attributeFilter`，扩权时干净重挂并在订阅者退订后自动收窄至剩余最小并集）的容器级 `MutationObserver` 复用槽、单帧 `read()` → `write()` 分批调度，以及按需启停的 `HostLifecycleStream`（统一收敛根级 `<html>`/`<body>` 主题与宿主令牌指纹过滤 `--apogee-*` 自写、`prefers-reduced-motion` 及 `#root`/`html[lang]` 壳体重挂流）。
 3. **排版、外置本地字体、按需缺失字体同步与系统终端字体无感自动同步（`theme-optics` + `LocalFontLoader` + `/fonts/*` + `apogee-platform` + `apogee-daemon::font_sync`）`[Implemented]`**：等宽与遥测首选 **`Maple Mono`**（强制 `tabular-nums`）；Win/Linux 在 `Google Sans` 后补充 **`Noto Sans SC`（优先 VF）**，macOS 保留系统原生 **`PingFang SC`**；预留 `Noto Serif SC`（VF）、`Instrument Serif` 与 `Crimson Pro`（VF）；可选本地字体包存放在 `~/.config/apogee/fonts/` 经流式 `/fonts/*` + JS `FontFace` API 加载（严禁 `rust-embed` 内嵌 10–30 MB CJK 字体）。启动时 `apogee-daemon` 通过 `apogee-platform::probe_recommended_fonts()` 执行零子进程 OS/本地推荐字体探测（有界深度系统字体目录扫描 + Windows 零依赖 `advapi32` 注册表 FFI 读取 `HKLM`/`HKCU` `Fonts`；macOS 对 `Noto Sans SC` 恒标 `NotNeeded`）并下发 `DaemonCapabilities.recommended_fonts`；当存在缺失字体时，用户可通过 CLI（`apogee-daemon fonts status` / `apogee-daemon fonts sync [--mirror <https-url>] [--force]`）或 WS（`ClientMessage::SyncFonts` -> `ServerMessage::FontSyncStatus`）显式调用 `apogee-daemon::font_sync`（严格强制 HTTPS + 防回环/内网/链路本地 SSRF 的重定向校验、锁定 SIL OFL-1.1 SHA-256 校验通过后执行原子临时文件+`sync_all`+重命名安装或白名单扁平 zip 解压、以及 `AtomicBool` 单飞并发守卫），同步 `Completed` 后前端自动触发 `LocalFontLoader.loadAll()` 热重载生效。针对内置 xterm.js 终端，`apogee-daemon` 通过 `apogee-platform::probe_system_terminal_font()` 跨平台只读探测系统终端字体并下发 `DaemonCapabilities.system_terminal_font`（支持在 `config.json` 中通过可选 `TypographyConfig.terminal_font_family` 覆写）；`theme-optics` 通过 `buildTerminalFontStack()` 构造 Canvas2D 安全的具体字体栈（零 `var(...)`，将 `'Maple Mono NF CN'` 与等宽字体置于 CJK 回退之前），经 `HostAdapter.collectTerminalHandles()` React Fiber 发现实时终端与 PTY 句柄，运行时写入 `terminal.options.fontFamily` + 监听 `document.fonts` 重测（`_core._charSizeService.measure()` / `handleCharSizeChanged()` 含尾随空格回退）+ 可见性守卫的 `dFc` 等价重算（`>= 32×24`、新挂载延后 1 帧、隐藏 `0×0` 标签页走 `pendingRefit`）+ PTY `process.resize(cols, rows)`，全程零 `app.asar` 修改且卸载无损还原。
 4. **像素伴侣（`packages/plugins/mascot`）`[Stub -> M3]`**：独立 `OffscreenCanvas` Worker / `<canvas>` 通过 `DomEventHub` 视口坐标锚定输入框上方，繁忙/失焦 `0 FPS` 停帧。
-5. **宿主汉化（`packages/plugins/host-i18n` + `@apogee/kernel/host-locale`）`[Implemented]`**：全新安装默认跟随操作系统语言（`i18n.enabled = true`、`i18n.locale = "auto"`、`localizeSwarm = true`）并对 `locale` 执行严格 BCP-47 安全清洗。在 `Primary` 主工作台通过零混淆名依赖的结构化发现定位 Antigravity 内置 React `useSyncExternalStore` `i18n` 控制器（零 `app.asar` 修改、零宿主存储写入），同源拉取宿主官方 `/i18n/<locale>.json?v=...` 29 语言完整词典并无损桥接 `window.chrome.i18n` 与语言快照（保持原生设置页语言入口隐藏，方案 B）；一旦未来官方开启 `enable-i18n`（`officialEnabled === true`），Apogee 自动退让并隐藏控制台语言控制、全程跟随官方语言。Apogee 自有界面（控制台 + `SubPanel` Swarm UI 容器剪枝 `WeakMap` 译者，跳过 `.msg-body`/`.md`/代码块/Monaco/输入区）内置 `zh-CN`/`zh-TW`/`en` 词典，其余宿主语种统一回退为英语；`theme-optics` 与 `console` 监听 `html[lang]`，在 React 切语言重挂载后自动无缝重绑柔光玻璃与标题栏 `A` 按钮。
+5. **被动宿主语言跟随（`@apogee/kernel/host-locale` + `HostLifecycleStream`）`[Implemented]`**：由于 Antigravity 已正式启用内置官方多语言设置，Apogee 不再维护宿主 i18n 桥接、`/i18n/*.json` 拉取、`I18nConfig` 或控制台语言切换控件。`@apogee/kernel` 仅被动读取 Antigravity 的 `document.documentElement.lang`（兜底 `window.chrome?.i18n?.getUILanguage?.()` 与 `'en'`，并过滤非法 BCP-47 标签、`'auto'` 与伪语言 `en-XA`/`en-XB`），将其映射为 Apogee 插件 UI 词典语种（`zh-CN`/`zh-TW`/`en`，其余宿主语种统一回退为英语）；`HostLifecycleStream` 监听 `html[lang]` 与 `#root` 变更（`onShellRemount`），令控制台即时切换语言，并让 `theme-optics` 与 `console` 在 Antigravity 官方切语言引发 React 重挂载后自动无缝重绑柔光玻璃与标题栏 `A` 按钮。
 6. **被动本地遥测（`crates/apogee-telemetry`）`[Stub -> M3]`**：严格只读本地采集（本地宿主状态/日志只读快照或经 `HostAdapter` 的被动 DOM 读取 —— 严禁写锁宿主 SQLite，严禁使用 `Network.*` CDP）。
-7. **原生嵌入式标题栏触发按钮与 Shadow DOM 柔光玻璃控制台（`packages/plugins/console`）`[Implemented]`**：在 Antigravity 标题栏右侧操作组中嵌入单字母 `A` 图标按钮（`-webkit-app-region: no-drag`，对齐原生 `28×28px` 圆形按钮样式，位于 `⋮` / Overview 开关最右侧，并通过 `HostAdapter` 锚点定位与 `DomEventHub` 变更重挂在新建对话视图保持存在，仅在锚点缺失时降级为 `no-drag` 固定按钮）；Console 抽屉 `.ap-rail` 隔离于 Shadow DOM 内，经共享 `@apogee/soft-glass` 引擎（ShadowRoot 内按 `TreeScope` 挂载 SVG `<defs>`）呈现柔光玻璃，提供对称 4×2 统一色卡网格（6 套内置主题 + `跟随宿主主题` + `跟随背景`，非媒体背景时对后者提供无障碍 `aria-disabled` 提示与一键跳转舞台引导）、极简点光源控件（`masterIntensity` 与 `pureWhiteLight`）、5 源背景选择器（媒体源专属 `可读性护盾` `0–85%` 滑块与 `像素风锐利渲染` 开关，及 Wallpaper Engine 烘焙/实时子模式）、排版与汉化设置，并在卸载时零残留移除全部注入节点。
+7. **原生嵌入式标题栏触发按钮与 Shadow DOM 柔光玻璃控制台（`packages/plugins/console`）`[Implemented]`**：在 Antigravity 标题栏右侧操作组中嵌入单字母 `A` 图标按钮（`-webkit-app-region: no-drag`，对齐原生 `28×28px` 圆形按钮样式，位于 `⋮` / Overview 开关最右侧，并通过 `HostAdapter` 锚点定位与 `DomEventHub` 变更重挂在新建对话视图保持存在，仅在锚点缺失时降级为 `no-drag` 固定按钮）；Console 抽屉 `.ap-rail` 隔离于 Shadow DOM 内，经共享 `@apogee/soft-glass` 引擎（ShadowRoot 内按 `TreeScope` 挂载 SVG `<defs>`）呈现柔光玻璃，提供对称 4×2 统一色卡网格（6 套内置主题 + `跟随宿主主题` + `跟随背景`，非媒体背景时对后者提供无障碍 `aria-disabled` 提示与一键跳转舞台引导）、极简点光源控件（`masterIntensity` 与 `pureWhiteLight`）、5 源背景选择器（媒体源专属 `可读性护盾` `0–85%` 滑块、`玻璃护盾减免` `0–50%` 滑块与 `像素风锐利渲染` 开关，及 Wallpaper Engine 烘焙/实时子模式）、排版与遥测/工作台设置（自动跟随 Antigravity 官方语言，不再重复提供语言切换控件），并在卸载时零残留移除全部注入节点。
 
 ---
 
@@ -267,7 +266,7 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
 | Wallpaper Engine（创意工坊扫描 / 场景捕获烘焙 / 实时捕获） | **UI 与协议就绪；捕获规划中（M2）** | `apogee-wallpaper` + `plugins/wallpaper` |
 | Apogee 控制中心（`Alt+Shift+A` 与标题栏 `A` 按钮，Shadow DOM 柔光玻璃） | **已实现（Schema v4）** | `plugins/console` + `packages/soft-glass` |
 | 像素伴侣 / 可堆叠桌面吉祥物 | **空桩（M3 精灵/Worker）** | `plugins/mascot` |
-| 宿主与 Swarm 汉化（i18n） | **已实现（官方入口桥接 + Swarm 词典）** | `packages/kernel/host-locale` + `plugins/host-i18n` + `plugins/console` |
+| 插件界面多语言（被动跟随 Antigravity 官方设置） | **已实现（被动 `html[lang]` 跟随）** | `packages/kernel/host-locale` + `plugins/console` |
 | 额度与上下文遥测 HUD + Home Dashboard | **后端桩（M3 前端）** | `apogee-telemetry` + `plugins/telemetry-hud` |
 | 推理深度（Effort）阻尼滑块（交互微惊喜） | **规划中（M3）** | `plugins/effort-slider` |
 | 工作台套件（Rust `similar`+`gix` Diff、Omni 查看器、Chat Mode、代码折叠、`/btw`、草稿防丢、项目分区） | **Diff 核心就绪（M3）** | `apogee-git` + `plugins/{workbench,omni-viewer,chat-mode}` |
@@ -284,8 +283,8 @@ Apogee 以 **柔光玻璃（`@apogee/soft-glass`）** 架构彻底替代历史 C
 2. **Milestone 2 — 进程外 OKLCH 提取 `[Implemented]` 与 Wallpaper Engine 管线 `[Remaining]`**
    - *已实现*：`apogee-wallpaper` 进程外 `64×36` RGB24 纯 Rust OKLab/OKLCH 提取器，生成 `dark`/`light` 双套 `PaletteTokenSet`（含 6 色标 `uiGradientStops`）、`isMonochrome` 与 6 色标 `lightStops`，经 `apogee-daemon` WS 广播/重放/清零（`AdaptivePaletteCleared`）驱动 `ColorThemeMode::FollowBackground`。
    - *待完成*：Steam 创意工坊扫描（`431960`）、WE Video 直通播放与 WE Scene WGC/`linux-wallpaperengine` 捕帧 + 用户 `PATH` `ffmpeg`/原生硬件编码器交叉淡化烘焙，以及可选 WE 实时捕获。
-3. **Milestone 3 — 高价值工作台、交互微惊喜与完整汉化**
-   - *已实现*：Antigravity 官方运行期 `i18n` 入口桥接（`packages/kernel/src/host-locale.ts` + `packages/plugins/host-i18n`）、默认 `auto` 跟随系统语言、官方开启 `enable-i18n` 后自动退让、Swarm 子面板容器剪枝翻译、`html[lang]` 切语言重挂载自动重绑柔光玻璃与控制台触发按钮，以及完整 `zh-CN`/`zh-TW`/`en` 控制台多语言（其余宿主语种回退英语）。
+3. **Milestone 3 — 高价值工作台、交互微惊喜与被动语言跟随**
+   - *已实现*：被动宿主语言跟随（`packages/kernel/src/host-locale.ts`，读取 Antigravity 官方 `html[lang]` 并以 `chrome.i18n.getUILanguage()` 兜底）、经 `HostLifecycleStream` 的 `html[lang]` 切语言重挂载自动重绑柔光玻璃与控制台触发按钮，以及完整 `zh-CN`/`zh-TW`/`en` 控制台多语言（其余宿主语种回退英语）。
    - *待完成*：本地被动只读遥测 + `plugins/telemetry-hud` + Home Dashboard、阻尼微惊喜 `plugins/effort-slider`、`plugins/workbench`（为 `apogee-git` 接入 `gix` 读取 HEAD Blob）、`plugins/omni-viewer`、`plugins/chat-mode` 及精灵图版 `plugins/mascot`。
 4. **Milestone 4 — 跨平台安装器与 CI 自动发布**
    - 实现 `apogee-daemon install / uninstall`（Windows `.lnk` 快捷方式注入 `--remote-debugging-port=0`、macOS `LaunchAgent` 并补齐 macOS 真实 RSS 探测、Linux `.desktop` / `systemd --user`）及 GitHub Actions 跨平台发布矩阵。

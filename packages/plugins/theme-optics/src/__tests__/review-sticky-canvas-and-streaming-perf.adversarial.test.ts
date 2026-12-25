@@ -771,7 +771,7 @@ function installFullWebGL2And2DMock(): FullWebGL2And2DMock {
 }
 
 const createHarness = (options?: Parameters<typeof createThemeOpticsHarness>[0]) =>
-  createThemeOpticsHarness({ withLocale: true, ...options });
+  createThemeOpticsHarness({ ...options });
 
 function mountStageEl(rects: RectRegistry, width = 1600, height = 960): {
   stage: HTMLElement;

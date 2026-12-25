@@ -1,4 +1,4 @@
-import type { ApogeeUiLocale, HostI18nMode } from '@apogee/kernel';
+import type { ApogeeUiLocale } from '@apogee/kernel';
 
 export interface ConsoleMessages {
   readonly triggerAria: string;
@@ -66,7 +66,7 @@ export interface ConsoleMessages {
     readonly fullBleedStage: string;
     readonly auroraRipple: string;
     readonly companionRig: string;
-    readonly localizationTelemetry: string;
+    readonly telemetry: string;
     readonly workbenchModules: string;
     readonly runtimeTelemetry: string;
     readonly hostDiagnostics: string;
@@ -133,14 +133,6 @@ export interface ConsoleMessages {
     readonly pixelMascotDesc: string;
   };
   readonly tools: {
-    readonly hostLocalization: string;
-    readonly hostLocalizationDesc: string;
-    readonly interfaceLanguage: string;
-    readonly interfaceLanguageAria: string;
-    readonly allLanguagesAria: string;
-    readonly systemDefault: string;
-    readonly localizeSwarm: string;
-    readonly localizeSwarmDesc: string;
     readonly telemetryHud: string;
     readonly telemetryHudDesc: string;
     readonly effortSlider: string;
@@ -165,7 +157,7 @@ export interface ConsoleMessages {
     readonly matchedSlots: string;
     readonly frames: string;
     readonly subPanelAttach: string;
-    readonly hostI18n: string;
+    readonly hostLocale: string;
     readonly hostTokenPrefixes: string;
     readonly enabled: string;
     readonly off: string;
@@ -243,7 +235,7 @@ const MESSAGES_EN: ConsoleMessages = {
     fullBleedStage: 'Full-Bleed Stage',
     auroraRipple: 'Aurora Ripple',
     companionRig: 'Companion Rig',
-    localizationTelemetry: 'Localization & Telemetry',
+    telemetry: 'Telemetry',
     workbenchModules: 'Workbench Modules',
     runtimeTelemetry: 'Runtime Telemetry',
     hostDiagnostics: 'Host Surface Diagnostics',
@@ -311,14 +303,6 @@ const MESSAGES_EN: ConsoleMessages = {
     pixelMascotDesc: 'OffscreenCanvas worker above composer (0 FPS when busy)',
   },
   tools: {
-    hostLocalization: 'Host Localization',
-    hostLocalizationDesc: 'Official built-in Antigravity catalogs (follows OS by default)',
-    interfaceLanguage: 'Interface Language',
-    interfaceLanguageAria: 'Interface Language',
-    allLanguagesAria: 'All official Antigravity languages',
-    systemDefault: 'System Default',
-    localizeSwarm: 'Localize Swarm Panel',
-    localizeSwarmDesc: 'Container-pruned Swarm chrome translation',
     telemetryHud: 'Quota & Context Telemetry HUD',
     telemetryHudDesc: 'Precision numeric & bar telemetry (no vial)',
     effortSlider: 'Reasoning Effort Slider',
@@ -343,7 +327,7 @@ const MESSAGES_EN: ConsoleMessages = {
     matchedSlots: 'Matched Slots',
     frames: 'Frames (Same / X-Origin)',
     subPanelAttach: 'Sub-Panel Attach',
-    hostI18n: 'Host i18n',
+    hostLocale: 'Host Locale',
     hostTokenPrefixes: 'Host Token Prefixes',
     enabled: 'enabled',
     off: 'off',
@@ -418,7 +402,7 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
     fullBleedStage: '全局背景舞台',
     auroraRipple: '极光波纹',
     companionRig: '桌面伙伴',
-    localizationTelemetry: '语言与遥测',
+    telemetry: '遥测',
     workbenchModules: '工作台模块',
     runtimeTelemetry: '运行遥测',
     hostDiagnostics: '宿主表面诊断',
@@ -486,14 +470,6 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
     pixelMascotDesc: '输入框上方的 OffscreenCanvas 独立工作线程（忙碌时 0 FPS）',
   },
   tools: {
-    hostLocalization: '宿主界面本地化',
-    hostLocalizationDesc: '接入 Antigravity 官方内置多语言词典（默认跟随系统）',
-    interfaceLanguage: '界面语言',
-    interfaceLanguageAria: '界面语言',
-    allLanguagesAria: 'Antigravity 全部官方语言',
-    systemDefault: '跟随系统',
-    localizeSwarm: '汉化 Swarm 协作面板',
-    localizeSwarmDesc: '容器剪枝翻译 Swarm 侧栏界面（跳过消息正文）',
     telemetryHud: '配额与上下文遥测栏',
     telemetryHudDesc: '精密数字与进度条遥测展示',
     effortSlider: '思考强度阻尼滑块',
@@ -518,7 +494,7 @@ const MESSAGES_ZH_CN: ConsoleMessages = {
     matchedSlots: '匹配宿主槽位',
     frames: '内嵌帧 (同源 / 跨源)',
     subPanelAttach: '子面板挂载',
-    hostI18n: '宿主多语言',
+    hostLocale: '宿主语言',
     hostTokenPrefixes: '宿主令牌前缀',
     enabled: '已启用',
     off: '关闭',
@@ -593,7 +569,7 @@ const MESSAGES_ZH_TW: ConsoleMessages = {
     fullBleedStage: '全域背景舞台',
     auroraRipple: '極光波紋',
     companionRig: '桌面夥伴',
-    localizationTelemetry: '語言與遙測',
+    telemetry: '遙測',
     workbenchModules: '工作台模組',
     runtimeTelemetry: '執行遙測',
     hostDiagnostics: '宿主表面診斷',
@@ -661,14 +637,6 @@ const MESSAGES_ZH_TW: ConsoleMessages = {
     pixelMascotDesc: '輸入框上方的 OffscreenCanvas 獨立工作執行緒（忙碌時 0 FPS）',
   },
   tools: {
-    hostLocalization: '宿主介面本地化',
-    hostLocalizationDesc: '接入 Antigravity 官方內建多語系詞典（預設跟隨系統）',
-    interfaceLanguage: '介面語言',
-    interfaceLanguageAria: '介面語言',
-    allLanguagesAria: 'Antigravity 全部官方語言',
-    systemDefault: '跟隨系統',
-    localizeSwarm: '中文化 Swarm 協作面板',
-    localizeSwarmDesc: '容器剪枝翻譯 Swarm 側欄介面（跳過訊息正文）',
     telemetryHud: '配額與上下文遙測欄',
     telemetryHudDesc: '精密數字與進度條遙測顯示',
     effortSlider: '思考強度阻尼滑桿',
@@ -693,7 +661,7 @@ const MESSAGES_ZH_TW: ConsoleMessages = {
     matchedSlots: '符合宿主槽位',
     frames: '內嵌框架 (同源 / 跨源)',
     subPanelAttach: '子面板掛載',
-    hostI18n: '宿主多語系',
+    hostLocale: '宿主語系',
     hostTokenPrefixes: '宿主權杖前綴',
     enabled: '已啟用',
     off: '關閉',
@@ -711,62 +679,4 @@ export function getConsoleMessages(uiLocale: ApogeeUiLocale): ConsoleMessages {
     default:
       return MESSAGES_EN;
   }
-}
-
-export const QUICK_LOCALE_OPTIONS: readonly string[] = [
-  'auto',
-  'zh-CN',
-  'zh-TW',
-  'en',
-  'ja',
-  'ko',
-];
-
-const NATIVE_LABEL_OVERRIDES: Readonly<Record<string, string>> = {
-  'zh-cn': '简体中文',
-  'zh-tw': '繁體中文',
-  en: 'English',
-  ja: '日本語',
-  ko: '한국어',
-};
-
-export function formatLocaleNativeName(code: string, uiLocale: ApogeeUiLocale): string {
-  const trimmed = code.trim();
-  const lower = trimmed.toLowerCase();
-  if (!trimmed || lower === 'auto') {
-    return getConsoleMessages(uiLocale).tools.systemDefault;
-  }
-  const override = NATIVE_LABEL_OVERRIDES[lower];
-  if (override) return override;
-
-  if (typeof Intl === 'object' && Intl !== null) {
-    const DisplayNamesCtor = (Intl as { DisplayNames?: typeof Intl.DisplayNames }).DisplayNames;
-    if (typeof DisplayNamesCtor === 'function') {
-      try {
-        const display = new DisplayNamesCtor([trimmed], { type: 'language' }).of(trimmed);
-        if (display) {
-          const cp = display.codePointAt(0);
-          if (cp !== undefined) {
-            const first = String.fromCodePoint(cp);
-            const upper = first.toLocaleUpperCase(trimmed);
-            return upper !== first ? upper + display.slice(first.length) : display;
-          }
-          return display;
-        }
-      } catch {
-        // Fall through to raw locale code.
-      }
-    }
-  }
-  return trimmed;
-}
-
-export function formatHostI18nDiagnostic(
-  mode: HostI18nMode,
-  effectiveLocale: string,
-  uiLocale: ApogeeUiLocale
-): string {
-  const m = getConsoleMessages(uiLocale);
-  if (mode === 'off') return m.system.off;
-  return `${mode} · ${effectiveLocale}`;
 }

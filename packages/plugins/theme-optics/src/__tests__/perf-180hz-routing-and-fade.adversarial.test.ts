@@ -778,7 +778,6 @@ function installFullWebGL2And2DMock(options?: { disableWebGL2?: boolean }): Full
 
 const createHarness = (options?: Parameters<typeof createThemeOpticsHarness>[0]) =>
   createThemeOpticsHarness({
-    withLocale: true,
     activePlugins: ['theme-optics', 'console'],
     ...options,
   });

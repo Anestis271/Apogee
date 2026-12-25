@@ -76,30 +76,12 @@ import {
   type ReducedMotionChangeListener,
 } from './host-lifecycle';
 import {
-  DEFAULT_SUPPORTED_HOST_LOCALES,
-  HOST_LOCALE_API,
-  discoverOfficialHostI18n,
-  filterSupportedLocales,
-  formatChromeI18nMessage,
-  isRtlLocale,
   isValidLocaleTag,
-  normalizeHostLocale,
-  readOriginalHostI18nSnapshot,
+  readHostDocumentLocale,
+  readHostLocaleState,
   resolveApogeeUiLocale,
-  resolveEffectiveLocale,
-  resolveHostI18nCatalogUrl,
   type ApogeeUiLocale,
-  type BridgeableControllerProp,
-  type ChromeI18nFormatOptions,
-  type ChromeI18nMessageEntry,
-  type ChromeI18nPlaceholder,
-  type HostI18nMode,
-  type HostI18nSnapshot,
-  type HostLocaleApi,
   type HostLocaleState,
-  type OfficialHostI18nController,
-  type OfficialHostI18nDiscovery,
-  type OriginalHostI18nCapture,
 } from './host-locale';
 import {
   HostPointerHub,
@@ -121,10 +103,6 @@ export type {
   ApogeeUiLocale,
   AuxSplitOverlayDescriptor,
   BoxRect,
-  BridgeableControllerProp,
-  ChromeI18nFormatOptions,
-  ChromeI18nMessageEntry,
-  ChromeI18nPlaceholder,
   CodeBlockChromeTargets,
   ComposerParts,
   FontManifestItem,
@@ -133,9 +111,6 @@ export type {
   HostColorScheme,
   HostDiagnostics,
   HostGeometryTokens,
-  HostI18nMode,
-  HostI18nSnapshot,
-  HostLocaleApi,
   HostLocaleState,
   HostPointerListener,
   HostPointerSnapshot,
@@ -159,9 +134,6 @@ export type {
   LocalFontLoaderOptions,
   NativeHostPointerInput,
   ObservedHostAttributes,
-  OfficialHostI18nController,
-  OfficialHostI18nDiscovery,
-  OriginalHostI18nCapture,
   PageScrollViewportDescriptor,
   PerfGovernorOptions,
   PluginContext,
@@ -195,10 +167,8 @@ export type {
   ViewerChromeTargets,
 };
 export {
-  DEFAULT_SUPPORTED_HOST_LOCALES,
   DomEventHub,
   GatewayModuleLoader,
-  HOST_LOCALE_API,
   HostAdapter,
   HostLifecycleStream,
   HostPointerHub,
@@ -207,21 +177,15 @@ export {
   PluginRegistry,
   RpcClient,
   SUBPANEL_POINTER_BRIDGE_TYPE,
-  discoverOfficialHostI18n,
-  filterSupportedLocales,
   fingerprintHostThemeTokens,
-  formatChromeI18nMessage,
   installSubPanelPointerBridgeListener,
   isMacPlatform,
-  isRtlLocale,
   isValidLocaleTag,
   matchesHostWindowTitle,
-  normalizeHostLocale,
   projectNativePointerToCss,
-  readOriginalHostI18nSnapshot,
+  readHostDocumentLocale,
+  readHostLocaleState,
   resolveApogeeUiLocale,
-  resolveEffectiveLocale,
-  resolveHostI18nCatalogUrl,
 };
 
 const DEFAULT_WALLPAPER_STATUS: WallpaperStatus = {
@@ -235,19 +199,14 @@ const DEFAULT_WALLPAPER_STATUS: WallpaperStatus = {
 
 function resolveEnabledPlugins(cfg: ApogeeConfig, surfaceRole: SurfaceRole): Set<PluginId> {
   // Isolated sub-panels (Swarm UI / artifact webviews / OOPIFs) run strictly in lightweight
-  // satellite mode: unified architectural theme + optional Swarm chrome localization only.
+  // satellite mode: unified architectural theme only.
   if (surfaceRole === 'sub-panel') {
-    const sub = new Set<PluginId>(['theme-optics']);
-    if (cfg.i18n.enabled && cfg.i18n.localizeSwarm) {
-      sub.add('host-i18n');
-    }
-    return sub;
+    return new Set<PluginId>(['theme-optics']);
   }
 
   const enabled = new Set<PluginId>(['theme-optics', 'console']);
   if (cfg.wallpaper.source.kind !== 'none') enabled.add('wallpaper');
   if (cfg.mascot.enabled) enabled.add('mascot');
-  if (cfg.i18n.enabled) enabled.add('host-i18n');
   if (cfg.telemetry.enabled) enabled.add('telemetry-hud');
   if (cfg.workbench.effortSlider) enabled.add('effort-slider');
   if (cfg.workbench.inlineDiff || cfg.workbench.codeFolding || cfg.workbench.railOutline) {
@@ -281,86 +240,24 @@ export function bootApogee(gateway: GatewayConfig): void {
   }
   const stateListeners = new Set<() => void>();
 
-  let officialUnsub: (() => void) | null = null;
-  let officialCapture: OriginalHostI18nCapture | null = null;
-  let reportedHostLocale: Partial<HostLocaleState> | null = null;
-  let hostLocaleState: HostLocaleState = {
-    effectiveLocale: 'en',
-    uiLocale: 'en',
-    officialEnabled: false,
-    mode: 'off',
-    supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
-  };
+  let hostLocaleState: HostLocaleState = readHostLocaleState(document);
 
   const notifyState = () => {
     for (const fn of stateListeners) fn();
   };
 
   const recomputeHostLocale = (shouldNotify = true) => {
-    if (surfaceRole === 'primary' && !officialCapture) {
-      const discovery = discoverOfficialHostI18n(document);
-      if (discovery) {
-        officialCapture = discovery.capture;
-        try {
-          officialUnsub = discovery.capture.origSubscribe(() => {
-            if (!tornDown) recomputeHostLocale(true);
-          });
-        } catch {
-          officialUnsub = null;
-        }
-      }
-    }
-
-    const supported = officialCapture?.supportedLocales ?? DEFAULT_SUPPORTED_HOST_LOCALES;
-    const origSnap = officialCapture ? readOriginalHostI18nSnapshot(officialCapture) : null;
-    const officialEnabled = Boolean(origSnap?.enabled);
-    let effectiveLocale: string;
-    let mode: HostI18nMode;
-
-    if (surfaceRole === 'primary' && officialEnabled) {
-      effectiveLocale = origSnap?.locale ?? 'en';
-      mode = 'official-native';
-    } else if (
-      reportedHostLocale &&
-      reportedHostLocale.mode &&
-      reportedHostLocale.mode !== 'off' &&
-      currentConfig?.i18n.enabled
+    const next = readHostLocaleState(document);
+    if (
+      hostLocaleState.effectiveLocale !== next.effectiveLocale ||
+      hostLocaleState.uiLocale !== next.uiLocale
     ) {
-      effectiveLocale =
-        reportedHostLocale.effectiveLocale ??
-        resolveEffectiveLocale(currentConfig.i18n.locale, supported);
-      mode = reportedHostLocale.mode;
-    } else if (currentConfig?.i18n.enabled) {
-      effectiveLocale = resolveEffectiveLocale(currentConfig.i18n.locale, supported);
-      mode = 'off';
-    } else {
-      const docLang = normalizeHostLocale(document.documentElement?.lang, supported);
-      effectiveLocale = docLang ?? 'en';
-      mode = 'off';
-    }
-
-    const uiLocale = resolveApogeeUiLocale(effectiveLocale);
-    const changed =
-      hostLocaleState.effectiveLocale !== effectiveLocale ||
-      hostLocaleState.uiLocale !== uiLocale ||
-      hostLocaleState.officialEnabled !== officialEnabled ||
-      hostLocaleState.mode !== mode ||
-      hostLocaleState.supportedLocales.length !== supported.length;
-
-    if (changed) {
-      hostLocaleState = {
-        effectiveLocale,
-        uiLocale,
-        officialEnabled,
-        mode,
-        supportedLocales: supported,
-      };
+      hostLocaleState = next;
       if (shouldNotify) notifyState();
     }
   };
 
   if (surfaceRole === 'primary') {
-    recomputeHostLocale(false);
     lifecycle.onShellRemount(() => {
       if (!tornDown) recomputeHostLocale(true);
     }, kernelAc.signal);
@@ -373,7 +270,6 @@ export function bootApogee(gateway: GatewayConfig): void {
     perf,
     rpc,
     surfaceRole,
-    locale: HOST_LOCALE_API,
     pointer,
     lifecycle,
     getConfig: () => {
@@ -391,14 +287,6 @@ export function bootApogee(gateway: GatewayConfig): void {
     onFontSyncStatus: (fn, signal) => rpc.onFontSyncStatus(fn, signal),
     syncFonts: (mirror?: string) => rpc.syncFonts(mirror),
     getHostLocale: () => hostLocaleState,
-    reportHostLocale: (patch: Partial<HostLocaleState>) => {
-      if (patch.mode === 'off') {
-        reportedHostLocale = null;
-      } else {
-        reportedHostLocale = { ...(reportedHostLocale ?? {}), ...patch };
-      }
-      recomputeHostLocale(true);
-    },
     getActivePlugins: () => registry.activeIds(),
     getDiagnostics: () => host.inspectDiagnostics(surfaceRole),
     onStateChange: (fn, signal) => {
@@ -413,7 +301,6 @@ export function bootApogee(gateway: GatewayConfig): void {
     loader.load<{ default: ApogeePlugin }>(`plugins/${name}.js`);
 
   registry.register('theme-optics', importPlugin('theme-optics'));
-  registry.register('host-i18n', importPlugin('host-i18n'));
   if (surfaceRole === 'primary') {
     registry.register('console', importPlugin('console'));
     registry.register('wallpaper', importPlugin('wallpaper'));
@@ -424,14 +311,6 @@ export function bootApogee(gateway: GatewayConfig): void {
     if (tornDown) return;
     tornDown = true;
     kernelAc.abort();
-    try {
-      officialUnsub?.();
-    } catch {
-      // Ignore unsubscribe failure on teardown.
-    }
-    officialUnsub = null;
-    officialCapture = null;
-    reportedHostLocale = null;
     registry.disposeAll();
     lifecycle.dispose();
     fontLoader.dispose();

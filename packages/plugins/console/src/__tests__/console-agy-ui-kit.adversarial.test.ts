@@ -5,9 +5,7 @@ import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DEFAULT_SUPPORTED_HOST_LOCALES,
   DomEventHub,
-  HOST_LOCALE_API,
   HostAdapter,
   HostLifecycleStream,
   LocalFontLoader,
@@ -32,7 +30,7 @@ import {
   getSharedSoftGlassRefCount,
   releaseSharedSoftGlassEngine,
 } from '@apogee/soft-glass';
-import { RangeRow, computeRangeFillPercent } from '@apogee/ui-kit';
+import { RangeRow, Select, computeRangeFillPercent, mountShadowSolid } from '@apogee/ui-kit';
 import consolePlugin from '../index';
 import { getConsoleMessages } from '../i18n';
 
@@ -50,9 +48,6 @@ function makeConfig(overrides?: {
   glassVeilRelief?: number;
   masterIntensity?: number;
   motion?: MotionTier;
-  i18nEnabled?: boolean;
-  i18nLocale?: string;
-  localizeSwarm?: boolean;
   colorMode?: 'preset' | 'follow-host' | 'follow-background';
 }): ApogeeConfig {
   return {
@@ -107,11 +102,6 @@ function makeConfig(overrides?: {
       stackable: true,
       pauseOnStreaming: true,
     },
-    i18n: {
-      enabled: overrides?.i18nEnabled ?? true,
-      locale: overrides?.i18nLocale ?? 'auto',
-      localizeSwarm: overrides?.localizeSwarm ?? true,
-    },
     telemetry: {
       enabled: true,
       showHomeDashboard: true,
@@ -133,16 +123,12 @@ function makeConfig(overrides?: {
 
 function makeHostLocale(
   uiLocale: ApogeeUiLocale = 'en',
-  opts?: { officialEnabled?: boolean; effectiveLocale?: string }
+  opts?: { effectiveLocale?: string }
 ): HostLocaleState {
   const effectiveLocale = opts?.effectiveLocale ?? uiLocale;
-  const officialEnabled = opts?.officialEnabled ?? false;
   return {
     effectiveLocale,
     uiLocale,
-    officialEnabled,
-    mode: officialEnabled ? 'official-bridge' : 'official-bridge',
-    supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
   };
 }
 
@@ -190,7 +176,7 @@ function createHarness(
   }
 ) {
   let config = initialConfig;
-  let localeState = opts?.hostLocale ?? makeHostLocale('en', { officialEnabled: false });
+  let localeState = opts?.hostLocale ?? makeHostLocale('en');
   let capabilities: DaemonCapabilities = opts?.capabilities ?? {
     platform: 'windows',
     wallpaperWorkerAvailable: true,
@@ -238,7 +224,6 @@ function createHarness(
       ...(patch.typography ? { typography: patch.typography } : {}),
       ...(patch.wallpaper ? { wallpaper: patch.wallpaper } : {}),
       ...(patch.mascot ? { mascot: patch.mascot } : {}),
-      ...(patch.i18n ? { i18n: patch.i18n } : {}),
       ...(patch.telemetry ? { telemetry: patch.telemetry } : {}),
       ...(patch.workbench ? { workbench: patch.workbench } : {}),
     };
@@ -253,7 +238,6 @@ function createHarness(
     perf,
     rpc,
     surfaceRole: 'primary',
-    locale: HOST_LOCALE_API,
     getConfig: () => config,
     patchConfig,
     getCapabilities: () => capabilities,
@@ -848,11 +832,9 @@ describe('Adversarial Black-Box: AGY-Aligned Console UI Kit, RangeRow, Card Grou
       const h = createHarness(
         makeConfig({
           source: { kind: 'none' },
-          i18nEnabled: true,
-          i18nLocale: 'auto',
         }),
         {
-          hostLocale: makeHostLocale('en', { officialEnabled: false }),
+          hostLocale: makeHostLocale('en'),
           fontSyncState: missingFontState,
           wallpaperStatus: {
             workerRunning: false,
@@ -955,17 +937,11 @@ describe('Adversarial Black-Box: AGY-Aligned Console UI Kit, RangeRow, Card Grou
         assertStrictCardGroupsAndZeroNestedGlass(shadow, variant.label);
       }
 
-      // --- Tab 2: Workbench (both host-i18n shown & officialEnabled hidden) ---
+      // --- Tab 2: Workbench (strictly zero legacy host-i18n controls) ---
       selectTab(shadow, 2);
       expect(shadow.querySelectorAll('.ap-body-content > section.ap-section')).toHaveLength(2);
-      expect(shadow.querySelector('[data-apogee-i18n-controls="1"]')).not.toBeNull();
-      assertStrictCardGroupsAndZeroNestedGlass(shadow, 'WorkbenchTab (host i18n visible)');
-
-      h.setHostLocale(makeHostLocale('en', { officialEnabled: true }));
-      h.emitStateChange();
       expect(shadow.querySelector('[data-apogee-i18n-controls="1"]')).toBeNull();
-      expect(shadow.querySelectorAll('.ap-body-content > section.ap-section')).toHaveLength(2);
-      assertStrictCardGroupsAndZeroNestedGlass(shadow, 'WorkbenchTab (officialEnabled=true)');
+      assertStrictCardGroupsAndZeroNestedGlass(shadow, 'WorkbenchTab');
 
       // --- Tab 3: System ---
       selectTab(shadow, 3);
@@ -1078,35 +1054,44 @@ describe('Adversarial Black-Box: AGY-Aligned Console UI Kit, RangeRow, Card Grou
       expect(getSharedSoftGlassRefCount(document)).toBe(0);
     });
 
-    it('renders WorkbenchTab custom AGY Select combobox inside .ap-select-wrap with chevron SVG & listbox overlay, syncs value across tab switches & locale changes, and dispatches i18n patches on selection', async () => {
-      const h = createHarness(
-        makeConfig({
-          i18nEnabled: true,
-          i18nLocale: 'ja',
-          localizeSwarm: false,
-        }),
-        {
-          hostLocale: makeHostLocale('en', { officialEnabled: false }),
-          autoApplyPatch: false,
-        }
-      );
-      harnesses.push(h);
+    it('renders @apogee/ui-kit custom AGY Select combobox inside .ap-select-wrap with chevron SVG & listbox overlay, syncs external value changes, and stops key propagation', () => {
       const ac = new AbortController();
       controllers.push(ac);
 
-      consolePlugin.mount(h.ctx, ac.signal);
-      const shadow = openConsole(raf!);
-      selectTab(shadow, 2);
-      await Promise.resolve();
+      const [val, setVal] = createSignal('ja');
+      const onChange = vi.fn((next: string) => setVal(next));
+      const opts = [
+        { value: 'auto', label: 'Auto' },
+        { value: 'en', label: 'English' },
+        { value: 'zh-CN', label: '简体中文' },
+        { value: 'zh-TW', label: '繁體中文' },
+        { value: 'ja', label: '日本語' },
+        { value: 'ko', label: '한국어' },
+      ];
 
+      const hostEl = mountShadowSolid(
+        'apogee-test-ui-select',
+        '',
+        () =>
+          Select({
+            options: opts,
+            get value() {
+              return val();
+            },
+            ariaLabel: 'Test Select',
+            onChange,
+            onStopKeyEvent: (e) => e.stopPropagation(),
+          }),
+        ac.signal
+      );
+
+      const shadow = hostEl.shadowRoot!;
       const selectWrap = shadow.querySelector<HTMLElement>('.ap-select-wrap');
       expect(selectWrap).not.toBeNull();
 
       const selectEl = selectWrap!.querySelector<HTMLButtonElement>('button.ap-select[role="combobox"]');
       expect(selectEl).not.toBeNull();
-      expect(selectEl!.getAttribute('aria-label')).toBe(
-        getConsoleMessages('en').tools.allLanguagesAria
-      );
+      expect(selectEl!.getAttribute('aria-label')).toBe('Test Select');
       expect(selectEl!.getAttribute('aria-haspopup')).toBe('listbox');
       expect(selectEl!.getAttribute('aria-expanded')).toBe('false');
 
@@ -1116,88 +1101,40 @@ describe('Adversarial Black-Box: AGY-Aligned Console UI Kit, RangeRow, Card Grou
       expect(chevronSvg!.getAttribute('aria-hidden')).toBe('true');
       expect(chevronSvg!.querySelector('path')).not.toBeNull();
 
-      // Open listbox -> option set covers 'auto' + all supported locales & pre-configured non-default 'ja' is selected
+      // Open listbox -> pre-configured non-default 'ja' is selected
       selectEl!.click();
       expect(selectEl!.getAttribute('aria-expanded')).toBe('true');
       const listbox = shadow.querySelector<HTMLElement>('[role="listbox"]');
       expect(listbox).not.toBeNull();
-      const optionValues = Array.from(listbox!.querySelectorAll<HTMLButtonElement>('[role="option"]')).map(
-        (o) => o.getAttribute('data-value')
-      );
-      expect(optionValues[0]).toBe('auto');
-      for (const supported of DEFAULT_SUPPORTED_HOST_LOCALES) {
-        expect(optionValues).toContain(supported);
-      }
       expect(selectEl!.getAttribute('data-value')).toBe('ja');
       expect(
         listbox!.querySelector('[role="option"][data-value="ja"]')?.getAttribute('aria-selected')
       ).toBe('true');
-      // Close before external sync loop
       selectEl!.click();
       expect(shadow.querySelector('[role="listbox"]')).toBeNull();
 
-      // Reactive sync across external locale changes (including case normalization & malformed fallback)
-      const localeCases: Array<[string, string]> = [
-        ['auto', 'auto'],
-        ['zh-TW', 'zh-TW'],
-        ['zh-cn', 'zh-CN'],
-        ['ko', 'ko'],
-        ['invalid-locale-xyz', 'auto'],
-        ['', 'auto'],
-        ['en', 'en'],
-      ];
-      for (const [rawLocale, expectedSelected] of localeCases) {
-        h.setConfig(
-          makeConfig({
-            i18nEnabled: true,
-            i18nLocale: rawLocale,
-            localizeSwarm: false,
-          })
-        );
-        h.emitStateChange();
-        expect(selectEl!.getAttribute('data-value'), `rawLocale=${rawLocale}`).toBe(expectedSelected);
+      // External reactive value updates sync combobox immediately
+      for (const nextVal of ['auto', 'zh-TW', 'ko', 'en']) {
+        setVal(nextVal);
+        expect(selectEl!.getAttribute('data-value')).toBe(nextVal);
       }
 
-      // Switch away to Optics, change locale externally to 'ko', switch back -> synced on remount
-      selectTab(shadow, 0);
-      h.setConfig(
-        makeConfig({
-          i18nEnabled: true,
-          i18nLocale: 'ko',
-          localizeSwarm: false,
-        })
-      );
-      h.emitStateChange();
-      selectTab(shadow, 2);
-      await Promise.resolve();
-      const remountedSelect = shadow.querySelector<HTMLButtonElement>(
-        '.ap-select-wrap > button.ap-select[role="combobox"]'
-      )!;
-      expect(remountedSelect).not.toBeNull();
-      expect(remountedSelect.getAttribute('data-value')).toBe('ko');
-
-      // Opening listbox and clicking option 'zh-TW' patches config.i18n while preserving localizeSwarm
-      remountedSelect.click();
+      // Clicking option 'zh-TW' dispatches onChange
+      selectEl!.click();
       const zhTwOption = shadow.querySelector<HTMLButtonElement>(
         '[role="listbox"] [role="option"][data-value="zh-TW"]'
       )!;
       expect(zhTwOption).not.toBeNull();
       zhTwOption.click();
       expect(shadow.querySelector('[role="listbox"]')).toBeNull();
-      expect(h.patchConfig).toHaveBeenCalledTimes(1);
-      expect(h.patchConfig).toHaveBeenCalledWith({
-        i18n: {
-          enabled: true,
-          locale: 'zh-TW',
-          localizeSwarm: false,
-        },
-      });
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(onChange).toHaveBeenCalledWith('zh-TW');
 
       // Keydown inside combobox stops propagation so host shortcuts are not hijacked
       const windowKeySpy = vi.fn();
       window.addEventListener('keydown', windowKeySpy);
       try {
-        remountedSelect.dispatchEvent(
+        selectEl!.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, composed: true })
         );
         expect(windowKeySpy).not.toHaveBeenCalled();
@@ -1205,25 +1142,9 @@ describe('Adversarial Black-Box: AGY-Aligned Console UI Kit, RangeRow, Card Grou
         window.removeEventListener('keydown', windowKeySpy);
       }
 
-      // ArrowDown opened the listbox -> 1st Escape closes listbox without closing .ap-rail
       expect(shadow.querySelector('[role="listbox"]')).not.toBeNull();
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       expect(shadow.querySelector('[role="listbox"]')).toBeNull();
-      const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
-      expect(rail).not.toBeNull();
-      expect(rail.getAttribute('data-apogee-presence')).not.toBe('exiting');
-
-      // Focusing combobox and pressing Escape blurs combobox without closing .ap-rail, then next Escape closes
-      remountedSelect.focus();
-      expect(shadow.activeElement).toBe(remountedSelect);
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      expect(rail.getAttribute('data-apogee-presence')).not.toBe('exiting');
-      expect(shadow.activeElement).not.toBe(remountedSelect);
-
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      expect(rail.getAttribute('data-apogee-presence')).toBe('exiting');
-      dispatchExitTransformEnd(rail);
-      expect(shadow.querySelector('.ap-rail')).toBeNull();
     });
 
     it('enforces tokens.css & console.css LightningCSS minification invariants (zero backdrop-filter, #ffffff01 leaf-plate, no-drag/text-select, reduced/off transform guards, dark+light semantic tokens)', () => {
@@ -1298,7 +1219,7 @@ describe('Adversarial Black-Box: AGY-Aligned Console UI Kit, RangeRow, Card Grou
       expect(inputRule.body).toContain('user-select:text');
       expect(inputRule.body).toContain('pointer-events:auto');
 
-      for (const sel of ['.ap-trigger', '.ap-rail', '.ap-select']) {
+      for (const sel of ['.ap-trigger', '.ap-rail']) {
         const rule = findRules(consoleRules, (r) => r.selector === sel)[0];
         expect(rule, `${sel} rule must exist`).toBeDefined();
         expect(rule.body, `${sel} must preserve -webkit-app-region:no-drag`).toContain(
@@ -1359,7 +1280,6 @@ describe('Adversarial Black-Box: AGY-Aligned Console UI Kit, RangeRow, Card Grou
         '.ap-reset-btn:active',
         '.ap-close:active',
         '.ap-apply-btn:active',
-        '.ap-light-chip:active',
         '.ap-color-chip:active',
         '.ap-inline-guide-btn:active',
         '.ap-font-sync-btn:active',

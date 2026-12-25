@@ -2,9 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DEFAULT_SUPPORTED_HOST_LOCALES,
   DomEventHub,
-  HOST_LOCALE_API,
   HostAdapter,
   HostLifecycleStream,
   LocalFontLoader,
@@ -47,7 +45,6 @@ function makeConfig(overrides?: {
   softGlass?: Partial<ApogeeConfig['softGlass']>;
   typography?: Partial<ApogeeConfig['typography']>;
   wallpaper?: Partial<ApogeeConfig['wallpaper']>;
-  i18n?: Partial<ApogeeConfig['i18n']>;
 }): ApogeeConfig {
   return {
     schemaVersion: 4,
@@ -104,12 +101,6 @@ function makeConfig(overrides?: {
       variant: 'deepy',
       stackable: true,
       pauseOnStreaming: true,
-    },
-    i18n: {
-      enabled: false,
-      locale: 'en',
-      localizeSwarm: false,
-      ...overrides?.i18n,
     },
     telemetry: {
       enabled: true,
@@ -421,7 +412,6 @@ function createPluginHarness(opts?: {
     perf,
     rpc,
     surfaceRole: opts?.surfaceRole ?? 'primary',
-    locale: HOST_LOCALE_API,
     getConfig: () => config,
     patchConfig,
     getCapabilities: () => null,
@@ -966,9 +956,6 @@ describe('Adversarial Plugin Integration: wallpaper, theme-optics & console (/th
       const enLocale: HostLocaleState = {
         effectiveLocale: 'en',
         uiLocale: 'en',
-        officialEnabled: false,
-        mode: 'off',
-        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
       };
 
       const h = createPluginHarness({ config: initialCfg, hostLocale: enLocale });
@@ -1017,9 +1004,6 @@ describe('Adversarial Plugin Integration: wallpaper, theme-optics & console (/th
         h.setHostLocale({
           effectiveLocale: uiLocale,
           uiLocale,
-          officialEnabled: false,
-          mode: 'official-bridge',
-          supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
         });
         h.emitStateChange();
         raf!.flushAll();
@@ -1048,9 +1032,6 @@ describe('Adversarial Plugin Integration: wallpaper, theme-optics & console (/th
       const enLocale: HostLocaleState = {
         effectiveLocale: 'en',
         uiLocale: 'en',
-        officialEnabled: false,
-        mode: 'off',
-        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
       };
       const enStageMsg = getConsoleMessages('en').stage;
 

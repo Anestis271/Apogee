@@ -68,11 +68,6 @@ function makeConfig(overrides?: {
       stackable: true,
       pauseOnStreaming: true,
     },
-    i18n: {
-      enabled: false,
-      locale: 'en',
-      localizeSwarm: true,
-    },
     telemetry: {
       enabled: true,
       showHomeDashboard: true,

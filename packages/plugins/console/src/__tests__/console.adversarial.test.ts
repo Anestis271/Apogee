@@ -3,9 +3,7 @@ import path from 'node:path';
 import { transform as lightningTransform } from 'lightningcss';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DEFAULT_SUPPORTED_HOST_LOCALES,
   DomEventHub,
-  HOST_LOCALE_API,
   HostAdapter,
   HostLifecycleStream,
   LocalFontLoader,
@@ -35,7 +33,7 @@ import consolePlugin, {
   inferMediaSourceKind,
   normalizeMediaPathInput,
 } from '../index';
-import { formatHostI18nDiagnostic, formatLocaleNativeName, getConsoleMessages } from '../i18n';
+import { getConsoleMessages } from '../i18n';
 
 const TRIGGER_STYLE_ID = 'apogee-console-trigger-css';
 const CONSOLE_HOST_ID = 'apogee-console-host';
@@ -93,11 +91,6 @@ function makeDefaultConfig(): ApogeeConfig {
       stackable: true,
       pauseOnStreaming: true,
     },
-    i18n: {
-      enabled: false,
-      locale: 'zh-CN',
-      localizeSwarm: true,
-    },
     telemetry: {
       enabled: true,
       showHomeDashboard: true,
@@ -154,7 +147,6 @@ function createHarness(
     perf,
     rpc,
     surfaceRole: 'primary',
-    locale: HOST_LOCALE_API,
     getConfig: () => config,
     patchConfig,
     getCapabilities: () => null,
@@ -2207,19 +2199,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
   });
 
   it('localizes Console tabs, labels, sections, and aria-labels across zh-CN, zh-TW, and en, falling back cleanly to en for unsupported plugin locales (ja, fr, de)', () => {
-    // Direct helper verification
-    expect(formatLocaleNativeName('auto', 'en')).toBe('System Default');
-    expect(formatLocaleNativeName('auto', 'zh-CN')).toBe('跟随系统');
-    expect(formatLocaleNativeName('auto', 'zh-TW')).toBe('跟隨系統');
-    expect(formatLocaleNativeName('zh-CN', 'en')).toBe('简体中文');
-    expect(formatLocaleNativeName('zh-TW', 'en')).toBe('繁體中文');
-    expect(formatLocaleNativeName('ja', 'zh-CN')).toBe('日本語');
-    expect(formatHostI18nDiagnostic('official-bridge', 'zh-CN', 'zh-CN')).toBe('official-bridge · zh-CN');
-    expect(formatHostI18nDiagnostic('official-native', 'ja', 'en')).toBe('official-native · ja');
-    expect(formatHostI18nDiagnostic('off', 'en', 'en')).toBe('off');
-    expect(formatHostI18nDiagnostic('off', 'zh-CN', 'zh-CN')).toBe('关闭');
-    expect(formatHostI18nDiagnostic('off', 'zh-TW', 'zh-TW')).toBe('關閉');
-
     const toolbar = document.createElement('div');
     toolbar.setAttribute('data-testid', 'pane-titlebar-toolbar');
     const moreBtn = document.createElement('button');
@@ -2230,14 +2209,10 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
 
     const cfg = makeDefaultConfig();
     cfg.theme.motion = 'off';
-    cfg.i18n = { enabled: true, locale: 'zh-CN', localizeSwarm: true };
 
     const h = createHarness(cfg, {
       effectiveLocale: 'zh-CN',
       uiLocale: 'zh-CN',
-      officialEnabled: false,
-      mode: 'official-bridge',
-      supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
     });
     harnesses.push(h);
     const ac = new AbortController();
@@ -2282,9 +2257,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     h.setHostLocale({
       effectiveLocale: 'zh-TW',
       uiLocale: 'zh-TW',
-      officialEnabled: false,
-      mode: 'official-bridge',
-      supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
     });
     h.emitStateChange();
     expect(triggerBtn.getAttribute('aria-label')).toBe('Apogee 控制台');
@@ -2300,9 +2272,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       h.setHostLocale({
         effectiveLocale: loc,
         uiLocale: 'en',
-        officialEnabled: false,
-        mode: 'official-bridge',
-        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
       });
       h.emitStateChange();
 
@@ -2315,18 +2284,13 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     }
   });
 
-  it('Tools tab renders language quick-chips + full select with exact i18n patches when officialEnabled=false, hides ALL host language controls when officialEnabled=true, and Core tab reports Host i18n diagnostics', () => {
+  it('Tools tab permanently omits all legacy host language switching controls and Core tab reports passive Host Locale across locale changes', () => {
     const initial = makeDefaultConfig();
     initial.theme.motion = 'off';
-    initial.i18n = { enabled: true, locale: 'zh-TW', localizeSwarm: true };
 
-    const supported = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'fr', 'de', 'es-419'];
     const h = createHarness(initial, {
-      effectiveLocale: 'zh-TW',
-      uiLocale: 'zh-TW',
-      officialEnabled: false,
-      mode: 'official-bridge',
-      supportedLocales: supported,
+      effectiveLocale: 'en',
+      uiLocale: 'en',
     });
     harnesses.push(h);
     const ac = new AbortController();
@@ -2345,159 +2309,52 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
     const tabs = () => Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
     tabs()[2].click(); // Tools
 
-    // 1. officialEnabled === false & i18n.enabled === true -> renders quick-chips + full <select> + Localize Swarm
-    const controlsBlock = shadow.querySelector<HTMLElement>('[data-apogee-i18n-controls="1"]');
-    expect(controlsBlock).not.toBeNull();
-
-    const quickChips = Array.from(controlsBlock!.querySelectorAll<HTMLButtonElement>('button.ap-light-chip'));
-    expect(quickChips.map((b) => b.textContent?.trim())).toEqual([
-      '跟隨系統',
-      '简体中文',
-      '繁體中文',
-      'English',
-      '日本語',
-      '한국어',
-    ]);
-    // zh-TW chip must be pressed
-    expect(quickChips[2].getAttribute('aria-pressed')).toBe('true');
-
-    const langSelect = controlsBlock!.querySelector<HTMLButtonElement>('button.ap-select[role="combobox"]');
-    expect(langSelect).not.toBeNull();
-    expect(langSelect!.getAttribute('data-value')).toBe('zh-TW');
-    langSelect!.click();
-    const openListbox = shadow.querySelector<HTMLElement>('[role="listbox"]');
-    expect(openListbox).not.toBeNull();
-    const initialOptions = Array.from(openListbox!.querySelectorAll<HTMLButtonElement>('[role="option"]'));
-    expect(initialOptions.map((o) => o.getAttribute('data-value'))).toEqual(['auto', ...supported]);
-    // Close dropdown before clicking quick-chip
-    langSelect!.click();
-    expect(shadow.querySelector('[role="listbox"]')).toBeNull();
-
-    // Click quick-chip `日本語` -> dispatches exact i18n patch with enabled: true, locale: 'ja'
-    h.patchConfig.mockClear();
-    quickChips[4].click();
-    expect(h.patchConfig).toHaveBeenCalledTimes(1);
-    expect(h.patchConfig).toHaveBeenCalledWith({
-      i18n: { enabled: true, locale: 'ja', localizeSwarm: true },
-    });
-
-    // Regression: when daemon confirms locale='ja' and uiLocale flips zh-TW -> en (rebuilding option labels),
-    // custom Select value MUST stay synchronized to 'ja' instead of resetting to 'auto'.
-    const jaCfg = makeDefaultConfig();
-    jaCfg.theme.motion = 'off';
-    jaCfg.i18n = { enabled: true, locale: 'ja', localizeSwarm: true };
-    h.setConfig(jaCfg);
-    h.setHostLocale({
-      effectiveLocale: 'ja',
-      uiLocale: 'en',
-      officialEnabled: false,
-      mode: 'official-bridge',
-      supportedLocales: supported,
-    });
-    h.emitStateChange();
-    expect(langSelect!.getAttribute('data-value')).toBe('ja');
-
-    // Restore zh-TW state before continuing checks
-    h.setConfig(initial);
-    h.setHostLocale({
-      effectiveLocale: 'zh-TW',
-      uiLocale: 'zh-TW',
-      officialEnabled: false,
-      mode: 'official-bridge',
-      supportedLocales: supported,
-    });
-    h.emitStateChange();
-    expect(langSelect!.getAttribute('data-value')).toBe('zh-TW');
-
-    // Open custom Select & choose `es-419` -> dispatches exact i18n patch with enabled: true, locale: 'es-419'
-    h.patchConfig.mockClear();
-    langSelect!.click();
-    const esOpt = shadow.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="es-419"]');
-    expect(esOpt).not.toBeNull();
-    esOpt!.click();
-    expect(shadow.querySelector('[role="listbox"]')).toBeNull();
-    expect(h.patchConfig).toHaveBeenCalledTimes(1);
-    expect(h.patchConfig).toHaveBeenCalledWith({
-      i18n: { enabled: true, locale: 'es-419', localizeSwarm: true },
-    });
-
-    // Click quick-chip `System Default` -> dispatches exact i18n patch with enabled: true, locale: 'auto'
-    h.patchConfig.mockClear();
-    quickChips[0].click();
-    expect(h.patchConfig).toHaveBeenCalledWith({
-      i18n: { enabled: true, locale: 'auto', localizeSwarm: true },
-    });
-
-    // 2. Core tab displays exact `Host i18n` diagnostics across official-bridge / official-native / off
-    tabs()[3].click(); // Core
-    const findHostI18nDiagValue = () => {
-      const kvs = Array.from(shadow.querySelectorAll<HTMLElement>('.ap-kv'));
-      const row = kvs.find((kv) => {
-        const k = kv.querySelector('.ap-kv-k')?.textContent?.trim();
-        return k === 'Host i18n' || k === '宿主多语言' || k === '宿主多語系';
-      });
-      return row?.querySelector('.ap-kv-v')?.textContent?.trim();
-    };
-
-    expect(findHostI18nDiagValue()).toBe('official-bridge · zh-TW');
-
-    h.setHostLocale({
-      effectiveLocale: 'zh-CN',
-      uiLocale: 'zh-CN',
-      officialEnabled: false,
-      mode: 'official-bridge',
-      supportedLocales: supported,
-    });
-    h.emitStateChange();
-    expect(findHostI18nDiagValue()).toBe('official-bridge · zh-CN');
-
-    h.setHostLocale({
-      effectiveLocale: 'en',
-      uiLocale: 'en',
-      officialEnabled: false,
-      mode: 'off',
-      supportedLocales: supported,
-    });
-    h.emitStateChange();
-    expect(findHostI18nDiagValue()).toBe('off');
-
-    // 3. Flip officialEnabled === true -> Core shows `official-native · ja`, Tools COMPLETELY HIDES all host language controls,
-    //    and Console continues translating in lockstep with hostLocale.uiLocale!
-    h.setHostLocale({
-      effectiveLocale: 'ja',
-      uiLocale: 'en',
-      officialEnabled: true,
-      mode: 'official-native',
-      supportedLocales: supported,
-    });
-    h.emitStateChange();
-    expect(findHostI18nDiagValue()).toBe('official-native · ja');
-
-    tabs()[2].click(); // Tools
     const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
     expect(shadow.querySelector('[data-apogee-i18n-controls="1"]')).toBeNull();
     expect(shadow.querySelector('.ap-select')).toBeNull();
+    expect(shadow.querySelector('.ap-light-grid')).toBeNull();
+    expect(shadow.querySelector('.ap-light-chip')).toBeNull();
     expect(rail.textContent).not.toContain('Host Localization');
     expect(rail.textContent).not.toContain('Interface Language');
     expect(rail.textContent).not.toContain('Localize Swarm Panel');
     // Unrelated Tools controls MUST remain visible
+    expect(rail.textContent).toContain('Telemetry');
     expect(rail.textContent).toContain('Quota & Context Telemetry HUD');
     expect(rail.textContent).toContain('Workbench Modules');
 
-    // Official host switches to zh-CN while officialEnabled === true -> Console translates in lockstep while controls STAY hidden
-    h.setHostLocale({
-      effectiveLocale: 'zh-CN',
-      uiLocale: 'zh-CN',
-      officialEnabled: true,
-      mode: 'official-native',
-      supportedLocales: supported,
-    });
+    // Core tab reports passive `Host Locale` value across host locales
+    tabs()[3].click(); // Core
+    const findHostLocaleDiagValue = () => {
+      const kvs = Array.from(shadow.querySelectorAll<HTMLElement>('.ap-kv'));
+      const row = kvs.find((kv) => {
+        const k = kv.querySelector('.ap-kv-k')?.textContent?.trim();
+        return k === 'Host Locale' || k === '宿主语言' || k === '宿主語系';
+      });
+      return row?.querySelector('.ap-kv-v')?.textContent?.trim();
+    };
+
+    expect(findHostLocaleDiagValue()).toBe('en');
+
+    for (const [effectiveLocale, uiLocale] of [
+      ['zh-CN', 'zh-CN'],
+      ['zh-TW', 'zh-TW'],
+      ['ja', 'en'],
+    ] as const) {
+      h.setHostLocale({ effectiveLocale, uiLocale });
+      h.emitStateChange();
+      expect(findHostLocaleDiagValue()).toBe(effectiveLocale);
+    }
+
+    // Switching back to Tools in zh-CN keeps Console localized while language controls stay absent
+    h.setHostLocale({ effectiveLocale: 'zh-CN', uiLocale: 'zh-CN' });
     h.emitStateChange();
+    tabs()[2].click(); // Tools
     expect(tabs().map((t) => t.textContent?.trim())).toEqual(['光学', '舞台', '工具', '核心']);
     expect(shadow.querySelector('[data-apogee-i18n-controls="1"]')).toBeNull();
     expect(shadow.querySelector('.ap-select')).toBeNull();
     expect(rail.textContent).not.toContain('宿主界面本地化');
     expect(rail.textContent).not.toContain('汉化 Swarm 协作面板');
+    expect(rail.textContent).toContain('遥测');
     expect(rail.textContent).toContain('配额与上下文遥测栏');
   });
 
@@ -2529,13 +2386,9 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       document.documentElement.setAttribute('lang', 'en');
 
       const cfg = makeDefaultConfig();
-      cfg.i18n = { enabled: true, locale: 'auto', localizeSwarm: true };
       const h = createHarness(cfg, {
         effectiveLocale: 'en',
         uiLocale: 'en',
-        officialEnabled: false,
-        mode: 'official-bridge',
-        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
       });
       harnesses.push(h);
       const ac = new AbortController();
@@ -2555,9 +2408,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       h.setHostLocale({
         effectiveLocale: 'zh-CN',
         uiLocale: 'zh-CN',
-        officialEnabled: false,
-        mode: 'official-bridge',
-        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
       });
       document.documentElement.setAttribute('lang', 'zh-CN');
 
@@ -2687,9 +2537,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
             const h = createHarness(cfg, {
               effectiveLocale: localeCase.uiLocale,
               uiLocale: localeCase.uiLocale,
-              officialEnabled: false,
-              mode: 'official-bridge',
-              supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
             });
             harnesses.push(h);
             const ac = new AbortController();
@@ -3635,7 +3482,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           ...(patch.typography ? { typography: patch.typography } : {}),
           wallpaper: nextWp,
           ...(patch.mascot ? { mascot: patch.mascot } : {}),
-          ...(patch.i18n ? { i18n: patch.i18n } : {}),
           ...(patch.telemetry ? { telemetry: patch.telemetry } : {}),
           ...(patch.workbench ? { workbench: patch.workbench } : {}),
         };
@@ -4214,9 +4060,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       const h = createHarness(initial, {
         effectiveLocale: 'en',
         uiLocale: 'en',
-        officialEnabled: false,
-        mode: 'official-bridge',
-        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
       });
       harnesses.push(h);
       const ac = new AbortController();
@@ -4296,9 +4139,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       h.setHostLocale({
         effectiveLocale: 'zh-CN',
         uiLocale: 'zh-CN',
-        officialEnabled: false,
-        mode: 'official-bridge',
-        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
       });
       h.emitStateChange();
 
@@ -4333,9 +4173,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       h.setHostLocale({
         effectiveLocale: 'zh-TW',
         uiLocale: 'zh-TW',
-        officialEnabled: false,
-        mode: 'official-bridge',
-        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
       });
       h.emitStateChange();
 
@@ -4370,9 +4207,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       h.setHostLocale({
         effectiveLocale: 'ja',
         uiLocale: 'en',
-        officialEnabled: false,
-        mode: 'official-bridge',
-        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
       });
       h.emitStateChange();
       expect(
@@ -4454,9 +4288,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
       const h = createHarness(initial, {
         effectiveLocale: 'en',
         uiLocale: 'en',
-        officialEnabled: false,
-        mode: 'official-bridge',
-        supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
       });
       harnesses.push(h);
       const ac = new AbortController();
@@ -4488,9 +4319,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
         h.setHostLocale({
           effectiveLocale: uiLocale,
           uiLocale,
-          officialEnabled: false,
-          mode: 'official-bridge',
-          supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
         });
         h.emitStateChange();
 
@@ -4576,11 +4404,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           stackable: false,
           pauseOnStreaming: false,
         },
-        i18n: {
-          enabled: false,
-          locale: 'ja',
-          localizeSwarm: false,
-        },
         telemetry: {
           enabled: false,
           showHomeDashboard: false,
@@ -4621,11 +4444,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
         variant: 'deepy',
         stackable: true,
         pauseOnStreaming: true,
-      },
-      i18n: {
-        enabled: true,
-        locale: 'auto',
-        localizeSwarm: true,
       },
       telemetry: {
         enabled: true,
@@ -4712,7 +4530,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           typography: freshPatch.typography!,
           wallpaper: freshPatch.wallpaper!,
           mascot: freshPatch.mascot!,
-          i18n: freshPatch.i18n!,
           telemetry: freshPatch.telemetry!,
           workbench: freshPatch.workbench!,
         };
@@ -4772,9 +4589,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
         const h = createHarness(initial, {
           effectiveLocale: 'en',
           uiLocale: 'en',
-          officialEnabled: false,
-          mode: 'official-bridge',
-          supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
         });
         harnesses.push(h);
         const ac = new AbortController();
@@ -4805,9 +4619,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           h.setHostLocale({
             effectiveLocale: effLocale,
             uiLocale,
-            officialEnabled: false,
-            mode: 'official-bridge',
-            supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
           });
           h.emitStateChange();
           const expectedMsgs = getConsoleMessages(uiLocale);
@@ -4870,7 +4681,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           typography: dispatchedPatch.typography!,
           wallpaper: dispatchedPatch.wallpaper!,
           mascot: dispatchedPatch.mascot!,
-          i18n: dispatchedPatch.i18n!,
           telemetry: dispatchedPatch.telemetry!,
           workbench: dispatchedPatch.workbench!,
         });
@@ -4931,9 +4741,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
         h.setHostLocale({
           effectiveLocale: 'zh-CN',
           uiLocale: 'zh-CN',
-          officialEnabled: false,
-          mode: 'official-bridge',
-          supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
         });
         h.emitStateChange();
         expect(getResetBtn()!.textContent?.trim()).toBe('已恢复');
@@ -4941,9 +4748,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
         h.setHostLocale({
           effectiveLocale: 'zh-TW',
           uiLocale: 'zh-TW',
-          officialEnabled: false,
-          mode: 'official-bridge',
-          supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
         });
         h.emitStateChange();
         expect(getResetBtn()!.textContent?.trim()).toBe('已恢復');
@@ -4965,9 +4769,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           const h = createHarness(cfg, {
             effectiveLocale: 'en',
             uiLocale: 'en',
-            officialEnabled: false,
-            mode: 'official-bridge',
-            supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
           });
           harnesses.push(h);
           const ac = new AbortController();
@@ -5014,9 +4815,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           const h = createHarness(cfg, {
             effectiveLocale: 'en',
             uiLocale: 'en',
-            officialEnabled: false,
-            mode: 'official-bridge',
-            supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
           });
           harnesses.push(h);
           const ac = new AbortController();
@@ -5056,9 +4854,6 @@ describe('Schema v3 Soft Glass: Console Shadow DOM Soft Glass, Minimal Controls 
           const h = createHarness(cfg, {
             effectiveLocale: 'en',
             uiLocale: 'en',
-            officialEnabled: false,
-            mode: 'official-bridge',
-            supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
           });
           harnesses.push(h);
           const ac = new AbortController();

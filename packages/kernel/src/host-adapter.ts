@@ -56,16 +56,13 @@ import {
 } from './host-adapter/segmented-controls';
 import {
   AUX_SPLIT_SEL,
-  CHROME_SLOTS,
   COMPOSER_FLOATING_PRESENCE_SEL,
   OWNED,
-  PROTECTED_SEL,
   ROLE_SELECTORS,
   SHEET_SEL,
   SIDEBAR_SPLIT_SEL,
   SLOT_SELECTORS,
   STREAM_SEL,
-  SWARM_SLOTS,
 } from './host-adapter/selectors';
 import {
   collectSidebarAccentHighlights,
@@ -317,18 +314,6 @@ export class HostAdapter {
     return out;
   }
 
-  getChromeContainers(includeSwarm: boolean, surfaceRole: SurfaceRole = 'primary'): HTMLElement[] {
-    const found = new Set<HTMLElement>();
-    for (const id of includeSwarm ? [...CHROME_SLOTS, ...SWARM_SLOTS] : CHROME_SLOTS) {
-      const el = this.getSlot(id);
-      if (el) found.add(el);
-    }
-    if (found.size === 0 && surfaceRole === 'sub-panel' && this.doc.body) {
-      found.add(this.doc.body);
-    }
-    return Array.from(found);
-  }
-
   discoverSameOriginFrames(): Document[] {
     const docs: Document[] = [];
     for (const f of this.doc.querySelectorAll('iframe')) {
@@ -349,11 +334,6 @@ export class HostAdapter {
       if (!active && !el.closest(OWNED)) active = true;
     });
     return active;
-  }
-
-  isProtectedContentNode(node: Node): boolean {
-    const el = node instanceof HTMLElement ? node : node.parentElement;
-    return !el || el.closest(OWNED) !== null || el.closest(PROTECTED_SEL) !== null;
   }
 
   detectHostColorScheme(): 'dark' | 'light' {

@@ -1,13 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { transform as lightningTransform } from 'lightningcss';
-import { createSignal } from 'solid-js';
+import { createEffect, createSignal, onCleanup } from 'solid-js';
 import { render } from 'solid-js/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DEFAULT_SUPPORTED_HOST_LOCALES,
   DomEventHub,
-  HOST_LOCALE_API,
   HostAdapter,
   HostLifecycleStream,
   LocalFontLoader,
@@ -275,9 +273,6 @@ function minifyCss(filename: string, rawCss: string): string {
 function makeConfig(overrides?: {
   source?: WallpaperSource;
   motion?: MotionTier;
-  i18nEnabled?: boolean;
-  i18nLocale?: string;
-  localizeSwarm?: boolean;
 }): ApogeeConfig {
   return {
     schemaVersion: 4,
@@ -328,11 +323,6 @@ function makeConfig(overrides?: {
       stackable: true,
       pauseOnStreaming: true,
     },
-    i18n: {
-      enabled: overrides?.i18nEnabled ?? true,
-      locale: overrides?.i18nLocale ?? 'auto',
-      localizeSwarm: overrides?.localizeSwarm ?? true,
-    },
     telemetry: {
       enabled: true,
       showHomeDashboard: true,
@@ -354,14 +344,11 @@ function makeConfig(overrides?: {
 
 function makeHostLocale(
   uiLocale: ApogeeUiLocale = 'en',
-  opts?: { officialEnabled?: boolean; effectiveLocale?: string }
+  opts?: { effectiveLocale?: string }
 ): HostLocaleState {
   return {
     effectiveLocale: opts?.effectiveLocale ?? uiLocale,
     uiLocale,
-    officialEnabled: opts?.officialEnabled ?? false,
-    mode: 'official-bridge',
-    supportedLocales: DEFAULT_SUPPORTED_HOST_LOCALES,
   };
 }
 
@@ -411,7 +398,7 @@ function createHarness(
   }
 ) {
   let config = initialConfig;
-  let localeState = opts?.hostLocale ?? makeHostLocale('en', { officialEnabled: false });
+  let localeState = opts?.hostLocale ?? makeHostLocale('en');
   const capabilities: DaemonCapabilities = {
     platform: 'windows',
     wallpaperWorkerAvailable: true,
@@ -456,7 +443,6 @@ function createHarness(
       ...(patch.typography ? { typography: patch.typography } : {}),
       ...(patch.wallpaper ? { wallpaper: patch.wallpaper } : {}),
       ...(patch.mascot ? { mascot: patch.mascot } : {}),
-      ...(patch.i18n ? { i18n: patch.i18n } : {}),
       ...(patch.telemetry ? { telemetry: patch.telemetry } : {}),
       ...(patch.workbench ? { workbench: patch.workbench } : {}),
     };
@@ -471,7 +457,6 @@ function createHarness(
     perf,
     rpc,
     surfaceRole: 'primary',
-    locale: HOST_LOCALE_API,
     getConfig: () => config,
     patchConfig,
     getCapabilities: () => capabilities,
@@ -1324,41 +1309,67 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
       expect(onChangeOne).toHaveBeenCalledWith('only');
     });
 
-    it('closes on outside pointerdown and ancestor .ap-body scroll, stays open on menu pointerdown/scroll, and keeps Console .ap-rail open on Escape in WorkbenchTab', () => {
+    it('closes on outside pointerdown and ancestor .ap-body scroll, stays open on menu pointerdown/scroll, and Console Shadow DOM renders zero native <select>', () => {
       useFakeJsTimers();
-      const h = createHarness(
-        makeConfig({
-          motion: 'off',
-          i18nEnabled: true,
-          i18nLocale: 'en',
-          localizeSwarm: false,
-        }),
-        {
-          hostLocale: makeHostLocale('en', { officialEnabled: false }),
-          autoApplyPatch: true,
-        }
-      );
+
+      // Verify Console Shadow DOM renders zero native <select> elements
+      const h = createHarness(makeConfig({ motion: 'off' }), {
+        hostLocale: makeHostLocale('en'),
+      });
       harnesses.push(h);
+      const acConsole = new AbortController();
+      controllers.push(acConsole);
+      consolePlugin.mount(h.ctx, acConsole.signal);
+      const consoleShadow = openConsole(raf!);
+      selectTab(consoleShadow, 2);
+      expect(consoleShadow.querySelectorAll('select')).toHaveLength(0);
+      acConsole.abort();
+
+      // Verify portaled @apogee/ui-kit <Select> inside a Shadow DOM .ap-body + sibling .ap-popover-layer
       const ac = new AbortController();
       controllers.push(ac);
+      const [selected, setSelected] = createSignal('en');
+      const onChange = vi.fn((next: string) => setSelected(next));
+      let popoverLayerEl: HTMLDivElement | null = null;
+      const hostEl = mountShadowSolid(
+        'apogee-test-select-scroll-host',
+        `.ap-popover-layer { position: fixed; inset: 0; }`,
+        () => {
+          const wrap = document.createElement('div');
+          const header = document.createElement('header');
+          header.className = 'ap-header';
+          const body = document.createElement('div');
+          body.className = 'ap-body';
+          const layer = document.createElement('div');
+          layer.className = 'ap-popover-layer';
+          popoverLayerEl = layer;
+          const dispose = render(
+            () =>
+              Select({
+                options: SAMPLE_OPTIONS,
+                get value() {
+                  return selected();
+                },
+                ariaLabel: 'Select Scroll',
+                onChange,
+                popoverHost: () => popoverLayerEl,
+              }),
+            body
+          );
+          solidDisposers.push(dispose);
+          wrap.append(header, body, layer);
+          return wrap;
+        },
+        ac.signal
+      );
 
-      consolePlugin.mount(h.ctx, ac.signal);
-      const shadow = openConsole(raf!);
-      selectTab(shadow, 2);
-
-      // Strictly ZERO native <select> elements anywhere in Console Shadow DOM
-      expect(shadow.querySelectorAll('select')).toHaveLength(0);
-
-      const rail = shadow.querySelector<HTMLElement>('.ap-rail')!;
+      const shadow = hostEl.shadowRoot!;
       const header = shadow.querySelector<HTMLElement>('.ap-header')!;
       const body = shadow.querySelector<HTMLElement>('.ap-body')!;
       const popoverLayer = shadow.querySelector<HTMLElement>('.ap-popover-layer')!;
       const selectWrap = shadow.querySelector<HTMLElement>('.ap-select-wrap')!;
       const trigger = selectWrap.querySelector<HTMLButtonElement>('button.ap-select[role="combobox"]')!;
-      expect(popoverLayer).not.toBeNull();
-      expect(trigger).not.toBeNull();
 
-      // Open -> listbox is portaled into .ap-popover-layer (NOT inside .ap-select-wrap)
       trigger.click();
       const listbox = popoverLayer.querySelector<HTMLElement>('.ap-select-menu[role="listbox"]')!;
       expect(listbox).not.toBeNull();
@@ -1376,7 +1387,6 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
       expect(listbox.getAttribute('data-apogee-scrolling')).toBe('1');
       expect(body.hasAttribute('data-apogee-scrolling')).toBe(false);
 
-      // Extended scroll window on listbox: 500ms -> scroll -> +699ms still set -> +1ms cleared
       vi.advanceTimersByTime(500);
       listbox.dispatchEvent(new Event('scroll', { bubbles: false }));
       vi.advanceTimersByTime(699);
@@ -1384,20 +1394,17 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
       vi.advanceTimersByTime(1);
       expect(listbox.hasAttribute('data-apogee-scrolling')).toBe(false);
 
-      // Clicking outside (on .ap-header inside ShadowRoot) closes menu cleanly
+      // Clicking outside (Shadow header & Light DOM body) closes menu cleanly
       dispatchPointerDown(header);
       expect(popoverLayer.querySelector('[role="listbox"]')).toBeNull();
-      expect(h.patchConfig).not.toHaveBeenCalled();
+      expect(onChange).not.toHaveBeenCalled();
 
-      // Clicking outside (on Light DOM document.body) closes menu cleanly
       trigger.click();
-      expect(popoverLayer.querySelector('[role="listbox"]')).not.toBeNull();
       dispatchPointerDown(document.body);
       expect(popoverLayer.querySelector('[role="listbox"]')).toBeNull();
 
-      // pointerdown + click on trigger when open toggles cleanly closed (never close-then-reopen)
+      // pointerdown + click on trigger toggles cleanly closed
       trigger.click();
-      expect(popoverLayer.querySelector('[role="listbox"]')).not.toBeNull();
       dispatchPointerDown(trigger);
       trigger.click();
       expect(popoverLayer.querySelector('[role="listbox"]')).toBeNull();
@@ -1409,48 +1416,32 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
       expect(vi.getTimerCount()).toBe(1);
       body.dispatchEvent(new Event('scroll', { bubbles: false }));
       expect(popoverLayer.querySelector('[role="listbox"]')).toBeNull();
-      // Only .ap-body's single 700ms timer should remain (listbox timer cleared!)
-      expect(vi.getTimerCount()).toBe(1);
-      vi.advanceTimersByTime(700);
       expect(vi.getTimerCount()).toBe(0);
 
-      // Escape while open (dispatched on trigger, on an option, and on window):
-      // closes ONLY listbox, dispatches ZERO patchConfig, restores focus to trigger, keeps Console .ap-rail open!
+      // Escape restores focus to trigger without calling onChange
       for (const getTarget of [
         () => trigger,
         () => popoverLayer.querySelector<HTMLElement>('[role="option"]')!,
         () => window,
       ]) {
         trigger.click();
-        expect(popoverLayer.querySelector('[role="listbox"]')).not.toBeNull();
         trigger.blur();
         dispatchKey(getTarget(), 'Escape');
         expect(popoverLayer.querySelector('[role="listbox"]')).toBeNull();
-        expect(rail.isConnected).toBe(true);
-        expect(shadow.querySelector('.ap-rail')).toBe(rail);
-        expect(rail.getAttribute('data-apogee-presence')).not.toBe('exiting');
         expect(shadow.activeElement).toBe(trigger);
-        expect(h.patchConfig).not.toHaveBeenCalled();
+        expect(onChange).not.toHaveBeenCalled();
       }
 
-      // Selecting already-active option ('en') does not emit duplicate patchConfig
+      // Selecting already-active option ('en') does not emit duplicate onChange
       trigger.click();
-      popoverLayer
-        .querySelector<HTMLButtonElement>('[role="option"][data-value="en"]')!
-        .click();
-      expect(popoverLayer.querySelector('[role="listbox"]')).toBeNull();
-      expect(h.patchConfig).not.toHaveBeenCalled();
+      popoverLayer.querySelector<HTMLButtonElement>('[role="option"][data-value="en"]')!.click();
+      expect(onChange).not.toHaveBeenCalled();
 
-      // Selecting a new option ('ja') patches i18n cleanly while preserving localizeSwarm: false
+      // Selecting new option ('ja') dispatches onChange('ja')
       trigger.click();
-      popoverLayer
-        .querySelector<HTMLButtonElement>('[role="option"][data-value="ja"]')!
-        .click();
-      expect(popoverLayer.querySelector('[role="listbox"]')).toBeNull();
-      expect(h.patchConfig).toHaveBeenCalledTimes(1);
-      expect(h.patchConfig).toHaveBeenCalledWith({
-        i18n: { enabled: true, locale: 'ja', localizeSwarm: false },
-      });
+      popoverLayer.querySelector<HTMLButtonElement>('[role="option"][data-value="ja"]')!.click();
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(onChange).toHaveBeenCalledWith('ja');
     });
 
     it('positions portaled menu downward when spaceBelow >= 180, flips upward (bottom without conflicting top: calc(100% + 6px)) when spaceBelow < 180 && spaceAbove > spaceBelow, and reflows on window resize', () => {
@@ -1615,18 +1606,49 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
           return origWinRemove(type, fn, opts);
         });
 
-      const h = createHarness(
-        makeConfig({ motion: 'off', i18nEnabled: true, i18nLocale: 'en' }),
-        { hostLocale: makeHostLocale('en', { officialEnabled: false }) }
-      );
-      harnesses.push(h);
+      const [mounted, setMounted] = createSignal(true);
       const ac = new AbortController();
       controllers.push(ac);
+      let popoverLayerEl: HTMLDivElement | null = null;
+      const hostEl = mountShadowSolid(
+        'apogee-test-select-cleanup-host',
+        `.ap-popover-layer { position: fixed; inset: 0; }`,
+        () => {
+          const wrap = document.createElement('div');
+          const body = document.createElement('div');
+          body.className = 'ap-body';
+          const layer = document.createElement('div');
+          layer.className = 'ap-popover-layer';
+          popoverLayerEl = layer;
+          let disposeSelect: (() => void) | null = null;
+          createEffect(() => {
+            disposeSelect?.();
+            disposeSelect = null;
+            if (mounted()) {
+              disposeSelect = render(
+                () =>
+                  Select({
+                    options: SAMPLE_OPTIONS,
+                    value: 'en',
+                    ariaLabel: 'Cleanup Select',
+                    onChange: vi.fn(),
+                    popoverHost: () => popoverLayerEl,
+                  }),
+                body
+              );
+            }
+          });
+          onCleanup(() => {
+            disposeSelect?.();
+            disposeSelect = null;
+          });
+          wrap.append(body, layer);
+          return wrap;
+        },
+        ac.signal
+      );
 
-      consolePlugin.mount(h.ctx, ac.signal);
-      const shadow = openConsole(raf!);
-      selectTab(shadow, 2);
-
+      const shadow = hostEl.shadowRoot!;
       const baselineWinCount = winListeners.size;
       const body = shadow.querySelector<HTMLElement>('.ap-body')!;
       const bodyAddSpy = vi.spyOn(body, 'addEventListener');
@@ -1649,7 +1671,7 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
       expect(bodyRemoveSpy).toHaveBeenCalledTimes(1);
       expect(vi.getTimerCount()).toBe(0);
 
-      // 2. Open -> scroll menu -> unmount Select via tab switch -> zero leaked listeners & timers
+      // 2. Open -> scroll menu -> unmount Select -> zero leaked listeners & timers
       getTrigger().click();
       expect(winListeners.size).toBe(baselineWinCount + 3);
       popoverLayer
@@ -1657,14 +1679,14 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
         .dispatchEvent(new Event('scroll', { bubbles: false }));
       expect(vi.getTimerCount()).toBe(1);
 
-      selectTab(shadow, 0);
+      setMounted(false);
       expect(popoverLayer.querySelector('[role="listbox"]')).toBeNull();
       expect(winListeners.size).toBe(baselineWinCount);
       expect(bodyRemoveSpy).toHaveBeenCalledTimes(2);
       expect(vi.getTimerCount()).toBe(0);
 
-      // 3. Open -> scroll menu -> unmount via ac.abort() -> zero leaked listeners & timers
-      selectTab(shadow, 2);
+      // 3. Remount -> open -> scroll menu -> ac.abort() -> zero leaked listeners & timers
+      setMounted(true);
       getTrigger().click();
       expect(winListeners.size).toBe(baselineWinCount + 3);
       popoverLayer
@@ -1978,10 +2000,8 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
         const h = createHarness(
           makeConfig({
             source: { kind: 'static-image', path: 'C:\\Walls\\hero.avif' },
-            i18nEnabled: true,
-            i18nLocale: 'en',
           }),
-          { hostLocale: makeHostLocale('en', { officialEnabled: false }) }
+          { hostLocale: makeHostLocale('en') }
         );
         harnesses.push(h);
         const ac = new AbortController();
@@ -2021,21 +2041,15 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
             const innerChildren = Array.from(railInner.children);
             expect(
               innerChildren.map((el) => `${el.tagName}.${el.className}`),
-              `${label}: railInner has only header, tabs, body (zero footer & non-nested popover-layer)`
+              `${label}: railInner has only header, tabs, body (zero footer)`
             ).toEqual([
               'HEADER.ap-header',
               'NAV.ap-tabs',
               'DIV.ap-body',
             ]);
-            const popoverLayer = shadow.querySelector<HTMLElement>('.ap-popover-layer');
-            expect(popoverLayer, `${label}: .ap-popover-layer must exist`).not.toBeNull();
             expect(
-              rail.nextElementSibling,
-              `${label}: .ap-popover-layer must be a non-nested sibling of .ap-rail`
-            ).toBe(popoverLayer);
-            expect(
-              popoverLayer!.closest('[data-apogee-glass-host]'),
-              `${label}: .ap-popover-layer must never be nested inside any Soft Glass host`
+              shadow.querySelector('.ap-popover-layer'),
+              `${label}: dead .ap-popover-layer must not mount in Console`
             ).toBeNull();
           };
 
@@ -2046,18 +2060,15 @@ describe('Adversarial Black-Box: Tooltip, Custom Select, Scroll-Reveal Scrollbar
             assertFooterlessAndRailChildren(`Tab ${tabIdx}`);
           }
 
-          // Also verify while header Tooltip AND Workbench Select listbox are simultaneously open!
+          // Also verify while header Tooltip is open!
           selectTab(shadow, 2);
           const resetBtn = shadow.querySelector<HTMLButtonElement>('.ap-reset-btn')!;
           resetBtn.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
           expect(shadow.querySelector('[role="tooltip"]')).not.toBeNull();
-
-          const selectTrigger = shadow.querySelector<HTMLButtonElement>('button.ap-select')!;
-          selectTrigger.click();
-          expect(shadow.querySelector('.ap-popover-layer [role="listbox"]')).not.toBeNull();
+          expect(shadow.querySelector('button.ap-select')).toBeNull();
 
           engine.setPointLightCursor(1210, 320, true, true);
-          assertFooterlessAndRailChildren('Workbench with open Tooltip + portaled Select listbox');
+          assertFooterlessAndRailChildren('Workbench with open Tooltip');
         } finally {
           releaseSharedSoftGlassEngine(document);
         }

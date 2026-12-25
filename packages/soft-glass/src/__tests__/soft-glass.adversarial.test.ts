@@ -19072,7 +19072,6 @@ describe('Adversarial: Schema v4 Unified Color Themes SSOT (color-themes.ts)', (
         },
       },
       mascot: { enabled: false, variant: 'deepy', stackable: true, pauseOnStreaming: true },
-      i18n: { enabled: false, locale: 'auto', localizeSwarm: true },
       telemetry: { enabled: true, showHomeDashboard: true, showQuotaBar: true },
       workbench: {
         effortSlider: true,

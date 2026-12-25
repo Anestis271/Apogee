@@ -312,7 +312,7 @@ function installAnimateSpy(): AnimateSpyHarness {
 }
 
 const createHarness = (options?: Parameters<typeof createThemeOpticsHarness>[0]) =>
-  createThemeOpticsHarness({ withLocale: true, ...options });
+  createThemeOpticsHarness({ ...options });
 
 function mountThreeLayerWorkbench(options?: {
   fillEdge?: 'right' | 'left' | 'top' | 'bottom';

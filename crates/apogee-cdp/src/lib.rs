@@ -43,7 +43,7 @@ pub enum TargetRole {
     /// Main workbench window receiving full `@apogee/kernel` + enabled plugins.
     Primary,
     /// Isolated local sub-panel (`webview` / OOPIF `iframe`, e.g., Swarm UI or artifact pane)
-    /// receiving lightweight theme/i18n satellite injection only.
+    /// receiving lightweight theme satellite injection only.
     SubPanel,
 }
 

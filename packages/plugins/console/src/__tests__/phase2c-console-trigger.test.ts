@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DomEventHub,
-  HOST_LOCALE_API,
   HostAdapter,
   HostLifecycleStream,
   LocalFontLoader,
@@ -51,7 +50,6 @@ function makeConfig(): ApogeeConfig {
       },
     },
     mascot: { enabled: false, variant: 'deepy', stackable: true, pauseOnStreaming: true },
-    i18n: { enabled: false, locale: 'en', localizeSwarm: false },
     telemetry: { enabled: false, showHomeDashboard: false, showQuotaBar: false },
     workbench: {
       effortSlider: false,
@@ -121,7 +119,6 @@ describe('Phase 2C Console Trigger & Browser Occluder Invariants (B-1)', () => {
       perf,
       rpc: {} as RpcClient,
       surfaceRole: 'primary',
-      locale: HOST_LOCALE_API,
       getConfig: () => cfg,
       patchConfig: vi.fn(),
       getCapabilities: () => null,

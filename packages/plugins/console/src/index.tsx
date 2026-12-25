@@ -51,7 +51,7 @@ import {
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import { ApogeeTitlebarIcon, ApogeeWordmark, createTitlebarLogoSvg } from './brand-logo';
 import consoleCss from './console.css?inline';
-import { QUICK_LOCALE_OPTIONS, getConsoleMessages } from './i18n';
+import { getConsoleMessages } from './i18n';
 import { AppearanceTab } from './tabs/AppearanceTab';
 import { StageTab } from './tabs/StageTab';
 import { SystemTab } from './tabs/SystemTab';
@@ -69,59 +69,43 @@ import {
 
 const TAB_ORDER: readonly TabId[] = ['appearance', 'background', 'workbench', 'system'];
 
-const FALLBACK_SUPPORTED_LOCALES: readonly string[] = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko'];
-
-function fallbackResolveUiLocale(locale: string | null | undefined): ApogeeUiLocale {
-  if (!locale) return 'en';
-  const trimmed = locale.trim();
-  if (!trimmed || trimmed.length > 64 || !/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(trimmed)) {
-    return 'en';
+function fallbackReadHostLocaleState(): HostLocaleState {
+  let effectiveLocale = 'en';
+  try {
+    const raw =
+      document?.documentElement?.getAttribute?.('lang') ?? document?.documentElement?.lang ?? '';
+    const trimmed = raw.trim();
+    const lower = trimmed.toLowerCase();
+    if (
+      trimmed.length > 0 &&
+      trimmed.length <= 64 &&
+      /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(trimmed) &&
+      lower !== 'auto' &&
+      lower !== 'en-xa' &&
+      lower !== 'en-xb'
+    ) {
+      effectiveLocale = trimmed;
+    }
+  } catch {
+    // Keep safe 'en' fallback on detached/hostile documents.
   }
-  const lower = trimmed.toLowerCase();
-  if (lower === 'zh' || lower.startsWith('zh-')) {
-    return /-(?:tw|hk|mo|hant)(?:$|-)/.test(lower) ? 'zh-TW' : 'zh-CN';
+  const parts = effectiveLocale.toLowerCase().split('-');
+  let uiLocale: ApogeeUiLocale = 'en';
+  if (parts[0] === 'zh') {
+    if (parts.length === 1 || parts[1] === 'hans' || parts[1] === 'cn' || parts[1] === 'sg') {
+      uiLocale = 'zh-CN';
+    } else if (parts[1] === 'hant' || parts[1] === 'tw' || parts[1] === 'hk' || parts[1] === 'mo') {
+      uiLocale = 'zh-TW';
+    }
   }
-  return 'en';
+  return { effectiveLocale, uiLocale };
 }
 
-function readHostLocaleState(ctx: PluginContext, cfg: ApogeeConfig): HostLocaleState {
+function readHostLocaleState(ctx: PluginContext): HostLocaleState {
   if (typeof ctx.getHostLocale === 'function') {
     return ctx.getHostLocale();
   }
-  const localeApi = ctx.locale;
-  const supported = localeApi?.defaultSupportedLocales ?? FALLBACK_SUPPORTED_LOCALES;
-  const effectiveLocale = cfg.i18n.enabled
-    ? (localeApi
-        ? localeApi.resolveEffectiveLocale(cfg.i18n.locale, supported)
-        : cfg.i18n.locale && cfg.i18n.locale.toLowerCase() !== 'auto'
-          ? cfg.i18n.locale
-          : 'en')
-    : ((localeApi
-        ? localeApi.normalizeHostLocale(document.documentElement?.lang, supported)
-        : document.documentElement?.lang) || 'en');
-  return {
-    effectiveLocale,
-    uiLocale: localeApi
-      ? localeApi.resolveApogeeUiLocale(effectiveLocale)
-      : fallbackResolveUiLocale(effectiveLocale),
-    officialEnabled: false,
-    mode: cfg.i18n.enabled ? 'official-bridge' : 'off',
-    supportedLocales: supported,
-  };
-}
-
-function normalizeSelectedLocaleValue(
-  ctx: PluginContext,
-  rawLocale: string | undefined,
-  supported: readonly string[]
-): string {
-  const trimmed = (rawLocale ?? '').trim();
-  if (!trimmed || trimmed.toLowerCase() === 'auto') return 'auto';
-  if (ctx.locale) {
-    return ctx.locale.normalizeHostLocale(trimmed, supported) ?? 'auto';
-  }
-  const exact = supported.find((s) => s.toLowerCase() === trimmed.toLowerCase());
-  return exact ?? 'auto';
+  return fallbackReadHostLocaleState();
 }
 
 /**
@@ -162,11 +146,6 @@ export function buildDefaultConfigResetPatch(current: ApogeeConfig): ApogeeConfi
       variant: 'deepy',
       stackable: true,
       pauseOnStreaming: true,
-    },
-    i18n: {
-      enabled: true,
-      locale: 'auto',
-      localizeSwarm: true,
     },
     telemetry: {
       enabled: true,
@@ -398,9 +377,7 @@ const consolePlugin: ApogeePlugin = {
     const [adaptiveSig, setAdaptiveSig] = createSignal<AdaptivePalette | null>(
       ctx.getAdaptivePalette()
     );
-    const [hostLocale, setHostLocale] = createSignal<HostLocaleState>(
-      readHostLocaleState(ctx, initialCfg)
-    );
+    const [hostLocale, setHostLocale] = createSignal<HostLocaleState>(readHostLocaleState(ctx));
     const [motionTier, setMotionTier] = createSignal<MotionTier>(
       resolveEffectiveMotionTier(initialCfg.theme.motion, window)
     );
@@ -533,73 +510,7 @@ const consolePlugin: ApogeePlugin = {
       }
     };
 
-    const activePopoverGlassCleanups = new Set<() => void>();
-
-    const detachAllPopoverGlass = () => {
-      for (const cleanup of Array.from(activePopoverGlassCleanups)) {
-        try {
-          cleanup();
-        } catch {
-          // Ignore already disposed handle.
-        }
-      }
-      activePopoverGlassCleanups.clear();
-    };
-
-    const attachSelectMenuGlass = (menuHostEl: HTMLElement, plateEl: HTMLElement): (() => void) | void => {
-      if (
-        signal.aborted ||
-        !railEngine ||
-        railEngine.isDisposed() ||
-        !menuHostEl.isConnected ||
-        !plateEl.isConnected
-      ) {
-        return;
-      }
-      // Strict runtime anti-nesting guard: floating Select menu MUST be a non-nested sibling of .ap-rail
-      if (menuHostEl.parentElement?.closest('[data-apogee-glass-host]')) {
-        return;
-      }
-      menuHostEl.setAttribute('data-apogee-soft-glass', '1');
-      menuHostEl.setAttribute('data-apogee-glass-host', 'leaf-plate');
-      plateEl.setAttribute('data-apogee-glass-attached', '1');
-      const handle = railEngine.attachSurface(plateEl, {
-        shape: { kind: 'rect' },
-        params: {
-          cornerRadius: 12,
-          squircleExponent: 2.0,
-        },
-        viewportCulling: false,
-        pointLightLayer: 'local-underlay',
-        label: 'console-select-menu',
-      });
-      railEngine.notifySurfaceOrderChanged();
-      readSoftGlassDiagnostics();
-
-      let disposed = false;
-      const cleanup = () => {
-        if (disposed) return;
-        disposed = true;
-        activePopoverGlassCleanups.delete(cleanup);
-        try {
-          handle.dispose();
-        } catch {
-          // Ignore already disposed handle.
-        }
-        plateEl.removeAttribute('data-apogee-glass-attached');
-        menuHostEl.removeAttribute('data-apogee-glass-host');
-        menuHostEl.removeAttribute('data-apogee-soft-glass');
-        if (railEngine && !railEngine.isDisposed()) {
-          railEngine.notifySurfaceOrderChanged();
-        }
-        readSoftGlassDiagnostics();
-      };
-      activePopoverGlassCleanups.add(cleanup);
-      return cleanup;
-    };
-
     const detachRailGlass = () => {
-      detachAllPopoverGlass();
       if (railHandle) {
         try {
           railHandle.dispose();
@@ -922,7 +833,7 @@ const consolePlugin: ApogeePlugin = {
 
     const syncAll = () => {
       const nextCfg = ctx.getConfig();
-      const nextLocale = readHostLocaleState(ctx, nextCfg);
+      const nextLocale = readHostLocaleState(ctx);
       latestAdaptive = ctx.getAdaptivePalette();
       setAdaptiveSig(latestAdaptive);
       setCfg(nextCfg);
@@ -1193,33 +1104,10 @@ const consolePlugin: ApogeePlugin = {
             ['system', t.system],
           ];
         });
-        const allLocaleCodes = createMemo((): readonly string[] => [
-          'auto',
-          ...hostLocale().supportedLocales,
-        ]);
-        const quickLocaleCodes = createMemo((): readonly string[] => {
-          const supported = new Set(hostLocale().supportedLocales.map((s) => s.toLowerCase()));
-          return QUICK_LOCALE_OPTIONS.filter(
-            (code) => code === 'auto' || supported.has(code.toLowerCase())
-          );
-        });
-        const selectedLocaleValue = createMemo(() =>
-          normalizeSelectedLocaleValue(ctx, c().i18n.locale, hostLocale().supportedLocales)
-        );
-        const applyLocaleSelection = (nextLocale: string) => {
-          ctx.patchConfig({
-            i18n: {
-              ...c().i18n,
-              enabled: true,
-              locale: nextLocale,
-            },
-          });
-        };
 
         let mediaInputEl: HTMLInputElement | null = null;
         let workshopInputEl: HTMLInputElement | null = null;
         let monoInputEl: HTMLInputElement | null = null;
-        let popoverLayerEl: HTMLDivElement | null = null;
         let bodyScrollHideTimer: ReturnType<typeof setTimeout> | null = null;
 
         const clearBodyScrollTimer = () => {
@@ -1861,19 +1749,7 @@ const consolePlugin: ApogeePlugin = {
                     </Match>
 
                     <Match when={tab() === 'workbench'}>
-                      <WorkbenchTab
-                        ctx={ctx}
-                        cfg={c}
-                        msg={msg}
-                        hostLocale={hostLocale}
-                        quickLocaleCodes={quickLocaleCodes}
-                        allLocaleCodes={allLocaleCodes}
-                        selectedLocaleValue={selectedLocaleValue}
-                        onApplyLocaleSelection={applyLocaleSelection}
-                        popoverHost={() => popoverLayerEl}
-                        onSelectMenuMount={attachSelectMenuGlass}
-                        onStopInputEvent={stopInputEvent}
-                      />
+                      <WorkbenchTab ctx={ctx} cfg={c} msg={msg} />
                     </Match>
 
                     <Match when={tab() === 'system'}>
@@ -1894,15 +1770,6 @@ const consolePlugin: ApogeePlugin = {
                 </div>
                 </div>
               </aside>
-              <div
-                ref={(el) => {
-                  popoverLayerEl = el;
-                  onCleanup(() => {
-                    if (popoverLayerEl === el) popoverLayerEl = null;
-                  });
-                }}
-                class="ap-popover-layer"
-              />
             </Show>
           </>
         );
@@ -1934,7 +1801,7 @@ const consolePlugin: ApogeePlugin = {
 
     lifecycle.onShellRemount(() => {
       if (signal.aborted) return;
-      const nextLocale = readHostLocaleState(ctx, ctx.getConfig());
+      const nextLocale = readHostLocaleState(ctx);
       setHostLocale(nextLocale);
       syncTriggerLocalization(nextLocale);
       ctx.host.invalidateCache();
@@ -1944,7 +1811,7 @@ const consolePlugin: ApogeePlugin = {
 
     this.onConfig = (nextCfg) => {
       if (signal.aborted) return;
-      const nextLocale = readHostLocaleState(ctx, nextCfg);
+      const nextLocale = readHostLocaleState(ctx);
       syncPaletteAttr(nextCfg);
       setCfg(nextCfg);
       setHostLocale(nextLocale);

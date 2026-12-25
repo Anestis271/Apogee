@@ -69,11 +69,6 @@ function makeConfig(): ApogeeConfig {
       stackable: true,
       pauseOnStreaming: true,
     },
-    i18n: {
-      enabled: false,
-      locale: 'en',
-      localizeSwarm: false,
-    },
     telemetry: {
       enabled: false,
       showHomeDashboard: false,
@@ -188,9 +183,6 @@ async function mountConsoleHarness(
     getHostLocale: () => ({
       effectiveLocale: 'en',
       uiLocale: 'en',
-      officialEnabled: false,
-      mode: 'off',
-      supportedLocales: ['en', 'zh-CN', 'zh-TW'],
     }),
     getActivePlugins: () => ['theme-optics', 'console'],
     getDiagnostics: () => host.inspectDiagnostics('primary'),

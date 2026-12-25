@@ -11,7 +11,6 @@ import { DomEventHub } from '../dom-hub';
 import { LocalFontLoader } from '../font-loader';
 import { HostAdapter } from '../host-adapter';
 import { HostLifecycleStream } from '../host-lifecycle';
-import { HOST_LOCALE_API } from '../host-locale';
 import type { HostPointerHub } from '../host-pointer';
 import { PerfGovernor } from '../perf-governor';
 import type { PluginContext } from '../plugin-registry';
@@ -148,7 +147,6 @@ export function makeDefaultV4Config(
       },
     },
     mascot: { enabled: false, variant: 'deepy', stackable: true, pauseOnStreaming: true },
-    i18n: { enabled: false, locale: 'auto', localizeSwarm: true },
     telemetry: { enabled: false, showHomeDashboard: false, showQuotaBar: false },
     workbench: {
       effortSlider: false,
@@ -261,7 +259,6 @@ export function createKernelTestHarness(options?: {
     perf,
     rpc: {} as RpcClient,
     surfaceRole,
-    locale: HOST_LOCALE_API,
     ...(options?.pointer ? { pointer: options.pointer } : {}),
     getConfig: () => cfg,
     patchConfig: vi.fn(),

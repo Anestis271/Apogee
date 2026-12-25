@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use apogee_protocol::{
     ApogeeConfig, ApogeeConfigPatch, AuroraFrameRate, AuroraRippleConfig, CURRENT_SCHEMA_VERSION,
     ClientMessage, ColorSchemeConfig, ColorThemeMode, ColorThemePreset, DaemonCapabilities,
-    I18nConfig, MascotConfig, MotionTier, RememberedStageSources, ServerMessage, SoftGlassConfig,
+    MascotConfig, MotionTier, RememberedStageSources, ServerMessage, SoftGlassConfig,
     TelemetryConfig, ThemeConfig, TypographyConfig, WallpaperConfig, WallpaperSource,
     WallpaperStatus, WorkbenchConfig, parse_config_json,
 };
@@ -81,11 +81,6 @@ fn populated_config() -> ApogeeConfig {
             variant: "kestrel".to_string(),
             stackable: false,
             pause_on_streaming: false,
-        },
-        i18n: I18nConfig {
-            enabled: false,
-            locale: "zh-TW".to_string(),
-            localize_swarm: false,
         },
         telemetry: TelemetryConfig {
             enabled: false,

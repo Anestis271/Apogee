@@ -940,7 +940,7 @@ describe('Adversarial: theme-optics Automation & Plugins Stage Transparency, Sti
   };
 
   const trackHarness = (opts?: Parameters<typeof createThemeOpticsHarness>[0]) => {
-    const h = createThemeOpticsHarness({ withLocale: true, ...opts });
+    const h = createThemeOpticsHarness({ ...opts });
     activeHarnesses.push(h);
     return h;
   };

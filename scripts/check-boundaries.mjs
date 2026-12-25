@@ -5,8 +5,9 @@
 //    and `packages/kernel/src/host-adapter/*.ts` across all production `.ts`, `.tsx`, and `.css` files under `packages/`.
 // 3. Zero runtime unsafe HTML writes (Trusted Types & XSS safety) across production `.ts` / `.tsx`.
 // 4. Zero direct `new MutationObserver` outside `packages/kernel/src/dom-hub.ts`.
-// 5. `@apogee/kernel` MUST NEVER import `@apogee/soft-glass`, `@apogee/motion`, or `@apogee/ui-kit`
-//    so `kernel.js` stays a single self-contained chunk for CSP Blob bootstrap fallback.
+// 5. `@apogee/kernel` MUST NEVER import `@apogee/soft-glass`, `@apogee/motion`, or `@apogee/ui-kit`,
+//    and built `kernel.js` MUST stay a single self-contained chunk (zero static chunk imports)
+//    for CSP Blob bootstrap fallback.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -56,6 +57,10 @@ function walk(dir) {
 
 const IMPORT_SPEC_RE =
   /(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)(['"])([^'"]+)\1/g;
+const STATIC_VALUE_IMPORT_RE =
+  /\bimport\s+(?!type\b)(?:\{[^}]*\}|\*\s+as\s+[\w$]+|[\w$]+(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+[\w$]+))?)\s+from\s*(['"])([^'"]+)\1/g;
+const SIDE_EFFECT_IMPORT_RE = /\bimport\s*(['"])([^'"]+)\1/g;
+const CHECK_DIST = process.argv.includes('--check-dist');
 
 for (const file of walk(PACKAGES_DIR)) {
   const rel = path.relative(ROOT, file);
@@ -131,6 +136,52 @@ for (const file of walk(PACKAGES_DIR)) {
       if (isCrossPlugin) {
         violations.push(`[Decoupling] Cross-plugin import '${spec}' forbidden in ${rel}`);
       }
+    }
+
+    const kernelRoot = path.join(PACKAGES_DIR, 'kernel');
+    for (const re of [STATIC_VALUE_IMPORT_RE, SIDE_EFFECT_IMPORT_RE]) {
+      for (const m of src.matchAll(re)) {
+        const spec = m[2];
+        let importsKernel =
+          spec === '@apogee/kernel' || spec.startsWith('@apogee/kernel/');
+        if (!importsKernel && spec.startsWith('.')) {
+          const resolved = path.resolve(path.dirname(file), spec);
+          const relFromKernel = path.relative(kernelRoot, resolved);
+          if (
+            relFromKernel === '' ||
+            (!relFromKernel.startsWith('..') && !path.isAbsolute(relFromKernel))
+          ) {
+            importsKernel = true;
+          }
+        }
+        if (importsKernel) {
+          violations.push(
+            `[KernelChunk] Plugin ${rel} must use type-only imports ('import type') from '${spec}' so kernel.js stays a single self-contained CSP-safe chunk`
+          );
+        }
+      }
+    }
+  }
+}
+
+if (CHECK_DIST) {
+  const KERNEL_BUNDLE_PATH = path.join(
+    ROOT,
+    'crates',
+    'apogee-daemon',
+    'embedded-dist',
+    'kernel.js'
+  );
+  if (!fs.existsSync(KERNEL_BUNDLE_PATH)) {
+    violations.push(
+      `[KernelChunk] Built crates/apogee-daemon/embedded-dist/kernel.js missing under --check-dist`
+    );
+  } else {
+    const kernelBundle = fs.readFileSync(KERNEL_BUNDLE_PATH, 'utf8');
+    if (/(?:^|;)\s*import\s*(?:\{|\*|[\w$]+|['"])/.test(kernelBundle)) {
+      violations.push(
+        `[KernelChunk] Built crates/apogee-daemon/embedded-dist/kernel.js contains static chunk import(s); plugins must use type-only imports from '@apogee/kernel' so kernel.js stays single-chunk CSP Blob-safe`
+      );
     }
   }
 }

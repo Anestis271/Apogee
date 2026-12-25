@@ -174,14 +174,14 @@ describe('Phase 2C Kernel Invariants (A-5, A-6, B-2, B-3)', () => {
           await gateB;
           return { default: { id: 'wallpaper', tier: 'ambient', mount() {} } };
         });
-        registry.register('host-i18n', async () => {
+        registry.register('telemetry-hud', async () => {
           throw new Error('sibling load error');
         });
 
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
         try {
           const p = registry.reconcile(
-            new Set(['mascot', 'wallpaper', 'host-i18n']),
+            new Set(['mascot', 'wallpaper', 'telemetry-hud']),
             makeDefaultV4Config()
           );
           await flushMicrotasks();

@@ -188,17 +188,6 @@
   overflow: hidden;
 }
 
-.ap-popover-layer {
-  position: fixed;
-  inset: 0;
-  z-index: 2147483002;
-  pointer-events: none;
-}
-
-.ap-popover-layer > * {
-  pointer-events: auto;
-}
-
 /* Header: Wordmark + AGY Pill Reset + Circular Close Icon */
 .ap-header {
   display: flex;
@@ -556,13 +545,6 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--ap-accent) 22%, transparent);
 }
 
-/* Keep explicit no-drag contract on Console custom Select trigger */
-.ap-select {
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
-  pointer-events: auto;
-}
-
 .ap-field-error {
   color: var(--ap-error, #f87171);
   font-family: var(--ap-font-sans);
@@ -771,51 +753,6 @@
   outline-offset: 3px;
 }
 
-/* Workbench Quick Language Pills (9999px AGY Pills) */
-.ap-light-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.ap-light-chip {
-  appearance: none;
-  min-height: 28px;
-  padding: 4px 8px;
-  border: 1px solid var(--ap-border-card);
-  border-radius: 9999px;
-  background: var(--ap-tile-bg);
-  color: var(--ap-ink-muted);
-  font-family: var(--ap-font-sans);
-  font-size: calc(var(--ap-font-size, 13px) - 1px);
-  text-align: center;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
-    border-color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
-    color var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
-    box-shadow var(--ap-dur-micro, 110ms) var(--ap-ease-micro, cubic-bezier(0.2, 0, 0, 1)),
-    transform var(--ap-dur-press, 190ms) var(--ap-ease-press, cubic-bezier(0.2, 0, 0, 1));
-}
-
-.ap-light-chip:hover {
-  color: var(--ap-ink-primary);
-  background: var(--ap-tile-hover);
-}
-
-.ap-light-chip:active {
-  transform: scale(0.97);
-}
-
-.ap-light-chip[aria-pressed='true'] {
-  border-color: var(--ap-accent);
-  background: var(--ap-accent-muted);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ap-accent) 30%, transparent);
-  color: var(--ap-ink-primary);
-  font-weight: 500;
-}
-
 /* Stage Source Radio-Card Tiles (12px Concentric Cards) */
 .ap-source-grid {
   display: grid;
@@ -867,7 +804,6 @@
 :host([data-apogee-motion='reduced']) .ap-reset-btn:active,
 :host([data-apogee-motion='reduced']) .ap-close:active,
 :host([data-apogee-motion='reduced']) .ap-apply-btn:active,
-:host([data-apogee-motion='reduced']) .ap-light-chip:active,
 :host([data-apogee-motion='reduced']) .ap-color-chip:active,
 :host([data-apogee-motion='reduced']) .ap-inline-guide-btn:active,
 :host([data-apogee-motion='reduced']) .ap-font-sync-btn:active,
@@ -875,7 +811,6 @@
 :host([data-apogee-motion='off']) .ap-reset-btn:active,
 :host([data-apogee-motion='off']) .ap-close:active,
 :host([data-apogee-motion='off']) .ap-apply-btn:active,
-:host([data-apogee-motion='off']) .ap-light-chip:active,
 :host([data-apogee-motion='off']) .ap-color-chip:active,
 :host([data-apogee-motion='off']) .ap-inline-guide-btn:active,
 :host([data-apogee-motion='off']) .ap-font-sync-btn:active,
@@ -888,9 +823,7 @@
 :host([data-apogee-motion='off']) .ap-tab,
 :host([data-apogee-motion='off']) .ap-apply-btn,
 :host([data-apogee-motion='off']) .ap-input,
-:host([data-apogee-motion='off']) .ap-select,
 :host([data-apogee-motion='off']) .ap-color-chip,
-:host([data-apogee-motion='off']) .ap-light-chip,
 :host([data-apogee-motion='off']) .ap-source-chip,
 :host([data-apogee-motion='off']) .ap-inline-guide-btn,
 :host([data-apogee-motion='off']) .ap-font-sync-btn {
