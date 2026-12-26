@@ -382,7 +382,13 @@ export const CHANGED_FILE_ACTION_SEL = tid('vcs-file-action');
 export const CHANGED_FILE_NAME_SEL = tid('file-title-name');
 export const SIDEBAR_MODIFIER_HELD_ATTR = 'data-sidebar-modifier-held';
 export const SIDEBAR_MODIFIER_SCOPE_SEL = `[${SIDEBAR_MODIFIER_HELD_ATTR}]`;
-export const SIDEBAR_STICKY_HEADER_SEL = '.bg-sidebar';
+export const PROJECT_HEADER_SEL = tid('project-header');
+export const SIDEBAR_EXPLICIT_CONTAINER_SEL =
+  'aside[data-testid*="sidebar"],.part.sidebar,nav[aria-label*="sidebar" i]';
+export const SIDEBAR_SCOPE_ROOT_SEL = `${SIDEBAR_SPLIT_SEL},${SIDEBAR_NAV_SEL},${SIDEBAR_EXPLICIT_CONTAINER_SEL}`;
+export const SIDEBAR_STICKY_EXCLUDED_ANCESTOR_SEL = `${OWNED},${BROWSER_HOLE_ACTIVE_SEL},${SHEET_SEL},${DIALOG_TREE_ANCESTOR_SEL},${SETTINGS_MODAL_SEL}`;
+export const SIDEBAR_STICKY_FAST_SEL = '.sticky,[style*="sticky"]';
+export const SIDEBAR_STICKY_HEADER_SEL = `.bg-sidebar,.sticky,[style*="sticky"],${PROJECT_HEADER_SEL},[data-apogee-sidebar-sticky-clear="1"]`;
 export const SWARM_BOARD_SEL = '#board';
 export const SWARM_HEADER_SEL = '#board > header,#board > .header';
 export const SWARM_HEADER_CLIP_PANE_SEL = '#tab-overview,#tab-members,#tab-graph,#tab-raw';
@@ -455,7 +461,6 @@ export const CANVAS_BACKDROP_STATIC_SEL = [
 ].join(',');
 export const STAGE_PROTECTED_OVERLAY_SEL =
   '[role="dialog"],[role="alertdialog"],.settings-modal-container,[role="menu"],[role="listbox"],[data-popover-popup],[data-hover-card-popup],[data-select-popup],[role="tooltip"],.surface-opaque';
-export const PROJECT_HEADER_SEL = tid('project-header');
 export const SIDEBAR_BG_PATCH_SEL = `.bg-sidebar,${PROJECT_HEADER_SEL}`;
 export const STAGE_BG_UTILITY_SEL = [
   `${tid('conversation-view')} .bg-background`,

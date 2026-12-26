@@ -17,9 +17,16 @@ import {
   ROW_FADE_TITLE_TEXT_SEL,
   ROW_FADE_TITLE_WRAP_SEL,
   ROW_MASK_OVERLAY_SEL,
+  SHEET_SEL,
   SIDEBAR_ACCENT_SEL,
+  SIDEBAR_BG_PATCH_SEL,
+  SIDEBAR_EXPLICIT_CONTAINER_SEL,
   SIDEBAR_MODIFIER_HELD_ATTR,
   SIDEBAR_MODIFIER_SCOPE_SEL,
+  SIDEBAR_NAV_SEL,
+  SIDEBAR_SCOPE_ROOT_SEL,
+  SIDEBAR_SPLIT_SEL,
+  SIDEBAR_STICKY_EXCLUDED_ANCESTOR_SEL,
   SIDEBAR_STICKY_HEADER_SEL,
   SUBPANEL_IFRAME_SEL,
   SWARM_BOARD_SEL,
@@ -37,6 +44,7 @@ import type {
   SidebarAccentTargets,
   SidebarModifierScope,
   SidebarRowFadeDescriptor,
+  SidebarStickyMutationKind,
   SubPanelIframeTarget,
   SwarmHiveCellDescriptor,
   SwarmHiveStageDescriptor,
@@ -371,26 +379,212 @@ export function getSidebarModifierObservationRoot(ctx: HostAdapterContext): HTML
   return slot && !slot.closest(OWNED) ? slot : null;
 }
 
-export function collectSidebarStickyHeaders(ctx: HostAdapterContext): HTMLElement[] {
-  const out = new Set<HTMLElement>();
-  let scope: HTMLElement | null = null;
-  runIsolated(ctx, () => {
-    const candidate = ctx.findLeftSidebarPane() ?? ctx.getSlot('sidebar');
-    if (candidate && !candidate.closest(OWNED)) scope = candidate;
+const INLINE_STICKY_POS = new Set(['sticky', '-webkit-sticky']);
+
+export function isExcludedSidebarStickyContainer(el: HTMLElement): boolean {
+  if (!el.isConnected) return true;
+  return el.closest(SIDEBAR_STICKY_EXCLUDED_ANCESTOR_SEL) !== null;
+}
+
+/**
+ * Resolves an eligible sidebar sticky scope element from a candidate matching
+ * `SIDEBAR_SCOPE_ROOT_SEL`, enforcing all exclusion boundaries (owned, browser holes,
+ * `.agy-sheet`, dialogs, Settings modal, and any `.agy-sheet` ancestor).
+ */
+export function resolveEligibleSidebarScopeTarget(scopeEl: HTMLElement): HTMLElement | null {
+  if (!scopeEl.isConnected) return null;
+  if (scopeEl.matches(SIDEBAR_SPLIT_SEL)) {
+    if (scopeEl.closest(OWNED) !== null) return null;
+    if (scopeEl.closest(SIDEBAR_STICKY_EXCLUDED_ANCESTOR_SEL) !== null) return null;
+    const first = scopeEl.firstElementChild;
+    if (!(first instanceof HTMLElement)) return null;
+    if (isExcludedSidebarStickyContainer(first)) return null;
+    if (first.querySelector(SHEET_SEL) !== null) return null;
+    return first;
+  }
+  if (isExcludedSidebarStickyContainer(scopeEl)) return null;
+  if (scopeEl.querySelector(SHEET_SEL) !== null) return null;
+  return scopeEl;
+}
+
+function isSidebarScopeRootElement(el: HTMLElement): boolean {
+  if (el.matches(SIDEBAR_NAV_SEL) || el.matches(SIDEBAR_EXPLICIT_CONTAINER_SEL)) {
+    return true;
+  }
+  const parent = el.parentElement;
+  return Boolean(
+    parent &&
+      parent.matches(SIDEBAR_SPLIT_SEL) &&
+      parent.closest(OWNED) === null &&
+      parent.firstElementChild === el
+  );
+}
+
+/**
+ * Returns every deduplicated non-owned sidebar container outside Region B (`.agy-sheet`),
+ * modal dialogs, and Settings modals — covering both docked `[data-testid="sidebar-split"]`
+ * left panes AND collapsed peek/floating sidebar drawers (`SIDEBAR_NAV_SEL` / explicit sidebar
+ * containers). Never returns `[data-testid="sidebar-split"]` itself or any `.agy-sheet` ancestor.
+ */
+export function collectSidebarStickyScopes(ctx: HostAdapterContext): HTMLElement[] {
+  const raw = new Set<HTMLElement>();
+
+  queryAllIsolated(ctx, ctx.doc, SIDEBAR_SCOPE_ROOT_SEL, (scopeEl) => {
+    const target = resolveEligibleSidebarScopeTarget(scopeEl);
+    if (target) raw.add(target);
   });
-  if (!scope) return [];
-  queryAllIsolated(ctx, scope, SIDEBAR_STICKY_HEADER_SEL, (el) => {
-    if (el.closest(OWNED)) return;
-    if (el.matches(SIDEBAR_ACCENT_SEL) || el.closest(SIDEBAR_ACCENT_SEL)) return;
-    if (el.getAttribute('data-apogee-sidebar-sticky-clear') === '1') {
-      out.add(el);
+
+  const list = Array.from(raw);
+  return list.filter((el) => !list.some((other) => other !== el && other.contains(el)));
+}
+
+export function isInsideSidebarStickyScope(el: HTMLElement): boolean {
+  if (!el.isConnected) return false;
+  if (el.closest(SIDEBAR_STICKY_EXCLUDED_ANCESTOR_SEL) !== null) return false;
+  const nav = el.closest<HTMLElement>(SIDEBAR_NAV_SEL);
+  if (nav && !isExcludedSidebarStickyContainer(nav) && nav.querySelector(SHEET_SEL) === null) {
+    return true;
+  }
+  const explicit = el.closest<HTMLElement>(SIDEBAR_EXPLICIT_CONTAINER_SEL);
+  if (
+    explicit &&
+    !isExcludedSidebarStickyContainer(explicit) &&
+    explicit.querySelector(SHEET_SEL) === null
+  ) {
+    return true;
+  }
+  const split = el.closest<HTMLElement>(SIDEBAR_SPLIT_SEL);
+  if (split && split.closest(OWNED) === null) {
+    const first = split.firstElementChild;
+    if (
+      first instanceof HTMLElement &&
+      !isExcludedSidebarStickyContainer(first) &&
+      first.querySelector(SHEET_SEL) === null &&
+      (el === first || first.contains(el))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Shared SSOT sticky-header predicate used by both full `collectSidebarStickyHeaders()`
+ * (`allowComputedStyle: true`) and zero-reflow fast-path / attribute observers
+ * (`allowComputedStyle: false`).
+ */
+export function isStickySidebarHeaderElement(
+  ctx: HostAdapterContext,
+  el: HTMLElement,
+  allowComputedStyle: boolean
+): boolean {
+  if (!el.isConnected) return false;
+  if (el.closest(SIDEBAR_STICKY_EXCLUDED_ANCESTOR_SEL) !== null) return false;
+  if (isSidebarScopeRootElement(el)) return false;
+  if (el.matches(SIDEBAR_ACCENT_SEL) || el.closest(SIDEBAR_ACCENT_SEL) !== null) return false;
+  if (el.getAttribute('data-apogee-sidebar-sticky-clear') === '1') {
+    return true;
+  }
+  const inlinePos = el.style.position.trim().toLowerCase();
+  if (INLINE_STICKY_POS.has(inlinePos)) {
+    return true;
+  }
+  const hasStickyClass = el.classList.contains('sticky');
+  if (inlinePos.length > 0) {
+    if (!allowComputedStyle) return false;
+    const st = ctx.safeComputedStyle(el);
+    const compPos = st?.position?.trim().toLowerCase() ?? '';
+    return INLINE_STICKY_POS.has(compPos);
+  }
+  if (!allowComputedStyle) {
+    return hasStickyClass;
+  }
+  const st = ctx.safeComputedStyle(el);
+  const compPos = st?.position?.trim().toLowerCase() ?? '';
+  if (INLINE_STICKY_POS.has(compPos)) {
+    return true;
+  }
+  // Cold-start / unloaded-stylesheet resilience: Tailwind `.sticky` when computed style has not
+  // explicitly overridden `position` to another positioned mode (`relative` / `absolute` / `fixed`).
+  if (hasStickyClass && (!compPos || compPos === 'static')) {
+    return true;
+  }
+  return false;
+}
+
+export function getSidebarStickyObservationRoots(ctx: HostAdapterContext): HTMLElement[] {
+  return collectSidebarStickyScopes(ctx);
+}
+
+export function classifySidebarStickyMutationTarget(
+  ctx: HostAdapterContext,
+  el: HTMLElement
+): SidebarStickyMutationKind {
+  let result: SidebarStickyMutationKind = 'ignore';
+  runIsolated(ctx, () => {
+    if (!el.isConnected || el.getAttribute('data-apogee-sidebar-sticky-clear') === '1') return;
+    if (!isInsideSidebarStickyScope(el)) return;
+    if (isStickySidebarHeaderElement(ctx, el, false)) {
+      result = 'sticky';
       return;
     }
-    const st = ctx.safeComputedStyle(el);
-    if (st && st.position === 'sticky') {
-      out.add(el);
+    if (
+      !isSidebarScopeRootElement(el) &&
+      !el.matches(SIDEBAR_ACCENT_SEL) &&
+      el.closest(SIDEBAR_ACCENT_SEL) === null &&
+      el.matches(SIDEBAR_BG_PATCH_SEL)
+    ) {
+      result = 'candidate';
     }
   });
+  return result;
+}
+
+export function hasSidebarContainerMutation(
+  ctx: HostAdapterContext,
+  records: readonly MutationRecord[]
+): boolean {
+  let found = false;
+  for (let r = 0; r < records.length && !found; r += 1) {
+    const rec = records[r];
+    if (!rec || rec.type !== 'childList' || rec.addedNodes.length === 0) continue;
+    for (let i = 0; i < rec.addedNodes.length && !found; i += 1) {
+      runIsolated(ctx, () => {
+        const node = rec.addedNodes[i];
+        if (!(node instanceof HTMLElement)) return;
+        if (!node.isConnected || node.closest(SIDEBAR_STICKY_EXCLUDED_ANCESTOR_SEL) !== null) {
+          return;
+        }
+        if (
+          node.matches(SIDEBAR_SCOPE_ROOT_SEL) &&
+          resolveEligibleSidebarScopeTarget(node) !== null
+        ) {
+          found = true;
+          return;
+        }
+        for (const candidate of node.querySelectorAll<HTMLElement>(SIDEBAR_SCOPE_ROOT_SEL)) {
+          if (resolveEligibleSidebarScopeTarget(candidate) !== null) {
+            found = true;
+            return;
+          }
+        }
+      });
+    }
+  }
+  return found;
+}
+
+export function collectSidebarStickyHeaders(ctx: HostAdapterContext): HTMLElement[] {
+  const out = new Set<HTMLElement>();
+  const scopes = collectSidebarStickyScopes(ctx);
+  if (scopes.length === 0) return [];
+  for (const scope of scopes) {
+    queryAllIsolated(ctx, scope, SIDEBAR_STICKY_HEADER_SEL, (el) => {
+      if (isStickySidebarHeaderElement(ctx, el, true)) {
+        out.add(el);
+      }
+    });
+  }
   return Array.from(out);
 }
 

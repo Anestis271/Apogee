@@ -154,7 +154,7 @@ const themeOpticsPlugin: ApogeePlugin = {
     let layoutObserverAc: AbortController | null = null;
     let primarySyncQueued = false;
     let subPanelSyncQueued = false;
-    let observedShellEl: HTMLElement | null = null;
+    let observedShellEls: HTMLElement[] = [];
     let shellObserverAc: AbortController | null = null;
 
     const rt: ThemeOpticsRuntime = {
@@ -419,6 +419,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       pageScrollViewports.clearPageScrollViewports();
       syncGpuGlassActiveRootAttr(false);
       composerAndSidebar.detachSidebarModifierObservers();
+      composerAndSidebar.detachSidebarStickyObservers();
       composerAndSidebar.clearSidebarModifierMirrors();
 
       detachPointerSub();
@@ -453,6 +454,7 @@ const themeOpticsPlugin: ApogeePlugin = {
       observedLayoutRoots = [...roots];
 
       const layoutAttrs = [...observedHostAttrs.layout];
+      const layoutAttrSet = new Set(layoutAttrs);
 
       for (const rootEl of roots) {
         ctx.domHub.observeMutations(
@@ -478,9 +480,14 @@ const themeOpticsPlugin: ApogeePlugin = {
             let hasSplitTransitionAttr = false;
             let hasSidePanelStateAttr = false;
             for (const rec of records) {
-              if (rec.type === 'attributes' && rec.attributeName === sidebarModifierAttr) {
-                // Ctrl/Cmd modifier toggles are mirrored synchronously by their own observer;
-                // never trigger full collector scans on every key press.
+              if (
+                rec.type === 'attributes' &&
+                (!rec.attributeName ||
+                  rec.attributeName === sidebarModifierAttr ||
+                  !layoutAttrSet.has(rec.attributeName))
+              ) {
+                // Only reconcile layout attributes requested by this observer; sidebar
+                // modifier/sticky observers handle their own attribute slices independently.
                 continue;
               }
               if (rec.target instanceof HTMLElement && rec.target.closest('[data-apogee-owned="1"]')) {
@@ -610,9 +617,11 @@ const themeOpticsPlugin: ApogeePlugin = {
         const browserHoleRects = ctx.host.collectBrowserHoleRects();
 
         regionA.bindRegionAResizeObservers();
+        bindShellObserver();
         bindLayoutObservers();
         popupFades.bindPortalObservers();
         composerAndSidebar.bindSidebarModifierObservers(modifierScopes);
+        composerAndSidebar.bindSidebarStickyObservers();
 
         ctx.domHub.scheduleWrite(() => {
           if (signal.aborted || !rt.stageEnabled()) return;
@@ -790,28 +799,40 @@ const themeOpticsPlugin: ApogeePlugin = {
     const detachShellObserver = () => {
       shellObserverAc?.abort();
       shellObserverAc = null;
-      observedShellEl = null;
+      observedShellEls = [];
     };
 
     const bindShellObserver = () => {
       if (signal.aborted) return;
-      const nextShell = ctx.host.getSlot('shell');
-      if (nextShell && nextShell === observedShellEl && nextShell.isConnected) return;
+      const nextShells = ctx.host
+        .getShellObservationRoots()
+        .filter((el) => el.isConnected);
+      if (sameElementList(observedShellEls, nextShells)) return;
       detachShellObserver();
-      if (!nextShell) return;
+      if (nextShells.length === 0) return;
       const ac = new AbortController();
       shellObserverAc = ac;
-      observedShellEl = nextShell;
-      ctx.domHub.observeMutations(
-        nextShell,
-        { childList: true, subtree: false },
-        (records) => {
-          if (records.every((r) => r.type !== 'childList' || isOwnedOnlyChildListMutation(r))) return;
-          ctx.host.invalidateCache();
-          applyVisualTargets(rt.latestCfg, rt.latestActivity);
-        },
-        ac.signal
-      );
+      observedShellEls = [...nextShells];
+      const onShellRecords = (records: MutationRecord[]) => {
+        if (records.every((r) => r.type !== 'childList' || isOwnedOnlyChildListMutation(r))) return;
+        ctx.host.invalidateCache();
+        if (
+          ctx.surfaceRole === 'primary' &&
+          rt.stageEnabled() &&
+          records.some((r) => r.type === 'childList' && r.addedNodes.length > 0)
+        ) {
+          auxSplitAndReview.applyImmediateFastTargets(records);
+        }
+        applyVisualTargets(rt.latestCfg, rt.latestActivity);
+      };
+      for (const shellEl of nextShells) {
+        ctx.domHub.observeMutations(
+          shellEl,
+          { childList: true, subtree: false },
+          onShellRecords,
+          ac.signal
+        );
+      }
     };
 
     bindShellObserver();
@@ -846,6 +867,10 @@ const themeOpticsPlugin: ApogeePlugin = {
           }
           if (records.some((r) => r.type === 'childList' && r.addedNodes.length > 0)) {
             auxSplitAndReview.applyImmediateFastTargets(records);
+            if (ctx.host.hasSidebarContainerMutation(records)) {
+              ctx.host.invalidateCache();
+              schedulePrimarySync();
+            }
           }
           if (ctx.host.hasPopupMutation(records)) {
             popupFades.syncPopupsNow();

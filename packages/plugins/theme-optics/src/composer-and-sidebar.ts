@@ -12,6 +12,7 @@ import {
   ATTR_MODIFIER_MIRROR,
   ATTR_ROW_FADE_ROW,
   ATTR_ROW_FADE_TITLE,
+  ATTR_SIDEBAR_STICKY_CLEAR,
   sameElementList,
   setStylePropIfChanged,
   toggleAttr,
@@ -41,6 +42,8 @@ export interface ComposerAndSidebarController {
   syncSidebarModifierMirrors(scopes: readonly SidebarModifierScope[]): void;
   detachSidebarModifierObservers(): void;
   bindSidebarModifierObservers(scopes: readonly SidebarModifierScope[]): void;
+  detachSidebarStickyObservers(): void;
+  bindSidebarStickyObservers(): void;
 }
 
 export function createComposerAndSidebarController(
@@ -60,6 +63,10 @@ export function createComposerAndSidebarController(
   let observedModifierTargets: HTMLElement[] = [];
   let observedModifierRoot: HTMLElement | null = null;
   let modifierObserverAc: AbortController | null = null;
+
+  let observedStickyRoots: HTMLElement[] = [];
+  let stickyObserverAc: AbortController | null = null;
+  let sidebarStickyRescanQueued = false;
 
   const clearComposerAdaptation = () => {
     for (const outer of stampedComposerOuters) {
@@ -383,6 +390,86 @@ export function createComposerAndSidebarController(
     }
   };
 
+  // ---- Sidebar-scoped sticky header attribute watcher (`class`/`style` only inside sidebar scopes) ----
+  const detachSidebarStickyObservers = () => {
+    stickyObserverAc?.abort();
+    stickyObserverAc = null;
+    observedStickyRoots = [];
+    sidebarStickyRescanQueued = false;
+  };
+
+  const scheduleSidebarStickyRescan = () => {
+    if (signal.aborted || ctx.surfaceRole !== 'primary' || !rt.stageEnabled()) return;
+    if (sidebarStickyRescanQueued) return;
+    sidebarStickyRescanQueued = true;
+    ctx.domHub.scheduleRead(() => {
+      sidebarStickyRescanQueued = false;
+      if (signal.aborted || ctx.surfaceRole !== 'primary' || !rt.stageEnabled()) return;
+      const nextHeaders = ctx.host.collectSidebarStickyHeaders();
+      const tracked = stamps.bucket(ATTR_SIDEBAR_STICKY_CLEAR);
+      let changed = nextHeaders.length !== tracked.size;
+      if (!changed) {
+        for (const el of nextHeaders) {
+          if (!tracked.has(el)) {
+            changed = true;
+            break;
+          }
+        }
+      }
+      if (!changed) return;
+      ctx.domHub.scheduleWrite(() => {
+        if (signal.aborted || ctx.surfaceRole !== 'primary' || !rt.stageEnabled()) return;
+        stamps.sync(ATTR_SIDEBAR_STICKY_CLEAR, nextHeaders, true);
+      });
+    });
+  };
+
+  const bindSidebarStickyObservers = () => {
+    if (signal.aborted || ctx.surfaceRole !== 'primary' || !rt.stageEnabled()) {
+      detachSidebarStickyObservers();
+      return;
+    }
+    const roots = ctx.host
+      .getSidebarStickyObservationRoots()
+      .filter((el) => el.isConnected);
+    if (sameElementList(observedStickyRoots, roots)) return;
+    detachSidebarStickyObservers();
+    if (roots.length === 0) return;
+
+    const ac = new AbortController();
+    stickyObserverAc = ac;
+    observedStickyRoots = [...roots];
+    const onRecords = (records: MutationRecord[]) => {
+      if (signal.aborted || !rt.stageEnabled()) return;
+      let needsStickyRescan = false;
+      for (const rec of records) {
+        if (rec.type !== 'attributes') continue;
+        if (rec.attributeName !== 'class' && rec.attributeName !== 'style') continue;
+        const target = rec.target;
+        if (!(target instanceof HTMLElement)) continue;
+        if (target.getAttribute(ATTR_SIDEBAR_STICKY_CLEAR) === '1') continue;
+        if (target.closest('[data-apogee-owned="1"]')) continue;
+        const kind = ctx.host.classifySidebarStickyMutationTarget(target);
+        if (kind === 'sticky') {
+          stamps.stamp(ATTR_SIDEBAR_STICKY_CLEAR, target);
+        } else if (kind === 'candidate') {
+          needsStickyRescan = true;
+        }
+      }
+      if (needsStickyRescan) {
+        scheduleSidebarStickyRescan();
+      }
+    };
+    for (const root of roots) {
+      ctx.domHub.observeMutations(
+        root,
+        { attributes: true, subtree: true, attributeFilter: ['class', 'style'] },
+        onRecords,
+        ac.signal
+      );
+    }
+  };
+
   return {
     clearComposerAdaptation,
     detachComposerResizeObservers,
@@ -393,5 +480,7 @@ export function createComposerAndSidebarController(
     syncSidebarModifierMirrors,
     detachSidebarModifierObservers,
     bindSidebarModifierObservers,
+    detachSidebarStickyObservers,
+    bindSidebarStickyObservers,
   };
 }

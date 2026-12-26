@@ -555,6 +555,10 @@ export function createPopupFadesController(rt: ThemeOpticsRuntime): PopupFadesCo
           if (relevantRecords.length === 0) return;
           if (relevantRecords.some((r) => r.type === 'childList' && r.addedNodes.length > 0)) {
             rt.applyImmediateFastTargets(relevantRecords);
+            if (ctx.host.hasSidebarContainerMutation(relevantRecords)) {
+              ctx.host.invalidateCache();
+              rt.schedulePrimarySync();
+            }
           }
           // Synchronously reconcile popup mounts/transitions in the microtask BEFORE Chromium's
           // first paint; defer unrelated portal noise (e.g. tooltip style moves) to rAF.

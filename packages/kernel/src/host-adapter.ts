@@ -28,6 +28,7 @@ import {
   getLayoutObservationRoots,
   getLayoutResizeTargets,
   getRegionAResizeTargets,
+  getShellObservationRoots,
   getTitleBarActionAnchor,
   inspectDiagnostics,
   isAuxSplitTransitioning,
@@ -65,6 +66,7 @@ import {
   STREAM_SEL,
 } from './host-adapter/selectors';
 import {
+  classifySidebarStickyMutationTarget,
   collectSidebarAccentHighlights,
   collectSidebarModifierScopes,
   collectSidebarRowFades,
@@ -75,6 +77,8 @@ import {
   collectSwarmToolbars,
   getSidebarModifierHeldAttribute,
   getSidebarModifierObservationRoot,
+  getSidebarStickyObservationRoots,
+  hasSidebarContainerMutation,
   isSidebarModifierHeld,
 } from './host-adapter/sidebar-and-swarm';
 import {
@@ -121,6 +125,7 @@ import type {
   SidebarAccentTargets,
   SidebarModifierScope,
   SidebarRowFadeDescriptor,
+  SidebarStickyMutationKind,
   SidePanelStickyHeaderTargets,
   SoftGlassTargetDescriptor,
   SpotlightChromeTargets,
@@ -167,6 +172,7 @@ export type {
   SidebarAccentTargets,
   SidebarModifierScope,
   SidebarRowFadeDescriptor,
+  SidebarStickyMutationKind,
   SidePanelStickyHeaderTargets,
   SoftGlassMountMode,
   SoftGlassTargetDescriptor,
@@ -687,6 +693,18 @@ export class HostAdapter {
     return getSidebarModifierObservationRoot(this.ctx);
   }
 
+  getSidebarStickyObservationRoots(): HTMLElement[] {
+    return getSidebarStickyObservationRoots(this.ctx);
+  }
+
+  classifySidebarStickyMutationTarget(el: HTMLElement): SidebarStickyMutationKind {
+    return classifySidebarStickyMutationTarget(this.ctx, el);
+  }
+
+  hasSidebarContainerMutation(records: readonly MutationRecord[]): boolean {
+    return hasSidebarContainerMutation(this.ctx, records);
+  }
+
   collectSidebarStickyHeaders(): HTMLElement[] {
     return collectSidebarStickyHeaders(this.ctx);
   }
@@ -749,6 +767,10 @@ export class HostAdapter {
 
   getLayoutObservationRoots(): HTMLElement[] {
     return getLayoutObservationRoots(this.ctx);
+  }
+
+  getShellObservationRoots(): HTMLElement[] {
+    return getShellObservationRoots(this.ctx);
   }
 
   isAuxSplitTransitioning(): boolean {

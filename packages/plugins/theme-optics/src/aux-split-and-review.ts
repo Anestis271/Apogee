@@ -19,6 +19,7 @@ import {
   ATTR_REVIEW_STICKY_HEADER,
   ATTR_REVIEW_STICKY_INNER,
   ATTR_REVIEW_STICKY_WRAP,
+  ATTR_SIDEBAR_STICKY_CLEAR,
   ATTR_SIDE_PANEL_DIVIDER,
   ATTR_SPLIT_OVERLAID,
   ATTR_SPOTLIGHT_BACKDROP,
@@ -702,6 +703,11 @@ export function createAuxSplitAndReviewController(
       if (addedPageSticky && rt.softGlassEngine?.isGpuGlassActive()) {
         reconcileReviewStickyCanvases(collectAllTrackedStickyHeaders());
         syncPrimaryReviewStickyCanvases(true);
+      }
+    }
+    if (fast.sidebarStickyClears) {
+      for (const el of fast.sidebarStickyClears) {
+        stamps.stamp(ATTR_SIDEBAR_STICKY_CLEAR, el);
       }
     }
     if (fast.spotlightStages) {

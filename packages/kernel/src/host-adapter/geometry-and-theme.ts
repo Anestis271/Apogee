@@ -15,6 +15,7 @@ import {
   samplePositiveRadius,
 } from './color-utils';
 import type { HostAdapterContext } from './context';
+import { collectSidebarStickyScopes } from './sidebar-and-swarm';
 import {
   AUX_SPLIT_SEL,
   BOTTOM_TERMINAL_PANEL_SEL,
@@ -668,6 +669,9 @@ export function getLayoutObservationRoots(ctx: HostAdapterContext): HTMLElement[
   if (titleBar) roots.add(titleBar);
   const sidebar = ctx.getSlot('sidebar');
   if (sidebar) roots.add(sidebar);
+  for (const sidebarScope of collectSidebarStickyScopes(ctx)) {
+    roots.add(sidebarScope);
+  }
   try {
     const bottomPanel = ctx.doc.querySelector<HTMLElement>(BOTTOM_TERMINAL_PANEL_SEL);
     if (bottomPanel && bottomPanel.isConnected && !bottomPanel.closest(OWNED)) {
@@ -682,6 +686,28 @@ export function getLayoutObservationRoots(ctx: HostAdapterContext): HTMLElement[
   // so subtree MutationObservers never receive and reconcile every mutation twice.
   const list = Array.from(roots);
   return list.filter((el) => !list.some((other) => other !== el && other.contains(el)));
+}
+
+/**
+ * Direct-child (`subtree: false`) shell containers whose immediate children include
+ * `[data-testid="sidebar-split"]` and any sibling peek/floating sidebar overlay drawers.
+ */
+export function getShellObservationRoots(ctx: HostAdapterContext): HTMLElement[] {
+  const roots = new Set<HTMLElement>();
+  const shell = ctx.getSlot('shell');
+  if (shell && shell.isConnected && shell.closest(OWNED) === null) {
+    roots.add(shell);
+  }
+  try {
+    for (const inset of ctx.doc.querySelectorAll<HTMLElement>(INSET_SHELL_SEL)) {
+      if (inset.isConnected && inset.closest(OWNED) === null) {
+        roots.add(inset);
+      }
+    }
+  } catch {
+    // Ignore query failures on detached documents.
+  }
+  return Array.from(roots);
 }
 
 export function isAuxSplitTransitioning(ctx: HostAdapterContext): boolean {

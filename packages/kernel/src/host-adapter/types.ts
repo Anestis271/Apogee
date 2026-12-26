@@ -115,6 +115,9 @@ export interface SidebarModifierScope {
   readonly held: boolean;
 }
 
+/** Zero-reflow classification of a `class`/`style` mutation target inside a sidebar sticky scope. */
+export type SidebarStickyMutationKind = 'sticky' | 'candidate' | 'ignore';
+
 /** Swarm board sticky toolbar element and its current `.stuck` scroll state (sub-panel only). */
 export interface SwarmToolbarDescriptor {
   readonly element: HTMLElement;
@@ -172,6 +175,7 @@ export interface ImmediateStageFastTargets {
   readonly stickyBanners?: HTMLElement[];
   readonly toggleGroups?: HTMLElement[];
   readonly pageStickyHeaders?: HTMLElement[];
+  readonly sidebarStickyClears?: HTMLElement[];
   readonly spotlightStages?: HTMLElement[];
   readonly spotlightBackdrops?: HTMLElement[];
   readonly spotlightTiles?: HTMLElement[];

@@ -21,7 +21,26 @@ type ResizeCallbackFn = (rect: BoxRect) => void;
 interface MutationSubscription {
   readonly cb: MutationCallbackFn;
   readonly options: MutationObserverInit;
+  readonly attributeFilterSet: ReadonlySet<string> | null;
   readonly signal: AbortSignal;
+}
+
+function recordMatchesSubscription(
+  target: Node,
+  sub: MutationSubscription,
+  rec: MutationRecord
+): boolean {
+  if (!sub.options.subtree && rec.target !== target) return false;
+  if (rec.type === 'childList') return Boolean(sub.options.childList);
+  if (rec.type === 'characterData') return Boolean(sub.options.characterData);
+  if (rec.type === 'attributes') {
+    if (!sub.options.attributes) return false;
+    if (sub.attributeFilterSet) {
+      return rec.attributeName !== null && sub.attributeFilterSet.has(rec.attributeName);
+    }
+    return true;
+  }
+  return true;
 }
 
 interface CachedBoxRect {
@@ -266,14 +285,18 @@ export class DomEventHub {
   }
 
   private deliverMutationRecords(
+    target: Node,
     entries: Set<MutationSubscription>,
     records: MutationRecord[],
     recipients: Iterable<MutationSubscription> = Array.from(entries)
   ): void {
+    if (records.length === 0) return;
     for (const sub of recipients) {
       if (!sub.signal.aborted && entries.has(sub)) {
+        const matched = records.filter((rec) => recordMatchesSubscription(target, sub, rec));
+        if (matched.length === 0) continue;
         try {
-          sub.cb(records);
+          sub.cb(matched);
         } catch (err) {
           console.error('[Apogee/DomHub] mutation listener error:', err);
         }
@@ -289,9 +312,11 @@ export class DomEventHub {
     signal: AbortSignal
   ): void {
     if (signal.aborted) return;
+    const normalized = normalizeObserverOptions(options);
     const sub: MutationSubscription = {
       cb,
-      options: normalizeObserverOptions(options),
+      options: normalized,
+      attributeFilterSet: normalized.attributeFilter ? new Set(normalized.attributeFilter) : null,
       signal,
     };
     let pendingToDeliver: MutationRecord[] = [];
@@ -300,7 +325,7 @@ export class DomEventHub {
     if (!slot) {
       const entries = new Set<MutationSubscription>([sub]);
       const observer = new MutationObserver((records) => {
-        this.deliverMutationRecords(entries, records);
+        this.deliverMutationRecords(target, entries, records);
       });
       observer.observe(target, sub.options);
       slot = { observer, options: sub.options, entries, narrowScheduled: false };
@@ -350,7 +375,7 @@ export class DomEventHub {
             slotRef.options = narrowed;
             slotRef.observer.observe(target, narrowed);
             if (pending.length > 0) {
-              this.deliverMutationRecords(slotRef.entries, pending);
+              this.deliverMutationRecords(target, slotRef.entries, pending);
             }
           }
         });
@@ -359,7 +384,7 @@ export class DomEventHub {
     );
 
     if (pendingToDeliver.length > 0) {
-      this.deliverMutationRecords(slot.entries, pendingToDeliver, pendingRecipients);
+      this.deliverMutationRecords(target, slot.entries, pendingToDeliver, pendingRecipients);
     }
   }
 

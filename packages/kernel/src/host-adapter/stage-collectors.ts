@@ -10,6 +10,11 @@ import {
 import type { HostAdapterContext } from './context';
 import { isDialogClosed } from './glass-and-popups';
 import {
+  isInsideSidebarStickyScope,
+  isStickySidebarHeaderElement,
+  resolveEligibleSidebarScopeTarget,
+} from './sidebar-and-swarm';
+import {
   AUX_SPLIT_SEL,
   AUX_SPLIT_THREE_LAYER_SEL,
   BACKDROP_UNLOCK_SCROLLER_SEL,
@@ -56,6 +61,8 @@ import {
   SHEET_SEL,
   SIDEBAR_ACCENT_SEL,
   SIDEBAR_BG_PATCH_SEL,
+  SIDEBAR_SCOPE_ROOT_SEL,
+  SIDEBAR_STICKY_FAST_SEL,
   SIDECARS_VIEW_SEL,
   SIDE_PANEL_BODY_SEL,
   SIDE_PANEL_STICKY_HEADER_LOCAL_SEL,
@@ -920,6 +927,7 @@ export function collectImmediateStageFastTargets(
   const stickyBanners = new Set<HTMLElement>();
   const toggleGroups = new Set<HTMLElement>();
   const pageStickyHeaders = new Set<HTMLElement>();
+  const sidebarStickyClears = new Set<HTMLElement>();
   const spotlightStages = new Set<HTMLElement>();
   const spotlightBackdrops = new Set<HTMLElement>();
   const spotlightTiles = new Set<HTMLElement>();
@@ -1098,6 +1106,28 @@ export function collectImmediateStageFastTargets(
       }
     });
 
+    let inSidebarScope = false;
+    runIsolated(ctx, () => {
+      inSidebarScope = isInsideSidebarStickyScope(root);
+    });
+    if (inSidebarScope) {
+      visitSelfAndDescendants(root, SIDEBAR_STICKY_FAST_SEL, (el) => {
+        if (isStickySidebarHeaderElement(ctx, el, false)) {
+          sidebarStickyClears.add(el);
+        }
+      });
+    } else {
+      visitSelfAndDescendants(root, SIDEBAR_SCOPE_ROOT_SEL, (scopeEl) => {
+        const targetScope = resolveEligibleSidebarScopeTarget(scopeEl);
+        if (!targetScope) return;
+        queryAllIsolated(ctx, targetScope, SIDEBAR_STICKY_FAST_SEL, (el) => {
+          if (isStickySidebarHeaderElement(ctx, el, false)) {
+            sidebarStickyClears.add(el);
+          }
+        });
+      });
+    }
+
     visitSelfAndDescendants(root, BACKDROP_UNLOCK_SCROLLER_SEL, (el) => {
       if (isBackdropUnlockEligible(el)) backdropUnlock.add(el);
     });
@@ -1201,6 +1231,9 @@ export function collectImmediateStageFastTargets(
     ...(stickyBanners.size > 0 ? { stickyBanners: Array.from(stickyBanners) } : {}),
     ...(toggleGroups.size > 0 ? { toggleGroups: Array.from(toggleGroups) } : {}),
     ...(pageStickyHeaders.size > 0 ? { pageStickyHeaders: Array.from(pageStickyHeaders) } : {}),
+    ...(sidebarStickyClears.size > 0
+      ? { sidebarStickyClears: Array.from(sidebarStickyClears) }
+      : {}),
     ...(spotlightStages.size > 0 ? { spotlightStages: Array.from(spotlightStages) } : {}),
     ...(spotlightBackdrops.size > 0
       ? { spotlightBackdrops: Array.from(spotlightBackdrops) }
